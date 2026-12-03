@@ -872,6 +872,18 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     {
                         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(me, fields, kind, dl);
                         thrust_macros::proof!(Map::preservation_inv_of_stable_closure(&field_iter, &niche_available));
+                        // Temporary (triage): toward `next_precondition`, the first produced element is a
+                        // field, and its niche is well formed.
+                        thrust_macros::proof_assert!(|field_iter: core::slice::Iter<'_, F>, fields: &IndexSlice<FieldIdx, F>|
+                            forall(|e: <&F as thrust_models::Model>::Ty, i: <core::slice::Iter<'_, F> as thrust_models::Model>::Ty|
+                                !<core::slice::Iter<'_, F> as crate::IteratorSpec>::produces(field_iter, Seq::singleton(e), i)
+                                    || exists(|j: USize| 0 <= j && j < (*fields).len() && e == (&(*fields)[j]))));
+                        thrust_macros::proof_assert!(|field_iter: core::slice::Iter<'_, F>, dl: &TargetDataLayout|
+                            forall(|e: <&F as thrust_models::Model>::Ty, i: <core::slice::Iter<'_, F> as thrust_models::Model>::Ty|
+                                !<core::slice::Iter<'_, F> as crate::IteratorSpec>::produces(field_iter, Seq::singleton(e), i)
+                                    || forall(|d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+                                        !(thrust_macros::post!(<F as core::ops::Deref>::deref(e), d) && (**d).largest_niche == Some(n))
+                                            || Niche::wf_in(n, *dl))));
                     }
                 );
                 let largest_niche_size = Map::new(field_iter, niche_available).max().unwrap_or(0);
