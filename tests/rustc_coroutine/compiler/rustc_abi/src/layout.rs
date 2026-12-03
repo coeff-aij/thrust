@@ -1279,6 +1279,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         },
                     ) {
                         (Some((i, field)), None, None) => {
+                            // Temporary steps (triage): the position of `i` within `fields`, then `offsets[i]`'s requires.
+                            thrust_macros::proof_assert!(|i: FieldIdx, fields: &IndexSlice<FieldIdx, F>| <FieldIdx as Idx>::index_logic(i) < (*fields).len());
+                            thrust_macros::proof_assert!(|i: FieldIdx, offsets: IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < offsets.len());
                             layout_of_single_non_zst_field = Some(field);
 
                             if offsets[i].bytes() == 0 && align == field.align.abi && size == field.size {
@@ -1298,10 +1301,16 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         }
 
                         (Some((i, a)), Some((j, b)), None) => {
+                            // Temporary steps (triage): the two fields are the entries of `fields` at their positions.
+                            thrust_macros::proof_assert!(|i: FieldIdx, a: &F, fields: &IndexSlice<FieldIdx, F>| <FieldIdx as Idx>::index_logic(i) < (*fields).len() && a == &(*fields)[<FieldIdx as Idx>::index_logic(i)]);
+                            thrust_macros::proof_assert!(|j: FieldIdx, b: &F, fields: &IndexSlice<FieldIdx, F>| <FieldIdx as Idx>::index_logic(j) < (*fields).len() && b == &(*fields)[<FieldIdx as Idx>::index_logic(j)]);
                             match (a.backend_repr, b.backend_repr) {
                                 (BackendRepr::Scalar(a), BackendRepr::Scalar(b)) => {
                                     // A step of `scalar_pair`'s `requires`, before the order of the pair is
                                     // chosen.
+                                    // Temporary steps (triage): each scalar on its own.
+                                    thrust_macros::proof_assert!(|a: Scalar, me: &LayoutCalculator<Cx>| forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || Scalar::wf_in(a, d)));
+                                    thrust_macros::proof_assert!(|b: Scalar, me: &LayoutCalculator<Cx>| forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || Scalar::wf_in(b, d)));
                                     thrust_macros::proof_assert!(|a: Scalar, b: Scalar, me: &LayoutCalculator<Cx>|
                                         forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || (Scalar::wf_in(a, d) && Scalar::wf_in(b, d))));
                                     // The indexes `offsets[i]` and `offsets[j]`'s requires. They hold: `i` and `j` are
@@ -1311,11 +1320,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     thrust_macros::proof_assert!(|j: FieldIdx, offsets: IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(j) < offsets.len());
                                     #[cfg(thrust_univariant_biased_reach = "pair")]
                                     thrust_macros::proof_assert!(|kind: StructKind| false);
-                                    let ((i, a), (j, b)) = if offsets[i] < offsets[j] {
-                                        ((i, a), (j, b))
-                                    } else {
-                                        ((j, b), (i, a))
-                                    };
+                                    // Temporary (triage): the pair's order through a function with a contract,
+                                    // so that the facts about `i` and `j` do not cross the join of the two arms.
+                                    let ((i, a), (j, b)) = order_pair(i, a, j, b, &offsets);
                                     // `scalar_pair`'s requires, on the pair as ordered.
                                     thrust_macros::proof_assert!(|a: Scalar, b: Scalar, me: &LayoutCalculator<Cx>|
                                         forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || (Scalar::wf_in(a, d) && Scalar::wf_in(b, d)))
@@ -1768,6 +1775,23 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             (*next_offset).raw == offset_before.raw);
         Ok(unsized_field)
     }
+}
+
+// Temporary (triage): `univariant_biased_finish`'s choice of the order of a scalar pair, with a
+// contract that names both outcomes. Checked where `univariant_biased.rs` selects it.
+#[thrust_macros::requires(
+    <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < (*offsets).len()
+        && <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(j) < (*offsets).len()
+)]
+#[thrust_macros::ensures(result == ((i, a), (j, b)) || result == ((j, b), (i, a)))]
+fn order_pair<FieldIdx: Idx + thrust_models::Model>(
+    i: FieldIdx,
+    a: Scalar,
+    j: FieldIdx,
+    b: Scalar,
+    offsets: &IndexVec<FieldIdx, Size>,
+) -> ((FieldIdx, Scalar), (FieldIdx, Scalar)) {
+    if offsets[i] < offsets[j] { ((i, a), (j, b)) } else { ((j, b), (i, a)) }
 }
 
 // The match on a scalar pair's fields, split out of `univariant_biased` so that its contract names
