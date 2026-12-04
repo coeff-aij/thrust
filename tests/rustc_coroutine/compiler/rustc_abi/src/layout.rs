@@ -2150,7 +2150,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
 }
 
 // Temporary (triage): `univariant_biased_finish`'s choice of the order of a scalar pair, with a
-// contract that names both outcomes. Checked where `univariant_biased.rs` selects it.
+// contract that names both outcomes. Checked where `univariant_biased.rs` selects it. This and the
+// other "Temporary (triage)" steps of `univariant_biased` and `univariant_biased_finish` go once the
+// solver answers their goals without them (the with/without pairs are in fptprove thrust-benchmarks
+// `unsolved/coroutine_univariant_biased_steps_2026-12-04/`).
 #[thrust_macros::requires(
     <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < (*offsets).len()
         && <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(j) < (*offsets).len()
