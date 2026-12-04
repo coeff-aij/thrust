@@ -132,6 +132,32 @@ pub fn weight_at_le<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost
     weight_all_below(ts, s, k, n);
 }
 
+/// The weights at the indices of the first `k` entries of `s`, all below `n`, are not negative when
+/// none of the first `n` entries of `ts` is.
+#[thrust_macros::lemma]
+#[thrust_macros::variant(k)]
+#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || I::index_logic(s[j]) < n))]
+#[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= (ts)[x]))]
+#[thrust_macros::ensures(0 <= weight_at::<I>(ts, s, k))]
+pub fn weight_at_nonneg<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
+    if k > 0 {
+        weight_at_nonneg(ts, s, k - 1, n);
+    }
+}
+
+/// A list whose first `k` entries are those of a shorter list weighs the same over them: the sums
+/// before and after appending an entry agree on the entries both hold.
+#[thrust_macros::lemma]
+#[thrust_macros::variant(k)]
+#[thrust_macros::requires(k <= old.len() && k <= new.len())]
+#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || new[j] == old[j]))]
+#[thrust_macros::ensures(weight_at::<I>(ts, new, k) == weight_at::<I>(ts, old, k))]
+pub fn weight_at_common_prefix<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, old: Ghost<IndexVec<u32, I>>, new: Ghost<IndexVec<u32, I>>, k: usize) {
+    if k > 0 {
+        weight_at_common_prefix(ts, old, new, k - 1);
+    }
+}
+
 /// `weight_at_le` for `k` distinct entries.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(distinct::<I>(s, k))]
