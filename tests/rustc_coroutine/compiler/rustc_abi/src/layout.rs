@@ -1363,6 +1363,22 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                 )
                             },
                         );
+                        // Temporary: the solver can derive these; without them univariant_biased's goal at 1382 gets
+                        // no answer (fptprove thrust-benchmarks pair, to be added). Drop them once it does.
+                        Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
+                        thrust_macros::proof_assert!(|fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout|
+                            forall(|i: usize, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+                                !(0 <= i && i < (*fields).len()
+                                    && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d)
+                                    && (**d).largest_niche == Some(n))
+                                    || Niche::wf_in(n, *dl)));
+                        thrust_macros::proof_assert!(|fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout|
+                            forall(|i: usize, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, s: Size|
+                                !(0 <= i && i < (*fields).len()
+                                    && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d)
+                                    && (**d).largest_niche == Some(n)
+                                    && Primitive::size_in(n.value, *dl, s))
+                                    || n.offset.raw + s.raw <= (**d).size.raw));
                         thrust_macros::proof_assert!(|optimizing: &mut [FieldIdx], sort_key: _|
                             forall(|c: thrust_models::model::Closure<_>, i: Int|
                                 (thrust_macros::hist_inv!(sort_key, c) && 0 <= i && i < (*optimizing).len())
