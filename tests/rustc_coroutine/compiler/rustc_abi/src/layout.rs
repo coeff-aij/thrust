@@ -274,6 +274,13 @@ fn niche_ends_by(niche: Option<Niche>, dl: TargetDataLayout, end: Size) -> bool 
 #[thrust::reveal(niche_ends_by)]
 fn no_niche_ends_by(dl: &TargetDataLayout, end: Size) {}
 
+// Temporary (triage): `no_niche_ends_by` at every end, so that a block contract with no `&mut`
+// parameter gives it of the offset `place_fields` starts its loop at.
+#[thrust_macros::lemma]
+#[thrust_macros::ensures(forall(|end: Size| niche_ends_by(None, *dl, end)))]
+#[thrust::reveal(niche_ends_by)]
+fn no_niche_ends_by_any(dl: &TargetDataLayout) {}
+
 /// A niche that ends by `end` ends by any later end.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(end.raw <= later.raw && niche_ends_by(*niche, *dl, end))]
@@ -1675,6 +1682,26 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // The loop's invariant names the entry values of `offset` and `align` by the parameters.
         let (next_offset, struct_align) = (offset, align);
         let mut unsized_field = None::<&F>;
+        // Temporary (triage): the permutation sum, the absent niche at the loop's first offset and
+        // the empty sum again next to the loop, in a block contract, whose call the facts before
+        // it cross where the joins of `proof!`'s branches cut them.
+        let start = thrust_macros::ghost!(|next_offset: &mut Size| -> Size { *next_offset });
+        thrust_macros::block_contract!(
+            |order: thrust_models::Ghost<IndexVec<u32, FieldIdx>>, in_memory_order: &IndexVec<u32, FieldIdx>,
+             fields: &IndexSlice<FieldIdx, F>, kind: StructKind, dl: &TargetDataLayout, start: thrust_models::Ghost<Size>| -> ()
+            requires(order == *in_memory_order && Self::order_ok::<FieldIdx>(*in_memory_order, (*fields).len(), kind)),
+            ensures(
+                forall(|ts: Seq<Int>, k: USize|
+                    !(0 <= k && k <= (*fields).len() && forall(|i: USize| !(0 <= i && i < (*fields).len()) || ts[i] >= 0))
+                        || sum_at::<FieldIdx>(ts, *in_memory_order, k) <= sum_first(ts, (*fields).len()))
+                && niche_ends_by(None, *dl, start)
+                && forall(|ts: Seq<Int>, z: USize| z != 0usize || sum_at::<FieldIdx>(ts, *in_memory_order, z) == 0)
+            ),
+            {
+                thrust_macros::proof!(sum_at_le(order, fields.len()));
+                thrust_macros::proof!(no_niche_ends_by_any(dl));
+            }
+        );
         for &i in in_memory_order {
             thrust_macros::invariant!(
                 |iter: core::slice::Iter<'_, FieldIdx>,
@@ -1734,6 +1761,26 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 }
             );
             let field = &fields[i];
+            // Temporary (triage): the two lemmas in a block contract, so that the body reaches the
+            // call of `place_field` without the joins of their `proof!` branches, which the facts
+            // of the `&mut` variables do not cross. The block requires what the loop knows of the
+            // field, `fields_ok` and the field's position, and gives the index bound and the
+            // positive alignment bytes `place_field` needs. It does not give `field_wf`: the
+            // offset bound `n.offset.raw <= l.size.raw` in it does not follow from `fields_ok`,
+            // which bounds `n.offset.raw + s.raw` by a size `s` not known to be nonnegative.
+            thrust_macros::block_contract!(
+                |i: FieldIdx, field: &F, fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout, struct_align: &mut Align| -> ()
+                requires(Self::deref_functional::<FieldIdx, VariantIdx, F>()
+                    && Self::fields_ok::<FieldIdx, VariantIdx, F>(fields, *dl)
+                    && <FieldIdx as Idx>::index_logic(i) < (*fields).len()
+                    && *field == (*fields)[<FieldIdx as Idx>::index_logic(i)]),
+                ensures(forall(|j: USize| !<FieldIdx as Idx>::index_is(i, j) || j < (*fields).len())
+                    && forall(|q: USize| q != (*struct_align).pow2 || pow2(q) >= 1)),
+                {
+                    thrust_macros::proof!(niche_sized(field.largest_niche, dl, dl.address_space_info.len()));
+                    thrust_macros::proof!(pow2_pos((*struct_align).pow2 as u64));
+                }
+            );
             if let Some(unsized_field) = unsized_field {
                 return Err(LayoutCalculatorError::UnexpectedUnsized(*unsized_field));
             }
@@ -1746,8 +1793,6 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 }
             }
 
-            thrust_macros::proof!(niche_sized(field.largest_niche, dl, dl.address_space_info.len()));
-            thrust_macros::proof!(pow2_pos((*struct_align).pow2 as u64));
             // Rewrite (rewrites.md R18): the rest of the body as `place_field`.
             Self::place_field::<FieldIdx, VariantIdx, F>(
                 next_offset,
