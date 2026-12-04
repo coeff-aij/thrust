@@ -1719,11 +1719,17 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                  struct_align: &mut Align,
                  largest_niche: &mut Option<Niche>,
                  largest_niche_available: &mut u128,
-                 unsized_field: Option<&F>| {
+                 unsized_field: Option<&F>,
+                 old!(offsets): &mut IndexVec<FieldIdx, Size>,
+                 old!(largest_niche): &mut Option<Niche>,
+                 old!(largest_niche_available): &mut u128| {
                     iter_old.0 == *in_memory_order.at_entry()
                         && iter_old.1 == 0
                         && !next_offset == !offset.at_entry()
                         && !struct_align == !align.at_entry()
+                        && !offsets == !old!(offsets)
+                        && !largest_niche == !old!(largest_niche)
+                        && !largest_niche_available == !old!(largest_niche_available)
                         && Self::deref_functional::<FieldIdx, VariantIdx, F>()
                         && ((*dl).default_address_space_pointer_spec.pointer_size.raw == 2
                             || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
