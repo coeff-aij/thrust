@@ -268,6 +268,26 @@ fn niche_ends_by(niche: Option<Niche>, dl: TargetDataLayout, end: Size) -> bool 
         || (Niche::wf_in(n, dl) && (!Primitive::size_in(n.value, dl, s) || n.offset.raw + s.raw <= end.raw)))
 }
 
+/// Temporary (triage): `niche_ends_by` unfolded, for a body that does not reveal it.
+#[thrust_macros::lemma]
+#[thrust_macros::requires(niche_ends_by(*niche, *dl, end))]
+#[thrust_macros::ensures(forall(|n: Niche, s: Size| !(*niche == Some(n))
+    || (Niche::wf_in(n, *dl) && (!Primitive::size_in(n.value, *dl, s) || n.offset.raw + s.raw <= end.raw))))]
+#[thrust::reveal(niche_ends_by)]
+fn niche_ends_by_unfold(niche: &Option<Niche>, dl: &TargetDataLayout, end: Size) {}
+
+/// Temporary (triage): an alignment `pack` lowers `a` to has at most `a`'s `2^pow2`.
+#[thrust_macros::lemma]
+#[thrust_macros::ensures(forall(|p: Align, qp: USize, qa: USize|
+    !(pack == Some(p) && p.pow2 < a.pow2 && qp == p.pow2 && qa == a.pow2) || pow2(qp) <= pow2(qa)))]
+fn pack_lowers(a: Align, pack: Option<Align>) {
+    if let Some(p) = pack {
+        if p.pow2 < a.pow2 {
+            pow2_mono(p.pow2 as u64, a.pow2 as u64);
+        }
+    }
+}
+
 /// No niche ends by any end.
 #[thrust_macros::lemma]
 #[thrust_macros::ensures(niche_ends_by(None, *dl, end))]
@@ -558,6 +578,37 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         fields: &IndexSlice<FieldIdx, F>,
         kind: StructKind,
         dl: &TargetDataLayout,
+    ) {
+    }
+
+    /// Temporary (triage): a bound on `size` and `2^align` by every sum of `weighs`' body is one by
+    /// every `s` that `weighs` holds of.
+    #[thrust_macros::lemma]
+    #[thrust_macros::requires(forall(|s: USize, w: USize, p: USize, r: USize, q: USize, qa: USize, qi: USize|
+        !(Self::weight::<FieldIdx, FieldIdx, VariantIdx, F>(fields, w)
+            && ((forall(|ps: Size, pa: Align| kind != StructKind::Prefixed(ps, pa)) && p == 0)
+                || exists(|ps: Size, pa: Align, qp: USize| kind == StructKind::Prefixed(ps, pa) && qp == pa.pow2 && p == pow2(qp) * 2 + ps.raw))
+            && (((*repr).align == None && r == 0)
+                || exists(|ra: Align, qr: USize| (*repr).align == Some(ra) && qr == ra.pow2 && r == pow2(qr)))
+            && q == align.pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2
+            && s == w + p + r + pow2(qa) + pow2(qi))
+        || (size.raw < s && pow2(q) <= s)))]
+    #[thrust_macros::ensures(forall(|s: USize, q: USize|
+        !(Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl, s) && q == align.pow2)
+        || (size.raw < s && pow2(q) <= s)))]
+    #[thrust::reveal(LayoutCalculator::weighs)]
+    fn weighs_bound_of_unfolded<
+        'a,
+        FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
+        VariantIdx: Idx,
+        F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + thrust_models::Model<Ty: PartialEq>,
+    >(
+        fields: &IndexSlice<FieldIdx, F>,
+        repr: &ReprOptions,
+        kind: StructKind,
+        dl: &TargetDataLayout,
+        size: Size,
+        align: Align,
     ) {
     }
 
@@ -1114,6 +1165,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let mut largest_niche = None;
         let mut largest_niche_available = 0;
         if let StructKind::Prefixed(prefix_size, prefix_align) = kind {
+            // Temporary (triage): `pack` lowers the prefix's alignment to one of no greater `pow2`.
+            thrust_macros::proof!(pack_lowers(prefix_align, pack));
             let prefix_align = if let Some(pack) = pack {
                 prefix_align.min(pack)
             } else {
@@ -1121,7 +1174,26 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             };
             align = align.max(prefix_align);
             offset = prefix_size.align_to(prefix_align);
+            // Temporary (triage): the first field starts below the prefix's size plus `2^` its alignment.
+            thrust_macros::proof!(aligned_within(prefix_size, prefix_align, offset));
+            // Temporary (triage): the start bound, in the prefixed case.
+            thrust_macros::proof_assert!(|offset: Size, align: Align, dl: &TargetDataLayout, kind: StructKind|
+                forall(|ps: Size, pa: Align, q: USize, qp: USize, q1: USize, q2: USize|
+                    !(kind == StructKind::Prefixed(ps, pa) && q == align.pow2 && qp == pa.pow2
+                        && q1 == (*dl).aggregate_align.pow2 && q2 == (*dl).i8_align.pow2)
+                    || offset.raw + pow2(q) <= ps.raw + pow2(qp) * 2 + pow2(q1) + pow2(q2)));
         }
+        // Temporary (triage): the offset and the alignment before the fields are placed.
+        let offset0 = thrust_macros::ghost!(|offset: Size| -> Size { offset });
+        let align0 = thrust_macros::ghost!(|align: Align| -> Align { align });
+        // Temporary (triage): the start bound: the offset plus `2^` the alignment before the fields is at
+        // most the prefix's part of `weighs` plus `2^` the aggregate and the `i8` alignments.
+        thrust_macros::proof_assert!(|offset0: thrust_models::Ghost<Size>, align0: thrust_models::Ghost<Align>, dl: &TargetDataLayout, kind: StructKind|
+            forall(|p: USize, q: USize, q1: USize, q2: USize|
+                !(((forall(|ps: Size, pa: Align| kind != StructKind::Prefixed(ps, pa)) && p == 0)
+                        || exists(|ps: Size, pa: Align, qp: USize| kind == StructKind::Prefixed(ps, pa) && qp == pa.pow2 && p == pow2(qp) * 2 + ps.raw))
+                    && q == align0.pow2 && q1 == (*dl).aggregate_align.pow2 && q2 == (*dl).i8_align.pow2)
+                || offset0.raw + pow2(q) <= p + pow2(q1) + pow2(q2)));
         // This body is trusted (the univariant_biased root does not select it). Checking it would
         // need `place_fields`' `requires` `fields_ok` here, which the solver does not answer from
         // `layout_pre` (the fallback of 9060830d assumed it), and `obj_size_bound`'s `requires`
@@ -1149,12 +1221,29 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             Err(e) => return Err(e),
         };
 
+        // Temporary (triage): `place_fields`' growth bound at the offset and the alignment it leaves.
+        thrust_macros::proof_assert!(|offset: Size, align: Align, offset0: thrust_models::Ghost<Size>, align0: thrust_models::Ghost<Align>, fields: &IndexSlice<FieldIdx, F>|
+            forall(|ts: Seq<Int>, q: USize, q0: USize|
+                !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q == align.pow2 && q0 == align0.pow2)
+                || offset.raw + pow2(q) <= offset0.raw + pow2(q0) + sum_first(ts, (*fields).len())));
         let unadjusted_abi_align = align;
         if let Some(repr_align) = repr.align {
             align = align.max(repr_align);
         }
 
         let align = align;
+        // Temporary (triage): the `repr` alignment adds at most the `repr` part of `weighs`.
+        thrust_macros::proof_assert!(|align: Align, unadjusted_abi_align: Align, repr: &ReprOptions|
+            forall(|r: USize, q: USize, qu: USize|
+                !((((*repr).align == None && r == 0)
+                        || exists(|ra: Align, qr: USize| (*repr).align == Some(ra) && qr == ra.pow2 && r == pow2(qr)))
+                    && q == align.pow2 && qu == unadjusted_abi_align.pow2)
+                || pow2(q) <= pow2(qu) + r));
+        // Temporary (triage): `place_fields`' growth bound with the fields' weight `w` of `weight`.
+        thrust_macros::proof_assert!(|offset: Size, unadjusted_abi_align: Align, offset0: thrust_models::Ghost<Size>, align0: thrust_models::Ghost<Align>, fields: &IndexSlice<FieldIdx, F>|
+            forall(|w: USize, q: USize, q0: USize|
+                !(Self::weight::<FieldIdx, FieldIdx, VariantIdx, F>(fields, w) && q == unadjusted_abi_align.pow2 && q0 == align0.pow2)
+                || offset.raw + pow2(q) <= offset0.raw + pow2(q0) + w));
 
         debug!("univariant min_size: {:?}", offset);
         let min_size = offset;
@@ -1163,6 +1252,33 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         if size.bytes() >= dl.obj_size_bound() {
             return Err(LayoutCalculatorError::SizeOverflow);
         }
+        // Temporary (triage): the size is below the object size bound of the layout `data_layout` returns.
+        thrust_macros::proof_assert!(|size: Size, dl: &TargetDataLayout| size.raw < super::obj_bound(*dl));
+        // Temporary (triage): `align_to` keeps the size at or above the placed fields' end and below it plus `2^align`.
+        thrust_macros::proof!(aligned_within(min_size, align, size));
+        // Temporary (triage): `place_fields`' `niche_ends_by` at the fields' end, unfolded.
+        thrust_macros::proof!(niche_ends_by_unfold(&largest_niche, dl, min_size));
+        // Temporary (triage): the postcondition's niche conjunct at the layout `data_layout` returns.
+        thrust_macros::proof_assert!(|largest_niche: Option<Niche>, dl: &TargetDataLayout, size: Size|
+            forall(|n: Niche, s: Size| !(largest_niche == Some(n))
+                || (Niche::wf_in(n, *dl) && (!Primitive::size_in(n.value, *dl, s) || n.offset.raw + s.raw <= size.raw))));
+        // Temporary (triage): the `weighs` conjunct with `weighs`' body unfolded, at the layout `data_layout` returns.
+        thrust_macros::proof_assert!(|size: Size, align: Align, dl: &TargetDataLayout, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind|
+            forall(|s: USize, w: USize, p: USize, r: USize, q: USize, qa: USize, qi: USize|
+                !(Self::weight::<FieldIdx, FieldIdx, VariantIdx, F>(fields, w)
+                    && ((forall(|ps: Size, pa: Align| kind != StructKind::Prefixed(ps, pa)) && p == 0)
+                        || exists(|ps: Size, pa: Align, qp: USize| kind == StructKind::Prefixed(ps, pa) && qp == pa.pow2 && p == pow2(qp) * 2 + ps.raw))
+                    && (((*repr).align == None && r == 0)
+                        || exists(|ra: Align, qr: USize| (*repr).align == Some(ra) && qr == ra.pow2 && r == pow2(qr)))
+                    && q == align.pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2
+                    && s == w + p + r + pow2(qa) + pow2(qi))
+                || (size.raw < s && pow2(q) <= s)));
+        // Temporary (triage): the step from `weighs`' body to `weighs`, in a lemma.
+        thrust_macros::proof!(Self::weighs_bound_of_unfolded::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl, size, align));
+        // Temporary (triage): the postcondition's `weighs` conjunct at the layout `data_layout` returns.
+        thrust_macros::proof_assert!(|size: Size, align: Align, dl: &TargetDataLayout, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind|
+            forall(|s: USize, q: USize| !(Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl, s) && q == align.pow2)
+                || (size.raw < s && pow2(q) <= s)));
         // Rewrite (rewrites.md R24): the layout from the placed fields in
         // `univariant_biased_finish`, whose `ensures` give the fields the postcondition reads.
         Ok(self.univariant_biased_finish::<FieldIdx, VariantIdx, F>(
