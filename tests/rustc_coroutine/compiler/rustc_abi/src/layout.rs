@@ -631,7 +631,7 @@ fn niche_sized(niche: Option<Niche>, dl: &TargetDataLayout, k: usize) {
 // `fields.len()`, the single variant is `VariantIdx::new(0)`, and `MaybeUnsized` takes
 // `fields.len() - 1`, which wraps below zero (overflow checks are off) so that the slice `[..end]`
 // panics; `dl_wf` of the data layout `self.cx` names (the default pointer size is 2, 4 or 8
-// bytes, which `Size::checked_add` needs), named by `Cx::dl(self)` since the calculator's
+// bytes, which `Size::checked_add` needs), named by `Cx::dl(*self)` since the calculator's
 // model is `self.cx`'s; `niche_wf` of every field's largest niche under that layout
 // (`Niche::wf_in`, which `Niche::available` and `Primitive::size` need), the field's layout named
 // by `post!` of `Deref::deref` (probes/layout_ref_niche.rs); every field's niche within the
