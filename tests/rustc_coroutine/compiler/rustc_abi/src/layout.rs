@@ -1689,8 +1689,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     // A step of `scalar_pair`'s `requires`, before the order of the pair is
                                     // chosen.
                                     // Temporary steps (triage): each scalar on its own.
-                                    thrust_macros::proof_assert!(|a: Scalar, me: &LayoutCalculator<Cx>| forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || Scalar::wf_in(a, d)));
-                                    thrust_macros::proof_assert!(|b: Scalar, me: &LayoutCalculator<Cx>| forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || Scalar::wf_in(b, d)));
+                                    thrust_macros::proof_assert!(|a: Scalar, me: &LayoutCalculator<Cx>| Scalar::wf_in(a, Cx::dl(*me)));
+                                    thrust_macros::proof_assert!(|b: Scalar, me: &LayoutCalculator<Cx>| Scalar::wf_in(b, Cx::dl(*me)));
                                     thrust_macros::proof_assert!(|a: Scalar, b: Scalar, me: &LayoutCalculator<Cx>|
                                         Scalar::wf_in(a, Cx::dl(*me)) && Scalar::wf_in(b, Cx::dl(*me)));
                                     // The indexes `offsets[i]` and `offsets[j]`'s requires. They hold: `i` and `j` are
