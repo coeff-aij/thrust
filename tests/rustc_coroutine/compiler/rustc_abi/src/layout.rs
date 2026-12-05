@@ -2240,7 +2240,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     && (*largest_niche != None || *largest_niche_available == 0)
                     && (*largest_niche == None || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
             );
-            placed?;
+            // Temporary (triage): the match of `?` written out, without `Try::branch` and
+            // `FromResidual::from_residual`.
+            if let Err(e) = placed {
+                return Err(e);
+            }
         }
         #[cfg(thrust_place_fields_fail)]
         thrust_macros::proof_assert!(|next_offset: &mut Size, offset_before: thrust_models::Ghost<Size>|
