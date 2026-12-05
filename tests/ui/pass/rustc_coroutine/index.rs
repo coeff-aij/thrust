@@ -145,7 +145,6 @@ fn drive_iterators() {
     assert!(wi.pos == 2);
 }
 
-#[thrust::trusted]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
     (*result).len() == 3
@@ -154,7 +153,7 @@ fn drive_iterators() {
         && (*result)[2] == 30
 )]
 fn words() -> &'static [u64] {
-    unimplemented!()
+    &[10, 20, 30]
 }
 
 fn drive_index_vec() {
