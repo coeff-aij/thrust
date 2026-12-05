@@ -387,6 +387,10 @@ impl Size {
     }
 
     #[inline]
+    // Temporary: the solver can infer this result, but in `univariant_biased.rs` it leaves
+    // 13 to 16 of its 70 goals over `bytes` unanswered without it (fptprove thrust-benchmarks
+    // `unsolved/coroutine_univariant_biased_size_bytes_2026-12-04/`). Drop it once it does.
+    #[thrust_macros::ensures(result == self.raw)]
     pub fn bytes(self) -> u64 {
         self.raw
     }
@@ -960,9 +964,7 @@ impl Niche {
     #[thrust_macros::ensures(forall(|n: Niche| result != Some(n)
         || (scalar == Scalar::Initialized { value: n.value, valid_range: n.valid_range } && n.offset == offset)))]
     pub fn from_scalar<C: HasDataLayout>(cx: &C, offset: Size, scalar: Scalar) -> Option<Self> {
-        let Scalar::Initialized { value, valid_range } = scalar else {
-            return None;
-        };
+        let Scalar::Initialized { value, valid_range } = scalar else { return None };
         let niche = Niche {
             offset,
             value,
