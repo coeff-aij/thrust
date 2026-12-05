@@ -1574,9 +1574,68 @@ fn promote_locals<
             }
         );
         // Temporary (triage): the loop's `produces` for the history with this item, stated where
-        // `next` returns it, before the pushes. It goes once the solver answers the invariant's
-        // `produces` goal at the end of the body without it (thrust-benchmarks
+        // `next` returns it, before the pushes: its conjuncts one by one (`BitIter`'s `produces`),
+        // then the predicate. They go once the solver answers the invariant's `produces` goal at
+        // the end of the body without them (thrust-benchmarks
         // unsolved/coroutine_layout_root_steps_2026-12-05/).
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                *iter!('promote).2.0 == *iter_old!('promote).2.0
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|n: USize, i: USize, k: USize|
+                    !(n == 64 * iter_old!('promote).2.0.len() && 0 <= i && i < produced!('promote).len()
+                        && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
+                        || k < n)
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                iter_old!('promote).4 == iter!('promote).4
+                    && iter!('promote).5 == iter_old!('promote).5 + produced!('promote).len()
+                    && iter!('promote).5 <= iter_old!('promote).4
+                    && iter!('promote).6 + produced!('promote).len() == iter_old!('promote).6
+                    && 0 <= iter!('promote).6
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|i: USize, k: USize|
+                    !(0 <= i && i < produced!('promote).len() && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
+                        || (k < iter_old!('promote).4 && iter_old!('promote).7[k] != 0 && iter!('promote).7[k] == 0))
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|k: USize| !(iter!('promote).7[k] != 0) || iter_old!('promote).7[k] != 0)
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|i: USize, j: USize, k: USize|
+                    !(0 <= i && i < j && j < produced!('promote).len()
+                        && <LocalIdx as Idx>::index_is(produced!('promote)[i], k)
+                        && <LocalIdx as Idx>::index_is(produced!('promote)[j], k)))
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|k: USize|
+                    !(iter_old!('promote).7[k] != 0
+                        && forall(|i: USize| !(0 <= i && i < produced!('promote).len())
+                            || !<LocalIdx as Idx>::index_is(produced!('promote)[i], k)))
+                        || iter!('promote).7[k] != 0)
+        );
         thrust_macros::proof_assert!(
             |iter!('promote): BitIter<LocalIdx>,
              iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
