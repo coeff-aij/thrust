@@ -2175,6 +2175,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 }
             );
             if let Some(unsized_field) = unsized_field {
+                // Temporary (triage): the postcondition's `UnexpectedUnsized` conjunct at this return.
+                thrust_macros::proof_assert!(|fields: &IndexSlice<FieldIdx, F>, kind: StructKind|
+                    Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind));
+                thrust_macros::proof_assert!(|offsets: &mut IndexVec<FieldIdx, Size>, fields: &IndexSlice<FieldIdx, F>|
+                    (*offsets).len() == (*fields).len());
                 return Err(LayoutCalculatorError::UnexpectedUnsized(*unsized_field));
             }
 
@@ -2182,6 +2187,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 if let StructKind::MaybeUnsized = kind {
                     unsized_field = Some(field);
                 } else {
+                    // Temporary (triage): the postcondition's `UnexpectedUnsized` conjunct at this return.
+                    thrust_macros::proof_assert!(|fields: &IndexSlice<FieldIdx, F>, kind: StructKind|
+                        Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind));
+                    thrust_macros::proof_assert!(|offsets: &mut IndexVec<FieldIdx, Size>, fields: &IndexSlice<FieldIdx, F>|
+                        (*offsets).len() == (*fields).len());
                     return Err(LayoutCalculatorError::UnexpectedUnsized(*field));
                 }
             }
@@ -2235,6 +2245,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     && !largest_niche == !old!(largest_niche)
                     && !largest_niche_available == !old!(largest_niche_available)
                     && (*offsets).len() == (*fields).len()
+                    && (placed == Ok(()) || placed == Err(LayoutCalculatorError::SizeOverflow))
                     && (placed != Ok(())
                         || ((*next_offset).raw <= 4611686018427387904u64 && niche_ends_by(*largest_niche, *dl, *next_offset)))
                     && (*largest_niche != None || *largest_niche_available == 0)
@@ -2243,12 +2254,62 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             // Temporary (triage): the match of `?` written out, without `Try::branch` and
             // `FromResidual::from_residual`.
             if let Err(e) = placed {
+                // Temporary (triage): the postcondition's conjuncts for this error at this return.
+                thrust_macros::proof_assert!(|e: LayoutCalculatorError<F>| e == LayoutCalculatorError::SizeOverflow);
+                thrust_macros::proof_assert!(|offsets: &mut IndexVec<FieldIdx, Size>, fields: &IndexSlice<FieldIdx, F>|
+                    (*offsets).len() == (*fields).len());
+                thrust_macros::proof_assert!(
+                    |fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout, old!(offset): &mut Size, old!(align): &mut Align|
+                    forall(|ts: Seq<Int>, q0: USize|
+                        !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
+                            && q0 == (*old!(align)).pow2
+                            && (*old!(offset)).raw + pow2(q0) + sum_first(ts, (*fields).len()) <= super::obj_bound(*dl))));
                 return Err(e);
             }
         }
         #[cfg(thrust_place_fields_fail)]
         thrust_macros::proof_assert!(|next_offset: &mut Size, offset_before: thrust_models::Ghost<Size>|
             (*next_offset).raw == offset_before.raw);
+        // Temporary (triage): the postcondition's conjuncts for `Ok` at this return, before the
+        // join of the returns.
+        thrust_macros::proof_assert!(
+            |next_offset: &mut Size, struct_align: &mut Align, offsets: &mut IndexVec<FieldIdx, Size>,
+             largest_niche: &mut Option<Niche>, fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout,
+             niche_bias: &NicheBias, kind: StructKind, old!(offset): &mut Size, old!(align): &mut Align|
+            (*offsets).len() == (*fields).len()
+        );
+        thrust_macros::proof_assert!(
+            |next_offset: &mut Size, struct_align: &mut Align, offsets: &mut IndexVec<FieldIdx, Size>,
+             largest_niche: &mut Option<Niche>, fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout,
+             niche_bias: &NicheBias, kind: StructKind, old!(offset): &mut Size, old!(align): &mut Align|
+            (*next_offset).raw <= 4611686018427387904u64 && niche_ends_by(*largest_niche, *dl, *next_offset)
+        );
+        thrust_macros::proof_assert!(
+            |next_offset: &mut Size, struct_align: &mut Align, offsets: &mut IndexVec<FieldIdx, Size>,
+             largest_niche: &mut Option<Niche>, fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout,
+             niche_bias: &NicheBias, kind: StructKind, old!(offset): &mut Size, old!(align): &mut Align|
+            forall(|ts: Seq<Int>, q: USize, q0: USize|
+                !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q == (*struct_align).pow2 && q0 == (*old!(align)).pow2)
+                    || (*next_offset).raw + pow2(q) <= (*old!(offset)).raw + pow2(q0) + sum_first(ts, (*fields).len()))
+        );
+        thrust_macros::proof_assert!(
+            |next_offset: &mut Size, struct_align: &mut Align, offsets: &mut IndexVec<FieldIdx, Size>,
+             largest_niche: &mut Option<Niche>, fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout,
+             niche_bias: &NicheBias, kind: StructKind, old!(offset): &mut Size, old!(align): &mut Align|
+            *largest_niche == None || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields)
+        );
+        thrust_macros::proof_assert!(
+            |next_offset: &mut Size, struct_align: &mut Align, offsets: &mut IndexVec<FieldIdx, Size>,
+             largest_niche: &mut Option<Niche>, fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout,
+             niche_bias: &NicheBias, kind: StructKind, old!(offset): &mut Size, old!(align): &mut Align|
+            !(matches!(*niche_bias, NicheBias::End) && Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields)) || *largest_niche != None
+        );
+        thrust_macros::proof_assert!(
+            |next_offset: &mut Size, struct_align: &mut Align, offsets: &mut IndexVec<FieldIdx, Size>,
+             largest_niche: &mut Option<Niche>, fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout,
+             niche_bias: &NicheBias, kind: StructKind, old!(offset): &mut Size, old!(align): &mut Align|
+            !Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind)
+        );
         Ok(unsized_field)
     }
 }
