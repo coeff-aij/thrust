@@ -33,7 +33,6 @@ use rustc_abi::{
     AbiAlign, Align, HasDataLayout, LayoutCalculator, LayoutCalculatorError, ReprOptions, Size,
     TargetDataLayout,
 };
-use thrust_models::forall;
 
 #[thrust_macros::requires((*dl).default_address_space_pointer_spec.pointer_size.raw == 2
     || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
@@ -62,11 +61,10 @@ fn place_field(
     Ok((offset, align, max_repr_align))
 }
 
-#[thrust_macros::requires(forall(|dl: TargetDataLayout| C::dl_of(*calc, dl)
-    ==> dl.default_address_space_pointer_spec.pointer_size.raw == 2
-    || dl.default_address_space_pointer_spec.pointer_size.raw == 4
-    || dl.default_address_space_pointer_spec.pointer_size.raw == 8
-    || dl.default_address_space_pointer_spec.pointer_size.raw == 16))]
+#[thrust_macros::requires(C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+    || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+    || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
+    || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 16)]
 #[thrust_macros::ensures(true)]
 fn place_fields<C: HasDataLayout>(
     calc: &LayoutCalculator<C>,
