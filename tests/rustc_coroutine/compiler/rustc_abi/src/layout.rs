@@ -938,6 +938,22 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     ) {
     }
 
+    /// Temporary (triage): `n` offsets with a memory order that `order_ok` holds of make an
+    /// `Arbitrary` shape that `arbitrary_of` holds of.
+    #[thrust_macros::lemma]
+    #[thrust_macros::requires(o.len() == n && Self::order_ok::<FieldIdx>(m, n, kind))]
+    #[thrust_macros::ensures(forall(|fs: FieldsShape<FieldIdx>, oo: IndexVec<FieldIdx, Size>, mm: IndexVec<u32, FieldIdx>|
+        !(fs == FieldsShape::Arbitrary { offsets: oo, in_memory_order: mm } && o == oo && m == mm)
+            || FieldsShape::<FieldIdx>::arbitrary_of(fs, n)))]
+    #[thrust::reveal(super::FieldsShape::arbitrary_of)]
+    fn arbitrary_of_of_order_ok<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
+        o: thrust_models::Ghost<IndexVec<FieldIdx, Size>>,
+        m: thrust_models::Ghost<IndexVec<u32, FieldIdx>>,
+        n: usize,
+        kind: StructKind,
+    ) {
+    }
+
     /// Temporary (triage): a bound on `size` and `2^align` by every sum of `weighs`' body is one by
     /// every `s` that `weighs` holds of.
     #[thrust_macros::lemma]
@@ -1583,6 +1599,15 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // the error `place_fields`'s contract describes reaches the return without the
         // `Try::branch` and `FromResidual::from_residual` calls of `?`'s desugaring.
         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
+        // Temporary (triage): when the fields fit in any order, `place_fields`' premise for never
+        // failing with `SizeOverflow` holds at the offset and the alignment before the fields.
+        let me = self;
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             dl: &TargetDataLayout, offset0: thrust_models::Ghost<Size>, align0: thrust_models::Ghost<Align>|
+            !Self::fits_in_any_order::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind)
+                || forall(|ts: Seq<Int>, q0: USize|
+                    !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q0 == align0.pow2)
+                    || offset0.raw + pow2(q0) + sum_first(ts, (*fields).len()) <= super::obj_bound(*dl)));
         let unsized_field = match Self::place_fields::<FieldIdx, VariantIdx, F>(
             fields,
             &in_memory_order,
@@ -1598,7 +1623,35 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             &mut largest_niche_available,
         ) {
             Ok(unsized_field) => unsized_field,
-            Err(e) => return Err(e),
+            Err(e) => {
+                // Temporary (triage): the postcondition at this return, before the join of the returns.
+                let result: LayoutCalculatorResult<FieldIdx, VariantIdx, F> = Err(e);
+                let me = self;
+                // Temporary (triage): the error conjuncts of the postcondition one by one.
+                thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+                 niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                    forall(|e: LayoutCalculatorError<<F as thrust_models::Model>::Ty>|
+                        result != Err(e)
+                            || e == LayoutCalculatorError::SizeOverflow
+                            || exists(|f: <F as thrust_models::Model>::Ty| e == LayoutCalculatorError::UnexpectedUnsized(f))));
+                thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+                 niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                    (!exists(|f: <F as thrust_models::Model>::Ty| result == Err(LayoutCalculatorError::UnexpectedUnsized(f)))
+                        || Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind)));
+                thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+                 niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                    (!Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind)
+                        || exists(|f: <F as thrust_models::Model>::Ty| result == Err(LayoutCalculatorError::UnexpectedUnsized(f)))
+                        || result == Err(LayoutCalculatorError::SizeOverflow)));
+                thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+                 niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                    (!Self::fits_in_any_order::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind)
+                        || result != Err(LayoutCalculatorError::SizeOverflow)));
+                thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+                     niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                    Self::univariant_biased_post::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind, niche_bias, result));
+                return result;
+            }
         };
 
         // Temporary (triage): `place_fields`' growth bound at the offset and the alignment it leaves.
@@ -1629,19 +1682,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let min_size = offset;
         let size = min_size.align_to(align);
 
-        if size.bytes() >= dl.obj_size_bound() {
-            return Err(LayoutCalculatorError::SizeOverflow);
-        }
-        // Temporary (triage): the size is below the object size bound of the layout `data_layout` returns.
-        thrust_macros::proof_assert!(|size: Size, dl: &TargetDataLayout| size.raw < super::obj_bound(*dl));
         // Temporary (triage): `align_to` keeps the size at or above the placed fields' end and below it plus `2^align`.
         thrust_macros::proof!(aligned_within(min_size, align, size));
-        // Temporary (triage): `place_fields`' `niche_ends_by` at the fields' end, unfolded.
-        thrust_macros::proof!(niche_ends_by_unfold(&largest_niche, dl, min_size));
-        // Temporary (triage): the postcondition's niche conjunct at the layout `data_layout` returns.
-        thrust_macros::proof_assert!(|largest_niche: Option<Niche>, dl: &TargetDataLayout, size: Size|
-            forall(|n: Niche, s: Size| !(largest_niche == Some(n))
-                || (Niche::wf_in(n, *dl) && (!Primitive::size_in(n.value, *dl, s) || n.offset.raw + s.raw <= size.raw))));
         // Temporary (triage): the `weighs` conjunct with `weighs`' body unfolded, at the layout `data_layout` returns.
         thrust_macros::proof_assert!(|size: Size, align: Align, dl: &TargetDataLayout, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind|
             forall(|s: USize, w: USize, p: USize, r: USize, q: USize, qa: USize, qi: USize|
@@ -1659,12 +1701,106 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         thrust_macros::proof_assert!(|size: Size, align: Align, dl: &TargetDataLayout, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind|
             forall(|s: USize, q: USize| !(Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl, s) && q == align.pow2)
                 || (size.raw < s && pow2(q) <= s)));
+        if size.bytes() >= dl.obj_size_bound() {
+            // Temporary (triage): the postcondition at this return, before the join of the returns.
+            let result: LayoutCalculatorResult<FieldIdx, VariantIdx, F> = Err(LayoutCalculatorError::SizeOverflow);
+            let me = self;
+            // Temporary (triage): the error conjuncts of the postcondition one by one.
+            thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                forall(|e: LayoutCalculatorError<<F as thrust_models::Model>::Ty>|
+                    result != Err(e)
+                        || e == LayoutCalculatorError::SizeOverflow
+                        || exists(|f: <F as thrust_models::Model>::Ty| e == LayoutCalculatorError::UnexpectedUnsized(f))));
+            thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                (!exists(|f: <F as thrust_models::Model>::Ty| result == Err(LayoutCalculatorError::UnexpectedUnsized(f)))
+                    || Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind)));
+            thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                (!Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind)
+                    || exists(|f: <F as thrust_models::Model>::Ty| result == Err(LayoutCalculatorError::UnexpectedUnsized(f)))
+                    || result == Err(LayoutCalculatorError::SizeOverflow)));
+            thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                (!Self::fits_in_any_order::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind)
+                    || result != Err(LayoutCalculatorError::SizeOverflow)));
+            thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+                 niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+                Self::univariant_biased_post::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind, niche_bias, result));
+            return result;
+        }
+        // Temporary (triage): the size is below the object size bound of the layout `data_layout` returns.
+        thrust_macros::proof_assert!(|size: Size, dl: &TargetDataLayout| size.raw < super::obj_bound(*dl));
+        // Temporary (triage): `place_fields`' `niche_ends_by` at the fields' end, unfolded.
+        thrust_macros::proof!(niche_ends_by_unfold(&largest_niche, dl, min_size));
+        // Temporary (triage): the postcondition's niche conjunct at the layout `data_layout` returns.
+        thrust_macros::proof_assert!(|largest_niche: Option<Niche>, dl: &TargetDataLayout, size: Size|
+            forall(|n: Niche, s: Size| !(largest_niche == Some(n))
+                || (Niche::wf_in(n, *dl) && (!Primitive::size_in(n.value, *dl, s) || n.offset.raw + s.raw <= size.raw))));
         // Rewrite (rewrites.md R24): the layout from the placed fields in
         // `univariant_biased_finish`, whose `ensures` give the fields the postcondition reads.
-        Ok(self.univariant_biased_finish::<FieldIdx, VariantIdx, F>(
+        // Temporary (triage): the offsets and the memory order the layout is built from.
+        let offsets_ghost = thrust_macros::ghost!(|offsets: IndexVec<FieldIdx, Size>| -> IndexVec<FieldIdx, Size> { offsets });
+        let order_ghost = thrust_macros::ghost!(|in_memory_order: IndexVec<u32, FieldIdx>| -> IndexVec<u32, FieldIdx> { in_memory_order });
+        thrust_macros::proof!(Self::arbitrary_of_of_order_ok::<FieldIdx>(offsets_ghost, order_ghost, fields.len(), kind));
+        let result: LayoutCalculatorResult<FieldIdx, VariantIdx, F> = Ok(self.univariant_biased_finish::<FieldIdx, VariantIdx, F>(
             fields, repr, kind, offsets, in_memory_order, largest_niche, align, size, max_repr_align,
             unadjusted_abi_align, unsized_field.is_none(), field_seed,
-        ))
+        ));
+        // Temporary (triage): the postcondition at the `Ok` return, before the join of the returns.
+        let me = self;
+        // Temporary (triage): its nine conjuncts one by one.
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            forall(|l: LayoutData<FieldIdx, VariantIdx>|
+                result != Ok(l) || FieldsShape::<FieldIdx>::arbitrary_of(l.fields, (*fields).len())));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            forall(|l: LayoutData<FieldIdx, VariantIdx>, s: USize, q: USize|
+                !(result == Ok(l)
+                    && Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, Cx::dl(*me), s)
+                    && q == l.align.abi.pow2)
+                    || (l.size.raw < s && pow2(q) <= s)));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            forall(|l: LayoutData<FieldIdx, VariantIdx>|
+                result != Ok(l) || l.size.raw < super::obj_bound(Cx::dl(*me))));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            forall(|e: LayoutCalculatorError<<F as thrust_models::Model>::Ty>|
+                result != Err(e)
+                    || e == LayoutCalculatorError::SizeOverflow
+                    || exists(|f: <F as thrust_models::Model>::Ty| e == LayoutCalculatorError::UnexpectedUnsized(f))));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            (!exists(|f: <F as thrust_models::Model>::Ty| result == Err(LayoutCalculatorError::UnexpectedUnsized(f)))
+                || Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind)));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            (!Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind)
+                || exists(|f: <F as thrust_models::Model>::Ty| result == Err(LayoutCalculatorError::UnexpectedUnsized(f)))
+                || result == Err(LayoutCalculatorError::SizeOverflow)));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            (!Self::fits_in_any_order::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind)
+                || result != Err(LayoutCalculatorError::SizeOverflow)));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            forall(|l: LayoutData<FieldIdx, VariantIdx>| result != Ok(l)
+                || ((!(matches!(niche_bias, NicheBias::Start) && l.largest_niche != None)
+                        || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
+                    && (!(matches!(niche_bias, NicheBias::End) && Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
+                        || l.largest_niche != None))));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            forall(|l: LayoutData<FieldIdx, VariantIdx>, n: Niche, s: Size|
+                !(result == Ok(l) && l.largest_niche == Some(n))
+                    || (Niche::wf_in(n, Cx::dl(*me)) && (!Primitive::size_in(n.value, Cx::dl(*me), s) || n.offset.raw + s.raw <= l.size.raw))));
+        thrust_macros::proof_assert!(|me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind,
+             niche_bias: NicheBias, result: LayoutCalculatorResult<FieldIdx, VariantIdx, F>|
+            Self::univariant_biased_post::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind, niche_bias, result));
+        result
     }
 
     /// `univariant_biased_place`'s layout from the placed fields: the code after the size check,
