@@ -313,8 +313,9 @@ where
 /// The range of the integer type of `expected` at each position where a value of `got` enters
 /// it: `v >= 0` where an integer of [`Type::Int`] becomes a [`Type::UInt`], and the bounds of
 /// [`super::int_range`] where `got` is not a type within that range, through tuples and the
-/// current value of pointers, and of each element of a sequence of such a type; and all the facts
-/// of an enum type entered at other arguments whose values have facts ([`super::type_fact_checks`]).
+/// current value of pointers; and all the facts ([`super::type_fact_checks`]) of the elements of a
+/// sequence type entered from one of another element type, and of an enum type entered at other
+/// arguments whose values have facts.
 /// The final value of a mutable reference is produced by its borrower, which is checked where it
 /// writes it.
 fn int_range_facts<T, U>(
@@ -341,12 +342,37 @@ where
                 facts.push_conj(atom.into());
             }
         }
+        // The elements of a sequence have the facts of their type (`RefinedType::formula_with`),
+        // checked of a sequence of another element type entering it, as an enum's below.
         (Type::Seq { elem: got, .. }, Type::Seq { elem: expected, .. })
-            if !fits(&got.ty, &expected.ty) =>
+            if !fits(&got.ty, &expected.ty)
+                && got.ty.clone().strip_refinement() != expected.ty.clone().strip_refinement() =>
         {
-            if let Some(range) = super::seq_elem_range(&expected.ty, value()) {
-                facts.push_conj(range.into());
-            }
+            let Some(defs) = enum_defs else {
+                unimplemented!(
+                    "a sequence of {} entering one of {} without the enums' definitions",
+                    got.ty.display(),
+                    expected.ty.display()
+                );
+            };
+            let expected = Type::Seq {
+                elem: Box::new(RefinedType::unrefined(
+                    expected.ty.clone().strip_refinement(),
+                )),
+                fixed_len: None,
+            };
+            facts.push_conj(
+                super::type_fact_checks(&expected, defs)
+                    .unwrap_or_else(|ty| {
+                        let message = format!(
+                            "a sequence entering {}: the ranges of the integers a recursive enum \
+                             holds cannot be checked",
+                            ty.display()
+                        );
+                        rustc_middle::ty::tls::with(|tcx| tcx.dcx().fatal(message))
+                    })
+                    .map_free_var(|v| match v {}),
+            );
         }
         (Type::Tuple(got), Type::Tuple(expected)) if got.elems.len() == expected.elems.len() => {
             for (index, (got, expected)) in got.elems.iter().zip(&expected.elems).enumerate() {
