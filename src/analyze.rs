@@ -2057,8 +2057,8 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// The facts of `ret`, the result type of the logic function `pred`, stated of its value at
-    /// its parameters: `>= 0` of an unsigned type, and with `THRUST_INT_RANGE` its range
-    /// (`rty::int_range_type_formula`). Its definition has them at every argument
+    /// its parameters: `>= 0` of an unsigned type, and with `THRUST_INT_RANGE` its range, but not
+    /// those of the elements of sequences (`rty::logic_fn_value_formula`). Its definition has them at every argument
     /// ([`Self::checked_logic_fn_body`]), so they hold of every interpretation an opaque
     /// declaration stands for, as the value of an opaque function in Dafny or Verus keeps the
     /// constraint of its result type. `None` when the type states none, and when stating them
@@ -2074,7 +2074,7 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> Option<chc::Formula> {
         let args = arg_sorts.indices().map(chc::Term::var).collect();
         let value = chc::Term::user_defined_fn(pred.clone(), ret.to_sort(), args);
-        let (payloads, facts) = rty::int_range_type_formula(
+        let (payloads, facts) = rty::logic_fn_value_formula(
             ret,
             value,
             || system.new_user_quantified_var(),
@@ -2084,8 +2084,9 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// The definition of a logic function from its `body`, and the clauses checking that
-    /// its value has the facts of its result type `ret` (`rty::type_fact_checks`), which every
-    /// binding of a call's result assumes, while the body's arithmetic is unbounded.
+    /// its value has the facts of its result type `ret` but for those of the elements of sequences
+    /// (`rty::logic_fn_value_fact_checks`), which every call's result is assumed to have, while the
+    /// body's arithmetic is unbounded.
     ///
     /// The definition is total in the facts: where the arguments lack the quantifier-free facts of
     /// the parameters' types (`rty::domain_guard`), its value is a fixed value of `ret` that has
@@ -2104,7 +2105,7 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> (Vec<chc::Clause>, chc::Term) {
         use rty::ClauseBuilderExt as _;
         let span = self.tcx.def_span(local_def_id);
-        let checks = rty::type_fact_checks(ret, &self.enum_defs).unwrap_or_else(|ty| {
+        let checks = rty::logic_fn_value_fact_checks(ret, &self.enum_defs).unwrap_or_else(|ty| {
             self.tcx.dcx().span_fatal(
                 span,
                 format!(
@@ -2201,8 +2202,7 @@ impl<'tcx> Analyzer<'tcx> {
                         )
                     })
                     .fold(chc::Formula::top(), chc::Formula::and);
-                let facts = rty::RefinedType::unrefined(ret.clone())
-                    .formula_with(Some(&self.enum_defs))
+                let facts = rty::logic_fn_value_facts(ret, &self.enum_defs)
                     .map_free_var(|v| match v {})
                     .subst_value_var(|| result.clone());
                 Some(facts.guarded(conditions))
