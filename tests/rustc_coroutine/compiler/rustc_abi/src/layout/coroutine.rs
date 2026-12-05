@@ -1514,7 +1514,7 @@ fn promote_locals<
     thrust_macros::proof!(super::weight_total_push::<F>(current_before, tag_layout, current.len()));
     current.push(tag_layout);
     let mut picked = IndexVec::<u32, LocalIdx>::new();
-    for local in ineligible_locals.iter() {
+    'promote: for local in ineligible_locals.iter() {
         thrust_macros::invariant!(
             |iter: BitIter<LocalIdx>,
              iter_old: thrust_models::Ghost<BitIter<LocalIdx>>,
@@ -1572,6 +1572,16 @@ fn promote_locals<
                             + F::weight_of(tag_layout)
                             + weights::weight_at::<LocalIdx>(ts, picked, picked.len())
             }
+        );
+        // Temporary (triage): the loop's `produces` for the history with this item, stated where
+        // `next` returns it, before the pushes. It goes once the solver answers the invariant's
+        // `produces` goal at the end of the body without it (thrust-benchmarks
+        // unsolved/coroutine_layout_root_steps_2026-12-05/).
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                <BitIter<LocalIdx> as crate::IteratorSpec>::produces(iter_old!('promote), produced!('promote), iter!('promote))
         );
         let current_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *current });
         // The two `push` calls need the next index of each vector to be buildable: `picked` has at
