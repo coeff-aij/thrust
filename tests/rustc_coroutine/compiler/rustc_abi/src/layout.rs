@@ -631,7 +631,7 @@ fn niche_sized(niche: Option<Niche>, dl: &TargetDataLayout, k: usize) {
 // `fields.len()`, the single variant is `VariantIdx::new(0)`, and `MaybeUnsized` takes
 // `fields.len() - 1`, which wraps below zero (overflow checks are off) so that the slice `[..end]`
 // panics; `dl_wf` of the data layout `self.cx` names (the default pointer size is 2, 4 or 8
-// bytes, which `Size::checked_add` needs), named by `Cx::dl_of(*self, dl)` since the calculator's
+// bytes, which `Size::checked_add` needs), named by `Cx::dl(*self)` since the calculator's
 // model is `self.cx`'s; `niche_wf` of every field's largest niche under that layout
 // (`Niche::wf_in`, which `Niche::available` and `Primitive::size` need), the field's layout named
 // by `post!` of `Deref::deref` (probes/layout_ref_niche.rs); every field's niche within the
@@ -700,41 +700,36 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         forall(|k: USize| !(0 <= k && k <= (*fields).len()) || <FieldIdx as Idx>::can_new(k))
             && forall(|z: USize| !(z == 0usize) || <VariantIdx as Idx>::can_new(z))
             && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
-            && forall(|dl: TargetDataLayout| !Cx::dl_of(self, dl)
-                || dl.default_address_space_pointer_spec.pointer_size.raw == 2
-                || dl.default_address_space_pointer_spec.pointer_size.raw == 4
-                || dl.default_address_space_pointer_spec.pointer_size.raw == 8)
-            && forall(|dl: TargetDataLayout, ps: Size, pa: Align|
-                !(Cx::dl_of(self, dl) && kind == StructKind::Prefixed(ps, pa))
-                    || ps.raw < super::obj_bound(dl))
-            && forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
-                !(Cx::dl_of(self, dl)
-                    && 0 <= i
+            && (Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 2
+                || Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 4
+                || Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 8)
+            && forall(|ps: Size, pa: Align|
+                kind != StructKind::Prefixed(ps, pa)
+                    || ps.raw < super::obj_bound(Cx::dl(self)))
+            && forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
+                !(0 <= i
                     && i < (*fields).len()
                     && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l)
-                    || l.size.raw < super::obj_bound(dl))
-            && forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
-                !(Cx::dl_of(self, dl)
-                    && 0 <= i
+                    || l.size.raw < super::obj_bound(Cx::dl(self)))
+            && forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+                !(0 <= i
                     && i < (*fields).len()
                     && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
                     && l.largest_niche == Some(n))
-                    || Niche::wf_in(n, dl))
-            && forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, s: Size|
-                !(Cx::dl_of(self, dl)
-                    && 0 <= i
+                    || Niche::wf_in(n, Cx::dl(self)))
+            && forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, s: Size|
+                !(0 <= i
                     && i < (*fields).len()
                     && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
                     && l.largest_niche == Some(n)
-                    && Primitive::size_in(n.value, dl, s))
+                    && Primitive::size_in(n.value, Cx::dl(self), s))
                     || n.offset.raw + s.raw <= l.size.raw)
-            && forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
-                !(Cx::dl_of(self, dl)
-                    && 0 <= i
+            && forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
+                !(0 <= i
                     && i < (*fields).len()
                     && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
                     && l.backend_repr == BackendRepr::Scalar(c))
-                    || Scalar::wf_in(c, dl))
+                    || Scalar::wf_in(c, Cx::dl(self)))
     }
 
     /// The no-overflow condition of placing the first field after a prefix: the prefix's size plus
@@ -806,13 +801,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         repr: &ReprOptions,
         kind: StructKind,
     ) -> bool {
-        forall(|dl: TargetDataLayout| !Cx::dl_of(self, dl)
-            || exists(|s: USize, b: USize|
-                Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl, s)
-                    && ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                        || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                        || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-                    && s < b))
+        exists(|s: USize, b: USize|
+            Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, Cx::dl(self), s)
+                && ((Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+                    || (Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+                    || (Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+                && s < b)
     }
 
     /// `F`'s `deref` is a function: each value of `F` dereferences to one layout. `post!` of a
@@ -908,7 +902,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// `layout_pre` over the fields' layouts, stated at `dl`. A lemma of its own, so that its goal
     /// does not read the unknowns of a caller's code before the call.
     #[thrust_macros::requires(Self::layout_pre::<FieldIdx, VariantIdx, F>(*self, fields, kind))]
-    #[thrust_macros::requires(Cx::dl_of(*self, *dl))]
+    #[thrust_macros::requires(*dl == Cx::dl(*self))]
     #[thrust_macros::ensures(Self::fields_ok::<FieldIdx, VariantIdx, F>(fields, *dl))]
     #[thrust::reveal(LayoutCalculator::layout_pre)]
     fn fields_ok_of_layout_pre<
@@ -990,13 +984,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     #[thrust_macros::requires(Self::fits_in_any_order::<FieldIdx, VariantIdx, F>(*self, fields, repr, kind))]
     #[thrust_macros::ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>|
         result != Ok(l) || FieldsShape::<FieldIdx>::arbitrary_of(l.fields, (*fields).len())))]
-    #[thrust_macros::ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>, dl: TargetDataLayout, s: USize, q: USize|
+    #[thrust_macros::ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>, s: USize, q: USize|
         result == Ok(l)
-            && Cx::dl_of(*self, dl)
-            && Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl, s)
+            && Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, Cx::dl(*self), s)
             && q == l.align.abi.pow2 ==> (l.size.raw < s && pow2(q) <= s)))]
-    #[thrust_macros::ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>, dl: TargetDataLayout|
-        result == Ok(l) && Cx::dl_of(*self, dl) ==> l.size.raw < super::obj_bound(dl)))]
+    #[thrust_macros::ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>|
+        result == Ok(l) ==> l.size.raw < super::obj_bound(Cx::dl(*self))))]
     #[thrust::reveal(LayoutCalculator::layout_pre, LayoutCalculator::univariant_biased_post)]
     pub fn univariant<
         'a,
@@ -1088,14 +1081,13 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     {
         forall(|l: LayoutData<FieldIdx, VariantIdx>|
             result != Ok(l) || FieldsShape::<FieldIdx>::arbitrary_of(l.fields, (*fields).len()))
-            && forall(|l: LayoutData<FieldIdx, VariantIdx>, dl: TargetDataLayout, s: USize, q: USize|
+            && forall(|l: LayoutData<FieldIdx, VariantIdx>, s: USize, q: USize|
                 !(result == Ok(l)
-                    && Cx::dl_of(self, dl)
-                    && Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl, s)
+                    && Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, Cx::dl(self), s)
                     && q == l.align.abi.pow2)
                     || (l.size.raw < s && pow2(q) <= s))
-            && forall(|l: LayoutData<FieldIdx, VariantIdx>, dl: TargetDataLayout|
-                !(result == Ok(l) && Cx::dl_of(self, dl)) || l.size.raw < super::obj_bound(dl))
+            && forall(|l: LayoutData<FieldIdx, VariantIdx>|
+                result != Ok(l) || l.size.raw < super::obj_bound(Cx::dl(self)))
             && forall(|e: LayoutCalculatorError<<F as thrust_models::Model>::Ty>|
                 result != Err(e)
                     || e == LayoutCalculatorError::SizeOverflow
@@ -1112,9 +1104,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
                     && (!(matches!(niche_bias, NicheBias::End) && Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
                         || l.largest_niche != None)))
-            && forall(|l: LayoutData<FieldIdx, VariantIdx>, n: Niche, dl: TargetDataLayout, s: Size|
-                !(result == Ok(l) && l.largest_niche == Some(n) && Cx::dl_of(self, dl))
-                    || (Niche::wf_in(n, dl) && (!Primitive::size_in(n.value, dl, s) || n.offset.raw + s.raw <= l.size.raw)))
+            && forall(|l: LayoutData<FieldIdx, VariantIdx>, n: Niche, s: Size|
+                !(result == Ok(l) && l.largest_niche == Some(n))
+                    || (Niche::wf_in(n, Cx::dl(self)) && (!Primitive::size_in(n.value, Cx::dl(self), s) || n.offset.raw + s.raw <= l.size.raw)))
     }
 
     #[thrust_macros::requires(Self::layout_pre::<FieldIdx, VariantIdx, F>(*self, fields, kind))]
@@ -1212,7 +1204,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                      field_iter: core::slice::Iter<'_, F>, niche_available: P| -> ()
                     requires(
                         Self::layout_pre::<FieldIdx, VariantIdx, F>(*me, fields, kind)
-                            && Cx::dl_of(*me, *dl)
+                            && *dl == Cx::dl(*me)
                             && <core::slice::Iter<'_, F> as crate::IteratorSpec>::inv(field_iter)
                             && forall(|s: Seq<<&F as thrust_models::Model>::Ty>, e: <&F as thrust_models::Model>::Ty, i: <core::slice::Iter<'_, F> as thrust_models::Model>::Ty|
                                 !<core::slice::Iter<'_, F> as crate::IteratorSpec>::produces(field_iter, s.push(e), i)
@@ -1383,6 +1375,22 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                 )
                             },
                         );
+                        // Temporary: the solver can derive these; without them univariant_biased's goal at 1382 gets
+                        // no answer (fptprove thrust-benchmarks pair, to be added). Drop them once it does.
+                        Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
+                        thrust_macros::proof_assert!(|fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout|
+                            forall(|i: usize, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+                                !(0 <= i && i < (*fields).len()
+                                    && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d)
+                                    && (**d).largest_niche == Some(n))
+                                    || Niche::wf_in(n, *dl)));
+                        thrust_macros::proof_assert!(|fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout|
+                            forall(|i: usize, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, s: Size|
+                                !(0 <= i && i < (*fields).len()
+                                    && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d)
+                                    && (**d).largest_niche == Some(n)
+                                    && Primitive::size_in(n.value, *dl, s))
+                                    || n.offset.raw + s.raw <= (**d).size.raw));
                         thrust_macros::proof_assert!(|optimizing: &mut [FieldIdx], sort_key: _|
                             forall(|c: thrust_models::model::Closure<_>, i: Int|
                                 (thrust_macros::hist_inv!(sort_key, c) && 0 <= i && i < (*optimizing).len())
@@ -1684,7 +1692,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     thrust_macros::proof_assert!(|a: Scalar, me: &LayoutCalculator<Cx>| forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || Scalar::wf_in(a, d)));
                                     thrust_macros::proof_assert!(|b: Scalar, me: &LayoutCalculator<Cx>| forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || Scalar::wf_in(b, d)));
                                     thrust_macros::proof_assert!(|a: Scalar, b: Scalar, me: &LayoutCalculator<Cx>|
-                                        forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || (Scalar::wf_in(a, d) && Scalar::wf_in(b, d))));
+                                        Scalar::wf_in(a, Cx::dl(*me)) && Scalar::wf_in(b, Cx::dl(*me)));
                                     // The indexes `offsets[i]` and `offsets[j]`'s requires. They hold: `i` and `j` are
                                     // positions of `iter_enumerated(fields)`, and `offsets` has as many entries as
                                     // `fields` (the `requires`).
@@ -1697,7 +1705,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     let ((i, a), (j, b)) = order_pair(i, a, j, b, &offsets);
                                     // `scalar_pair`'s requires, on the pair as ordered.
                                     thrust_macros::proof_assert!(|a: Scalar, b: Scalar, me: &LayoutCalculator<Cx>|
-                                        forall(|d: TargetDataLayout| !Cx::dl_of(*me, d) || (Scalar::wf_in(a, d) && Scalar::wf_in(b, d)))
+                                        Scalar::wf_in(a, Cx::dl(*me)) && Scalar::wf_in(b, Cx::dl(*me))
                                             && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
                                             && forall(|k: USize| k == 0usize || k == 1usize ==> <FieldIdx as Idx>::can_new(k)));
                                     let pair = LayoutData::<FieldIdx, VariantIdx>::scalar_pair(&me.cx, a, b);
