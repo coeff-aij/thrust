@@ -361,6 +361,9 @@ where
                 )),
                 fixed_len: None,
             };
+            if !super::has_range_facts(&expected, defs, &mut Vec::new()) {
+                return facts;
+            }
             facts.push_conj(
                 super::type_fact_checks(&expected, defs)
                     .unwrap_or_else(|ty| {
