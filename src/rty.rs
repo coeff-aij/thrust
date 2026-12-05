@@ -1755,7 +1755,7 @@ pub type QuantifiedVars = Vec<(chc::UserQuantifiedVarId, chc::Sort)>;
 pub fn int_range_type_formula<FV, W>(
     ty: &Type<FV>,
     value: chc::Term<W>,
-    mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
     defs: &dyn EnumDefProvider,
 ) -> Option<(QuantifiedVars, chc::Formula<W>)>
 where
@@ -1763,6 +1763,34 @@ where
     W: chc::Var,
 {
     let facts = RefinedType::unrefined(ty.clone()).formula_with(Some(defs));
+    facts_formula(facts, value, fresh)
+}
+
+/// The facts of a logic function's value of result type `ty` ([`logic_fn_value_facts`]) as a
+/// formula about `value`, as [`int_range_type_formula`] states those of every value.
+pub fn logic_fn_value_formula<W>(
+    ty: &Type<Closed>,
+    value: chc::Term<W>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> Option<(QuantifiedVars, chc::Formula<W>)>
+where
+    W: chc::Var,
+{
+    facts_formula(logic_fn_value_facts(ty, defs), value, fresh)
+}
+
+/// `facts` about `value`, with a variable `fresh` makes for each existential; `None` when `facts`
+/// is top.
+fn facts_formula<FV, W>(
+    facts: Refinement<FV>,
+    value: chc::Term<W>,
+    mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+) -> Option<(QuantifiedVars, chc::Formula<W>)>
+where
+    FV: chc::Var,
+    W: chc::Var,
+{
     if facts.is_top() {
         return None;
     }
@@ -1845,6 +1873,8 @@ struct FactsCx<'a> {
     seq_depth: usize,
     /// Whether only the facts of `char`s are stated, of no integer.
     chars_only: bool,
+    /// Whether the facts of the elements of sequences are stated ([`logic_fn_value_facts`]).
+    seq_elems: bool,
     /// A checked enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
 }
@@ -1857,6 +1887,7 @@ impl<'a> FactsCx<'a> {
             enclosing: Vec::new(),
             seq_depth: 0,
             chars_only: false,
+            seq_elems: true,
             unsupported: None,
         }
     }
@@ -1879,6 +1910,31 @@ pub fn type_fact_checks(
     defs: &dyn EnumDefProvider,
 ) -> Result<Refinement<Closed>, Type<Closed>> {
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+    match cx.unsupported {
+        Some(ty) => Err(ty),
+        None => Ok(checks),
+    }
+}
+
+/// The facts of the value of a logic function of result type `ty`: those of every value of `ty`
+/// ([`RefinedType::formula_with`]) but for those of the elements of sequences. Its definition is
+/// made total only by the quantifier-free facts of its parameters' types ([`domain_guard`]), which
+/// do not state the elements' either, so an argument whose elements lack them, such as a value a
+/// quantifier binds, may give a value whose elements lack them too (an identity function).
+pub fn logic_fn_value_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
+    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+    cx.seq_elems = false;
+    RefinedType::unrefined(ty.clone()).facts(&mut cx)
+}
+
+/// [`logic_fn_value_facts`] as an obligation, as [`type_fact_checks`] states those of every value.
+pub fn logic_fn_value_fact_checks(
+    ty: &Type<Closed>,
+    defs: &dyn EnumDefProvider,
+) -> Result<Refinement<Closed>, Type<Closed>> {
+    let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    cx.seq_elems = false;
     let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
     match cx.unsupported {
         Some(ty) => Err(ty),
@@ -3385,6 +3441,9 @@ impl<FV> RefinedType<FV> {
                 if let Some(len) = fixed_len.filter(|_| !cx.chars_only && cx.seq_depth == 0) {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
+                }
+                if !cx.seq_elems {
+                    return formula;
                 }
                 // Those of an element are those of a value of its type. Its enums' payloads are
                 // stated in their checked form, `forall f. v = C(f) => facts(f)`, which needs no
