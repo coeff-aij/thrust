@@ -2219,6 +2219,25 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 niche_bias,
                 dl,
             )?;
+            // Temporary (triage): the loop's facts of the `&mut` variables after `place_field`, from
+            // its `ensures` and the facts before the call, restated for the back edge.
+            thrust_macros::proof_assert!(
+                |next_offset: &mut Size, struct_align: &mut Align, offsets: &mut IndexVec<FieldIdx, Size>,
+                 largest_niche: &mut Option<Niche>, largest_niche_available: &mut u128,
+                 fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout,
+                 old!(offset): &mut Size, old!(align): &mut Align, old!(offsets): &mut IndexVec<FieldIdx, Size>,
+                 old!(largest_niche): &mut Option<Niche>, old!(largest_niche_available): &mut u128|
+                !next_offset == !old!(offset)
+                    && !struct_align == !old!(align)
+                    && !offsets == !old!(offsets)
+                    && !largest_niche == !old!(largest_niche)
+                    && !largest_niche_available == !old!(largest_niche_available)
+                    && (*offsets).len() == (*fields).len()
+                    && (*next_offset).raw <= 4611686018427387904u64
+                    && niche_ends_by(*largest_niche, *dl, *next_offset)
+                    && (*largest_niche != None || *largest_niche_available == 0)
+                    && (*largest_niche == None || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
+            );
         }
         #[cfg(thrust_place_fields_fail)]
         thrust_macros::proof_assert!(|next_offset: &mut Size, offset_before: thrust_models::Ghost<Size>|
