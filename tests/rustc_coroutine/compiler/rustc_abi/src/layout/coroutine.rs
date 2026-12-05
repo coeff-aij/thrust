@@ -1074,19 +1074,17 @@ fn weighs_always_sized_of<
 // `requires`) keeps below the object size bound.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(
-    forall(|dl: TargetDataLayout| !C::dl_of(*calc, dl)
-        || exists(|b: USize, qa: USize, qi: USize|
-            qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
-            && ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-            && 3 * (ww + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
-                + pow2(qa) + pow2(qi) < b))
+    exists(|b: USize, qa: USize, qi: USize|
+        qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
+        && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+        && 3 * (ww + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
+            + pow2(qa) + pow2(qi) < b)
 )]
 #[thrust_macros::requires(
-    forall(|dl: TargetDataLayout, s: USize, q: USize|
-        C::dl_of(*calc, dl)
-            && LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, &repr, StructKind::AlwaysSized, dl, s)
+    forall(|s: USize, q: USize|
+        LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, &repr, StructKind::AlwaysSized, C::dl(*calc), s)
             && q == prefix_align.abi.pow2 ==> (prefix_size.raw < s && pow2(q) <= s))
 )]
 #[thrust_macros::requires(
@@ -1142,8 +1140,8 @@ fn variant_fits_of_weights<
     // the aggregate and `i8` alignments' bytes (the second `requires` at that sum).
     thrust_macros::proof_assert!(
         |calc: &LayoutCalculator<C>, new: &IndexVec<FieldIdx, F>, prefix_size: Size, prefix_align: AbiAlign|
-            forall(|dl: TargetDataLayout, qa: USize, qi: USize, q: USize|
-                !(C::dl_of(*calc, dl) && qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
+            forall(|qa: USize, qi: USize, q: USize|
+                !(qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
                     && q == prefix_align.abi.pow2)
                     || (prefix_size.raw < super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi)
                         && pow2(q) <= super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi)))
@@ -1153,16 +1151,15 @@ fn variant_fits_of_weights<
         |calc: &LayoutCalculator<C>, local_layouts: &IndexSlice<LocalIdx, F>,
          assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx,
          vf: &IndexVec<FieldIdx, LocalIdx>, prefix_size: Size, prefix_align: AbiAlign|
-            forall(|fs: thrust_models::model::Seq<<F as thrust_models::Model>::Ty>, dl: TargetDataLayout,
-                    qa: USize, qi: USize, q: USize|
-                !(C::dl_of(*calc, dl) && qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
+            forall(|fs: thrust_models::model::Seq<<F as thrust_models::Model>::Ty>, qa: USize, qi: USize, q: USize|
+                !(qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
                     && q == prefix_align.abi.pow2
                     && counts::selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
                         &fs, *vf, *assignments, SavedLocalEligibility::Assigned(index), local_layouts))
                     || exists(|b: USize|
-                        ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                            || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                            || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+                        ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
                         && super::sum_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
                             + pow2(q) * 2 + prefix_size.raw + pow2(qa) + pow2(qi) < b))
     );
@@ -1202,20 +1199,18 @@ fn variant_weights_ok<
             || (<LocalIdx as Idx>::index_logic((*picked)[j]) < (*local_layouts).len()
                 && forall(|vi: <VariantIdx as thrust_models::Model>::Ty|
                     !((*assignments)[<LocalIdx as Idx>::index_logic((*picked)[j])] == SavedLocalEligibility::Assigned(vi)))))
-        && forall(|dl: TargetDataLayout| !C::dl_of(calc, dl)
-            || exists(|b: USize, qa: USize, qi: USize|
-                qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
-                && ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                    || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                    || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-                && 3 * (super::weight_total::<FieldIdx, F>(new)
-                        - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
-                        + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
-                    + pow2(qa) + pow2(qi) < b))
+        && exists(|b: USize, qa: USize, qi: USize|
+            qa == C::dl(calc).aggregate_align.pow2 && qi == C::dl(calc).i8_align.pow2
+            && ((C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+                || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+                || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+            && 3 * (super::weight_total::<FieldIdx, F>(new)
+                    - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
+                    + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
+                + pow2(qa) + pow2(qi) < b)
         && (*repr).align == None
-        && forall(|dl: TargetDataLayout, s: USize, q: USize|
-            !(C::dl_of(calc, dl)
-                && LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, repr, StructKind::AlwaysSized, dl, s)
+        && forall(|s: USize, q: USize|
+            !(LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, repr, StructKind::AlwaysSized, C::dl(calc), s)
                 && q == prefix_align.abi.pow2)
                 || (prefix_size.raw < s && pow2(q) <= s))
 }
@@ -1242,9 +1237,8 @@ fn variant_weights_ok<
                 ==> exists(|x: Option<<FieldIdx as thrust_models::Model>::Ty>| (*assignments)[l] == SavedLocalEligibility::Ineligible(x))))
         && size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(*calc, &entry, tag_layout, local_layouts)
         && (*repr).align == None
-        && forall(|dl: TargetDataLayout, s: USize, q: USize|
-            !(C::dl_of(*calc, dl)
-                && LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, repr, StructKind::AlwaysSized, dl, s)
+        && forall(|s: USize, q: USize|
+            !(LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, repr, StructKind::AlwaysSized, C::dl(*calc), s)
                 && q == prefix_align.abi.pow2)
                 || (prefix_size.raw < s && pow2(q) <= s))
 )]
@@ -1362,31 +1356,29 @@ fn size_bound_ok<
     tag_layout: F,
     local_layouts: &IndexSlice<LocalIdx, F>,
 ) -> bool {
-    forall(|dl: TargetDataLayout| !C::dl_of(calc, dl)
-        || exists(|b: USize, qa: USize, qi: USize|
-            qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
-            && ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-            && 3 * (super::weight_total::<FieldIdx, F>(entry) + F::weight_of(tag_layout)
-                    + super::weight_total::<LocalIdx, F>(local_layouts)
-                    + pow2(qa) + pow2(qi))
-                + pow2(qa) + pow2(qi) < b))
+    exists(|b: USize, qa: USize, qi: USize|
+        qa == C::dl(calc).aggregate_align.pow2 && qi == C::dl(calc).i8_align.pow2
+        && ((C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+        && 3 * (super::weight_total::<FieldIdx, F>(entry) + F::weight_of(tag_layout)
+                + super::weight_total::<LocalIdx, F>(local_layouts)
+                + pow2(qa) + pow2(qi))
+            + pow2(qa) + pow2(qi) < b)
 }
 
 // `size_bound_ok` from the bound it states.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(
-    forall(|dl: TargetDataLayout| !C::dl_of(*calc, dl)
-        || exists(|b: USize, qa: USize, qi: USize|
-            qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
-            && ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-            && 3 * (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                    + super::weight_total::<LocalIdx, F>(local_layouts)
-                    + pow2(qa) + pow2(qi))
-                + pow2(qa) + pow2(qi) < b))
+    exists(|b: USize, qa: USize, qi: USize|
+        qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
+        && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+        && 3 * (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
+                + super::weight_total::<LocalIdx, F>(local_layouts)
+                + pow2(qa) + pow2(qi))
+            + pow2(qa) + pow2(qi) < b)
 )]
 #[thrust_macros::ensures(size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(*calc, &entry, tag_layout, local_layouts))]
 #[thrust::reveal(size_bound_ok)]
@@ -1772,26 +1764,22 @@ fn layout_wf<
     calc: LayoutCalculator<C>,
     x: F,
 ) -> bool {
-    forall(|dl: TargetDataLayout, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
-            !(C::dl_of(calc, dl)
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
+    forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
                 && l.largest_niche == Some(n))
-                || Niche::wf_in(n, dl))
-        && forall(|dl: TargetDataLayout, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, z: Size|
-            !(C::dl_of(calc, dl)
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
+                || Niche::wf_in(n, C::dl(calc)))
+        && forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, z: Size|
+            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
                 && l.largest_niche == Some(n)
-                && Primitive::size_in(n.value, dl, z))
+                && Primitive::size_in(n.value, C::dl(calc), z))
                 || n.offset.raw + z.raw <= l.size.raw)
-        && forall(|dl: TargetDataLayout, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
-            !(C::dl_of(calc, dl)
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
+        && forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
+            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
                 && l.backend_repr == BackendRepr::Scalar(c))
-                || Scalar::wf_in(c, dl))
-        && forall(|dl: TargetDataLayout, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
-            !(C::dl_of(calc, dl)
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l)
-                || l.size.raw < obj_bound(dl))
+                || Scalar::wf_in(c, C::dl(calc)))
+        && forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
+            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l)
+                || l.size.raw < obj_bound(C::dl(calc)))
 }
 
 /// `layout_wf` of every layout of `layouts`.
@@ -1847,13 +1835,12 @@ fn layouts_wf_of_entries<
         && forall(|k: USize| !(0 <= k && k <= (*fields).len()) || <FieldIdx as Idx>::can_new(k))
         && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
         && forall(|z: USize| !(z == 0usize) || <VariantIdx as Idx>::can_new(z))
-        && forall(|dl: TargetDataLayout| !C::dl_of(*calc, dl)
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 2
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 4
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 8)
-        && forall(|dl: TargetDataLayout, ps: Size, pa: Align|
-            !(C::dl_of(*calc, dl) && kind == StructKind::Prefixed(ps, pa))
-                || ps.raw < obj_bound(dl))
+        && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+        && forall(|ps: Size, pa: Align|
+            kind != StructKind::Prefixed(ps, pa)
+                || ps.raw < obj_bound(C::dl(*calc)))
 )]
 #[thrust_macros::ensures(LayoutCalculator::<C>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind))]
 #[thrust_macros::context]
@@ -1871,37 +1858,33 @@ fn layout_pre_of_wf<
 ) {
     // `layout_pre`'s conjuncts over `fields`, one step each.
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
-            !(C::dl_of(*calc, dl)
-                && 0 <= i
+        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+            !(0 <= i
                 && i < (*fields).len()
                 && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
                 && l.largest_niche == Some(n))
-                || Niche::wf_in(n, dl)));
+                || Niche::wf_in(n, C::dl(*calc))));
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, z: Size|
-            !(C::dl_of(*calc, dl)
-                && 0 <= i
+        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, z: Size|
+            !(0 <= i
                 && i < (*fields).len()
                 && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
                 && l.largest_niche == Some(n)
-                && Primitive::size_in(n.value, dl, z))
+                && Primitive::size_in(n.value, C::dl(*calc), z))
                 || n.offset.raw + z.raw <= l.size.raw));
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
-            !(C::dl_of(*calc, dl)
-                && 0 <= i
+        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
+            !(0 <= i
                 && i < (*fields).len()
                 && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
                 && l.backend_repr == BackendRepr::Scalar(c))
-                || Scalar::wf_in(c, dl)));
+                || Scalar::wf_in(c, C::dl(*calc))));
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|dl: TargetDataLayout, i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
-            !(C::dl_of(*calc, dl)
-                && 0 <= i
+        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
+            !(0 <= i
                 && i < (*fields).len()
                 && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l)
-                || l.size.raw < obj_bound(dl)));
+                || l.size.raw < obj_bound(C::dl(*calc))));
 }
 
 /// What `variant_layout` reads of `calc`, `local_layouts` and `assignments`: their lengths,
@@ -1928,10 +1911,9 @@ fn variant_env_wf<
         && (*local_layouts).len() <= 4294967295usize
         && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
         && forall(|z: USize| !(z == 0usize) || <VariantIdx as Idx>::can_new(z))
-        && forall(|dl: TargetDataLayout| !C::dl_of(calc, dl)
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 2
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 4
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 8)
+        && (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2
+            || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
+            || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8)
         && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(calc, local_layouts)
 }
 
@@ -2010,10 +1992,9 @@ fn variant_promoted_wf<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + t
         && (*local_layouts).len() <= 4294967295usize
         && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
         && forall(|z: USize| !(z == 0usize) || <VariantIdx as Idx>::can_new(z))
-        && forall(|dl: TargetDataLayout| !C::dl_of(*calc, dl)
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 2
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 4
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 8)
+        && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
         && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
 )]
 #[thrust_macros::ensures(variant_env_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments))]
@@ -2144,22 +2125,18 @@ fn variant_promoted_of<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + t
 #[thrust_macros::predicate]
 #[thrust::opaque]
 fn prefix_wf<C: HasDataLayout>(calc: LayoutCalculator<C>, prefix_size: Size, prefix_align: AbiAlign) -> bool {
-    forall(|dl: TargetDataLayout| !C::dl_of(calc, dl)
-        || prefix_size.raw < obj_bound(dl))
-        && forall(|dl: TargetDataLayout, q: USize, b: USize|
-            !(C::dl_of(calc, dl)
-                && q == prefix_align.abi.pow2
+    prefix_size.raw < obj_bound(C::dl(calc))
+        && forall(|q: USize, b: USize|
+            !(q == prefix_align.abi.pow2
                 && b == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
             || prefix_size.raw + b <= 4611686018427387904u64)
 }
 
 /// `prefix_wf` from the bounds it names.
 #[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|dl: TargetDataLayout| !C::dl_of(*calc, dl)
-        || prefix_size.raw < obj_bound(dl))
-        && forall(|dl: TargetDataLayout, q: USize, b: USize|
-            !(C::dl_of(*calc, dl)
-                && q == prefix_align.abi.pow2
+#[thrust_macros::requires(prefix_size.raw < obj_bound(C::dl(*calc))
+        && forall(|q: USize, b: USize|
+            !(q == prefix_align.abi.pow2
                 && b == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
             || prefix_size.raw + b <= 4611686018427387904u64))]
 #[thrust_macros::ensures(prefix_wf::<C>(*calc, prefix_size, prefix_align))]
@@ -2172,13 +2149,11 @@ fn prefix_wf_of<C: HasDataLayout>(calc: &LayoutCalculator<C>, prefix_size: Size,
 /// `fits_in_any_order` puts below the object size bound, at most `2^61`.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, fields, repr, kind))]
-#[thrust_macros::requires(forall(|dl: TargetDataLayout, s: USize, q: USize|
-    C::dl_of(*calc, dl)
-        && LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl, s)
+#[thrust_macros::requires(forall(|s: USize, q: USize|
+    LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, C::dl(*calc), s)
         && q == align.abi.pow2 ==> (size.raw < s && pow2(q) <= s)))]
-#[thrust_macros::ensures(forall(|dl: TargetDataLayout, q: USize, b: USize|
-    !(C::dl_of(*calc, dl)
-        && q == align.abi.pow2
+#[thrust_macros::ensures(forall(|q: USize, b: USize|
+    !(q == align.abi.pow2
         && b == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
     || size.raw + b <= 4611686018427387904u64))]
 #[thrust::reveal(super::LayoutCalculator::fits_in_any_order)]
@@ -2624,9 +2599,9 @@ fn variant_layout<
         && forall(|v: usize, k: USize|
             0 <= v && v < (*variant_fields).len() && 0 <= k && k <= (*variant_fields)[v].len() ==> <FieldIdx as Idx>::can_new(k))
         && prefix_layouts.len() + 1 + (*local_layouts).len() <= 4294967295usize
-        && forall(|dl: TargetDataLayout| C::dl_of(*calc, dl) ==> dl.default_address_space_pointer_spec.pointer_size.raw == 2
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 4
-            || dl.default_address_space_pointer_spec.pointer_size.raw == 8)
+        && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
         && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
         && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &prefix_layouts)
         && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as thrust_models::Model>::Ty|
@@ -2637,17 +2612,17 @@ fn variant_layout<
                 && thrust_macros::post!(tag_to_layout(s), r)
                 ==> exists(|d: &&LayoutData<FieldIdx, VariantIdx>| thrust_macros::post!(<F as core::ops::Deref>::deref(&r), d)))
         && forall(|ti: Integer, tg: WrappingRange| thrust_macros::pre!(tag_to_layout(Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg })))
-        && forall(|dl: TargetDataLayout, ti: Integer, tg: WrappingRange, s: Scalar, r: <F as thrust_models::Model>::Ty, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
-            C::dl_of(*calc, dl) && tg.start == 0 && tg.end + 1 == (*variant_fields).len()
+        && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as thrust_models::Model>::Ty, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
+            tg.start == 0 && tg.end + 1 == (*variant_fields).len()
                 && s == Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg } && thrust_macros::post!(tag_to_layout(s), r) && thrust_macros::post!(<F as core::ops::Deref>::deref(&r), d) && **d == l ==> exists(|wp: USize, wl: USize, q: USize, qa: USize, qi: USize, b: USize|
                     LayoutCalculator::<C>::weight::<FieldIdx, FieldIdx, VariantIdx, F>(&prefix_layouts, wp)
                         && LayoutCalculator::<C>::weight::<LocalIdx, FieldIdx, VariantIdx, F>(local_layouts, wl)
                         && q == l.align.abi.pow2
-                        && qa == dl.aggregate_align.pow2
-                        && qi == dl.i8_align.pow2
-                        && ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                            || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                            || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+                        && qa == C::dl(*calc).aggregate_align.pow2
+                        && qi == C::dl(*calc).i8_align.pow2
+                        && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
                         && 3 * (wp + pow2(q) * 2 + l.size.raw + wl + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi) < b))
 )]
 #[thrust_macros::ensures(true)]
@@ -2666,7 +2641,7 @@ pub fn layout<
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,
-    // Rewrite (rewrites.md S10): named, for the `requires` to call `C::dl_of` on.
+    // Rewrite (rewrites.md S10): named, for the `requires` to call `C::dl` on.
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -2733,16 +2708,15 @@ pub fn layout<
     // (`deref_functional`), which `layout()`'s `requires` says exists.
     thrust_macros::proof_assert!(
         |calc: &LayoutCalculator<C>, entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>, tag_layout: F, local_layouts: &IndexSlice<LocalIdx, F>|
-            forall(|dl: TargetDataLayout| !C::dl_of(*calc, dl)
-                || exists(|b: USize, qa: USize, qi: USize|
-                    qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
-                    && ((dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                        || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                        || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-                    && 3 * (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                            + super::weight_total::<LocalIdx, F>(local_layouts)
-                            + pow2(qa) + pow2(qi))
-                        + pow2(qa) + pow2(qi) < b))
+            exists(|b: USize, qa: USize, qi: USize|
+                qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
+                && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
+                && 3 * (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
+                        + super::weight_total::<LocalIdx, F>(local_layouts)
+                        + pow2(qa) + pow2(qi))
+                    + pow2(qa) + pow2(qi) < b)
     );
     thrust_macros::proof!(size_bound_ok_intro::<F, FieldIdx, VariantIdx, LocalIdx, C>(calc, entry, tag_layout, local_layouts));
     thrust_macros::proof!(prefix_fits_in_any_order(calc, entry, &prefix_layouts, tag_layout, local_layouts, &repr));
