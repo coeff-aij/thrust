@@ -1431,6 +1431,23 @@ fn prefix_fits_in_any_order<
 ) {
 }
 
+// Temporary (triage): `distinct` of a list of locals after a push of a local none of the first `k`
+// entries is, for the `distinct` step of `promote_locals`' loop. It goes with that step
+// (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
+#[thrust_macros::lemma]
+#[thrust_macros::requires(lemmas::distinct::<I>(old, k))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || <I as Idx>::index_logic(old[j]) != <I as Idx>::index_logic(x)))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || new[j] == old[j]))]
+#[thrust_macros::requires(k < new.len() && new[k] == x)]
+#[thrust_macros::ensures(lemmas::distinct::<I>(new, k + 1))]
+fn distinct_after_push<I: Idx + thrust_models::Model>(
+    old: thrust_models::Ghost<IndexVec<u32, I>>,
+    new: thrust_models::Ghost<IndexVec<u32, I>>,
+    k: usize,
+    x: I,
+) {
+}
+
 // Rewrite (rewrites.md R15): the steps of `layout()` that append the tag's layout and the promoted
 // locals' layouts to the prefix's fields (`push`, and `extend` by the map of the ineligible set),
 // as a function whose contract states what `layout()` reads of them: P + 1 + c fields, c the set's
@@ -1514,7 +1531,7 @@ fn promote_locals<
     thrust_macros::proof!(super::weight_total_push::<F>(current_before, tag_layout, current.len()));
     current.push(tag_layout);
     let mut picked = IndexVec::<u32, LocalIdx>::new();
-    for local in ineligible_locals.iter() {
+    'promote: for local in ineligible_locals.iter() {
         thrust_macros::invariant!(
             |iter: BitIter<LocalIdx>,
              iter_old: thrust_models::Ghost<BitIter<LocalIdx>>,
@@ -1573,6 +1590,82 @@ fn promote_locals<
                             + weights::weight_at::<LocalIdx>(ts, picked, picked.len())
             }
         );
+        // Temporary (triage): the loop's `produces` for the history with this item, stated where
+        // `next` returns it, before the pushes: its conjuncts one by one (`BitIter`'s `produces`),
+        // then the predicate. They go once the solver answers the invariant's `produces` goal at
+        // the end of the body without them (thrust-benchmarks
+        // unsolved/coroutine_layout_root_steps_2026-12-05/).
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                *iter!('promote).2.0 == *iter_old!('promote).2.0
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|n: USize, i: USize, k: USize|
+                    !(n == 64 * iter_old!('promote).2.0.len() && 0 <= i && i < produced!('promote).len()
+                        && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
+                        || k < n)
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                iter_old!('promote).4 == iter!('promote).4
+                    && iter!('promote).5 == iter_old!('promote).5 + produced!('promote).len()
+                    && iter!('promote).5 <= iter_old!('promote).4
+                    && iter!('promote).6 + produced!('promote).len() == iter_old!('promote).6
+                    && 0 <= iter!('promote).6
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|i: USize, k: USize|
+                    !(0 <= i && i < produced!('promote).len() && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
+                        || (k < iter_old!('promote).4 && iter_old!('promote).7[k] != 0 && iter!('promote).7[k] == 0))
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|k: USize| !(iter!('promote).7[k] != 0) || iter_old!('promote).7[k] != 0)
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|i: USize, j: USize, k: USize|
+                    !(0 <= i && i < j && j < produced!('promote).len()
+                        && <LocalIdx as Idx>::index_is(produced!('promote)[i], k)
+                        && <LocalIdx as Idx>::index_is(produced!('promote)[j], k)))
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                forall(|k: USize|
+                    !(iter_old!('promote).7[k] != 0
+                        && forall(|i: USize| !(0 <= i && i < produced!('promote).len())
+                            || !<LocalIdx as Idx>::index_is(produced!('promote)[i], k)))
+                        || iter!('promote).7[k] != 0)
+        );
+        thrust_macros::proof_assert!(
+            |iter!('promote): BitIter<LocalIdx>,
+             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
+             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
+                <BitIter<LocalIdx> as crate::IteratorSpec>::produces(iter_old!('promote), produced!('promote), iter!('promote))
+        );
+        // Temporary (triage): the new local is none of those picked so far (the history's entries
+        // are distinct), stated here and as `distinct` after the push below, for the invariant's
+        // `distinct` goal at the end of the body. They go once the solver answers that goal
+        // without them (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
+        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>, local: LocalIdx|
+            forall(|j: USize| !(0 <= j && j < picked.len())
+                || <LocalIdx as Idx>::index_logic(picked[j]) != <LocalIdx as Idx>::index_logic(local)));
         let current_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *current });
         // The two `push` calls need the next index of each vector to be buildable: `picked` has at
         // most as many entries as the set (the iterator's `produces`), below the `u32` bound.
@@ -1588,6 +1681,8 @@ fn promote_locals<
         current.push(local_layouts[local]);
         picked.push(local);
         let picked_after = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
+        thrust_macros::proof!(distinct_after_push(picked_before, picked_after, picked_len, local));
+        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>| lemmas::distinct::<LocalIdx>(picked, picked.len()));
         thrust_macros::proof!(weights::weight_at_common_prefix(ts, picked_before, picked_after, picked_len));
         // The invariant's weight equation in three steps: the layouts' total grows by the pushed
         // layout's weight, which is the entry of `ts` at the new local, and the picked entries'
