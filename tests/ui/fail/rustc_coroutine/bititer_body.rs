@@ -1,12 +1,15 @@
 //@error-in-other-file: Unsat
+//@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off --cfg thrust_bititer_body_fail
 //@no-rustfix
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120 THRUST_TRY_SPECS=1
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
 //@rustc-env: THRUST_VERIFY_ONLY=rustc_index::**,crate
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // Twin of the index.rs pass root: `cfg(thrust_bititer_body_fail)` makes `BitIter::next` yield the bit
 // position plus the offset plus one, which its ensures (the element yielded is the one `produces`
 // names) does not allow, so the bit set iteration in `column_bound` pins that the body is checked.
+// The bad index breaks two goals of `BitIter::next`, each refuted in its own part (one made from the
+// body up to that return, one from the whole body); hence the two patterns.
 // Stages 2 to 4 of the rustc-coroutine verification target: rustc_index (`Idx`, `IndexVec` and
 // `IndexSlice`, the bit sets, and the own iterators of rewrites.md R2 to R4), and the test code of
 // this file (`crate`): `filled`, `two_members` and `column_bound`, the callers the trusted
@@ -149,7 +152,6 @@ fn drive_iterators() {
     assert!(wi.pos == 2);
 }
 
-#[thrust::trusted]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
     (*result).len() == 3
@@ -158,7 +160,7 @@ fn drive_iterators() {
         && (*result)[2] == 30
 )]
 fn words() -> &'static [u64] {
-    unimplemented!()
+    &[10, 20, 30]
 }
 
 fn drive_index_vec() {

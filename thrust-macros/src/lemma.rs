@@ -2,15 +2,19 @@
 //!
 //! A lemma is an ordinary function whose contract is the statement and whose body is the proof.
 //! With `#[thrust_macros::variant(e)]`, each call the body makes to the lemma itself is redirected
-//! to a companion `_thrust_lemma_rec_<name>`, which takes the entry values of the parameters as
-//! well and requires `e` to be non-negative there and smaller at the call's arguments. The
-//! analyzer checks the rest of what makes a lemma terminate (`analyze::lemma`).
+//! to a companion `_thrust_lemma_rec_<name>`, which has the lemma's contract. The companion
+//! names the variant as a logic function of all the lemma's parameters
+//! (`_thrust_lemma_variant_<name>`). The analyzer proves at each call in the lemma's own body that
+//! the variant is non-negative at the parameters' values on entry and smaller at the call's
+//! arguments than there (`analyze::basic_block`); it checks the rest of what makes a lemma
+//! terminate (`analyze::lemma`).
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote, ToTokens};
 use syn::visit_mut::VisitMut;
 
+use crate::formula_fn_type_lowering::FormulaFnTypeLowering;
 use crate::spec::{generic_params_tokens, generic_turbofish, has_last_segment, take_variant};
 
 pub fn expand(item: TokenStream) -> TokenStream {
@@ -44,34 +48,16 @@ fn expand_recursive(mut func: syn::ItemFn, variant: TokenStream2) -> syn::Result
     let params = typed_params(&func.sig)?;
     let name = func.sig.ident.clone();
     let rec_name = format_ident!("_thrust_lemma_rec_{}", name);
-    let entries: Vec<syn::Ident> = params
-        .iter()
-        .map(|(param, _)| format_ident!("__thrust_entry_{}", param))
-        .collect();
+    let variant_name = format_ident!("_thrust_lemma_variant_{}", name);
+    let wrapper_name = format_ident!("_thrust_lemma_variant_of_{}", name);
+    let variant_fn = variant_fn(&variant_name, &func.sig, variant);
+    let wrapper = variant_wrapper(&wrapper_name, &variant_name, &rec_name, &func.sig);
 
     RedirectSelfCalls {
         name: &name,
         rec_name: &rec_name,
-        entries: &entries,
     }
     .visit_block_mut(&mut func.block);
-    let param_idents = params.iter().map(|(param, _)| param);
-    let stmts = &func.block.stmts;
-    func.block = syn::parse_quote!({
-        #(
-            #[allow(unused_variables)]
-            let #entries = &#param_idents;
-        )*
-        #(#stmts)*
-    });
-
-    let variant: syn::Expr = syn::parse2(variant)?;
-    let mut variant_at_entry = variant.clone();
-    SubstEntries {
-        params: &params,
-        entries: &entries,
-    }
-    .visit_expr_mut(&mut variant_at_entry);
 
     let contract = func.attrs.iter().filter(|attr| {
         ["requires", "ensures", "_requires_ensures"]
@@ -82,23 +68,80 @@ fn expand_recursive(mut func: syn::ItemFn, variant: TokenStream2) -> syn::Result
     let turbofish = generic_turbofish(&func.sig.generics);
     let where_clause = &func.sig.generics.where_clause;
     let output = &func.sig.output;
-    let entry_params = entries
-        .iter()
-        .zip(&params)
-        .map(|(entry, (_, ty))| quote!(#entry: &#ty));
     let call_params = params.iter().map(|(param, ty)| quote!(#param: #ty));
     let call_args = params.iter().map(|(param, _)| param);
     Ok(quote! {
         #func
 
+        #variant_fn
+        #wrapper
+
         #(#contract)*
-        #[::thrust_macros::requires((#variant_at_entry) >= 0 && (#variant) < (#variant_at_entry))]
         #[thrust::lemma_rec]
-        #[allow(dead_code, non_snake_case, unused_variables)]
-        fn #rec_name #generics(#(#entry_params,)* #(#call_params),*) #output #where_clause {
+        #[allow(dead_code, non_snake_case, unused_variables, path_statements)]
+        fn #rec_name #generics(#(#call_params),*) #output #where_clause {
             #name #turbofish(#(#call_args),*)
         }
     })
+}
+
+/// What ties the companion to its variant: a function with the variant's `Model` bounds, as the
+/// extern specification a contract makes has them, naming the companion and the variant's logic
+/// function at the lemma's generics. The companion itself has only the lemma's bounds, which the
+/// lemma's own body satisfies, so it cannot name the variant.
+fn variant_wrapper(
+    name: &syn::Ident,
+    variant_name: &syn::Ident,
+    rec_name: &syn::Ident,
+    sig: &syn::Signature,
+) -> TokenStream2 {
+    let generics = generic_params_tokens(&sig.generics);
+    let turbofish = generic_turbofish(&sig.generics);
+    let where_clause = variant_where_clause(sig);
+    quote! {
+        #[allow(dead_code, non_snake_case, path_statements)]
+        #[thrust::lemma_variant_wrapper]
+        fn #name #generics() #where_clause {
+            #[thrust::lemma_variant_obligation]
+            #variant_name #turbofish;
+            #[thrust::lemma_variant_companion]
+            #rec_name #turbofish;
+        }
+    }
+}
+
+/// The lemma's own predicates and the `Model` bounds of its types.
+fn variant_where_clause(sig: &syn::Signature) -> TokenStream2 {
+    let model_preds = FormulaFnTypeLowering::new(sig).model_where_predicates();
+    let existing = sig
+        .generics
+        .where_clause
+        .iter()
+        .flat_map(|clause| clause.predicates.iter());
+    quote!(where #(#existing,)* #(#model_preds),*)
+}
+
+/// The variant as a logic function of all the lemma's parameters, with the lemma's generics, as
+/// for a recursive logic function (`spec::expand_spec_fn`). The analyzer instantiates it at the
+/// parameters' values on entry and at a recursive call's arguments (`analyze::basic_block`), so
+/// rustc resolves the variant's names, binders and macros.
+fn variant_fn(name: &syn::Ident, sig: &syn::Signature, variant: TokenStream2) -> TokenStream2 {
+    let generics = generic_params_tokens(&sig.generics);
+    let type_lowering = FormulaFnTypeLowering::new(sig);
+    let model_params = type_lowering.lower_params(&sig.inputs);
+    let where_clause = variant_where_clause(sig);
+    let variant = crate::formula::expand(variant);
+    quote! {
+        #[allow(dead_code, unused_variables, non_snake_case)]
+        #[thrust::formula_fn]
+        #[thrust::logic]
+        fn #name #generics(#model_params)
+            -> impl crate::thrust_models::Model<Ty: crate::thrust_models::model::Integer>
+            #where_clause
+        {
+            #variant
+        }
+    }
 }
 
 /// The parameters of a lemma with a variant, which are all named by an identifier.
@@ -123,11 +166,13 @@ fn typed_params(sig: &syn::Signature) -> syn::Result<Vec<(syn::Ident, syn::Type)
         .collect()
 }
 
-/// Rewrites each call `name(args)` into `rec_name(entries.., args)`.
+/// Redirects each call `name(args)` to the companion, `rec_name(args)`. Thrust proves, at each
+/// call of the companion in the lemma's own body, that the variant decreases
+/// (`analyze::basic_block`); the redirected path has the span of the expansion, so that a call
+/// the user writes to the companion itself is told apart.
 struct RedirectSelfCalls<'a> {
     name: &'a syn::Ident,
     rec_name: &'a syn::Ident,
-    entries: &'a [syn::Ident],
 }
 
 impl VisitMut for RedirectSelfCalls<'_> {
@@ -142,31 +187,7 @@ impl VisitMut for RedirectSelfCalls<'_> {
         if last.ident != *self.name {
             return;
         }
-        last.ident = self.rec_name.clone();
-        let args = std::mem::take(&mut call.args);
-        let entries = self.entries;
-        call.args = syn::parse_quote!(#(#entries,)* #args);
-    }
-}
-
-/// Replaces each parameter in a variant by its value on entry, `(*__thrust_entry_<param>)`.
-struct SubstEntries<'a> {
-    params: &'a [(syn::Ident, syn::Type)],
-    entries: &'a [syn::Ident],
-}
-
-impl VisitMut for SubstEntries<'_> {
-    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
-        if let syn::Expr::Path(path) = expr {
-            if let Some(ident) = path.path.get_ident() {
-                if let Some(i) = self.params.iter().position(|(param, _)| param == ident) {
-                    let entry = &self.entries[i];
-                    *expr = syn::parse_quote!((*#entry));
-                    return;
-                }
-            }
-        }
-        syn::visit_mut::visit_expr_mut(self, expr);
+        last.ident = syn::Ident::new(&self.rec_name.to_string(), proc_macro2::Span::call_site());
     }
 }
 
@@ -174,6 +195,12 @@ impl VisitMut for SubstEntries<'_> {
 /// analysis takes and the program does not.
 pub fn expand_proof(input: TokenStream) -> TokenStream {
     let call = syn::parse_macro_input!(input as syn::ExprCall);
+    if let Some(closure) = quantified_closure(&call) {
+        return match expand_quantified_proof(closure) {
+            Ok(tokens) => tokens.into(),
+            Err(e) => e.to_compile_error().into(),
+        };
+    }
     let func = &call.func;
     let args: Vec<syn::Ident> = (0..call.args.len())
         .map(|i| format_ident!("__thrust_proof_arg{}", i))
@@ -189,4 +216,134 @@ pub fn expand_proof(input: TokenStream) -> TokenStream {
         }
     }}
     .into()
+}
+
+/// The closure of `proof!(forall(closure))`, the quantified use of a lemma; `None` for a plain
+/// `proof!(lemma(args))`.
+fn quantified_closure(call: &syn::ExprCall) -> Option<&syn::ExprClosure> {
+    let syn::Expr::Path(func) = &*call.func else {
+        return None;
+    };
+    if func.qself.is_some() || !func.path.is_ident("forall") || call.args.len() != 1 {
+        return None;
+    }
+    match &call.args[0] {
+        syn::Expr::Closure(closure) => Some(closure),
+        _ => None,
+    }
+}
+
+/// `proof!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the closure's
+/// parameters `xs`. An argument is a parameter itself or an expression that names none, which is
+/// evaluated before the branch as in `proof!(lemma(args))`. The call is made in a closure of the
+/// parameters, as a tuple whose type has a model, passed to a marker in the branch the analysis
+/// takes and the program does not (`analyze::lemma::QuantifiedUse` reads it).
+fn expand_quantified_proof(closure: &syn::ExprClosure) -> syn::Result<TokenStream2> {
+    let binders = closure_binders(closure)?;
+    let syn::Expr::Call(call) = &*closure.body else {
+        return Err(syn::Error::new_spanned(
+            &closure.body,
+            "the body of `forall` in `proof!` is a call of a lemma, `lemma(args)`",
+        ));
+    };
+    let names: Vec<&syn::Ident> = binders.iter().map(|(name, _)| name).collect();
+    let tys = binders.iter().map(|(_, ty)| ty);
+    let mut evaluated = Vec::new();
+    let mut call_args = Vec::new();
+    for (i, arg) in call.args.iter().enumerate() {
+        if is_binder(arg, &names) {
+            call_args.push(arg.to_token_stream());
+            continue;
+        }
+        if let Some(name) = mentioned_binder(arg.to_token_stream(), &names) {
+            return Err(syn::Error::new_spanned(
+                arg,
+                format!(
+                    "an argument of a lemma in `proof!(forall(..))` is a quantified value itself \
+                     or names none; this one uses `{name}`"
+                ),
+            ));
+        }
+        let temp = syn::Ident::new(
+            &format!("__thrust_proof_arg{i}"),
+            proc_macro2::Span::mixed_site(),
+        );
+        evaluated.push(quote! {
+            #[allow(unused_variables)]
+            let #temp = #arg;
+        });
+        call_args.push(temp.to_token_stream());
+    }
+    let func = &call.func;
+    Ok(quote! {{
+        #(#evaluated)*
+        if crate::thrust_models::__proof_branch() {
+            crate::thrust_models::__lemma_forall_marker(
+                move |(#(#names,)*): (#(#tys,)*)| #func(#(#call_args),*)
+            );
+        }
+    }})
+}
+
+/// The parameters of a quantified use's closure, each a plain identifier with its type, `_`
+/// where none is written.
+fn closure_binders(closure: &syn::ExprClosure) -> syn::Result<Vec<(syn::Ident, syn::Type)>> {
+    if closure.inputs.is_empty() {
+        return Err(syn::Error::new_spanned(
+            closure,
+            "`forall` in `proof!` binds at least one value; write `proof!(lemma(args))` otherwise",
+        ));
+    }
+    if !matches!(closure.output, syn::ReturnType::Default) {
+        return Err(syn::Error::new_spanned(
+            &closure.output,
+            "the closure of `forall` in `proof!` has no return type",
+        ));
+    }
+    closure
+        .inputs
+        .iter()
+        .map(|input| {
+            let (pat, ty) = match input {
+                syn::Pat::Type(pt) => (&*pt.pat, (*pt.ty).clone()),
+                pat => (pat, syn::parse_quote!(_)),
+            };
+            match pat {
+                syn::Pat::Ident(ident)
+                    if ident.by_ref.is_none()
+                        && ident.mutability.is_none()
+                        && ident.subpat.is_none() =>
+                {
+                    Ok((ident.ident.clone(), ty))
+                }
+                _ => Err(syn::Error::new_spanned(
+                    pat,
+                    "a value `forall` binds in `proof!` is named by a plain identifier",
+                )),
+            }
+        })
+        .collect()
+}
+
+/// Whether `arg` is one of the quantified values `names`, alone.
+fn is_binder(arg: &syn::Expr, names: &[&syn::Ident]) -> bool {
+    let syn::Expr::Path(path) = arg else {
+        return false;
+    };
+    path.qself.is_none()
+        && path
+            .path
+            .get_ident()
+            .is_some_and(|ident| names.contains(&ident))
+}
+
+/// A quantified value of `names` that `tokens` mentions, by its identifier anywhere in them.
+fn mentioned_binder(tokens: TokenStream2, names: &[&syn::Ident]) -> Option<syn::Ident> {
+    tokens.into_iter().find_map(|tree| match tree {
+        proc_macro2::TokenTree::Ident(ident) => {
+            names.iter().any(|name| **name == ident).then_some(ident)
+        }
+        proc_macro2::TokenTree::Group(group) => mentioned_binder(group.stream(), names),
+        _ => None,
+    })
 }
