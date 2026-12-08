@@ -668,9 +668,10 @@ pub struct Analyzer<'tcx> {
     /// The termination and body checks of each logic function, by the function; see
     /// [`Analyzer::logic_fn_checks`].
     logic_fn_check_clauses: Rc<RefCell<Vec<BodyClauses>>>,
-    /// The result type of each logic function defined so far, by its symbol: what a call of it in
-    /// another definition's body is known to have (`checked_logic_fn_body`).
-    logic_fn_results: Rc<RefCell<HashMap<chc::UserDefinedPred, rty::Type<rty::Closed>>>>,
+    /// The result type of each logic function defined so far and the facts of its sequences'
+    /// elements under their premise (`Analyzer::logic_fn_elem_law`), by its symbol: what a call of
+    /// it in another definition's body is known to have (`checked_logic_fn_body`).
+    logic_fn_results: Rc<RefCell<HashMap<chc::UserDefinedPred, LogicFnResult>>>,
 
     /// Resulting CHC system.
     system: Rc<RefCell<chc::System>>,
@@ -848,6 +849,14 @@ impl RevealScope {
 
 /// A stretch of the clauses one analyzed body pushed, by clause index.
 type BodyClauses = (LocalDefId, std::ops::Range<usize>);
+
+/// What a call of a logic function is known to have ([`Analyzer::logic_fn_call_facts`]): the facts
+/// of its result type `ret` outside sequences' elements, and `elem_law`, those of the elements under
+/// their premise ([`Analyzer::logic_fn_elem_law`]), a formula over the function's parameters.
+struct LogicFnResult {
+    ret: rty::Type<rty::Closed>,
+    elem_law: Option<chc::Formula>,
+}
 
 /// The body of the clauses pushed now (`None` for no body), and the clause count when its
 /// stretch began.
@@ -2027,11 +2036,8 @@ impl<'tcx> Analyzer<'tcx> {
                     .map(|ty| type_builder.build(*ty).ty)
                     .collect();
                 let ret = type_builder.build(formula_fn.ret()).ty;
-                self.logic_fn_results
-                    .borrow_mut()
-                    .insert(pred.clone(), ret.clone());
                 let (checks, definition) =
-                    self.checked_logic_fn_body(local_def_id, &params, &ret, body);
+                    self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body);
                 self.logic_fn_checks(local_def_id, || {
                     let mut system = self.system.borrow_mut();
                     for clause in termination.into_iter().chain(checks) {
@@ -2040,6 +2046,11 @@ impl<'tcx> Analyzer<'tcx> {
                 });
                 let mut system = self.system.borrow_mut();
                 let facts = self.logic_fn_result_facts(&mut system, &pred, &arg_sorts, &ret);
+                let elem_law = self.logic_fn_results.borrow()[&pred].elem_law.clone();
+                let facts = match (facts, elem_law) {
+                    (Some(facts), Some(law)) => Some(facts.and(law)),
+                    (facts, law) => facts.or(law),
+                };
                 system.push_fn_define_term(
                     pred.clone(),
                     arg_sorts,
@@ -2058,10 +2069,12 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// The facts of `ret`, the result type of the logic function `pred`, stated of its value at its
     /// parameters: `>= 0` of an unsigned type, and with `THRUST_INT_RANGE` its range, but not those
-    /// of the elements of sequences (`rty::logic_fn_value_formula`). Its definition has them at
-    /// every argument ([`Self::checked_logic_fn_body`]), so they hold of every interpretation an
-    /// opaque declaration stands for, as the value of an opaque function in Dafny or Verus keeps
-    /// the constraint of its result type. `None` when the type states none, and when stating them
+    /// of the elements of sequences (`rty::logic_fn_value_formula`), which hold under a premise
+    /// ([`Self::logic_fn_elem_law`]) and join them in an opaque declaration's `:law`. Its
+    /// definition has them at every argument ([`Self::checked_logic_fn_body`]), so they hold of
+    /// every interpretation an opaque declaration stands for, as the value of an opaque function in
+    /// Dafny or Verus keeps the constraint of its result type. `None` when the type states none,
+    /// and when stating them
     /// needs an existential (the payload of an enum with `THRUST_INT_RANGE`): a law of the form
     /// `forall params. exists payload. ..` has no test with PCSat, so that declaration keeps no
     /// law.
@@ -2083,10 +2096,12 @@ impl<'tcx> Analyzer<'tcx> {
         payloads.is_empty().then_some(facts)
     }
 
-    /// The definition of a logic function from its `body`, and the clauses checking that
+    /// The definition of the logic function `pred` from its `body`, and the clauses checking that
     /// its value has the facts of its result type `ret` but for those of the elements of sequences
     /// (`rty::logic_fn_value_fact_checks`), which every call's result is assumed to have, while the
-    /// body's arithmetic is unbounded.
+    /// body's arithmetic is unbounded; and that it has those of the elements under their premise
+    /// ([`Self::logic_fn_elem_law`]), which is recorded for the calls of `pred`
+    /// ([`Self::logic_fn_call_facts`]) with its result type.
     ///
     /// The definition is total in the facts: where the arguments lack the quantifier-free facts of
     /// the parameters' types (`rty::domain_guard`), its value is a fixed value of `ret` that has
@@ -2099,6 +2114,7 @@ impl<'tcx> Analyzer<'tcx> {
     fn checked_logic_fn_body(
         &self,
         local_def_id: LocalDefId,
+        pred: &chc::UserDefinedPred,
         params: &[rty::Type<rty::Closed>],
         ret: &rty::Type<rty::Closed>,
         body: chc::Term,
@@ -2115,14 +2131,6 @@ impl<'tcx> Analyzer<'tcx> {
                 ),
             )
         });
-        if checks.is_top() {
-            return (Vec::new(), body);
-        }
-        let param_idx = rty::FunctionParamIdx::from_usize;
-        let free = |term: &chc::Term| {
-            term.clone()
-                .map_var(|v| rty::RefinedTypeVar::Free(param_idx(v.index())))
-        };
         let guard = params
             .iter()
             .enumerate()
@@ -2130,6 +2138,29 @@ impl<'tcx> Analyzer<'tcx> {
                 rty::domain_guard(param, chc::Term::var(chc::TermVarIdx::from_usize(i)))
             })
             .reduce(chc::Term::and);
+        // The definition is made total in the facts outside the elements of sequences only.
+        let total_guard = guard.as_ref().filter(|_| !checks.is_top());
+        let premise_guard = match total_guard {
+            Some(_) => None,
+            None => guard.as_ref(),
+        };
+        let elem_law = self.logic_fn_elem_law(pred, params, ret, premise_guard);
+        let elem_checks = rty::logic_fn_elem_facts(ret, &self.enum_defs);
+        self.logic_fn_results.borrow_mut().insert(
+            pred.clone(),
+            LogicFnResult {
+                ret: ret.clone(),
+                elem_law,
+            },
+        );
+        if checks.is_top() && elem_checks.is_top() {
+            return (Vec::new(), body);
+        }
+        let param_idx = rty::FunctionParamIdx::from_usize;
+        let free = |term: &chc::Term| {
+            term.clone()
+                .map_var(|v| rty::RefinedTypeVar::Free(param_idx(v.index())))
+        };
 
         let mut builder = chc::ClauseBuilder::default();
         for (i, param) in params.iter().enumerate() {
@@ -2150,13 +2181,69 @@ impl<'tcx> Analyzer<'tcx> {
         let value = rty::Refinement::<rty::FunctionParamIdx>::from(
             chc::Term::var(rty::RefinedTypeVar::Value).equal_to(free(&body)),
         );
-        let clauses = rty::fact_check_clauses(&mut builder, ret, value, checks);
+        let mut clauses = Vec::new();
+        if !checks.is_top() {
+            let mut builder = builder.clone();
+            clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), checks);
+        }
+        if !elem_checks.is_top() {
+            // The premise: the facts of the elements of the arguments' sequences.
+            for (i, param) in params.iter().enumerate() {
+                let arg = chc::Term::var(rty::RefinedTypeVar::Free(param_idx(i)));
+                if let Some(premise) = rty::logic_fn_elem_formula(param, arg, &self.enum_defs) {
+                    builder.add_refinement(rty::Refinement::<rty::FunctionParamIdx>::from(premise));
+                }
+            }
+            clauses.extend(rty::fact_check_clauses(
+                &mut builder,
+                ret,
+                value,
+                elem_checks,
+            ));
+        }
 
-        let definition = match guard {
-            Some(guard) => self.totalized_logic_fn(span, ret, guard, body),
+        let definition = match total_guard {
+            Some(guard) => self.totalized_logic_fn(span, ret, guard.clone(), body),
             None => body,
         };
         (clauses, definition)
+    }
+
+    /// The facts of the elements of the sequences the value of the logic function `pred` holds
+    /// (`rty::logic_fn_elem_facts` of its result type `ret`) under the premise that its arguments
+    /// have those of their parameters' types `params`, as a formula over its parameters; `None`
+    /// when `ret` states none. The premise is that of a Creusot logic function whose `requires` is
+    /// the premise and whose `ensures` is the conclusion: its axiom states the `ensures` where the
+    /// `requires` holds. An argument whose elements lack the facts, such as a value a quantifier
+    /// binds without `THRUST_INT_RANGE`, may give a value whose elements lack them (an identity
+    /// function), so the facts are not stated of every value, unlike those outside sequences
+    /// (`rty::logic_fn_value_facts`). Where `guard`, the domain of the definition, does not make
+    /// it total ([`Self::checked_logic_fn_body`]), the premise includes it, since the body is
+    /// checked inside it only; elsewhere a value outside the domain has the facts.
+    fn logic_fn_elem_law(
+        &self,
+        pred: &chc::UserDefinedPred,
+        params: &[rty::Type<rty::Closed>],
+        ret: &rty::Type<rty::Closed>,
+        guard: Option<&chc::Term>,
+    ) -> Option<chc::Formula> {
+        let arg = |i: usize| chc::Term::var(chc::TermVarIdx::from_usize(i));
+        let args = (0..params.len()).map(arg).collect();
+        let value = chc::Term::user_defined_fn(pred.clone(), ret.to_sort(), args);
+        let conclusion = rty::logic_fn_elem_formula(ret, value, &self.enum_defs)?;
+        let premise = params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, param)| rty::logic_fn_elem_formula(param, arg(i), &self.enum_defs))
+            .chain(
+                guard
+                    .map(|guard| chc::Formula::Atom(guard.clone().equal_to(chc::Term::bool(true)))),
+            )
+            .reduce(chc::Formula::and);
+        Some(match premise {
+            Some(premise) => premise.implies(conclusion),
+            None => conclusion,
+        })
     }
 
     /// `ite(guard, body, w)`: the logic function of `body`, at arguments outside its domain `guard`
@@ -2182,13 +2269,19 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// The facts of the result type of each call in `body` to a logic function defined so far,
+    /// those of the elements of its sequences under their premise ([`Self::logic_fn_elem_law`]),
     /// under the `ite` conditions on the way to it.
     fn logic_fn_call_facts(&self, body: &chc::Term) -> Vec<rty::Refinement<chc::TermVarIdx>> {
         let results = self.logic_fn_results.borrow();
         body.guarded_calls()
             .into_iter()
             .filter_map(|call| {
-                let ret = results.get(&call.callee)?;
+                let LogicFnResult { ret, elem_law } = results.get(&call.callee)?;
+                let args: Vec<_> = call
+                    .args
+                    .iter()
+                    .map(|arg| arg.clone().map_var(rty::RefinedTypeVar::Free))
+                    .collect();
                 let result = chc::Term::user_defined_fn(call.callee, call.sort, call.args)
                     .map_var(rty::RefinedTypeVar::Free);
                 let conditions = call
@@ -2202,9 +2295,13 @@ impl<'tcx> Analyzer<'tcx> {
                         )
                     })
                     .fold(chc::Formula::top(), chc::Formula::and);
-                let facts = rty::logic_fn_value_facts(ret, &self.enum_defs)
+                let mut facts = rty::logic_fn_value_facts(ret, &self.enum_defs)
                     .map_free_var(|v| match v {})
                     .subst_value_var(|| result.clone());
+                if let Some(law) = elem_law {
+                    let law = law.clone().subst_var(|i| args[i.index()].clone());
+                    facts.push_conj(rty::Refinement::from(law));
+                }
                 Some(facts.guarded(conditions))
             })
             .collect()

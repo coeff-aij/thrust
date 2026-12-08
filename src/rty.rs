@@ -1859,6 +1859,15 @@ enum FactsUse {
     Checked,
 }
 
+/// Which facts of a type a traversal states: all of them, all but those of the elements of
+/// sequences ([`logic_fn_value_facts`]), or only those ([`logic_fn_elem_facts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeqElems {
+    With,
+    Without,
+    Only,
+}
+
 /// The enum types nested more deeply than this, through their payloads, get no facts: the bound
 /// of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
 const ENUM_NESTING_LIMIT: usize = 8;
@@ -1873,8 +1882,8 @@ struct FactsCx<'a> {
     seq_depth: usize,
     /// Whether only the facts of `char`s are stated, of no integer.
     chars_only: bool,
-    /// Whether the facts of the elements of sequences are stated ([`logic_fn_value_facts`]).
-    seq_elems: bool,
+    /// Which facts are stated, of the elements of sequences and of the rest.
+    seq_elems: SeqElems,
     /// A checked enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
 }
@@ -1887,9 +1896,15 @@ impl<'a> FactsCx<'a> {
             enclosing: Vec::new(),
             seq_depth: 0,
             chars_only: false,
-            seq_elems: true,
+            seq_elems: SeqElems::With,
             unsupported: None,
         }
+    }
+
+    /// Whether the facts at the position, outside the elements of sequences, are left out
+    /// ([`SeqElems::Only`]).
+    fn skips_outside_elems(&self) -> bool {
+        self.seq_elems == SeqElems::Only && self.seq_depth == 0
     }
 
     /// Whether the facts of the integers at the position are stated: everywhere when
@@ -1917,14 +1932,15 @@ pub fn type_fact_checks(
     }
 }
 
-/// The facts of the value of a logic function of result type `ty`: those of every value of `ty`
-/// ([`RefinedType::formula_with`]) but for those of the elements of sequences. Its definition is
-/// made total only by the quantifier-free facts of its parameters' types ([`domain_guard`]), which
-/// do not state the elements' either, so an argument whose elements lack them, such as a value a
-/// quantifier binds, may give a value whose elements lack them too (an identity function).
+/// The facts of the value of a logic function of result type `ty` at every argument: those of
+/// every value of `ty` ([`RefinedType::formula_with`]) but for those of the elements of sequences.
+/// Its definition is made total only by the quantifier-free facts of its parameters' types
+/// ([`domain_guard`]), which do not state the elements' either, so an argument whose elements lack
+/// them, such as a value a quantifier binds, may give a value whose elements lack them too (an
+/// identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
 pub fn logic_fn_value_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.seq_elems = false;
+    cx.seq_elems = SeqElems::Without;
     RefinedType::unrefined(ty.clone()).facts(&mut cx)
 }
 
@@ -1934,12 +1950,48 @@ pub fn logic_fn_value_fact_checks(
     defs: &dyn EnumDefProvider,
 ) -> Result<Refinement<Closed>, Type<Closed>> {
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
-    cx.seq_elems = false;
+    cx.seq_elems = SeqElems::Without;
     let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
     match cx.unsupported {
         Some(ty) => Err(ty),
         None => Ok(checks),
     }
+}
+
+/// The facts of the elements of the sequences a value of `ty` holds, the part of its facts
+/// ([`RefinedType::formula_with`]) that [`logic_fn_value_facts`] leaves out, in their checked form
+/// (an enum's payload as `forall f. v = C(f) => facts(f)`), which needs no existential, so that it
+/// is stated alike as an obligation, as an assumption and as a premise. A logic function's value
+/// has those of its result type where its arguments have those of their parameters' types, as a
+/// Creusot logic function's `ensures` holds where its `requires` does
+/// (`Analyzer::logic_fn_elem_law`). An enum met again inside its own payload gets none, as in
+/// [`type_fact_checks`]; leaving a part out weakens the premise and the conclusion alike.
+pub fn logic_fn_elem_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
+    let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    cx.seq_elems = SeqElems::Only;
+    RefinedType::unrefined(ty.clone()).facts(&mut cx)
+}
+
+/// [`logic_fn_elem_facts`] of `value`, a value of `ty`, as a formula; `None` when there are none.
+pub fn logic_fn_elem_formula<W>(
+    ty: &Type<Closed>,
+    value: chc::Term<W>,
+    defs: &dyn EnumDefProvider,
+) -> Option<chc::Formula<W>>
+where
+    W: chc::Var,
+{
+    let facts = logic_fn_elem_facts(ty, defs);
+    if facts.is_top() {
+        return None;
+    }
+    assert!(!facts.has_existentials(), "a check states no existential");
+    let formula = facts.body.subst_var(|v| match v {
+        RefinedTypeVar::Value => value.clone(),
+        RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
+        RefinedTypeVar::Free(v) => match v {},
+    });
+    Some(formula.into_formula())
 }
 
 /// The clauses that a value of type `ty`, which `value` states in the scope `builder` holds, has
@@ -3422,7 +3474,7 @@ impl<FV> RefinedType<FV> {
     {
         let mut formula = self.refinement.clone();
         match &self.ty {
-            Type::UInt(_) | Type::Int(_) if !cx.states_int_facts() => {}
+            Type::UInt(_) | Type::Int(_) if !cx.states_int_facts() || cx.skips_outside_elems() => {}
             Type::UInt(_) | Type::Int(_) => {
                 let atoms = int_range_atoms(&self.ty, chc::Term::var(RefinedTypeVar::Value))
                     .expect("an integer type");
@@ -3430,6 +3482,7 @@ impl<FV> RefinedType<FV> {
                     formula.push_conj(atom.into());
                 }
             }
+            Type::Char if cx.skips_outside_elems() => {}
             Type::Char => {
                 formula.push_conj(
                     char_code_point_formula(chc::Term::var(RefinedTypeVar::Value)).into(),
@@ -3438,11 +3491,13 @@ impl<FV> RefinedType<FV> {
             Type::Seq { elem, fixed_len } => {
                 // An array's length is stated outside the elements of sequences only: inside them
                 // it is left out, which only weakens what is assumed.
-                if let Some(len) = fixed_len.filter(|_| !cx.chars_only && cx.seq_depth == 0) {
+                if let Some(len) = fixed_len
+                    .filter(|_| !cx.chars_only && !cx.skips_outside_elems() && cx.seq_depth == 0)
+                {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
                 }
-                if !cx.seq_elems {
+                if cx.seq_elems == SeqElems::Without {
                     return formula;
                 }
                 // Those of an element are those of a value of its type. Its enums' payloads are

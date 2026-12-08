@@ -1,9 +1,9 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// A logic function's value has the facts of its result type but for those of the elements of
-// sequences, which its definition's quantifier-free domain cannot require of its argument: the
-// identity `same` is accepted, and `get`'s result, a binding, still has them.
+// A logic function's value has the facts of the elements of its result type's sequences only where
+// its arguments have theirs, which its definition's quantifier-free domain cannot require: the
+// identity `same` is accepted, and `get`'s result, a binding, has them.
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Model;
