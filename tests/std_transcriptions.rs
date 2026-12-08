@@ -8,7 +8,9 @@
 //! transcription's ghost statements are dropped first: a statement that is a call of one of
 //! `GHOST_MACROS`, alone or bound or assigned to a name (a loop invariant, a ghost value, an
 //! assertion), which evaluates nothing of the program, as Creusot and Verus erase ghost code. The fail twins
-//! break a body on purpose and are not read. No solver is involved.
+//! break a body on purpose and are not read. A line ``// std derive: <path>, `<enum header>` `` names
+//! an enum whose derived `PartialEq` has no source: the enum must derive it, and the transcription
+//! must be the match the derive expands to over the enum's variants. No solver is involved.
 
 use std::path::{Path, PathBuf};
 
@@ -173,24 +175,143 @@ fn transcriptions(test: &str) -> Vec<Transcription> {
             .split_once("`, `")
             .expect("an impl header and a signature");
         let signature = rest.strip_suffix('`').expect("a signature in backquotes");
-        let code = strip_comments(&test[line_end..]);
-        let fn_at = code
-            .find("fn ")
-            .expect("a function after the `// std:` line");
-        let (copy_body, _) = block_at(&code, fn_at);
-        let body_open = fn_at + code[fn_at..].find('{').unwrap();
-        let copy_signature = code[fn_at..body_open].to_string();
-        let name = copy_signature[3..copy_signature.find(['<', '(']).unwrap()].to_string();
+        let (name, copy_signature, copy_body) = function_after(&test[line_end..]);
         found.push(Transcription {
             name,
             path: path.to_string(),
             impl_header: impl_header.to_string(),
             signature: signature.to_string(),
             copy_signature,
-            copy_body: copy_body.to_string(),
+            copy_body,
         });
     }
     found
+}
+
+/// The name, the signature (from `fn`) and the body of the first function in `text`.
+fn function_after(text: &str) -> (String, String, String) {
+    let code = strip_comments(text);
+    let fn_at = code
+        .find("fn ")
+        .expect("a function after the `// std:` line");
+    let (body, _) = block_at(&code, fn_at);
+    let body_open = fn_at + code[fn_at..].find('{').unwrap();
+    let signature = code[fn_at..body_open].to_string();
+    let name = signature[3..signature.find(['<', '(']).unwrap()].to_string();
+    (name, signature, body.to_string())
+}
+
+/// A transcription of the `eq` rustc's `#[derive(PartialEq)]` generates for an enum of std, which
+/// has no source in `rust-src` to compare with.
+struct DerivedEq {
+    name: String,
+    path: String,
+    enum_header: String,
+    copy_signature: String,
+    copy_body: String,
+}
+
+/// The derived-`eq` transcriptions of one conformance test, each with the `// std derive:` line
+/// above it: `// std derive: <path>, `<enum header>`` (the enum derives `PartialEq`).
+fn derived_eqs(test: &str) -> Vec<DerivedEq> {
+    let mut found = Vec::new();
+    for (start, line) in test.match_indices("// std derive: ") {
+        let line_end = start + test[start..].find('\n').unwrap();
+        let fields = &test[start + line.len()..line_end];
+        let (path, rest) = fields
+            .split_once(", `")
+            .expect("`// std derive: <path>, `<enum header>``");
+        let enum_header = rest
+            .strip_suffix('`')
+            .expect("an enum header in backquotes");
+        let (name, copy_signature, copy_body) = function_after(&test[line_end..]);
+        found.push(DerivedEq {
+            name,
+            path: path.to_string(),
+            enum_header: enum_header.to_string(),
+            copy_signature,
+            copy_body,
+        });
+    }
+    found
+}
+
+/// `text` without its attributes `#[..]`.
+fn without_attributes(text: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, depth) {
+            ('#', 0) if chars.peek() == Some(&'[') => {
+                chars.next();
+                depth = 1;
+            }
+            ('[', d) if d > 0 => depth += 1,
+            (']', d) if d > 0 => depth -= 1,
+            (c, 0) => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The variants of the enum with `enum_header` in `source`, `Name(Payload)` each, when the enum
+/// derives `PartialEq`; an error otherwise.
+fn derived_enum_variants(source: &str, enum_header: &str) -> Result<Vec<(String, String)>, String> {
+    let source = strip_comments(source);
+    let lines: Vec<&str> = source.lines().collect();
+    let header_line = lines
+        .iter()
+        .position(|line| collapsed(line.trim_end_matches('{')) == collapsed(enum_header))
+        .ok_or_else(|| format!("no `{enum_header}`"))?;
+    let derives = lines[..header_line]
+        .iter()
+        .rev()
+        .take_while(|line| line.trim_start().starts_with("#["))
+        .any(|line| line.contains("derive(") && line.contains("PartialEq"));
+    if !derives {
+        return Err(format!("`{enum_header}` does not derive `PartialEq`"));
+    }
+    let offset: usize = lines[..header_line].iter().map(|line| line.len() + 1).sum();
+    let (body, _) = block_at(&source, offset);
+    without_attributes(body)
+        .split(',')
+        .map(str::trim)
+        .filter(|variant| !variant.is_empty())
+        .map(|variant| {
+            let (name, payload) = variant
+                .strip_suffix(')')
+                .and_then(|v| v.split_once('('))
+                .ok_or_else(|| format!("variant `{variant}` is not `Name(Payload)`"))?;
+            Ok((name.to_string(), payload.to_string()))
+        })
+        .collect()
+}
+
+/// The body rustc's `#[derive(PartialEq)]` gives `eq` of an enum whose variants hold one field
+/// each, as a match on both operands, with the discriminant test it starts with as the final `_`
+/// arm. `x` and `y` are the parameters, `enum_name` the enum.
+fn derived_eq_body(enum_name: &str, variants: &[(String, String)], x: &str, y: &str) -> String {
+    let arms: String = variants
+        .iter()
+        .map(|(v, _)| format!("({enum_name}::{v}(l), {enum_name}::{v}(r)) => *l == *r, "))
+        .collect();
+    format!("match ({x}, {y}) {{ {arms}_ => false, }}")
+}
+
+fn check_derived_eq(t: &DerivedEq, rust_src: &Path) -> Result<(), String> {
+    let source =
+        std::fs::read_to_string(rust_src.join(&t.path)).map_err(|e| format!("{}: {e}", t.path))?;
+    let variants = derived_enum_variants(&source, &t.enum_header)?;
+    let enum_name = t.enum_header.split_whitespace().nth(2).unwrap();
+    let enum_name = &enum_name[..enum_name.find('<').unwrap_or(enum_name.len())];
+    let params = param_names(&t.copy_signature);
+    let expected = derived_eq_body(enum_name, &variants, &params[0], &params[1]);
+    if collapsed(&expected) != collapsed(&t.copy_body) {
+        return Err(format!("the body of `{}` is not the derived `eq`", t.name));
+    }
+    Ok(())
 }
 
 /// The body of the function with `signature` in the impl with `impl_header` of `source`.
@@ -344,9 +465,28 @@ fn transcriptions_are_std_bodies() {
                 errors.push(format!("{}: {e}", path.display()));
             }
         }
+        for t in derived_eqs(&test) {
+            checked += 1;
+            if let Err(e) = check_derived_eq(&t, &rust_src) {
+                errors.push(format!("{}: {e}", path.display()));
+            }
+        }
     }
     assert!(checked > 0, "no transcription under {}", dir.display());
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn derived_eq_body_is_a_match_on_the_variants() {
+    let source = "#[must_use]\n#[derive(Debug, PartialEq)]\npub enum E<B, C = ()> {\n    /// doc\n    #[lang = \"C\"]\n    Continue(C),\n    Break(B),\n}\n";
+    let variants = derived_enum_variants(source, "pub enum E<B, C = ()>").unwrap();
+    assert_eq!(
+        collapsed(&derived_eq_body("E", &variants, "x", "y")),
+        "match (x, y) { (E::Continue(l), E::Continue(r)) => *l == *r, \
+         (E::Break(l), E::Break(r)) => *l == *r, _ => false, }"
+    );
+    let plain = "#[derive(Debug)]\npub enum E { A(u8) }\n";
+    assert!(derived_enum_variants(plain, "pub enum E").is_err());
 }
 
 #[test]
