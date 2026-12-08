@@ -267,10 +267,14 @@ impl<'a> Printer<'a> {
             list("|", params, "|").group()
         };
         match &closure.output {
-            syn::ReturnType::Default => {
-                let body = RcDoc::line().append(self.expr(&closure.body)?).nest(4);
-                Ok(header.append(body).group())
-            }
+            // A block body stays on the header's line: `|x| {` and the body below it.
+            syn::ReturnType::Default => match &*closure.body {
+                Expr::Block(block) => Ok(header.append(" ").append(self.block(block)?).group()),
+                body => {
+                    let body = RcDoc::line().append(self.expr(body)?).nest(4);
+                    Ok(header.append(body).group())
+                }
+            },
             syn::ReturnType::Type(arrow, ty) => {
                 let Expr::Block(block) = &*closure.body else {
                     return Err("a closure with a return type has no block".to_owned());

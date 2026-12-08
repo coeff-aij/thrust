@@ -1,4 +1,4 @@
-use super::format_source;
+use super::{format_source, token_texts};
 
 fn format(src: &str) -> String {
     format_source(src).unwrap().text
@@ -126,5 +126,29 @@ fn formats_a_quantified_lemma_use() {
     assert_formats(
         "fn f() {\n    thrust_macros::proof!(forall(|m: usize|  lemma(a,  m)));\n}\n",
         "fn f() {\n    thrust_macros::proof!(forall(|m: usize| lemma(a, m)));\n}\n",
+    );
+}
+
+#[test]
+fn keeps_a_closure_block_body_on_the_header_line() {
+    let src = "fn f() {\n    loop {\n        thrust_macros::invariant!(|s: &[usize], n: usize, b: usize, t: usize, high: Vec<usize>| {\n            t <= n && b < n && distinct_below(s, n) && high.len() == cnt_ge(s, t, b)\n        });\n    }\n}\n";
+    assert_formats(src, src);
+    assert_formats(
+        "fn f() {\n    thrust_macros::invariant!(|x: i64|\n    {  x  >=  0 });\n}\n",
+        "fn f() {\n    thrust_macros::invariant!(|x: i64| { x >= 0 });\n}\n",
+    );
+}
+
+#[test]
+fn tells_a_split_operator_from_a_joined_one() {
+    assert_ne!(token_texts("a == b"), token_texts("a = = b"));
+    assert_eq!(token_texts("a==b"), token_texts("a  ==  b"));
+}
+
+#[test]
+fn keeps_crlf_line_ends_and_a_byte_order_mark() {
+    assert_formats(
+        "\u{feff}#[thrust_macros::requires(a  ==  b)]\r\nfn f() {}\r\n",
+        "\u{feff}#[thrust_macros::requires(a == b)]\r\nfn f() {}\r\n",
     );
 }

@@ -15,7 +15,7 @@
 
 mod print;
 
-use proc_macro2::{LineColumn, TokenStream, TokenTree};
+use proc_macro2::{LineColumn, Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
 
 /// The width of a line, rustfmt's default `max_width`.
@@ -42,8 +42,27 @@ pub struct Kept {
     pub reason: String,
 }
 
-/// Formats the specifications of the Rust source `src`. Fails where `src` does not parse.
+/// Formats the specifications of the Rust source `src`. Fails where `src` does not parse. A
+/// byte order mark is kept, and a file whose every line ends in CRLF keeps its line ends; in a
+/// file with both line ends, a formatted region's own lines end in LF.
 pub fn format_source(src: &str) -> Result<Formatted, String> {
+    let (bom, body) = match src.strip_prefix('\u{feff}') {
+        Some(body) => ("\u{feff}", body),
+        None => ("", src),
+    };
+    let crlf = body.contains("\r\n") && body.matches('\n').count() == body.matches("\r\n").count();
+    let mut formatted = match crlf {
+        true => format_lf(&body.replace("\r\n", "\n"))?,
+        false => format_lf(body)?,
+    };
+    if crlf {
+        formatted.text = formatted.text.replace('\n', "\r\n");
+    }
+    formatted.text.insert_str(0, bom);
+    Ok(formatted)
+}
+
+fn format_lf(src: &str) -> Result<Formatted, String> {
     let mut text = src.to_owned();
     for _ in 0..MAX_PASSES {
         let (next, kept) = format_pass(&text)?;
@@ -177,7 +196,11 @@ fn token_texts(text: &str) -> Option<Vec<String>> {
                     out.push(close.to_owned());
                 }
                 TokenTree::Ident(ident) => out.push(ident.to_string()),
-                TokenTree::Punct(punct) => out.push(punct.as_char().to_string()),
+                // `==` and `= =` differ only in the first `=`'s spacing.
+                TokenTree::Punct(punct) => out.push(match punct.spacing() {
+                    Spacing::Joint => format!("{} joint", punct.as_char()),
+                    Spacing::Alone => punct.as_char().to_string(),
+                }),
                 TokenTree::Literal(lit) => out.push(lit.to_string()),
             }
         }
