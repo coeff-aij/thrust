@@ -1,6 +1,6 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@no-rustfix
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120 THRUST_TRY_SPECS=1
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
 //@rustc-env: THRUST_VERIFY_ONLY=rustc_index::**,crate
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // Stages 2 to 4 of the rustc-coroutine verification target: rustc_index (`Idx`, `IndexVec` and
@@ -149,7 +149,6 @@ fn drive_iterators() {
     assert!(wi.pos == 2);
 }
 
-#[thrust::trusted]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
     (*result).len() == 3
@@ -158,7 +157,7 @@ fn drive_iterators() {
         && (*result)[2] == 30
 )]
 fn words() -> &'static [u64] {
-    unimplemented!()
+    &[10, 20, 30]
 }
 
 fn drive_index_vec() {
