@@ -1334,6 +1334,15 @@ mod thrust_models {
         false
     }
 
+    /// Taken in the analysis and not at run time: `proof!(forall(|xs| lemma(args)))`, the
+    /// contract of the lemma `_f` calls, at every value of its parameters `A`. The bound on `A`
+    /// keeps the quantified values to types with a model.
+    #[doc(hidden)]
+    #[thrust::def::lemma_forall_marker]
+    #[thrust::ignored]
+    #[inline(never)]
+    pub fn __lemma_forall_marker<A: Model, F: FnOnce(A)>(_f: F) {}
+
     #[allow(dead_code)]
     #[thrust::def::fn_param_wrapper]
     pub struct FnParam<T>(std::marker::PhantomData<T>);

@@ -187,6 +187,15 @@ fn f(s: &[i64]) {
 }
 ```
 
+`thrust_macros::proof!(forall(|m: usize| lemma(a, m)))` uses a lemma at every value of the closure's parameters: the analysis assumes `forall m. facts(m) ∧ pre(a, m) ==> post(a, m)` and checks nothing there, as Dafny's `forall m | P(m) ensures Q(m) { Lemma(m); }` (Dafny Reference Manual, the forall statement), Verus's `assert forall|m| P(m) implies Q(m) by { lemma(m); }` (Verus guide, "Proofs about forall and exists") and Creusot's lemmas, emitted as Why3 axioms quantified over their parameters (`spec_axioms` in `creusot/src/backend/logic.rs`), state it. The facts of a parameter are those a binding of the lemma's parameter has, which its body assumes (`>= 0` of a `usize`, also of the elements of a sequence), so the lemma's verification covers every value the formula takes; a law is assumed so too. An argument is a parameter of the closure itself or an expression that names none, evaluated before the use as in `proof!(lemma(args))` and passed at the lemma's parameter type; a parameter's type has a model (`thrust_models::Model`), and one the call does not use only repeats the plain use. The lemma's contract is written (no part of it left to inference), and the use counts as a call of the lemma for the lemma checks: a lemma cannot use itself so, nor close a cycle of lemmas. Such a use replaces a lemma that restates another for every count up to a bound by induction (`tests/ui/pass/lemma_forall.rs`; `tests/ui/fail/lemma_forall_*.rs` show what it does not give and the forms it rejects).
+
+```rust
+fn g(s: &[i64]) {
+    thrust_macros::proof!(forall(|k: usize| count_zeros_bound(s, k)));
+    // count_zeros(s, k) <= k holds here for every k.
+}
+```
+
 ### Mutable references
 
 Within an annotation, a mutable reference `ma: &mut T` is modeled by its value at the time the function is called and its value when the function returns (the *prophecy* value). Use the deref operator `*ma` to denote the current value and the unary `!ma` to denote the final value. A field, an index or a method that rustc reaches through a dereference of `ma` reads the current value, as in Creusot: `p.x` of `p: &mut P` is `(*p).x`, and `s[i]` and `s.len()` of `s: &mut [T]` are `(*s)[i]` and `(*s).len()`. You can also construct a mutable-reference model directly with `thrust_models::model::Mut::new(current, final)`.

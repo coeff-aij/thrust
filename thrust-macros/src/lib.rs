@@ -273,6 +273,11 @@ pub fn lemma(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// `proof!(lemma(args))` uses a lemma in executable code: the analysis checks its precondition
 /// and assumes its postcondition, and the program does not run it.
+///
+/// `proof!(forall(|m: usize| lemma(a, m)))` uses it at every value of the closure's parameters:
+/// the analysis assumes the lemma's contract there, `forall m. pre(a, m) ==> post(a, m)` with the
+/// facts of `m`'s type, and checks nothing. Each argument is a parameter of the closure or an
+/// expression that names none, evaluated before the use.
 #[proc_macro]
 pub fn proof(input: TokenStream) -> TokenStream {
     lemma::expand_proof(input)

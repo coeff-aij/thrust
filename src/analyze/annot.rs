@@ -94,6 +94,7 @@ thrust_paths! {
     seq_empty_path = "seq_empty";
     int_to_int_n_path = "int_to_int_n";
     proof_branch_path = "proof_branch";
+    lemma_forall_marker_path = "lemma_forall_marker";
     int_lit_path = "int_lit";
     int_n_to_int_path = "int_n_to_int";
     uint_to_uint_n_path = "uint_to_uint_n";
