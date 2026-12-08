@@ -11,8 +11,6 @@ needs in order to compile is dropped, also where `target.rs` still has it.
 
 `cargo test --test ui` skips these roots and their twins in `tests/ui/fail/rustc_coroutine/` and the probes under `probes/` unless `THRUST_UI_CASE_STUDY=1`; the evaluation's scripts run them by path.
 
-[`tests/rustc_coroutine/coverage.py`](../../../rustc_coroutine/coverage.py) states which root checks which function of the case study's sources (`list`) and fails when a function is checked by no running root and is neither unselectable (a recursive lemma's `_thrust_lemma_rec_` companion, the raw-pointer casts `IndexSlice::from_raw` and `from_raw_mut`, the ignored `Debug::fmt` bodies) nor parked in an `//@ignore-on-host` root (`check`); its `reports` mode makes the `THRUST_REPORT=functions` reports it reads. Parked today: `place_fields` (`place_fields.rs`) and `univariant_biased_place` (`probes/univariant_biased_place.rs`), whose goals the solver does not answer.
-
 Each file below is a crate root that includes the whole tree and selects one part of rustc's code
 with a `//@rustc-env: THRUST_VERIFY_ONLY=..` header: a module (`rustc_hashes`, the functions of
 `rustc_abi`'s lib.rs, all of `rustc_index`), or one large function with the helpers a rewrite added
