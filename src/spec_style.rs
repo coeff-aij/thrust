@@ -526,6 +526,17 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             .map(|seg| seg.ident.as_str())
             .collect::<Vec<_>>()
             .join("::");
+        // A formula macro writes paths of its own at the spans of what it rewrites
+        // (`crate::thrust_models::log_eq_args` for `==`); only a path written as such counts.
+        let Some(written) = self.snippet(path.span).map(|s| squash(&s)) else {
+            return;
+        };
+        let rest = written.strip_prefix(text.as_str());
+        if !rest
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('<') || rest.starts_with("::<"))
+        {
+            return;
+        }
         self.style
             .paths
             .entry((self.module, text))
