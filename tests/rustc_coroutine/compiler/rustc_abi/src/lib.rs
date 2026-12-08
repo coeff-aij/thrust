@@ -19,6 +19,7 @@ use crate::{PartialOrdSpec, TryIntoSpec};
 mod layout;
 
 pub use layout::{LayoutCalculator, LayoutCalculatorError, Weighted};
+pub(crate) use layout::{pow2, pow2_pos};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[cfg_attr(feature = "nightly", derive(Encodable_NoContext, Decodable_NoContext, StableHash))]
