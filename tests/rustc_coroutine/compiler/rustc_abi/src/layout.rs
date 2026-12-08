@@ -6,7 +6,7 @@ use std::cmp;
 use std::fmt;
 use std::ops::Deref;
 
-use thrust_models::model::{BitVec, Int, Seq, UInt};
+use thrust_models::model::{Array, BitVec, Int, Seq, UInt};
 use thrust_models::{exists, forall, Ghost};
 
 use crate::rustc_abi::{
@@ -17,6 +17,7 @@ use crate::rustc_hashes::Hash64;
 use crate::rustc_index::{Idx, IndexSlice, IndexVec};
 use crate::case_study::USize;
 use crate::case_study::lemmas;
+use crate::case_study::{counts, selection_weights, weights};
 use crate::case_study::tracing::{debug, trace};
 use crate::case_study::iter::{Filter, Map, collect_index_vec, iter_all};
 #[cfg(feature = "randomize")]
@@ -191,52 +192,29 @@ pub(crate) fn weight_seq_sum_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_model
     }
 }
 
-/// The weight of the first `m` fields of a list whose entries are those of `l` at the indices of a
-/// selection `vf[f[0]], ...` (all below `n`) is the sum of the entries of `l`'s weights at those
-/// indices, for every list and selection.
-#[thrust_macros::context]
-#[thrust_macros::lemma]
-#[thrust_macros::variant(m)]
-#[thrust_macros::requires(n <= l.len())]
-#[thrust_macros::ensures(forall(|fs: Seq<<F as thrust_models::Model>::Ty>, vf: Seq<<L as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>|
-    !(m <= fs.len()
-        && forall(|k: Int| !(0 <= k && k < m)
-            || (fs[k] == l[L::index_logic(vf[f[k]])] && L::index_logic(vf[f[k]]) < n)))
-        || sum_first(weight_seq::<F>(fs, m), m)
-            == crate::case_study::selection_weights::wat_sel::<J, L>(weight_seq::<F>(l, n), vf, f, m)))]
-pub(crate) fn weight_total_of_selection<F: Weighted, J: Idx + thrust_models::Model, L: Idx + thrust_models::Model>(
-    l: Ghost<Seq<<F as thrust_models::Model>::Ty>>,
-    n: usize,
-    m: usize,
-) {
-    if m > 0 {
-        weight_total_of_selection::<F, J, L>(l, n, m - 1);
-        weight_seq_len::<F>(m - 1);
-        weight_seq_nth::<F>(n);
-        sum_first_push_prefix_all(m - 1);
-    }
-}
-
-/// `weight_total_of_selection` for every position count up to `k`.
+/// The weight of the first `k` fields of a list whose entries are those of `l` at the indices the
+/// first `k` entries of `s` hold, all below `n`, is the weight of those entries of `s` in `l`'s
+/// weights.
 #[thrust_macros::context]
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(n <= l.len())]
-#[thrust_macros::ensures(forall(|fs: Seq<<F as thrust_models::Model>::Ty>, vf: Seq<<L as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>, m: USize|
-    !(m <= k && m <= fs.len()
-        && forall(|j: Int| !(0 <= j && j < m)
-            || (fs[j] == l[L::index_logic(vf[f[j]])] && L::index_logic(vf[f[j]]) < n)))
-        || sum_first(weight_seq::<F>(fs, m), m)
-            == crate::case_study::selection_weights::wat_sel::<J, L>(weight_seq::<F>(l, n), vf, f, m)))]
-pub(crate) fn weight_total_of_selection_upto<F: Weighted, J: Idx + thrust_models::Model, L: Idx + thrust_models::Model>(
+#[thrust_macros::requires(n <= l.len() && k <= fs.len())]
+#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k)
+    || (fs[j] == l[L::index_logic(s[j])] && L::index_logic(s[j]) < n)))]
+#[thrust_macros::ensures(sum_first(weight_seq::<F>(fs, k), k) == weights::weight_at::<L>(weight_seq::<F>(l, n), s, k))]
+pub(crate) fn weight_total_of_list<F: Weighted, L: Idx + thrust_models::Model>(
     l: Ghost<Seq<<F as thrust_models::Model>::Ty>>,
     n: usize,
+    fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>,
+    s: Ghost<IndexVec<u32, L>>,
     k: usize,
 ) {
     if k > 0 {
-        weight_total_of_selection_upto::<F, J, L>(l, n, k - 1);
+        weight_total_of_list::<F, L>(l, n, fs, s, k - 1);
+        weight_seq_len::<F>(k - 1);
+        weight_seq_nth::<F>(n);
+        sum_first_push_prefix_all(k - 1);
     }
-    weight_total_of_selection::<F, J, L>(l, n, k);
 }
 
 /// The weights of the first `k` fields of `s` are not negative when no weight is.
@@ -284,109 +262,79 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
     n: usize,
     nv: usize,
 ) {
-    let l = thrust_macros::ghost!(|local_layouts: &crate::rustc_index::IndexSlice<L, F>| -> Seq<<F as thrust_models::Model>::Ty> { *local_layouts });
-    let ts = thrust_macros::ghost!(|local_layouts: &crate::rustc_index::IndexSlice<L, F>, n: usize| -> Seq<Int> { weight_seq::<F>(*local_layouts, n) });
+    let l = thrust_macros::ghost!(|local_layouts: &IndexSlice<L, F>| -> Seq<<F as thrust_models::Model>::Ty> { *local_layouts });
+    let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<L, F>, n: usize| -> Seq<Int> { weight_seq::<F>(*local_layouts, n) });
     thrust_macros::proof!(weight_seq_nonneg::<F>(l, n));
-    thrust_macros::proof!(crate::case_study::lemmas::l4_all(p, c));
-    thrust_macros::proof!(crate::case_study::counts::map_bound(vf, a, e, nv));
-    thrust_macros::proof!(crate::case_study::selection_weights::acc_cnt_le::<J, L, K, T>(nv));
-    thrust_macros::proof!(crate::case_study::selection_weights::sel_ok_intro::<J, L, K, T>());
-    thrust_macros::proof!(weight_total_of_selection_upto::<F, J, L>(l, n, nv));
-    thrust_macros::proof!(crate::case_study::selection_weights::sel_list_le_upto::<J, L>(ts, p, c, n, nv));
-    thrust_macros::proof!(crate::case_study::selection_weights::sel_list_disjoint_upto::<J, L, K, T>(c, nv));
-    thrust_macros::proof!(crate::case_study::selection_weights::wat_sel_nonneg_upto::<J, L>(ts, n, nv));
     thrust_macros::proof!(weight_first_is_sum_first(n));
-    // The goal in steps, each a goal of its own: a selection of `fs` with its position array `f`
-    // is `sel_ok`, shares no index with the list, weighs what `wat_sel` sums, and `wat_sel` is not
-    // negative and, with the list, at most the first `n` weights.
-    thrust_macros::proof_assert!(|vf: &crate::rustc_index::IndexVec<J, L>,
-         a: &crate::rustc_index::IndexVec<K, T>,
+    thrust_macros::proof!(lemmas::l4_all(p, c));
+    thrust_macros::proof!(forall(|x: usize| lemmas::occurs(x, p, c)));
+    // Each lemma at every selection `f` of `m` positions, and at every list `s`.
+    let vf_g = thrust_macros::ghost!(|vf: &IndexVec<J, L>| -> IndexVec<J, L> { *vf });
+    let a_g = thrust_macros::ghost!(|a: &IndexVec<K, T>| -> IndexVec<K, T> { *a });
+    let e_g = thrust_macros::ghost!(|e: &T| -> T { *e });
+    thrust_macros::proof!(forall(|f: Ghost<Array<Int, Int>>, m: usize, mi: Ghost<Int>|
+        selection_weights::sel_list_distinct(vf_g, f, a_g, e_g, m, mi)));
+    thrust_macros::proof!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::l4_all(s, k)));
+    thrust_macros::proof!(forall(|x: usize, s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::occurs(x, s, k)));
+    thrust_macros::proof!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, s: Ghost<IndexVec<u32, L>>, k: usize|
+        weight_total_of_list::<F, L>(l, n, fs, s, k)));
+    thrust_macros::proof!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, k: usize| weight_seq_sum_nonneg::<F>(fs, k)));
+    thrust_macros::proof!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| weights::weight_at_le(ts, p, c, s, k, n)));
+    // The goal in steps, each a goal of its own: the locals at the positions `f` of a selection of
+    // `fs` (`sel_list`) are distinct, below `n` and of class `e`, so none is in the list; they
+    // weigh what `fs` weighs; with the list, at most the first `n` weights.
+    thrust_macros::proof_assert!(|vf: &IndexVec<J, L>,
+         a: &IndexVec<K, T>,
          e: &T,
-         local_layouts: &crate::rustc_index::IndexSlice<L, F>,
-         p: Ghost<crate::rustc_index::IndexVec<u32, L>>,
+         local_layouts: &IndexSlice<L, F>,
+         p: Ghost<IndexVec<u32, L>>,
          c: usize,
-         n: usize,
-         nv: usize|
-        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>, m: Int, mu: USize|
+         n: usize|
+        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
             !(m == mu && mu == fs.len()
-                && crate::case_study::counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int| !(0 <= k && k < fs.len())
-                    || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])])) || crate::case_study::selection_weights::sel_ok::<J, L, K, T>(*vf, f, *a, *e, mu)));
-    thrust_macros::proof_assert!(|vf: &crate::rustc_index::IndexVec<J, L>,
-         a: &crate::rustc_index::IndexVec<K, T>,
+                && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
+                && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            || (lemmas::distinct::<L>(selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
+                && forall(|j: Int| !(0 <= j && j < mu)
+                    || (fs[j] == (*local_layouts)[L::index_logic(selection_weights::sel_list::<J, L>(*vf, f, mu)[j])] && L::index_logic(selection_weights::sel_list::<J, L>(*vf, f, mu)[j]) < n
+                        && (*a)[L::index_logic(selection_weights::sel_list::<J, L>(*vf, f, mu)[j])] == *e)))));
+    thrust_macros::proof_assert!(|vf: &IndexVec<J, L>,
+         a: &IndexVec<K, T>,
          e: &T,
-         local_layouts: &crate::rustc_index::IndexSlice<L, F>,
-         p: Ghost<crate::rustc_index::IndexVec<u32, L>>,
+         local_layouts: &IndexSlice<L, F>,
+         p: Ghost<IndexVec<u32, L>>,
          c: usize,
-         n: usize,
-         nv: usize|
-        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>, m: Int, mu: USize|
+         n: usize|
+        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
             !(m == mu && mu == fs.len()
-                && crate::case_study::counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int| !(0 <= k && k < fs.len())
-                    || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || forall(|x: USize| crate::case_study::selection_weights::occ_sel::<J, L>(x, *vf, f, mu)
-                + crate::case_study::lemmas::occ::<L>(x, p, c) <= 1)));
-    thrust_macros::proof_assert!(|vf: &crate::rustc_index::IndexVec<J, L>,
-         a: &crate::rustc_index::IndexVec<K, T>,
+                && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
+                && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            || forall(|x: USize| lemmas::occ::<L>(x, p, c) + lemmas::occ::<L>(x, selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= 1)));
+    thrust_macros::proof_assert!(|vf: &IndexVec<J, L>,
+         a: &IndexVec<K, T>,
          e: &T,
-         local_layouts: &crate::rustc_index::IndexSlice<L, F>,
-         p: Ghost<crate::rustc_index::IndexVec<u32, L>>,
+         local_layouts: &IndexSlice<L, F>,
+         p: Ghost<IndexVec<u32, L>>,
          c: usize,
-         n: usize,
-         nv: usize|
-        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>, m: Int, mu: USize|
+         n: usize|
+        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
             !(m == mu && mu == fs.len()
-                && crate::case_study::counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int| !(0 <= k && k < fs.len())
-                    || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || mu <= nv));
-    thrust_macros::proof_assert!(|vf: &crate::rustc_index::IndexVec<J, L>,
-         a: &crate::rustc_index::IndexVec<K, T>,
+                && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
+                && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            || (sum_first(weight_seq::<F>(fs, fs.len()), fs.len()) == weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
+                && 0 <= sum_first(weight_seq::<F>(fs, fs.len()), fs.len()))));
+    thrust_macros::proof_assert!(|vf: &IndexVec<J, L>,
+         a: &IndexVec<K, T>,
          e: &T,
-         local_layouts: &crate::rustc_index::IndexSlice<L, F>,
-         p: Ghost<crate::rustc_index::IndexVec<u32, L>>,
+         local_layouts: &IndexSlice<L, F>,
+         p: Ghost<IndexVec<u32, L>>,
          c: usize,
-         n: usize,
-         nv: usize|
-        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>, m: Int, mu: USize|
+         n: usize|
+        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
             !(m == mu && mu == fs.len()
-                && crate::case_study::counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int| !(0 <= k && k < fs.len())
-                    || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || forall(|k: Int| !(0 <= k && k < fs.len()) || L::index_logic((*vf)[f[k]]) < n)));
-    thrust_macros::proof_assert!(|vf: &crate::rustc_index::IndexVec<J, L>,
-         a: &crate::rustc_index::IndexVec<K, T>,
-         e: &T,
-         local_layouts: &crate::rustc_index::IndexSlice<L, F>,
-         p: Ghost<crate::rustc_index::IndexVec<u32, L>>,
-         c: usize,
-         n: usize,
-         nv: usize|
-        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>, m: Int, mu: USize|
-            !(m == mu && mu == fs.len()
-                && crate::case_study::counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int| !(0 <= k && k < fs.len())
-                    || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || sum_first(weight_seq::<F>(fs, fs.len()), fs.len())
-                == crate::case_study::selection_weights::wat_sel::<J, L>(weight_seq::<F>(*local_layouts, n), *vf, f, mu)));
-    thrust_macros::proof_assert!(|vf: &crate::rustc_index::IndexVec<J, L>,
-         a: &crate::rustc_index::IndexVec<K, T>,
-         e: &T,
-         local_layouts: &crate::rustc_index::IndexSlice<L, F>,
-         p: Ghost<crate::rustc_index::IndexVec<u32, L>>,
-         c: usize,
-         n: usize,
-         nv: usize|
-        forall(|fs: Seq<<F as thrust_models::Model>::Ty>, f: crate::thrust_models::model::Array<Int, Int>, m: Int, mu: USize|
-            !(m == mu && mu == fs.len()
-                && crate::case_study::counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int| !(0 <= k && k < fs.len())
-                    || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || (0 <= crate::case_study::selection_weights::wat_sel::<J, L>(weight_seq::<F>(*local_layouts, n), *vf, f, mu)
-                && crate::case_study::selection_weights::wat_sel::<J, L>(weight_seq::<F>(*local_layouts, n), *vf, f, mu)
-                    + crate::case_study::weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), p, c)
-                    <= sum_first(weight_seq::<F>(*local_layouts, n), n))));
+                && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
+                && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            || weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), p, c) + weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= sum_first(weight_seq::<F>(*local_layouts, n), n)));
 }
 
 /// A list pushed with one more field keeps the weights of its first `k` fields.

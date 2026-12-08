@@ -7,7 +7,7 @@
 // The weight lemmas of thrust/weights.rs: a selection of distinct indices below `n` weighs at
 // most the first `n` weights. The code is the module tree under tests/rustc_coroutine/; this file
 // selects the lemmas. This twin verifies only `weight_at_le_repeated`, which `cfg(thrust_weights_fail)` adds:
-// `weight_at_le` without its requirement that no index occurs twice. Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
+// `weight_at_le_distinct` without its requirement that no index occurs twice. Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![allow(unexpected_cfgs)]
 #![feature(new_range_api)]
 
