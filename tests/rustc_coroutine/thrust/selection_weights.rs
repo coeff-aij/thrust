@@ -57,12 +57,13 @@ pub fn sel_list_distinct<J: Idx + thrust_models::Model, L: Idx + thrust_models::
 }
 
 // The fail twin of the selection_weights root sets this cfg: `sel_list_nth` with its proof unchanged
-// and a length one too large, refuted.
+// and a length one too large, refuted. It states the length only: `sel_list_nth`'s ensures on the
+// entries holds, and as a goal of its own the solver gives it no answer, which the twin's test
+// would report as an error the twin does not expect.
 #[cfg(thrust_selection_weights_fail)]
 #[thrust_macros::lemma]
 #[thrust_macros::variant(m)]
 #[thrust_macros::ensures(sel_list::<J, L>(vf, f, m).len() == m + 1)]
-#[thrust_macros::ensures(forall(|j: Int| !(0 <= j && j < m) || sel_list::<J, L>(vf, f, m)[j] == vf[f[j]]))]
 pub fn sel_list_nth_off_by_one<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model>(vf: Ghost<IndexVec<J, L>>, f: Ghost<Array<Int, Int>>, m: usize) {
     if m > 0 {
         sel_list_nth_off_by_one(vf, f, m - 1);
