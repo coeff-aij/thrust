@@ -22,6 +22,8 @@
 // names them, after dropping the transcription's ghost statements (its loop invariants and ghost
 // values). The `eq` spec reads the payloads' `==` through the `PartialEq` spec of `std.rs` at
 // the `ModelEq` bound, so this check is relative to that spec.
+// A `// std derive:` line names an enum whose derived `PartialEq` has no source to copy; the test
+// checks the enum derives it and that the transcription is the match the derive expands to.
 
 include!("../../../../std.rs");
 include!("../../../../std_try.rs");
@@ -46,6 +48,22 @@ mod std_transcriptions {
             (Some(_), None) => false,
             (None, Some(_)) => false,
             (None, None) => true,
+        }
+    }
+
+    // `ControlFlow`'s `PartialEq` is derived, so `rust-src` has no `eq` to copy. The `// std derive:` line names the enum;
+    // `tests/std_transcriptions.rs` checks that it derives `PartialEq` and that the body below is the match the derive expands to
+    // over the enum's variants in its order (the derive's discriminant test is the `_` arm).
+    // std derive: library/core/src/ops/control_flow.rs, `pub enum ControlFlow<B, C = ()>`
+    pub fn control_flow_eq<B, C>(x: &ControlFlow<B, C>, y: &ControlFlow<B, C>) -> bool
+    where
+        B: Model + ModelEq + PartialEq,
+        C: Model + ModelEq + PartialEq,
+    {
+        match (x, y) {
+            (ControlFlow::Continue(l), ControlFlow::Continue(r)) => *l == *r,
+            (ControlFlow::Break(l), ControlFlow::Break(r)) => *l == *r,
+            _ => false,
         }
     }
 

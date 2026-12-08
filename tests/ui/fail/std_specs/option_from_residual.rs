@@ -37,6 +37,19 @@ mod std_transcriptions {
         }
     }
 
+    // derived from library/core/src/ops/control_flow.rs, `pub enum ControlFlow<B, C = ()>`: the match `#[derive(PartialEq)]` expands to
+    pub fn control_flow_eq<B, C>(x: &ControlFlow<B, C>, y: &ControlFlow<B, C>) -> bool
+    where
+        B: thrust_models::Model + thrust_models::ModelEq + PartialEq,
+        C: thrust_models::Model + thrust_models::ModelEq + PartialEq,
+    {
+        match (x, y) {
+            (ControlFlow::Continue(l), ControlFlow::Continue(r)) => *l == *r,
+            (ControlFlow::Break(l), ControlFlow::Break(r)) => *l == *r,
+            _ => false,
+        }
+    }
+
     // library/core/src/option.rs, `impl<T> const ops::Try for Option<T>`, `fn branch(self) -> ControlFlow<Self::Residual, Self::Output>`
     pub fn option_branch<T>(opt: Option<T>) -> ControlFlow<Option<Infallible>, T> {
         match opt {

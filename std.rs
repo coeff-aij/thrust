@@ -1660,7 +1660,10 @@ fn _extern_spec_control_flow_partialeq_eq<B, C>(x: &std::ops::ControlFlow<B, C>,
   where B: thrust_models::Model + thrust_models::ModelEq + PartialEq,
         C: thrust_models::Model + thrust_models::ModelEq + PartialEq,
 {
-    <std::ops::ControlFlow<B, C> as PartialEq>::eq(x, y)
+    thrust_std_target!(
+        <std::ops::ControlFlow<B, C> as PartialEq>::eq(x, y),
+        crate::std_transcriptions::control_flow_eq(x, y)
+    )
 }
 
 #[thrust::extern_spec_fn]
