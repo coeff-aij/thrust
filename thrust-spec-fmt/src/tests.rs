@@ -120,3 +120,11 @@ fn keeps_implications_right_nested_and_parenthesized_as_written() {
 fn fails_on_a_file_that_does_not_parse() {
     assert!(format_source("fn f( {").is_err());
 }
+
+#[test]
+fn formats_a_quantified_lemma_use() {
+    assert_formats(
+        "fn f() {\n    thrust_macros::proof!(forall(|m: usize|  lemma(a,  m)));\n}\n",
+        "fn f() {\n    thrust_macros::proof!(forall(|m: usize| lemma(a, m)));\n}\n",
+    );
+}
