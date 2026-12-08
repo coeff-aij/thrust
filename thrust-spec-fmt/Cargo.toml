@@ -1,0 +1,10 @@
+[package]
+name = "thrust-spec-fmt"
+version = "0.1.0"
+edition = "2021"
+description = "Formats the specifications Thrust reads in a Rust source file"
+
+[dependencies]
+pretty = "0.12.5"
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+syn = { version = "2.0.119", features = ["full", "visit", "parsing"] }

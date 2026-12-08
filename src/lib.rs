@@ -11,8 +11,11 @@ extern crate rustc_hir;
 extern crate rustc_index;
 extern crate rustc_infer;
 extern crate rustc_interface;
+extern crate rustc_lexer;
+extern crate rustc_lint;
 extern crate rustc_middle;
 extern crate rustc_mir_dataflow;
+extern crate rustc_session;
 extern crate rustc_span;
 extern crate rustc_target;
 extern crate rustc_trait_selection;
@@ -32,6 +35,7 @@ mod pretty;
 
 // user-facing output
 mod report;
+pub mod spec_style;
 
 pub use analyze::mir_borrowck_skip_formula_fn;
 pub use analyze::Analyzer;
@@ -58,7 +62,6 @@ pub const ENV_VARS: &[&str] = &[
     "THRUST_EMIT_ALL_CLAUSES",
     "THRUST_ENUM_EXPANSION_DEPTH_LIMIT",
     "THRUST_FLAT_PRED_ARGS",
-    "THRUST_FOR_LOOP_HISTORY",
     "THRUST_INT_RANGE",
     "THRUST_NO_INJECT_STD",
     "THRUST_OPTIMIZED_MIR",

@@ -55,7 +55,7 @@ impl<F: thrust_models::Model> thrust_models::Model for LayoutCalculatorError<F> 
     type Ty = LayoutCalculatorError<<F as thrust_models::Model>::Ty>;
 }
 // The calculator's model is its one field's, so that a contract names `self.cx`'s data layout
-// through `Cx::dl_of(*self, dl)` (probes/calculator_dl.rs).
+// as `Cx::dl(*self)` (probes/calculator_dl.rs).
 impl<Cx: thrust_models::Model> thrust_models::Model for LayoutCalculator<Cx> {
     type Ty = <Cx as thrust_models::Model>::Ty;
 }

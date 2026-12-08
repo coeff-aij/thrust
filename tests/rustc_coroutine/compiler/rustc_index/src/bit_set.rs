@@ -11,7 +11,7 @@ use bits::{
     low_mask_bits, masked, masked_def, masked_range, set_bit, test_bit, zero_word_bits,
 };
 use count::{
-    ones_full, ones_le, ones_le_upto, ones_past, ones_set_bit, ones_to_come, ones_to_come_at_start,
+    ones_full, ones_le, ones_past, ones_set_bit, ones_to_come, ones_to_come_at_start,
     ones_to_come_clear, ones_to_come_exhausted, ones_to_come_le, ones_to_come_next_word,
     zero_bits_ones,
 };
@@ -618,7 +618,7 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
         let mut it = BitIter::new(words);
         // The ghost column bound is at most `num_columns` (`wf`).
         let s = thrust_macros::ghost!(|words: &[Word]| -> Seq<USize> { *words });
-        thrust_macros::proof!(ones_le_upto(s, self.num_columns));
+        thrust_macros::proof!(forall(|j: usize| ones_le(s, j)));
         let col_bound = &self.col_bound;
         let n = thrust_macros::ghost!(|col_bound: &Ghost<USize>| -> USize { *col_bound });
         let all_words = &self.words;
@@ -1115,18 +1115,6 @@ mod count {
         if m > 0 {
             ones_le(s, m - 1);
             bit_range(s, m - 1);
-        }
-    }
-
-    /// `ones_le` at every bound up to `m`.
-    #[thrust::reveal]
-    #[thrust_macros::lemma]
-    #[thrust_macros::variant(m)]
-    #[thrust_macros::ensures(forall(|j: USize| 0 <= j && j <= m ==> 0 <= ones(s, j) && ones(s, j) <= j))]
-    pub(crate) fn ones_le_upto(s: Ghost<Seq<USize>>, m: usize) {
-        if m > 0 {
-            ones_le_upto(s, m - 1);
-            ones_le(s, m);
         }
     }
 
