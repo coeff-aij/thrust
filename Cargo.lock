@@ -833,6 +833,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thrust-spec-fmt"
+version = "0.1.0"
+dependencies = [
+ "pretty",
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "tracing"
 version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
