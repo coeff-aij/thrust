@@ -1,0 +1,84 @@
+//! `thrust-spec-fmt [--check] <file or directory>...`: formats the specifications of the Rust
+//! files named and of those under the directories named (see the library's documentation).
+//! With `--check` it changes nothing, names each file that formatting would change, and exits
+//! with status 1 if there is one. A file that does not parse is named and makes the exit status
+//! 1 in either mode; a region kept as written is reported on stderr and is not an error.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let mut check = false;
+    let mut roots = vec![];
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--check" => check = true,
+            _ if arg.starts_with('-') => {
+                eprintln!("usage: thrust-spec-fmt [--check] <file or directory>...");
+                return ExitCode::from(2);
+            }
+            _ => roots.push(PathBuf::from(arg)),
+        }
+    }
+    let mut files = vec![];
+    for root in &roots {
+        collect_rust_files(root, &mut files);
+    }
+    let mut clean = true;
+    for file in &files {
+        clean &= format_file(file, check);
+    }
+    if clean {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn collect_rust_files(path: &Path, out: &mut Vec<PathBuf>) {
+    if !path.is_dir() {
+        out.push(path.to_owned());
+        return;
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+        .map(|entry| entry.expect("a directory entry").path())
+        .collect();
+    entries.sort();
+    for entry in entries {
+        if entry.is_dir() || entry.extension().is_some_and(|ext| ext == "rs") {
+            collect_rust_files(&entry, out);
+        }
+    }
+}
+
+/// Formats `file`, or with `check` only reports whether it would change; whether it was clean.
+fn format_file(file: &Path, check: bool) -> bool {
+    let src = std::fs::read_to_string(file)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
+    let formatted = match thrust_spec_fmt::format_source(&src) {
+        Ok(formatted) => formatted,
+        Err(e) => {
+            eprintln!("{}:{e}", file.display());
+            return false;
+        }
+    };
+    for kept in &formatted.kept {
+        eprintln!(
+            "{}:{}: left as written: {}",
+            file.display(),
+            kept.line,
+            kept.reason
+        );
+    }
+    if formatted.text == src {
+        return true;
+    }
+    if check {
+        println!("{}: not formatted", file.display());
+        return false;
+    }
+    std::fs::write(file, formatted.text)
+        .unwrap_or_else(|e| panic!("cannot write {}: {e}", file.display()));
+    true
+}
