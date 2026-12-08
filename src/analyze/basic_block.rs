@@ -3082,9 +3082,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 ),
             ),
         };
-        let upvar_tys = match closure_args.as_closure().tupled_upvars_ty().kind() {
-            mir_ty::TyKind::Tuple(tys) => tys.to_vec(),
-            _ => Vec::new(),
+        // rustc's `ClosureArgs::upvar_tys` expects a tuple here too: another type is a bug, and
+        // an empty list would only fail later at `upvar_tys[field]`.
+        let tupled_upvars_ty = closure_args.as_closure().tupled_upvars_ty();
+        let mir_ty::TyKind::Tuple(upvar_tys) = tupled_upvars_ty.kind() else {
+            self.tcx.dcx().span_bug(
+                span,
+                format!(
+                    "the tupled upvars type of a closure is a tuple, found `{tupled_upvars_ty}`"
+                ),
+            )
         };
         let mut binders: Vec<Option<(chc::UserQuantifiedVarId, chc::Sort)>> =
             vec![None; quantified.binders];
