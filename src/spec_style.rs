@@ -66,8 +66,8 @@ pub fn register(store: &mut LintStore) {
 
 #[derive(Default)]
 struct SpecStyle {
-    /// The sites of each sub-formula, by its tokens.
-    formulas: HashMap<String, Vec<Span>>,
+    /// The sites of each sub-formula, by its tokens, with the module each is written in.
+    formulas: HashMap<String, Vec<(Span, LocalModDefId)>>,
     /// The sites of each module-qualified path, by module and path.
     paths: HashMap<(LocalModDefId, String), Vec<Span>>,
 }
@@ -113,32 +113,44 @@ impl<'tcx> LateLintPass<'tcx> for SpecStyle {
 
 impl SpecStyle {
     fn report_repeated_formulas(&mut self, cx: &LateContext<'_>) {
-        let mut groups: Vec<(usize, Vec<Span>)> = std::mem::take(&mut self.formulas)
-            .into_iter()
-            .filter_map(|(key, sites)| {
-                let sites = distinct_sites(sites);
-                (sites.len() >= REPEATED_MIN_SITES).then(|| (key.split(' ').count(), sites))
-            })
-            .collect();
+        let mut groups: Vec<(usize, Vec<(Span, LocalModDefId)>)> =
+            std::mem::take(&mut self.formulas)
+                .into_iter()
+                .filter_map(|(key, mut sites)| {
+                    sites.sort_by_key(|(span, _)| *span);
+                    sites.dedup_by_key(|(span, _)| *span);
+                    (sites.len() >= REPEATED_MIN_SITES).then(|| (key.split(' ').count(), sites))
+                })
+                .collect();
         // Longest first; a group all of whose sites lie inside reported ones is a part of them.
-        groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        groups.sort_by(|a, b| {
+            let spans = |sites: &Vec<(Span, LocalModDefId)>| {
+                sites.iter().map(|(span, _)| *span).collect::<Vec<_>>()
+            };
+            b.0.cmp(&a.0).then_with(|| spans(&a.1).cmp(&spans(&b.1)))
+        });
         let mut reported: Vec<Span> = vec![];
         for (tokens, sites) in groups {
-            let covered = |site: &Span| reported.iter().any(|r| r.contains(*site));
+            let covered = |(site, _): &(Span, _)| reported.iter().any(|r| r.contains(*site));
             if sites.iter().all(covered) {
                 continue;
             }
-            cx.span_lint(REPEATED_FORMULA, sites[0], |diag| {
-                diag.primary_message(format!(
-                    "this formula of {tokens} tokens is written {} times",
-                    sites.len()
-                ));
-                for site in &sites[1..] {
-                    diag.span_note(*site, "also written here");
-                }
-                diag.help("name it with a `#[thrust_macros::predicate]` or `logic` function");
-            });
-            reported.extend(sites);
+            // The level is that of the module the first site is written in, as for
+            // `QUALIFIED_PATH`; `cx.span_lint` here would take the crate's.
+            let (first, module) = sites[0];
+            let hir_id = cx.tcx.local_def_id_to_hir_id(module.to_local_def_id());
+            cx.tcx
+                .node_span_lint(REPEATED_FORMULA, hir_id, first, |diag| {
+                    diag.primary_message(format!(
+                        "this formula of {tokens} tokens is written {} times",
+                        sites.len()
+                    ));
+                    for (site, _) in &sites[1..] {
+                        diag.span_note(*site, "also written here");
+                    }
+                    diag.help("name it with a `#[thrust_macros::predicate]` or `logic` function");
+                });
+            reported.extend(sites.iter().map(|(site, _)| *site));
         }
     }
 
@@ -245,6 +257,7 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         }
         match expr.kind {
             ExprKind::Binary(_, l, r) => Some(self.source_span(l)?.to(self.source_span(r)?)),
+            // Only the macros' `&&` join is rebuilt; other generated expressions are not linted.
             _ => None,
         }
     }
@@ -271,6 +284,7 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     fn parent_expr(&self, expr: &Expr<'_>) -> Option<&'tcx Expr<'tcx>> {
         match self.cx.tcx.parent_hir_node(expr.hir_id) {
             Node::Expr(parent) => Some(parent),
+            // Any other parent (a statement, a block, an item) ends an operator chain.
             _ => None,
         }
     }
@@ -278,12 +292,36 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     /// `!a || b` and `!a || !b || c`: the longest prefix of negated disjuncts of a maximal `||`
     /// chain, followed by at least one disjunct, is `a && b ==> c`.
     fn check_negated_implication(&mut self, expr: &'tcx Expr<'tcx>) {
+        let Some(rewrite) = self.implication_rewrite(expr) else {
+            return;
+        };
+        self.cx.span_lint(NEGATED_IMPLICATION, rewrite.span, |diag| {
+            diag.primary_message("a negated disjunct written as an implication");
+            let help = match self.item {
+                SpecItem::Formula => format!("write `{}`", rewrite.suggestion),
+                SpecItem::ItemBody => format!(
+                    "a predicate or logic body cannot use `==>`; write `{}` with `thrust_models::implies`",
+                    rewrite.suggestion
+                ),
+            };
+            diag.span_suggestion_with_style(
+                rewrite.span,
+                help,
+                rewrite.suggestion,
+                rewrite.applicability,
+                SuggestionStyle::HideCodeInline,
+            );
+        });
+    }
+
+    /// The implication that `expr` is written as a disjunction of, if it is one.
+    fn implication_rewrite(&self, expr: &'tcx Expr<'tcx>) -> Option<Rewrite> {
         if !is_binary(expr, BinOpKind::Or)
             || self
                 .parent_expr(expr)
                 .is_some_and(|p| is_binary(p, BinOpKind::Or))
         {
-            return;
+            return None;
         }
         let disjuncts = flatten(expr, BinOpKind::Or);
         let negated: Vec<&Expr<'_>> = disjuncts
@@ -295,32 +333,21 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             .take_while(|inner| self.negation_written(inner))
             .collect();
         if negated.is_empty() || negated.len() == disjuncts.len() {
-            return;
+            return None;
         }
         let rest = &disjuncts[negated.len()..];
-        let Some(lhs) = negated
+        let lhs = negated
             .iter()
             .map(|e| self.conjunct_text(e))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return;
-        };
-        let Some(chain) = self.chain_span(&disjuncts, "||") else {
-            return;
-        };
-        let Some(rhs) = self
-            .chain_span(rest, "||")
-            .and_then(|span| self.snippet(span))
-        else {
-            return;
-        };
+            .collect::<Option<Vec<_>>>()?;
+        let chain = self.chain_span(&disjuncts, "||")?;
+        let rhs = self.snippet(self.chain_span(rest, "||")?)?;
         // Where the formula macro's parentheses stand for the chain's, the chain is written
         // without parentheses of its own and is a whole formula.
         let own_span = self.written(expr.span);
         let span = if own_span { expr.span } else { chain };
-        let (Some(whole), Some(chain_text)) = (self.snippet(span), self.snippet(chain)) else {
-            return;
-        };
+        let whole = self.snippet(span)?;
+        let chain_text = self.snippet(chain)?;
         let parenthesized = own_span && is_parenthesized(&whole);
         let inside = if parenthesized {
             &whole[1..whole.len() - 1]
@@ -328,7 +355,7 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             &whole[..]
         };
         if inside.trim() != chain_text {
-            return;
+            return None;
         }
         let lhs = lhs.join(" && ");
         let (suggestion, applicability) = match self.item {
@@ -342,22 +369,11 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
                 (wrap_if(parenthesized, call), Applicability::MaybeIncorrect)
             }
         };
-        self.cx.span_lint(NEGATED_IMPLICATION, span, |diag| {
-            diag.primary_message("a negated disjunct written as an implication");
-            let help = match self.item {
-                SpecItem::Formula => format!("write `{suggestion}`"),
-                SpecItem::ItemBody => format!(
-                    "a predicate or logic body cannot use `==>`; write `{suggestion}` with `thrust_models::implies`"
-                ),
-            };
-            diag.span_suggestion_with_style(
-                span,
-                help,
-                suggestion,
-                applicability,
-                SuggestionStyle::HideCodeInline,
-            );
-        });
+        Some(Rewrite {
+            span,
+            suggestion,
+            applicability,
+        })
     }
 
     /// Whether `expr`, rewritten as an implication, needs parentheses where it stands. It needs
@@ -374,9 +390,11 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
                     !args.iter().any(|a| a.hir_id == expr.hir_id)
                 }
                 ExprKind::Closure(_) => false,
+                // Under any other operator or expression, keeping the parentheses is safe.
                 _ => true,
             },
             Node::Block(_) => false,
+            // A statement, a `let` or another node: parentheses are safe where unsure.
             _ => true,
         }
     }
@@ -452,6 +470,11 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         } else {
             return None;
         };
+        // Two variable bounds, as in `b > a && a >= 0 && 3 < a`, may be a chain of facts rather
+        // than a range of one operand; such a pair is left as written.
+        if !lower.less_constant && !upper.greater_constant {
+            return None;
+        }
         let canonical = format!(
             "{} {} {} && {} {} {}",
             lower.less, lower.op, lower.greater, upper.less, upper.op, upper.greater
@@ -476,11 +499,40 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             BinOpKind::Ge => (r, l, "<="),
             _ => return None,
         };
+        let less_text = self.snippet(less.span)?;
+        let greater_text = self.snippet(greater.span)?;
+        // The canonical form can put either operand left of `<`, where `x as T < hi` reads as
+        // generic arguments, and next to `&&`, which a closure body would take in.
+        let unsafe_operand = |e: &Expr<'_>, text: &str| {
+            matches!(e.kind, ExprKind::Cast(..) | ExprKind::Closure(_)) && !is_parenthesized(text)
+        };
+        if unsafe_operand(less, &less_text) || unsafe_operand(greater, &greater_text) {
+            return None;
+        }
         Some(Comparison {
-            less: self.snippet(less.span)?,
+            less: less_text,
+            less_constant: self.is_constant(less),
             op,
-            greater: self.snippet(greater.span)?,
+            greater: greater_text,
+            greater_constant: self.is_constant(greater),
         })
+    }
+
+    /// Whether `expr` is a literal, a negated literal or a named constant.
+    fn is_constant(&self, expr: &Expr<'_>) -> bool {
+        match expr.kind {
+            ExprKind::Lit(_) => true,
+            ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Lit(_)),
+            ExprKind::Path(ref qpath) => matches!(
+                self.cx.qpath_res(qpath, expr.hir_id),
+                Res::Def(
+                    DefKind::Const | DefKind::AssocConst | DefKind::ConstParam,
+                    _
+                )
+            ),
+            // Any other expression may change with the operand it bounds.
+            _ => false,
+        }
     }
 
     fn record_formula(&mut self, expr: &Expr<'_>) {
@@ -506,7 +558,7 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             .formulas
             .entry(tokens.join(" "))
             .or_default()
-            .push(span);
+            .push((span, self.module));
     }
 
     fn record_path(&mut self, path: &rustc_hir::Path<'_>) {
@@ -547,8 +599,17 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
 
 struct Comparison {
     less: String,
+    less_constant: bool,
     op: &'static str,
     greater: String,
+    greater_constant: bool,
+}
+
+/// What `implication_rewrite` suggests for a disjunction.
+struct Rewrite {
+    span: Span,
+    suggestion: String,
+    applicability: Applicability,
 }
 
 fn is_binary(expr: &Expr<'_>, kind: BinOpKind) -> bool {
