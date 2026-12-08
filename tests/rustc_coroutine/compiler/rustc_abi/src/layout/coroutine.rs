@@ -1027,7 +1027,7 @@ fn promoted_entries_exist<'a, F: Copy + thrust_models::Model, FieldIdx: Idx + th
 #[thrust::reveal(layouts_wf)]
 fn layouts_wf_of_promoted<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     FieldIdx: Idx + thrust_models::Model,
     VariantIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -1054,7 +1054,7 @@ fn layouts_wf_of_promoted<
 #[thrust::reveal(LayoutCalculator::weighs)]
 fn weighs_always_sized_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     C: HasDataLayout,
@@ -1116,7 +1116,7 @@ fn weighs_always_sized_of<
 #[thrust::reveal(variant_fits_wf, LayoutCalculator::fits_in_any_order, LayoutCalculator::weighs)]
 fn variant_fits_of_weights<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,
@@ -1177,7 +1177,7 @@ fn variant_fits_of_weights<
 #[thrust::opaque]
 fn variant_weights_ok<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,
@@ -1250,7 +1250,7 @@ fn variant_weights_ok<
 #[thrust::reveal(variant_weights_ok, size_bound_ok, LayoutCalculator::weight_graph)]
 fn variant_weights_ok_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,
@@ -1297,7 +1297,7 @@ fn variant_weights_ok_of<
 #[thrust::reveal(variant_weights_ok, variant_env_wf, variant_entries_wf, LayoutCalculator::weight_graph)]
 fn variant_fits_of_atoms<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,
@@ -1345,7 +1345,7 @@ fn variant_fits_of_atoms<
 #[thrust::opaque]
 fn size_bound_ok<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -1384,7 +1384,7 @@ fn size_bound_ok<
 #[thrust::reveal(size_bound_ok)]
 fn size_bound_ok_intro<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -1416,7 +1416,7 @@ fn size_bound_ok_intro<
 #[thrust::reveal(LayoutCalculator::fits_in_any_order, LayoutCalculator::weighs, size_bound_ok)]
 fn prefix_fits_in_any_order<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -1499,7 +1499,7 @@ fn distinct_after_push<I: Idx + thrust_models::Model>(
 #[thrust::reveal(LayoutCalculator::weight_graph)]
 fn promote_locals<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -1851,7 +1851,7 @@ fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
 #[thrust::opaque]
 fn layout_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     FieldIdx: Idx + thrust_models::Model,
     VariantIdx: Idx + thrust_models::Model,
     C: HasDataLayout,
@@ -1883,7 +1883,7 @@ fn layout_wf<
 fn layouts_wf<
     'a,
     I: Idx + thrust_models::Model,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     FieldIdx: Idx + thrust_models::Model,
     VariantIdx: Idx + thrust_models::Model,
     C: HasDataLayout,
@@ -1910,7 +1910,7 @@ fn layouts_wf<
 #[thrust::reveal(layouts_wf)]
 fn layouts_wf_of_entries<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -1942,7 +1942,7 @@ fn layouts_wf_of_entries<
 #[thrust::reveal(super::LayoutCalculator::layout_pre, layouts_wf, layout_wf)]
 fn layout_pre_of_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     C: HasDataLayout,
@@ -1991,7 +1991,7 @@ fn layout_pre_of_wf<
 #[thrust::opaque]
 fn variant_env_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -2018,7 +2018,7 @@ fn variant_env_wf<
 #[thrust::opaque]
 fn variant_entries_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -2096,7 +2096,7 @@ fn variant_promoted_wf<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + t
 #[thrust::reveal(variant_env_wf)]
 fn variant_env_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -2148,7 +2148,7 @@ fn variant_env_of<
 #[thrust::reveal(variant_entries_wf)]
 fn variant_entries_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -2254,7 +2254,7 @@ fn prefix_wf_of<C: HasDataLayout>(calc: &LayoutCalculator<C>, prefix_size: Size,
 #[thrust::reveal(super::LayoutCalculator::fits_in_any_order)]
 fn prefix_fits_bound<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     C: HasDataLayout,
@@ -2279,7 +2279,7 @@ fn prefix_fits_bound<
 #[thrust::opaque]
 fn variant_fits_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,
@@ -2328,7 +2328,7 @@ fn assigned_here<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_mo
 #[thrust::reveal(variant_entries_wf, assigned_here)]
 fn assigned_here_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted + thrust_models::Model,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model,
     LocalIdx: Idx + thrust_models::Model,
@@ -2357,7 +2357,7 @@ fn assigned_here_of<
 #[thrust::split_goals]
 fn variant_layout<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,
@@ -2732,7 +2732,7 @@ fn variant_layout<
 pub fn layout<
     'a,
     // `Ty: PartialEq`, as `fits_in_any_order` bounds it, for the two proofs that state it.
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted + thrust_models::Model<Ty: PartialEq>,
+    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx + thrust_models::Model,
     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
     LocalIdx: Idx + thrust_models::Model,

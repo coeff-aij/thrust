@@ -73,6 +73,8 @@ annotated_defs! {
     seq_singleton => seq_singleton_path;
     int_to_int_n => int_to_int_n_path;
     proof_branch => proof_branch_path;
+    /// The marker of `proof!(forall(|xs| lemma(args)))` (`analyze::lemma::QuantifiedUse`).
+    lemma_forall_marker => lemma_forall_marker_path;
     int_lit => int_lit_path;
     int_n_to_int => int_n_to_int_path;
     uint_to_uint_n => uint_to_uint_n_path;

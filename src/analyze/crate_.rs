@@ -252,6 +252,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         )
     )]
     fn refine_fn_def(&mut self, local_def_id: LocalDefId) {
+        // The closure of a quantified lemma use is read as the statement it stands for, where
+        // the marker takes it (`analyze::lemma::QuantifiedUse`); it is never called.
+        let forall_marker = self.ctx.def_ids().lemma_forall_marker();
+        if analyze::lemma::is_quantified_use_closure(self.tcx, local_def_id, forall_marker) {
+            self.skip_analysis.insert(local_def_id);
+            self.body_checks
+                .record(local_def_id, analyze::BodyCheck::Specification);
+            return;
+        }
         let previous = self
             .ctx
             .enter_template_site(analyze::TemplateSite::Contract(local_def_id));
@@ -1115,7 +1124,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx.def_ids().ghost_marker(),
             self.ctx.def_ids().choose_marker(),
         ];
-        analyze::lemma::check_lemmas(self.tcx, proof_branch, markers);
+        let forall_marker = self.ctx.def_ids().lemma_forall_marker();
+        analyze::lemma::check_lemmas(self.tcx, proof_branch, markers, forall_marker);
         self.check_model_impls();
         self.check_invariant_impls();
         self.check_sealed_impls();
@@ -1126,7 +1136,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.report_unmatched_selection();
         self.refine_local_defs();
         self.check_impl_refinements();
-        analyze::lemma::check_proof_branches(self.tcx, proof_branch, |def_id| {
+        analyze::lemma::check_proof_branches(self.tcx, proof_branch, forall_marker, |def_id| {
             !self.skip_analysis.contains(&def_id)
         });
         let keys: Vec<_> = self.tcx.mir_keys(()).iter().copied().collect();
