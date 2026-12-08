@@ -2036,7 +2036,7 @@ impl<'tcx> Analyzer<'tcx> {
                     .map(|ty| type_builder.build(*ty).ty)
                     .collect();
                 let ret = type_builder.build(formula_fn.ret()).ty;
-                let (checks, definition) =
+                let (checks, definition, elem_law) =
                     self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body);
                 self.logic_fn_checks(local_def_id, || {
                     let mut system = self.system.borrow_mut();
@@ -2046,7 +2046,6 @@ impl<'tcx> Analyzer<'tcx> {
                 });
                 let mut system = self.system.borrow_mut();
                 let facts = self.logic_fn_result_facts(&mut system, &pred, &arg_sorts, &ret);
-                let elem_law = self.logic_fn_results.borrow()[&pred].elem_law.clone();
                 let facts = match (facts, elem_law) {
                     (Some(facts), Some(law)) => Some(facts.and(law)),
                     (facts, law) => facts.or(law),
@@ -2074,10 +2073,9 @@ impl<'tcx> Analyzer<'tcx> {
     /// definition has them at every argument ([`Self::checked_logic_fn_body`]), so they hold of
     /// every interpretation an opaque declaration stands for, as the value of an opaque function in
     /// Dafny or Verus keeps the constraint of its result type. `None` when the type states none,
-    /// and when stating them
-    /// needs an existential (the payload of an enum with `THRUST_INT_RANGE`): a law of the form
-    /// `forall params. exists payload. ..` has no test with PCSat, so that declaration keeps no
-    /// law.
+    /// and when stating them needs an existential (the payload of an enum with `THRUST_INT_RANGE`):
+    /// a law of the form `forall params. exists payload. ..` has no test with PCSat, so that
+    /// declaration keeps no law.
     fn logic_fn_result_facts(
         &self,
         system: &mut chc::System,
@@ -2100,8 +2098,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// its value has the facts of its result type `ret` but for those of the elements of sequences
     /// (`rty::logic_fn_value_fact_checks`), which every call's result is assumed to have, while the
     /// body's arithmetic is unbounded; and that it has those of the elements under their premise
-    /// ([`Self::logic_fn_elem_law`]), which is recorded for the calls of `pred`
-    /// ([`Self::logic_fn_call_facts`]) with its result type.
+    /// ([`Self::logic_fn_elem_law`]), which is returned with them and recorded for the calls of
+    /// `pred` ([`Self::logic_fn_call_facts`]) with its result type before the body's are read.
     ///
     /// The definition is total in the facts: where the arguments lack the quantifier-free facts of
     /// the parameters' types (`rty::domain_guard`), its value is a fixed value of `ret` that has
@@ -2118,7 +2116,7 @@ impl<'tcx> Analyzer<'tcx> {
         params: &[rty::Type<rty::Closed>],
         ret: &rty::Type<rty::Closed>,
         body: chc::Term,
-    ) -> (Vec<chc::Clause>, chc::Term) {
+    ) -> (Vec<chc::Clause>, chc::Term, Option<chc::Formula>) {
         use rty::ClauseBuilderExt as _;
         let span = self.tcx.def_span(local_def_id);
         let checks = rty::logic_fn_value_fact_checks(ret, &self.enum_defs).unwrap_or_else(|ty| {
@@ -2140,21 +2138,18 @@ impl<'tcx> Analyzer<'tcx> {
             .reduce(chc::Term::and);
         // The definition is made total in the facts outside the elements of sequences only.
         let total_guard = guard.as_ref().filter(|_| !checks.is_top());
-        let premise_guard = match total_guard {
-            Some(_) => None,
-            None => guard.as_ref(),
-        };
+        let premise_guard = guard.as_ref().filter(|_| checks.is_top());
         let elem_law = self.logic_fn_elem_law(pred, params, ret, premise_guard);
         let elem_checks = rty::logic_fn_elem_facts(ret, &self.enum_defs);
         self.logic_fn_results.borrow_mut().insert(
             pred.clone(),
             LogicFnResult {
                 ret: ret.clone(),
-                elem_law,
+                elem_law: elem_law.clone(),
             },
         );
         if checks.is_top() && elem_checks.is_top() {
-            return (Vec::new(), body);
+            return (Vec::new(), body, elem_law);
         }
         let param_idx = rty::FunctionParamIdx::from_usize;
         let free = |term: &chc::Term| {
@@ -2206,7 +2201,7 @@ impl<'tcx> Analyzer<'tcx> {
             Some(guard) => self.totalized_logic_fn(span, ret, guard.clone(), body),
             None => body,
         };
-        (clauses, definition)
+        (clauses, definition, elem_law)
     }
 
     /// The facts of the elements of the sequences the value of the logic function `pred` holds
