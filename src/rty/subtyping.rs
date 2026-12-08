@@ -128,6 +128,7 @@ where
     let mut clauses = Vec::new();
     match (got, expected) {
         (Type::Int(_) | Type::UInt(_), Type::Int(_) | Type::UInt(_))
+        | (Type::Char, Type::Char)
         | (Type::Bool, Type::Bool)
         | (Type::String, Type::String)
         | (Type::Opaque, Type::Opaque)
@@ -194,7 +195,7 @@ where
             );
             clauses.extend(cs);
         }
-        (Type::Seq(got), Type::Seq(expected)) => {
+        (Type::Seq { elem: got, .. }, Type::Seq { elem: expected, .. }) => {
             clauses.extend(relate_refined_type(
                 scope,
                 got,
@@ -218,6 +219,13 @@ where
         }
         (Type::Param(got), Type::Param(expected))
             if got.forall_sort_idx == expected.forall_sort_idx => {}
+        // An opaque function pointer, as a closure seen from outside its body holds one, relates
+        // to no function type (`OpaqueFnPtrs` in `refine::template`). Relying on this is sound
+        // because every closure value passed the construction check in `check_closure_captures`,
+        // so a function pointer seen as opaque outside the body was already related to the type
+        // the body takes it at. The other sources of opaque types that meet a function type here
+        // (trait objects, raw pointers, `DynModel`) have no function pointer's Rust type.
+        (Type::Function(_), Type::Opaque) | (Type::Opaque, Type::Function(_)) => {}
         (Type::Alias(got), Type::Alias(expected))
             if got.forall_sort_index() == expected.forall_sort_index() => {}
         _ => rustc_middle::ty::tls::with(|tcx| {
@@ -305,8 +313,9 @@ where
 /// The range of the integer type of `expected` at each position where a value of `got` enters
 /// it: `v >= 0` where an integer of [`Type::Int`] becomes a [`Type::UInt`], and the bounds of
 /// [`super::int_range`] where `got` is not a type within that range, through tuples and the
-/// current value of pointers, and of each element of a sequence of such a type; and all the facts
-/// of an enum type entered at other arguments whose values have facts ([`super::type_fact_checks`]).
+/// current value of pointers; and all the facts ([`super::type_fact_checks`]) of the elements of a
+/// sequence type entered from one of another element type, and of an enum type entered at other
+/// arguments whose values have facts.
 /// The final value of a mutable reference is produced by its borrower, which is checked where it
 /// writes it.
 fn int_range_facts<T, U>(
@@ -333,10 +342,40 @@ where
                 facts.push_conj(atom.into());
             }
         }
-        (Type::Seq(got), Type::Seq(expected)) if !fits(&got.ty, &expected.ty) => {
-            if let Some(range) = super::seq_elem_range(&expected.ty, value()) {
-                facts.push_conj(range.into());
+        // The elements of a sequence have the facts of their type (`RefinedType::formula_with`),
+        // checked of a sequence of another element type entering it, as an enum's below.
+        (Type::Seq { elem: got, .. }, Type::Seq { elem: expected, .. })
+            if !fits(&got.ty, &expected.ty)
+                && got.ty.clone().strip_refinement() != expected.ty.clone().strip_refinement() =>
+        {
+            let Some(defs) = enum_defs else {
+                unimplemented!(
+                    "a sequence of {} entering one of {} without the enums' definitions",
+                    got.ty.display(),
+                    expected.ty.display()
+                );
+            };
+            let expected = Type::Seq {
+                elem: Box::new(RefinedType::unrefined(
+                    expected.ty.clone().strip_refinement(),
+                )),
+                fixed_len: None,
+            };
+            if !super::has_range_facts(&expected, defs, &mut Vec::new()) {
+                return facts;
             }
+            facts.push_conj(
+                super::type_fact_checks(&expected, defs)
+                    .unwrap_or_else(|ty| {
+                        let message = format!(
+                            "a sequence entering {}: the ranges of the integers a recursive enum \
+                             holds cannot be checked",
+                            ty.display()
+                        );
+                        rustc_middle::ty::tls::with(|tcx| tcx.dcx().fatal(message))
+                    })
+                    .map_free_var(|v| match v {}),
+            );
         }
         (Type::Tuple(got), Type::Tuple(expected)) if got.elems.len() == expected.elems.len() => {
             for (index, (got, expected)) in got.elems.iter().zip(&expected.elems).enumerate() {
@@ -352,13 +391,13 @@ where
                     .subst_value_var(|| expected.kind.deref_term(value())),
             );
         }
-        // An enum's payloads have facts under `THRUST_INT_RANGE` (`RefinedType::formula_with`).
-        // A value entering the type at other arguments (a type parameter, an alias, another
-        // integer type) is checked against them when the type has any; without the enums'
-        // definitions that cannot be told, which no analysis scope lacks.
+        // An enum's payloads have facts (`RefinedType::formula_with`): those of its `char`s, and
+        // under `THRUST_INT_RANGE` those of its integers. A value entering the type at other
+        // arguments (a type parameter, an alias, another integer type) is checked against them
+        // when the type has any; without the enums' definitions that cannot be told, which no
+        // analysis scope lacks.
         (Type::Enum(got), Type::Enum(expected))
-            if super::int_range_mode() != super::IntRange::Off
-                && got.clone().strip_refinement() != expected.clone().strip_refinement() =>
+            if got.clone().strip_refinement() != expected.clone().strip_refinement() =>
         {
             let expected = Type::Enum(expected.clone().strip_refinement());
             let Some(defs) = enum_defs else {
@@ -368,7 +407,7 @@ where
                     expected.display()
                 );
             };
-            if super::has_range_facts(&expected, defs, &mut Vec::new()) {
+            if super::has_payload_facts(&expected, defs) {
                 facts.push_conj(
                     super::type_fact_checks(&expected, defs)
                         .unwrap_or_else(|ty| {

@@ -143,3 +143,52 @@ fn owned_and_shared_content_refinements_are_refinements_of_the_pointer() {
         check_subtype(&outer, &nested).unwrap();
     }
 }
+
+/// No enum is registered: the element types below hold none.
+struct NoEnums;
+
+impl EnumDefProvider for NoEnums {
+    fn enum_def(&self, name: &chc::DatatypeSymbol) -> crate::rty::EnumDatatypeDef {
+        panic!("no enum {name:?} is registered")
+    }
+
+    fn has_enum_def(&self, _name: &chc::DatatypeSymbol) -> bool {
+        false
+    }
+}
+
+fn seq(elem: Type<Closed>) -> Type<Closed> {
+    Type::Seq {
+        elem: Box::new(RefinedType::unrefined(elem)),
+        fixed_len: None,
+    }
+}
+
+#[test]
+fn sequence_of_signed_entering_unsigned_elements_is_checked() {
+    let got = seq(Type::Int(None));
+    let expected = seq(Type::UInt(None));
+    assert!(!int_range_facts(&got, &expected, Some(&NoEnums)).is_top());
+}
+
+#[test]
+fn sequence_of_tuples_with_a_signed_field_entering_unsigned_fields_is_checked() {
+    let got = seq(tuple(
+        RefinedType::unrefined(Type::Int(None)),
+        RefinedType::unrefined(Type::UInt(None)),
+    )
+    .ty);
+    let expected = seq(tuple(
+        RefinedType::unrefined(Type::UInt(None)),
+        RefinedType::unrefined(Type::UInt(None)),
+    )
+    .ty);
+    assert!(!int_range_facts(&got, &expected, Some(&NoEnums)).is_top());
+}
+
+#[test]
+fn sequence_entering_elements_without_facts_needs_no_check() {
+    let got = seq(Type::UInt(None));
+    let expected = seq(Type::Int(None));
+    assert!(int_range_facts(&got, &expected, Some(&NoEnums)).is_top());
+}
