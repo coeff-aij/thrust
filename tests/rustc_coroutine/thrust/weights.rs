@@ -1,6 +1,6 @@
-//! The weight of a selection of indices: when a sequence of indices has no index twice, the
-//! entries of a non-negative weight sequence at those indices sum to at most the whole sum
-//! (`weight_at_le_distinct`). The sums are recursive logic functions over the model of an
+//! The weight of a selection of indices: when two sequences of indices hold no index twice, in
+//! each and between them, the entries of a non-negative weight sequence at those indices sum to at
+//! most the whole sum (`weight_at_le`, the subset-sum bound; `weight_at_le_distinct` for one). The sums are recursive logic functions over the model of an
 //! `IndexVec<u32, I>`, read through `Idx::index_logic` as in `lemmas`, and the lemmas prove the
 //! bound by induction: the weighted form of the counting lemmas L3 and L5 of `lemmas`, with the
 //! weights `ts` a parameter of each lemma. A bit iterator's `produces` states that the indices of
@@ -91,20 +91,31 @@ pub fn weight_l0<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<In
     }
 }
 
-/// The weighted L5: when every index below `b` occurs at most once, the entries below `b` weigh at
-/// most the first `b` entries of `ts`, none of which is negative.
+/// The weighted L5 for two lists: when every index below `b` occurs at most once in the first `k1`
+/// entries of `s1` and the first `k2` of `s2` together, their entries below `b` weigh at most the
+/// first `b` entries of `ts`, none of which is negative.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(b)]
-#[thrust_macros::requires(forall(|x: USize| x < b ==> occ::<I>(x, s, k) <= 1))]
+#[thrust_macros::requires(forall(|x: USize| x < b ==> occ::<I>(x, s1, k1) + occ::<I>(x, s2, k2) <= 1))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < b) || 0 <= (ts)[x]))]
-#[thrust_macros::ensures(weight_below::<I>(ts, s, k, b) <= weight_first(ts, b))]
-pub fn weight_l5<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, b: usize) {
+#[thrust_macros::ensures(weight_below::<I>(ts, s1, k1, b) + weight_below::<I>(ts, s2, k2, b) <= weight_first(ts, b))]
+pub fn weight_l5<I: Idx + thrust_models::Model>(
+    ts: Ghost<Seq<Int>>,
+    s1: Ghost<IndexVec<u32, I>>,
+    k1: usize,
+    s2: Ghost<IndexVec<u32, I>>,
+    k2: usize,
+    b: usize,
+) {
     if b > 0 {
-        weight_l5(ts, s, k, b - 1);
-        weight_l3(ts, s, k, b - 1);
-        weight_of_le(ts, s, k, b - 1);
+        weight_l5(ts, s1, k1, s2, k2, b - 1);
+        weight_l3(ts, s1, k1, b - 1);
+        weight_l3(ts, s2, k2, b - 1);
+        weight_of_le(ts, s1, k1, b - 1);
+        weight_of_le(ts, s2, k2, b - 1);
     } else {
-        weight_l0(ts, s, k, b);
+        weight_l0(ts, s1, k1, b);
+        weight_l0(ts, s2, k2, b);
     }
 }
 
@@ -119,17 +130,26 @@ pub fn weight_all_below<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: G
     }
 }
 
-/// The weights at the indices of `k` distinct entries below `n` sum to at most the first `n`
-/// entries of `ts`, none of which is negative: a selection that yields no index twice weighs no
-/// more than everything.
+/// The subset-sum bound: the weights at the indices of the first `k1` entries of `s1` and the
+/// first `k2` of `s2`, all below `n` and no index twice among them, sum to at most the first `n`
+/// entries of `ts`, none of which is negative.
 #[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|x: USize| occ::<I>(x, s, k) <= 1))]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || I::index_logic(s[j]) < n))]
+#[thrust_macros::requires(forall(|x: USize| occ::<I>(x, s1, k1) + occ::<I>(x, s2, k2) <= 1))]
+#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k1) || I::index_logic(s1[j]) < n))]
+#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k2) || I::index_logic(s2[j]) < n))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= (ts)[x]))]
-#[thrust_macros::ensures(weight_at::<I>(ts, s, k) <= weight_first(ts, n))]
-pub fn weight_at_le<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
-    weight_l5(ts, s, k, n);
-    weight_all_below(ts, s, k, n);
+#[thrust_macros::ensures(weight_at::<I>(ts, s1, k1) + weight_at::<I>(ts, s2, k2) <= weight_first(ts, n))]
+pub fn weight_at_le<I: Idx + thrust_models::Model>(
+    ts: Ghost<Seq<Int>>,
+    s1: Ghost<IndexVec<u32, I>>,
+    k1: usize,
+    s2: Ghost<IndexVec<u32, I>>,
+    k2: usize,
+    n: usize,
+) {
+    weight_l5(ts, s1, k1, s2, k2, n);
+    weight_all_below(ts, s1, k1, n);
+    weight_all_below(ts, s2, k2, n);
 }
 
 /// The weights at the indices of the first `k` entries of `s`, all below `n`, are not negative when
@@ -166,17 +186,18 @@ pub fn weight_at_common_prefix<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>
 #[thrust_macros::ensures(weight_at::<I>(ts, s, k) <= weight_first(ts, n))]
 pub fn weight_at_le_distinct<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, ts: Ghost<Seq<Int>>, k: usize, n: usize) {
     l4_all(s, k);
-    weight_at_le(ts, s, k, n);
+    weight_at_le(ts, s, k, s, 0, n);
 }
 
-// The fail twin of the weights root sets this cfg: `weight_at_le` with its proof unchanged and
-// without the bound on how often an index occurs that it needs, under which an index counted twice can exceed the sum.
+// The fail twin of the weights root sets this cfg: `weight_at_le_distinct` with the proof of
+// `weight_at_le` and without its requirement that no index occurs twice, under which an index
+// counted twice can exceed the sum.
 #[cfg(thrust_weights_fail)]
 #[thrust_macros::lemma]
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || I::index_logic(s[j]) < n))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= ts[x]))]
 #[thrust_macros::ensures(weight_at::<I>(ts, s, k) <= weight_first(ts, n))]
 pub fn weight_at_le_repeated<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
-    weight_l5(ts, s, k, n);
+    weight_l5(ts, s, k, s, 0, n);
     weight_all_below(ts, s, k, n);
 }
