@@ -179,30 +179,54 @@ fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
     Ok((formatted != inner).then(|| formatted.to_owned()))
 }
 
-/// The tokens of `text` as written, delimiters included; `None` where it does not lex.
+/// The operators of more than one character. proc-macro2 gives them as single-character puncts,
+/// each but the last joint to the next, so they are glued back here: `==` and `= =` differ, while
+/// a punct that only happens to stand next to another (`Vec<T>|`, laid out on two lines) does not.
+const GLUED: &[&str] = &[
+    "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "::", "..", "..=", "...", "<<", ">>", "+=",
+    "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=",
+];
+
+/// The tokens of `text` as written, delimiters included, multi-character operators as one
+/// token; `None` where it does not lex.
 fn token_texts(text: &str) -> Option<Vec<String>> {
     fn flatten(stream: TokenStream, out: &mut Vec<String>) {
+        let mut joint_before = false;
         for tt in stream {
-            match tt {
-                TokenTree::Group(group) => {
-                    let (open, close) = match group.delimiter() {
-                        proc_macro2::Delimiter::Parenthesis => ("(", ")"),
-                        proc_macro2::Delimiter::Brace => ("{", "}"),
-                        proc_macro2::Delimiter::Bracket => ("[", "]"),
-                        proc_macro2::Delimiter::None => ("", ""),
-                    };
-                    out.push(open.to_owned());
-                    flatten(group.stream(), out);
-                    out.push(close.to_owned());
-                }
-                TokenTree::Ident(ident) => out.push(ident.to_string()),
-                // `==` and `= =` differ only in the first `=`'s spacing.
-                TokenTree::Punct(punct) => out.push(match punct.spacing() {
-                    Spacing::Joint => format!("{} joint", punct.as_char()),
-                    Spacing::Alone => punct.as_char().to_string(),
-                }),
-                TokenTree::Literal(lit) => out.push(lit.to_string()),
+            let TokenTree::Punct(punct) = tt else {
+                joint_before = false;
+                flatten_other(tt, out);
+                continue;
+            };
+            let c = punct.as_char();
+            let glued = joint_before
+                && out
+                    .last()
+                    .is_some_and(|last| GLUED.contains(&format!("{last}{c}").as_str()));
+            match out.last_mut() {
+                Some(last) if glued => last.push(c),
+                _ => out.push(c.to_string()),
             }
+            joint_before = punct.spacing() == Spacing::Joint;
+        }
+    }
+    fn flatten_other(tt: TokenTree, out: &mut Vec<String>) {
+        match tt {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    proc_macro2::Delimiter::Parenthesis => ("(", ")"),
+                    proc_macro2::Delimiter::Brace => ("{", "}"),
+                    proc_macro2::Delimiter::Bracket => ("[", "]"),
+                    proc_macro2::Delimiter::None => ("", ""),
+                };
+                out.push(open.to_owned());
+                flatten(group.stream(), out);
+                out.push(close.to_owned());
+            }
+            TokenTree::Ident(ident) => out.push(ident.to_string()),
+            TokenTree::Literal(lit) => out.push(lit.to_string()),
+            // `flatten` takes the puncts.
+            TokenTree::Punct(punct) => out.push(punct.as_char().to_string()),
         }
     }
     let stream: TokenStream = text.parse().ok()?;

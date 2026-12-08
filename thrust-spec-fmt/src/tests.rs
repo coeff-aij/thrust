@@ -143,6 +143,7 @@ fn keeps_a_closure_block_body_on_the_header_line() {
 fn tells_a_split_operator_from_a_joined_one() {
     assert_ne!(token_texts("a == b"), token_texts("a = = b"));
     assert_eq!(token_texts("a==b"), token_texts("a  ==  b"));
+    assert_eq!(token_texts("|v: Vec<T>| v"), token_texts("|v: Vec<T>\n| v"));
 }
 
 #[test]
