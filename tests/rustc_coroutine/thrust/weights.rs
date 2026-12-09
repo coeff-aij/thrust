@@ -58,7 +58,10 @@ pub fn weight_of<I: Idx + thrust_models::Model>(ts: Seq<Int>, s: IndexVec<u32, I
 /// The weighted L3: a bound one higher adds the weight of the entries at the bound.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(weight_below::<I>(ts, s, k, b + 1) == weight_below::<I>(ts, s, k, b) + weight_of::<I>(ts, s, k, b))]
+#[thrust_macros::ensures(
+    weight_below::<I>(ts, s, k, b + 1)
+        == weight_below::<I>(ts, s, k, b) + weight_of::<I>(ts, s, k, b)
+)]
 pub fn weight_l3<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, b: usize) {
     if k > 0 {
         weight_l3(ts, s, k - 1, b);
@@ -96,9 +99,12 @@ pub fn weight_l0<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<In
 /// first `b` entries of `ts`, none of which is negative.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(b)]
-#[thrust_macros::requires(forall(|x: USize| x < b ==> occ::<I>(x, s1, k1) + occ::<I>(x, s2, k2) <= 1))]
+#[thrust_macros::requires(forall(|x: USize|
+    x < b ==> occ::<I>(x, s1, k1) + occ::<I>(x, s2, k2) <= 1))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < b) || 0 <= (ts)[x]))]
-#[thrust_macros::ensures(weight_below::<I>(ts, s1, k1, b) + weight_below::<I>(ts, s2, k2, b) <= weight_first(ts, b))]
+#[thrust_macros::ensures(
+    weight_below::<I>(ts, s1, k1, b) + weight_below::<I>(ts, s2, k2, b) <= weight_first(ts, b)
+)]
 pub fn weight_l5<I: Idx + thrust_models::Model>(
     ts: Ghost<Seq<Int>>,
     s1: Ghost<IndexVec<u32, I>>,
@@ -138,7 +144,9 @@ pub fn weight_all_below<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: G
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k1) || I::index_logic(s1[j]) < n))]
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k2) || I::index_logic(s2[j]) < n))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= (ts)[x]))]
-#[thrust_macros::ensures(weight_at::<I>(ts, s1, k1) + weight_at::<I>(ts, s2, k2) <= weight_first(ts, n))]
+#[thrust_macros::ensures(
+    weight_at::<I>(ts, s1, k1) + weight_at::<I>(ts, s2, k2) <= weight_first(ts, n)
+)]
 pub fn weight_at_le<I: Idx + thrust_models::Model>(
     ts: Ghost<Seq<Int>>,
     s1: Ghost<IndexVec<u32, I>>,

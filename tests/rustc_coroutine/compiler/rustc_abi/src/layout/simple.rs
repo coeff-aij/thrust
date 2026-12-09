@@ -20,9 +20,16 @@ impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
     // `Arbitrary`, two offsets, the first 0, and the memory order 0, 1.
     #[thrust_macros::requires(Scalar::wf_in(a, C::dl(*cx)) && Scalar::wf_in(b, C::dl(*cx)))]
     #[thrust_macros::requires(forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z)))]
-    #[thrust_macros::requires(forall(|k: USize| k == 0usize || k == 1usize ==> <FieldIdx as Idx>::can_new(k)))]
-    #[thrust_macros::ensures(exists(|o: IndexVec<FieldIdx, Size>, m: IndexVec<u32, FieldIdx>,
-            os: Seq<Size>, ms: Seq<<FieldIdx as thrust_models::Model>::Ty>, i0: USize, i1: USize|
+    #[thrust_macros::requires(forall(|k: USize|
+        k == 0usize || k == 1usize ==> <FieldIdx as Idx>::can_new(k)))]
+    #[thrust_macros::ensures(exists(|
+        o: IndexVec<FieldIdx, Size>,
+        m: IndexVec<u32, FieldIdx>,
+        os: Seq<Size>,
+        ms: Seq<<FieldIdx as thrust_models::Model>::Ty>,
+        i0: USize,
+        i1: USize
+    |
         result.fields == FieldsShape::Arbitrary { offsets: o, in_memory_order: m }
             && os == o
             && ms == m

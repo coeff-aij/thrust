@@ -8,28 +8,36 @@ use thrust_models::model::BitVec;
 
 // The two methods `Niche::available` calls. Each is exact over 128-bit bit-vectors.
 #[thrust::extern_spec_fn]
-#[thrust_macros::ensures(result == (BitVec::<128, false>::from_int(x) + BitVec::from_int(y)).to_int())]
+#[thrust_macros::ensures(
+    result == (BitVec::<128, false>::from_int(x) + BitVec::from_int(y)).to_int()
+)]
 fn _extern_spec_u128_wrapping_add(x: u128, y: u128) -> u128 {
     u128::wrapping_add(x, y)
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::ensures(result == (BitVec::<128, false>::from_int(x) - BitVec::from_int(y)).to_int())]
+#[thrust_macros::ensures(
+    result == (BitVec::<128, false>::from_int(x) - BitVec::from_int(y)).to_int()
+)]
 fn _extern_spec_u128_wrapping_sub(x: u128, y: u128) -> u128 {
     u128::wrapping_sub(x, y)
 }
 
 // `Hash64::wrapping_add` and the layout seeds, exact over 64-bit bit-vectors.
 #[thrust::extern_spec_fn]
-#[thrust_macros::ensures(result == (BitVec::<64, false>::from_int(x) + BitVec::from_int(y)).to_int())]
+#[thrust_macros::ensures(
+    result == (BitVec::<64, false>::from_int(x) + BitVec::from_int(y)).to_int()
+)]
 fn _extern_spec_u64_wrapping_add(x: u64, y: u64) -> u64 {
     u64::wrapping_add(x, y)
 }
 
 // `BitIter::next`'s offset, exact over the values of a 64-bit `usize`.
 #[thrust::extern_spec_fn]
-#[thrust_macros::ensures((x + y <= 18446744073709551615usize && result == x + y)
-    || (18446744073709551615usize < x + y && result == x + y - 18446744073709551615usize - 1))]
+#[thrust_macros::ensures(
+    (x + y <= 18446744073709551615usize && result == x + y)
+        || (18446744073709551615usize < x + y && result == x + y - 18446744073709551615usize - 1)
+)]
 fn _extern_spec_usize_wrapping_add(x: usize, y: usize) -> usize {
     usize::wrapping_add(x, y)
 }
@@ -37,8 +45,11 @@ fn _extern_spec_usize_wrapping_add(x: usize, y: usize) -> usize {
 // `fold` over a slice iterator calls the closure on each item from the cursor on. Its result is
 // not stated: the case study only needs that it does not panic.
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(thrust_models::forall(|c: thrust_models::model::Closure<F>,
-    b: <B as thrust_models::Model>::Ty, x: <&'a T as thrust_models::Model>::Ty|
+#[thrust_macros::requires(thrust_models::forall(|
+    c: thrust_models::model::Closure<F>,
+    b: <B as thrust_models::Model>::Ty,
+    x: <&'a T as thrust_models::Model>::Ty
+|
     thrust_macros::pre!(c(b, x))))]
 #[thrust_macros::ensures(true)]
 fn _extern_spec_slice_iter_fold<'a, T, B, F>(it: core::slice::Iter<'a, T>, init: B, f: F) -> B

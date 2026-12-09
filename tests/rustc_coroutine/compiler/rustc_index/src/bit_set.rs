@@ -50,8 +50,7 @@ impl<T: Idx> DenseBitSet<T> {
             && dist.1 == self.1.store(i / 64, dist.1[i / 64])
             && dist.1[i / 64]
                 == (BitVec::<64, false>::from_int(self.1[i / 64])
-                    | (BitVec::from_int(1) << BitVec::from_int(i % 64)))
-                .to_int()
+                    | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
     }
 
     /// `forall i: !Self::mem(self, i)` over the positions the word sequence
@@ -74,7 +73,9 @@ impl<T: Idx> DenseBitSet<T> {
     #[thrust::opaque]
     pub(crate) fn words_cover_domain(self) -> bool {
         self.1.len() == (self.0 + 63) / 64
-            && forall(|k: USize| !(0 <= k && k < self.1.len()) || (0 <= self.1[k] && self.1[k] <= 18446744073709551615u64))
+            && forall(|k: USize|
+                !(0 <= k && k < self.1.len())
+                    || (0 <= self.1[k] && self.1[k] <= 18446744073709551615u64))
             && forall(|p: USize| !(self.0 <= p && p < 64 * self.1.len()) || bit(self.1, p) == 0)
     }
 
@@ -90,7 +91,8 @@ impl<T: Idx> DenseBitSet<T> {
     #[thrust_macros::ensures(result.0 == domain_size)]
     #[thrust_macros::ensures(Self::no_mem(result))]
     // What `no_mem` gives of the members, for the code that does not reveal `mem`.
-    #[thrust_macros::ensures(forall(|i: USize| 0 <= i && i < domain_size ==> !Self::mem(result, i)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        0 <= i && i < domain_size ==> !Self::mem(result, i)))]
     #[thrust_macros::ensures(Self::words_cover_domain(result))]
     #[thrust_macros::ensures(Self::card(result) == 0)]
     pub fn new_empty(domain_size: usize) -> DenseBitSet<T> {
@@ -122,8 +124,10 @@ impl<T: Idx> DenseBitSet<T> {
     #[inline]
     #[thrust_macros::requires(forall(|i: USize| <T as Idx>::index_is(elem, i) ==> i < (*self).0))]
     #[thrust_macros::requires(Self::words_cover_domain(*self))]
-    #[thrust_macros::ensures(forall(|i: USize| <T as Idx>::index_is(elem, i) && (result == true) ==> Self::mem(*self, i)))]
-    #[thrust_macros::ensures(forall(|i: USize| <T as Idx>::index_is(elem, i) && Self::mem(*self, i) ==> (result == true)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <T as Idx>::index_is(elem, i) && (result == true) ==> Self::mem(*self, i)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <T as Idx>::index_is(elem, i) && Self::mem(*self, i) ==> (result == true)))]
     pub fn contains(&self, elem: T) -> bool {
         assert!(elem.index() < self.domain_size);
         let (word_index, mask) = word_index_and_mask(elem);
@@ -144,14 +148,19 @@ impl<T: Idx> DenseBitSet<T> {
     // `Self::inserted` gives, for `i` the index of `elem`, `Self::mem(!self, i)` and
     // `forall j != i: Self::mem(!self, j) <==> Self::mem(*self, j)`, stated below for the code
     // that does not reveal `mem`.
-    #[thrust_macros::ensures(forall(|i: USize| <T as Idx>::index_is(elem, i)
-        ==> Self::inserted(*self, i, !self)))]
-    #[thrust_macros::ensures(forall(|i: USize| <T as Idx>::index_is(elem, i) ==> Self::mem(!self, i)))]
-    #[thrust_macros::ensures(forall(|i: USize, j: USize| <T as Idx>::index_is(elem, i) && 0 <= j && j < (*self).0 && j != i
-        ==> (Self::mem(!self, j) == Self::mem(*self, j))))]
-    #[thrust_macros::ensures(forall(|i: USize| <T as Idx>::index_is(elem, i) && (result == true) ==> !Self::mem(*self, i)))]
-    #[thrust_macros::ensures(forall(|i: USize| <T as Idx>::index_is(elem, i) && Self::mem(*self, i) ==> (result == false)))]
-    #[thrust_macros::ensures(forall(|i: USize| <T as Idx>::index_is(elem, i) && !Self::mem(*self, i) ==> (result == true)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <T as Idx>::index_is(elem, i) ==> Self::inserted(*self, i, !self)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <T as Idx>::index_is(elem, i) ==> Self::mem(!self, i)))]
+    #[thrust_macros::ensures(forall(|i: USize, j: USize|
+        <T as Idx>::index_is(elem, i) && 0 <= j && j < (*self).0 && j != i
+            ==> (Self::mem(!self, j) == Self::mem(*self, j))))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <T as Idx>::index_is(elem, i) && (result == true) ==> !Self::mem(*self, i)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <T as Idx>::index_is(elem, i) && Self::mem(*self, i) ==> (result == false)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <T as Idx>::index_is(elem, i) && !Self::mem(*self, i) ==> (result == true)))]
     #[thrust_macros::ensures((result == true) ==> Self::card(!self) == Self::card(*self) + 1)]
     #[thrust_macros::ensures((result == false) ==> Self::card(!self) == Self::card(*self))]
     #[thrust_macros::ensures(Self::card(!self) <= (!self).0)]
@@ -203,13 +212,17 @@ impl<T: Idx> DenseBitSet<T> {
     // past `domain_size` (`words_cover_domain`), a `usize`.
     #[inline]
     #[thrust::reveal]
-    #[thrust_macros::requires(Self::words_cover_domain(*self) && (*self).0 <= 18446744073709551615usize)]
+    #[thrust_macros::requires(
+        Self::words_cover_domain(*self) && (*self).0 <= 18446744073709551615usize
+    )]
     #[thrust_macros::ensures(BitIter::<T>::tracks_words(result))]
     #[thrust_macros::ensures(result.4 == (*self).0 && result.5 == 0)]
     #[thrust_macros::ensures(0 <= result.6 && result.6 <= (*self).0)]
     #[thrust_macros::ensures(result.6 == Self::card(*self))]
-    #[thrust_macros::ensures(forall(|k: USize| result.7[k] != 0 ==> (0 <= k && k < (*self).0 && Self::mem(*self, k))))]
-    #[thrust_macros::ensures(forall(|k: USize| 0 <= k && k < (*self).0 && Self::mem(*self, k) ==> result.7[k] != 0))]
+    #[thrust_macros::ensures(forall(|k: USize|
+        result.7[k] != 0 ==> (0 <= k && k < (*self).0 && Self::mem(*self, k))))]
+    #[thrust_macros::ensures(forall(|k: USize|
+        0 <= k && k < (*self).0 && Self::mem(*self, k) ==> result.7[k] != 0))]
     pub fn iter(&self) -> BitIter<'_, T> {
         let words = &self.words;
         let mut it = BitIter::new(words);
@@ -221,8 +234,13 @@ impl<T: Idx> DenseBitSet<T> {
         thrust_macros::proof!(ones_to_come_at_start(s, WORD_BITS * words.len()));
         thrust_macros::proof!(bits_to_come_at_start(s));
         it.bound = thrust_macros::ghost!(|domain_size: usize| -> USize { domain_size });
-        it.left = thrust_macros::ghost!(|words: &Vec<Word>, domain_size: usize| -> USize { ones(*words, domain_size) });
-        it.rest = thrust_macros::ghost!(|words: &Vec<Word>, domain_size: usize| -> Array<USize, Int> { member_flags(*words, domain_size) });
+        it.left = thrust_macros::ghost!(|words: &Vec<Word>, domain_size: usize| -> USize {
+            ones(*words, domain_size)
+        });
+        it.rest = thrust_macros::ghost!(|
+            words: &Vec<Word>,
+            domain_size: usize
+        | -> Array<USize, Int> { member_flags(*words, domain_size) });
         it
     }
 }
@@ -272,7 +290,8 @@ impl<'a> Iterator for WordIter<'a> {
     #[thrust_macros::ensures(Self::same_words(*self, !self))]
     #[thrust_macros::ensures(forall(|n: USize, p: USize|
         Self::words_len_is(*self, n) && p == (*self).1
-            ==> (p < n ==> exists(|x: USize| result == Some(&x) && Self::word_is(*self, p, x))
+            ==> (p < n
+                ==> exists(|x: USize| result == Some(&x) && Self::word_is(*self, p, x))
                     && p + 1 == (!self).1)
                 && (n <= p ==> result == None && (!self).1 == (*self).1)))]
     fn next(&mut self) -> Option<&'a Word> {
@@ -300,7 +319,8 @@ impl<'a> IteratorSpec for WordIter<'a> {
             && self.1 <= o.1
             && o.1 <= self.0.len()
             && visited.len() == o.1 - self.1
-            && forall(|i: USize| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
+            && forall(|i: USize|
+                !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
     }
 
     #[thrust_macros::predicate]
@@ -374,15 +394,18 @@ impl<'a, T: Idx> BitIter<'a, T> {
             && self.4 <= 18446744073709551615usize
             && 0 <= self.0
             && self.0 <= 18446744073709551615u64
-            && forall(|i: USize| !(self.2.1 <= i && i < self.2.0.len())
-                || (0 <= self.2.0[i] && self.2.0[i] <= 18446744073709551615u64))
+            && forall(|i: USize|
+                !(self.2.1 <= i && i < self.2.0.len())
+                    || (0 <= self.2.0[i] && self.2.0[i] <= 18446744073709551615u64))
             && (!(self.2.1 == 0) || (self.0 == 0 && self.1 == 18446744073709551552usize))
             && (!(0 < self.2.1) || self.1 == 64 * (self.2.1 - 1) || self.4 <= 64 * (self.2.1 - 1))
             && self.6 == ones_to_come(*self.2.0, self.2.1, self.0, 64 * self.2.0.len())
-            && forall(|k: USize| (self.7[k] != 0)
-                == (0 <= k && k < self.4 && bit_to_come(*self.2.0, self.2.1, self.0, k) == 1))
-            && forall(|p: USize| !(self.4 <= p && p < 64 * self.2.0.len())
-                || bit_to_come(*self.2.0, self.2.1, self.0, p) == 0)
+            && forall(|k: USize|
+                (self.7[k] != 0)
+                    == (0 <= k && k < self.4 && bit_to_come(*self.2.0, self.2.1, self.0, k) == 1))
+            && forall(|p: USize|
+                !(self.4 <= p && p < 64 * self.2.0.len())
+                    || bit_to_come(*self.2.0, self.2.1, self.0, p) == 0)
     }
 }
 
@@ -423,37 +446,61 @@ impl<'a, T: Idx + thrust_models::Model> Iterator for BitIter<'a, T>
     #[thrust_macros::ensures(
         <Self as IteratorSpec>::inv(!self)
             && (result == None ==> <Self as IteratorSpec>::completed(self))
-            && forall(|x: <T as thrust_models::Model>::Ty| result == Some(x)
-                ==> <Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self))
+            && forall(|x: <T as thrust_models::Model>::Ty|
+                result == Some(x)
+                    ==> <Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self))
     )]
     fn next(&mut self) -> Option<T> {
         // Rewrite (rewrites.md S11): `self` is named `this`, which the loop invariant reads, and
         // the ghost state drops the member yielded.
         let this = self;
         loop {
-            thrust_macros::invariant!(
-                |this: &mut BitIter<'a, T>, self: thrust_models::FnParam<&mut BitIter<'a, T>>|
-                    !this == !self.at_entry()
-                        && <BitIter<'a, T> as IteratorSpec>::inv(*this)
-                        && *(*this).2.0 == *(*self.at_entry()).2.0
-                        && (*this).4 == (*self.at_entry()).4
-                        && (*this).5 == (*self.at_entry()).5
-                        && (*this).6 == (*self.at_entry()).6
-                        && (*this).7 == (*self.at_entry()).7
-            );
-            let s = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> Seq<USize> { *(*this).2.0 });
+            thrust_macros::invariant!(|
+                this: &mut BitIter<'a, T>,
+                self: thrust_models::FnParam<&mut BitIter<'a, T>>
+            |
+                !this == !self.at_entry()
+                    && <BitIter<'a, T> as IteratorSpec>::inv(*this)
+                    && *(*this).2.0 == *(*self.at_entry()).2.0
+                    && (*this).4 == (*self.at_entry()).4
+                    && (*this).5 == (*self.at_entry()).5
+                    && (*this).6 == (*self.at_entry()).6
+                    && (*this).7 == (*self.at_entry()).7);
+            let s = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> Seq<USize> {
+                *(*this).2.0
+            });
             if this.word != 0 {
                 let bit_pos = this.word.trailing_zeros() as usize;
-                let word = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).0 });
-                this.word ^= 1 << bit_pos;
-                thrust_macros::proof!(bits_to_come_clear(s, this.iter.pos, word, bit_pos, this.word));
-                thrust_macros::proof!(ones_to_come_clear(s, this.iter.pos, word, bit_pos, this.word, WORD_BITS * this.iter.words.len()));
-                thrust_macros::proof!(ones_to_come_le(s, this.iter.pos, this.word, WORD_BITS * this.iter.words.len()));
-                this.count = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).5 + 1 });
-                this.left = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).6 - 1 });
-                this.rest = thrust_macros::ghost!(|this: &mut BitIter<'a, T>, bit_pos: usize| -> Array<USize, Int> {
-                    without_flag((*this).7, bit_pos + (*this).1)
+                let word = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize {
+                    (*this).0
                 });
+                this.word ^= 1 << bit_pos;
+                thrust_macros::proof!(
+                    bits_to_come_clear(s, this.iter.pos, word, bit_pos, this.word)
+                );
+                thrust_macros::proof!(
+                    ones_to_come_clear(
+                        s,
+                        this.iter.pos,
+                        word,
+                        bit_pos,
+                        this.word,
+                        WORD_BITS * this.iter.words.len()
+                    )
+                );
+                thrust_macros::proof!(
+                    ones_to_come_le(s, this.iter.pos, this.word, WORD_BITS * this.iter.words.len())
+                );
+                this.count = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize {
+                    (*this).5 + 1
+                });
+                this.left = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize {
+                    (*this).6 - 1
+                });
+                this.rest = thrust_macros::ghost!(|
+                    this: &mut BitIter<'a, T>,
+                    bit_pos: usize
+                | -> Array<USize, Int> { without_flag((*this).7, bit_pos + (*this).1) });
                 #[cfg(thrust_bititer_body_fail)]
                 return Some(T::new(bit_pos + this.offset + 1));
                 #[cfg(not(thrust_bititer_body_fail))]
@@ -461,11 +508,15 @@ impl<'a, T: Idx + thrust_models::Model> Iterator for BitIter<'a, T>
             }
 
             thrust_macros::proof!(bits_to_come_exhausted(s, this.iter.pos));
-            thrust_macros::proof!(ones_to_come_exhausted(s, this.iter.pos, WORD_BITS * this.iter.words.len()));
+            thrust_macros::proof!(
+                ones_to_come_exhausted(s, this.iter.pos, WORD_BITS * this.iter.words.len())
+            );
             this.word = *this.iter.next()?;
             this.offset = this.offset.wrapping_add(WORD_BITS);
             thrust_macros::proof!(bits_to_come_next_word(s, this.iter.pos));
-            thrust_macros::proof!(ones_to_come_next_word(s, this.iter.pos, WORD_BITS * this.iter.words.len()));
+            thrust_macros::proof!(
+                ones_to_come_next_word(s, this.iter.pos, WORD_BITS * this.iter.words.len())
+            );
         }
     }
 }
@@ -562,10 +613,13 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
             self.words.len() == self.num_rows * rw
                 && 64 * rw >= self.num_columns
                 && 64 * rw < self.num_columns + 64
-        }) && 0 <= *self.col_bound && *self.col_bound <= self.num_columns
+        })
+            && 0 <= *self.col_bound
+            && *self.col_bound <= self.num_columns
             && self.num_columns <= 18446744073709551615usize
-            && forall(|k: usize| !(0 <= k && k < self.words.len())
-                || (0 <= self.words[k] && self.words[k] <= 18446744073709551615u64))
+            && forall(|k: usize|
+                !(0 <= k && k < self.words.len())
+                    || (0 <= self.words[k] && self.words[k] <= 18446744073709551615u64))
     }
 
     /// Every set bit is at a column below `b`: the fact the ghost `col_bound` stands for
@@ -577,7 +631,9 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
     pub(crate) fn cols_below(self, b: usize) -> bool {
         forall(|r: usize, c: usize|
             !(0 <= r && r < self.num_rows && b <= c && c < 64 * ((self.num_columns + 63) / 64))
-                || (BitVec::<64, false>::from_int(self.words[r * ((self.num_columns + 63) / 64) + c / 64])
+                || (BitVec::<64, false>::from_int(
+                    self.words[r * ((self.num_columns + 63) / 64) + c / 64]
+                )
                     >> BitVec::from_int(c % 64))
                     & BitVec::from_int(1)
                     == BitVec::from_int(0))
@@ -590,12 +646,13 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
     #[thrust::reveal]
     #[thrust::callable]
     #[thrust_macros::requires(Self::wf(*self))]
-    #[thrust_macros::requires(forall(|i: USize| <R as Idx>::index_is(row, i) ==> i < (*self).num_rows))]
+    #[thrust_macros::requires(forall(|i: USize|
+        <R as Idx>::index_is(row, i) ==> i < (*self).num_rows))]
     #[thrust_macros::ensures(result.0 <= result.1)]
     #[thrust_macros::ensures(result.1 <= (*self).words.len())]
     #[thrust_macros::ensures(result.1 == result.0 + ((*self).num_columns + 63) / 64)]
-    #[thrust_macros::ensures(forall(|i: USize| <R as Idx>::index_is(row, i)
-        ==> result.0 == i * (((*self).num_columns + 63) / 64)))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <R as Idx>::index_is(row, i) ==> result.0 == i * (((*self).num_columns + 63) / 64)))]
     fn range(&self, row: R) -> (usize, usize) {
         let words_per_row = num_words(self.num_columns);
         let start = row.index() * words_per_row;
@@ -607,7 +664,8 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
     #[thrust::reveal]
     #[thrust_macros::requires(Self::wf(*self))]
     #[thrust_macros::requires(Self::cols_below(*self, *(*self).col_bound))]
-    #[thrust_macros::requires(forall(|i: USize| <R as Idx>::index_is(row, i) ==> i < (*self).num_rows))]
+    #[thrust_macros::requires(forall(|i: USize|
+        <R as Idx>::index_is(row, i) ==> i < (*self).num_rows))]
     #[thrust_macros::ensures(BitIter::<C>::tracks_words(result))]
     #[thrust_macros::ensures(result.4 == *(*self).col_bound && result.5 == 0)]
     #[thrust_macros::ensures(0 <= result.6 && result.6 <= *(*self).col_bound)]
@@ -630,15 +688,21 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
         thrust_macros::proof!(ones_to_come_at_start(s, WORD_BITS * words.len()));
         thrust_macros::proof!(bits_to_come_at_start(s));
         it.bound = thrust_macros::ghost!(|col_bound: &Ghost<USize>| -> USize { *col_bound });
-        it.left = thrust_macros::ghost!(|words: &[Word], col_bound: &Ghost<USize>| -> USize { ones(*words, *col_bound) });
-        it.rest = thrust_macros::ghost!(|words: &[Word], col_bound: &Ghost<USize>| -> Array<USize, Int> { member_flags(*words, *col_bound) });
+        it.left = thrust_macros::ghost!(|words: &[Word], col_bound: &Ghost<USize>| -> USize {
+            ones(*words, *col_bound)
+        });
+        it.rest = thrust_macros::ghost!(|
+            words: &[Word],
+            col_bound: &Ghost<USize>
+        | -> Array<USize, Int> { member_flags(*words, *col_bound) });
         it
     }
 
     #[thrust::reveal]
     #[thrust::callable]
     #[thrust_macros::requires(Self::wf(*self))]
-    #[thrust_macros::requires(forall(|i: USize| <R as Idx>::index_is(row, i) ==> i < (*self).num_rows))]
+    #[thrust_macros::requires(forall(|i: USize|
+        <R as Idx>::index_is(row, i) ==> i < (*self).num_rows))]
     pub fn count(&self, row: R) -> usize {
         let (start, end) = self.range(row);
         count_ones(&self.words[start..end])
@@ -652,10 +716,13 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
 #[thrust_macros::requires(BitMatrix::<R, C>::wf(*m) && BitMatrix::<R, C>::cols_below(*m, b))]
 #[thrust_macros::requires(0 <= i && i < (*m).num_rows && all == (*m).words)]
 #[thrust_macros::requires(r == (((*m).num_columns + 63) / 64) && a == i * r)]
-#[thrust_macros::ensures(forall(|c: USize| !(b <= c && c < 64 * r)
-    || (BitVec::<64, false>::from_int(all[a + c / 64]) >> BitVec::from_int(c % 64)) & BitVec::from_int(1)
-        == BitVec::from_int(0)))]
-#[thrust_macros::ensures(forall(|k: USize| !(0 <= k && k < all.len()) || (0 <= all[k] && all[k] <= 18446744073709551615u64)))]
+#[thrust_macros::ensures(forall(|c: USize|
+    !(b <= c && c < 64 * r)
+        || (BitVec::<64, false>::from_int(all[a + c / 64]) >> BitVec::from_int(c % 64))
+            & BitVec::from_int(1)
+            == BitVec::from_int(0)))]
+#[thrust_macros::ensures(forall(|k: USize|
+    !(0 <= k && k < all.len()) || (0 <= all[k] && all[k] <= 18446744073709551615u64)))]
 fn row_cols_below<R: Idx, C: Idx>(
     m: &BitMatrix<R, C>,
     all: Ghost<Seq<USize>>,
@@ -668,10 +735,12 @@ fn row_cols_below<R: Idx, C: Idx>(
 /// The `r` words of `all` from `a`, `s`, are those words, 64-bit values when `all`'s are.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(0 <= a && 0 <= r && a + r <= all.len() && s == all.subsequence(a, a + r))]
-#[thrust_macros::requires(forall(|k: USize| !(0 <= k && k < all.len()) || (0 <= all[k] && all[k] <= 18446744073709551615u64)))]
+#[thrust_macros::requires(forall(|k: USize|
+    !(0 <= k && k < all.len()) || (0 <= all[k] && all[k] <= 18446744073709551615u64)))]
 #[thrust_macros::ensures(s.len() == r)]
 #[thrust_macros::ensures(forall(|k: USize| !(0 <= k && k < r) || s[k] == all[a + k]))]
-#[thrust_macros::ensures(forall(|k: USize| !(0 <= k && k < s.len()) || (0 <= s[k] && s[k] <= 18446744073709551615u64)))]
+#[thrust_macros::ensures(forall(|k: USize|
+    !(0 <= k && k < s.len()) || (0 <= s[k] && s[k] <= 18446744073709551615u64)))]
 fn row_words(all: Ghost<Seq<USize>>, s: Ghost<Seq<USize>>, a: usize, r: usize) {}
 
 /// The `r` words `s` of `all` from `a` have no bit set at or past `b` when `all`'s bits there
@@ -679,9 +748,11 @@ fn row_words(all: Ghost<Seq<USize>>, s: Ghost<Seq<USize>>, a: usize, r: usize) {
 #[thrust_macros::lemma]
 #[thrust_macros::requires(0 <= a && 0 <= r && s.len() == r)]
 #[thrust_macros::requires(forall(|k: USize| !(0 <= k && k < r) || s[k] == all[a + k]))]
-#[thrust_macros::requires(forall(|c: USize| !(b <= c && c < 64 * r)
-    || (BitVec::<64, false>::from_int(all[a + c / 64]) >> BitVec::from_int(c % 64)) & BitVec::from_int(1)
-        == BitVec::from_int(0)))]
+#[thrust_macros::requires(forall(|c: USize|
+    !(b <= c && c < 64 * r)
+        || (BitVec::<64, false>::from_int(all[a + c / 64]) >> BitVec::from_int(c % 64))
+            & BitVec::from_int(1)
+            == BitVec::from_int(0)))]
 #[thrust_macros::ensures(forall(|p: USize| !(b <= p && p < 64 * s.len()) || bit(s, p) == 0))]
 fn row_bits_clear(all: Ghost<Seq<USize>>, s: Ghost<Seq<USize>>, a: usize, r: usize, b: Ghost<USize>) {
     bits_clear_of(s);
@@ -756,8 +827,7 @@ mod bits {
     pub(crate) fn bit(words: Seq<USize>, i: USize) -> Int {
         if (BitVec::<64, false>::from_int(words[i / 64]) >> BitVec::from_int(i % 64))
             & BitVec::from_int(1)
-            == BitVec::from_int(1)
-        {
+            == BitVec::from_int(1) {
             1
         } else {
             0
@@ -788,7 +858,9 @@ mod bits {
     /// The masked last word of `s` is a 64-bit value.
     #[thrust::reveal]
     #[thrust_macros::lemma]
-    #[thrust_macros::ensures(0 <= masked(s[s.len() - 1], n) && masked(s[s.len() - 1], n) <= 18446744073709551615u64)]
+    #[thrust_macros::ensures(
+        0 <= masked(s[s.len() - 1], n) && masked(s[s.len() - 1], n) <= 18446744073709551615u64
+    )]
     pub(crate) fn masked_range(s: Ghost<Seq<USize>>, n: usize) {}
 
     /// `masked`'s definition, for `clear_excess_bits_in_final_word`.
@@ -819,8 +891,11 @@ mod bits {
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 <= i && i / 64 < s.len() && 0 <= p && p / 64 < s.len())]
-    #[thrust_macros::requires(w == (BitVec::<64, false>::from_int(s[i / 64])
-        | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int())]
+    #[thrust_macros::requires(
+        w
+            == (BitVec::<64, false>::from_int(s[i / 64])
+                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+    )]
     #[thrust_macros::ensures(bit(s.store(i / 64, w), i) == 1)]
     #[thrust_macros::ensures(bit(s, i) == 0 || bit(s, i) == 1)]
     #[thrust_macros::ensures(p == i || bit(s.store(i / 64, w), p) == bit(s, p))]
@@ -830,16 +905,24 @@ mod bits {
     /// word, a 64-bit value, is unchanged exactly when bit `i` was set.
     #[thrust::reveal]
     #[thrust_macros::lemma]
-    #[thrust_macros::requires(0 <= i && i / 64 < s.len() && 0 <= s[i / 64] && s[i / 64] <= 18446744073709551615u64)]
-    #[thrust_macros::requires(w == (BitVec::<64, false>::from_int(s[i / 64])
-        | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int())]
+    #[thrust_macros::requires(
+        0 <= i && i / 64 < s.len() && 0 <= s[i / 64] && s[i / 64] <= 18446744073709551615u64
+    )]
+    #[thrust_macros::requires(
+        w
+            == (BitVec::<64, false>::from_int(s[i / 64])
+                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+    )]
     // The word, restated so that the caller's `DenseBitSet::inserted` reads it after the call.
-    #[thrust_macros::ensures(w == (BitVec::<64, false>::from_int(s[i / 64])
-        | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int())]
+    #[thrust_macros::ensures(
+        w
+            == (BitVec::<64, false>::from_int(s[i / 64])
+                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+    )]
     #[thrust_macros::ensures(bit(s.store(i / 64, w), i) == 1)]
     #[thrust_macros::ensures(bit(s, i) == 0 || bit(s, i) == 1)]
-    #[thrust_macros::ensures(forall(|p: USize| 0 <= p && p / 64 < s.len() && p != i
-        ==> bit(s.store(i / 64, w), p) == bit(s, p)))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        0 <= p && p / 64 < s.len() && p != i ==> bit(s.store(i / 64, w), p) == bit(s, p)))]
     #[thrust_macros::ensures((w == s[i / 64]) == (bit(s, i) == 1))]
     pub(crate) fn set_bit(s: Ghost<Seq<USize>>, w: u64, i: usize) {}
 
@@ -853,7 +936,8 @@ mod bits {
     /// The bits of a word of all ones are set.
     #[thrust::reveal]
     #[thrust_macros::lemma]
-    #[thrust_macros::ensures(forall(|p: USize| 0 <= p && s[p / 64] == 18446744073709551615u64 ==> bit(s, p) == 1))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        0 <= p && s[p / 64] == 18446744073709551615u64 ==> bit(s, p) == 1))]
     pub(crate) fn full_word_bits(s: Ghost<Seq<USize>>) {}
 
     /// The bits of a zero word are clear.
@@ -867,19 +951,22 @@ mod bits {
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::requires(x == 18446744073709551615u64)]
-    #[thrust_macros::ensures(forall(|p: USize| 0 <= p && p % 64 < n % 64 && s[p / 64] == masked(x, n)
-        ==> bit(s, p) == 1))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        0 <= p && p % 64 < n % 64 && s[p / 64] == masked(x, n) ==> bit(s, p) == 1))]
     pub(crate) fn low_mask_bits(s: Ghost<Seq<USize>>, x: u64, n: usize) {}
 
     /// `contains`'s test of bit `i`: the word masked by `word_index_and_mask`'s mask is not zero.
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 <= i)]
-    #[thrust_macros::ensures((bit(s, i) == 1)
-        == ((BitVec::<64, false>::from_int(s[i / 64])
-            & BitVec::from_int((BitVec::<64, false>::from_int(1) << BitVec::from_int(i % 64)).to_int()))
-            .to_int()
-            != 0))]
+    #[thrust_macros::ensures(
+        (bit(s, i) == 1)
+            == ((BitVec::<64, false>::from_int(s[i / 64])
+                & BitVec::from_int(
+                    (BitVec::<64, false>::from_int(1) << BitVec::from_int(i % 64)).to_int()
+                )).to_int()
+                != 0)
+    )]
     pub(crate) fn test_bit(s: Ghost<Seq<USize>>, i: usize) {}
 
     /// Bit `k` of what a `BitIter` over `words` has still to yield, its cursor at word `pos` and
@@ -890,11 +977,7 @@ mod bits {
     pub(crate) fn bit_to_come(words: Seq<USize>, pos: USize, word: USize, k: USize) -> Int {
         if pos <= 0 {
             bit(words, k)
-        } else if k / 64 < pos - 1 {
-            0
-        } else {
-            bit(words.store(pos - 1, word), k)
-        }
+        } else if k / 64 < pos - 1 { 0 } else { bit(words.store(pos - 1, word), k) }
     }
 
     /// A bit to come is 1 or 0.
@@ -912,56 +995,89 @@ mod bits {
     /// `bit_to_come_at_start` at every bit.
     #[thrust::reveal]
     #[thrust_macros::lemma]
-    #[thrust_macros::ensures(forall(|p: USize| bit_to_come(s, int_lit(0), int_lit(0), p) == bit(s, p)))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        bit_to_come(s, int_lit(0), int_lit(0), p) == bit(s, p)))]
     pub(crate) fn bits_to_come_at_start(s: Ghost<Seq<USize>>) {}
 
     /// Reading word `pos - 1` into the emptied word leaves the bits to come as they were.
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 < pos && pos <= s.len() && 0 <= p && p < 64 * s.len())]
-    #[thrust_macros::ensures(bit_to_come(s, pos, s[pos - 1], p) == bit_to_come(s, pos - 1, int_lit(0), p))]
+    #[thrust_macros::ensures(
+        bit_to_come(s, pos, s[pos - 1], p) == bit_to_come(s, pos - 1, int_lit(0), p)
+    )]
     pub(crate) fn bit_to_come_next_word(s: Ghost<Seq<USize>>, pos: usize, p: usize) {}
 
     /// `bit_to_come_next_word` at every bit of the words.
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 < pos && pos <= s.len())]
-    #[thrust_macros::ensures(forall(|p: USize| !(0 <= p && p < 64 * s.len())
-        || bit_to_come(s, pos, s[pos - 1], p) == bit_to_come(s, pos - 1, int_lit(0), p)))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        !(0 <= p && p < 64 * s.len())
+            || bit_to_come(s, pos, s[pos - 1], p) == bit_to_come(s, pos - 1, int_lit(0), p)))]
     pub(crate) fn bits_to_come_next_word(s: Ghost<Seq<USize>>, pos: usize) {}
 
     /// The bit `b` that `u64::trailing_zeros` names in a nonzero 64-bit word `w` is set.
     #[thrust_macros::lemma]
-    #[thrust_macros::requires(0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64)]
-    #[thrust_macros::requires((b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0)))]
-    #[thrust_macros::requires((b != 64)
-        == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
-            == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63))))]
+    #[thrust_macros::requires(
+        0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64
+    )]
+    #[thrust_macros::requires(
+        (b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0))
+    )]
+    #[thrust_macros::requires(
+        (b != 64)
+            == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
+                == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63)))
+    )]
     #[thrust_macros::ensures(b < 64)]
-    #[thrust_macros::ensures((BitVec::<64, false>::from_int(w) >> BitVec::from_int(b)) & BitVec::from_int(1) == BitVec::from_int(1))]
+    #[thrust_macros::ensures(
+        (BitVec::<64, false>::from_int(w) >> BitVec::from_int(b)) & BitVec::from_int(1)
+            == BitVec::from_int(1)
+    )]
     pub(crate) fn lowest_bit_set(w: Ghost<USize>, b: usize) {}
 
     /// `1 << b`, computed on a `u64`, as a bit-vector.
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 <= b && b < 64)]
-    #[thrust_macros::requires(u == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(b) & BitVec::from_int(63))).to_int())]
-    #[thrust_macros::ensures(BitVec::<64, false>::from_int(u) == (BitVec::<64, false>::from_int(1) << BitVec::from_int(b)))]
+    #[thrust_macros::requires(
+        u
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
+    )]
+    #[thrust_macros::ensures(
+        BitVec::<64, false>::from_int(u)
+            == (BitVec::<64, false>::from_int(1) << BitVec::from_int(b))
+    )]
     fn shifted_one(b: usize, u: u64) {}
 
     /// `w ^ u`, computed on a `u64`, as a bit-vector.
     #[thrust_macros::lemma]
-    #[thrust_macros::requires(v == (BitVec::<64, false>::from_int(w) ^ BitVec::from_int(u)).to_int())]
-    #[thrust_macros::ensures(BitVec::<64, false>::from_int(v) == (BitVec::<64, false>::from_int(w) ^ BitVec::from_int(u)))]
+    #[thrust_macros::requires(
+        v == (BitVec::<64, false>::from_int(w) ^ BitVec::from_int(u)).to_int()
+    )]
+    #[thrust_macros::ensures(
+        BitVec::<64, false>::from_int(v) == (BitVec::<64, false>::from_int(w) ^ BitVec::from_int(u))
+    )]
     #[thrust_macros::ensures(0 <= v && v <= 18446744073709551615u64)]
     fn xored(w: Ghost<USize>, u: u64, v: u64) {}
 
     /// `v`, computed as `w ^ (1 << b)` on a `u64`, is `w` with bit `b` flipped.
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 <= b && b < 64)]
-    #[thrust_macros::requires(v == (BitVec::<64, false>::from_int(w)
-        ^ BitVec::from_int((BitVec::<64, false>::from_int(1) << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()))
-        .to_int())]
-    #[thrust_macros::ensures(BitVec::<64, false>::from_int(v) == (BitVec::<64, false>::from_int(w) ^ (BitVec::<64, false>::from_int(1) << BitVec::from_int(b))))]
+    #[thrust_macros::requires(
+        v
+            == (BitVec::<64, false>::from_int(w)
+                ^ BitVec::from_int(
+                    (BitVec::<64, false>::from_int(1)
+                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
+                )).to_int()
+    )]
+    #[thrust_macros::ensures(
+        BitVec::<64, false>::from_int(v)
+            == (BitVec::<64, false>::from_int(w)
+                ^ (BitVec::<64, false>::from_int(1) << BitVec::from_int(b)))
+    )]
     #[thrust_macros::ensures(0 <= v && v <= 18446744073709551615u64)]
     pub(crate) fn flipped_word(w: Ghost<USize>, b: usize, v: u64) {
         shifted_one(b, 1 << b);
@@ -971,20 +1087,44 @@ mod bits {
     /// Flipping the set bit `b` of `w` clears it and keeps the others: bit `j` of the result.
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 <= b && b < 64 && 0 <= j && j < 64)]
-    #[thrust_macros::requires((BitVec::<64, false>::from_int(w) >> BitVec::from_int(b)) & BitVec::from_int(1) == BitVec::from_int(1))]
-    #[thrust_macros::requires(BitVec::<64, false>::from_int(v) == (BitVec::<64, false>::from_int(w) ^ (BitVec::<64, false>::from_int(1) << BitVec::from_int(b))))]
-    #[thrust_macros::ensures(((BitVec::<64, false>::from_int(v) >> BitVec::from_int(j)) & BitVec::from_int(1) == BitVec::from_int(1))
-        == (j != b && (BitVec::<64, false>::from_int(w) >> BitVec::from_int(j)) & BitVec::from_int(1) == BitVec::from_int(1)))]
+    #[thrust_macros::requires(
+        (BitVec::<64, false>::from_int(w) >> BitVec::from_int(b)) & BitVec::from_int(1)
+            == BitVec::from_int(1)
+    )]
+    #[thrust_macros::requires(
+        BitVec::<64, false>::from_int(v)
+            == (BitVec::<64, false>::from_int(w)
+                ^ (BitVec::<64, false>::from_int(1) << BitVec::from_int(b)))
+    )]
+    #[thrust_macros::ensures(
+        ((BitVec::<64, false>::from_int(v) >> BitVec::from_int(j)) & BitVec::from_int(1)
+            == BitVec::from_int(1))
+            == (j != b
+                && (BitVec::<64, false>::from_int(w) >> BitVec::from_int(j)) & BitVec::from_int(1)
+                    == BitVec::from_int(1))
+    )]
     pub(crate) fn flipped_bit(w: Ghost<USize>, b: usize, v: u64, j: usize) {}
 
     /// `flipped_bit` at every bit.
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 <= b && b < 64)]
-    #[thrust_macros::requires((BitVec::<64, false>::from_int(w) >> BitVec::from_int(b)) & BitVec::from_int(1) == BitVec::from_int(1))]
-    #[thrust_macros::requires(BitVec::<64, false>::from_int(v) == (BitVec::<64, false>::from_int(w) ^ (BitVec::<64, false>::from_int(1) << BitVec::from_int(b))))]
-    #[thrust_macros::ensures(forall(|j: USize| !(0 <= j && j < 64)
-        || ((BitVec::<64, false>::from_int(v) >> BitVec::from_int(j)) & BitVec::from_int(1) == BitVec::from_int(1))
-            == (j != b && (BitVec::<64, false>::from_int(w) >> BitVec::from_int(j)) & BitVec::from_int(1) == BitVec::from_int(1))))]
+    #[thrust_macros::requires(
+        (BitVec::<64, false>::from_int(w) >> BitVec::from_int(b)) & BitVec::from_int(1)
+            == BitVec::from_int(1)
+    )]
+    #[thrust_macros::requires(
+        BitVec::<64, false>::from_int(v)
+            == (BitVec::<64, false>::from_int(w)
+                ^ (BitVec::<64, false>::from_int(1) << BitVec::from_int(b)))
+    )]
+    #[thrust_macros::ensures(forall(|j: USize|
+        !(0 <= j && j < 64)
+            || ((BitVec::<64, false>::from_int(v) >> BitVec::from_int(j)) & BitVec::from_int(1)
+                == BitVec::from_int(1))
+                == (j != b
+                    && (BitVec::<64, false>::from_int(w) >> BitVec::from_int(j))
+                        & BitVec::from_int(1)
+                        == BitVec::from_int(1))))]
     pub(crate) fn flipped_bits(w: Ghost<USize>, b: usize, v: u64) {}
 
     /// Clearing in `w` the bit `b` that `u64::trailing_zeros` names, to get `v`, takes bit
@@ -992,18 +1132,33 @@ mod bits {
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 < pos && pos <= s.len() && 0 <= p && p < 64 * s.len())]
-    #[thrust_macros::requires(0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64)]
-    #[thrust_macros::requires((b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0)))]
-    #[thrust_macros::requires((b != 64)
-        == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
-            == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63))))]
-    #[thrust_macros::requires(v == (BitVec::<64, false>::from_int(w)
-        ^ BitVec::from_int((BitVec::<64, false>::from_int(1) << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()))
-        .to_int())]
+    #[thrust_macros::requires(
+        0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64
+    )]
+    #[thrust_macros::requires(
+        (b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0))
+    )]
+    #[thrust_macros::requires(
+        (b != 64)
+            == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
+                == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63)))
+    )]
+    #[thrust_macros::requires(
+        v
+            == (BitVec::<64, false>::from_int(w)
+                ^ BitVec::from_int(
+                    (BitVec::<64, false>::from_int(1)
+                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
+                )).to_int()
+    )]
     #[thrust_macros::ensures(b < 64 && 0 <= v && v <= 18446744073709551615u64)]
-    #[thrust_macros::ensures(p == 64 * (pos - 1) + b
-        ==> (bit_to_come(s, pos, w, p) == 1 && bit_to_come(s, pos, v, p) == 0))]
-    #[thrust_macros::ensures(p != 64 * (pos - 1) + b ==> bit_to_come(s, pos, v, p) == bit_to_come(s, pos, w, p))]
+    #[thrust_macros::ensures(
+        p == 64 * (pos - 1) + b
+            ==> (bit_to_come(s, pos, w, p) == 1 && bit_to_come(s, pos, v, p) == 0)
+    )]
+    #[thrust_macros::ensures(
+        p != 64 * (pos - 1) + b ==> bit_to_come(s, pos, v, p) == bit_to_come(s, pos, w, p)
+    )]
     pub(crate) fn bit_to_come_clear(s: Ghost<Seq<USize>>, pos: usize, w: Ghost<USize>, b: usize, v: u64, p: usize) {
         lowest_bit_set(w, b);
         flipped_word(w, b, v);
@@ -1014,19 +1169,33 @@ mod bits {
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::requires(0 < pos && pos <= s.len())]
-    #[thrust_macros::requires(0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64)]
-    #[thrust_macros::requires((b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0)))]
-    #[thrust_macros::requires((b != 64)
-        == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
-            == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63))))]
-    #[thrust_macros::requires(v == (BitVec::<64, false>::from_int(w)
-        ^ BitVec::from_int((BitVec::<64, false>::from_int(1) << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()))
-        .to_int())]
+    #[thrust_macros::requires(
+        0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64
+    )]
+    #[thrust_macros::requires(
+        (b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0))
+    )]
+    #[thrust_macros::requires(
+        (b != 64)
+            == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
+                == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63)))
+    )]
+    #[thrust_macros::requires(
+        v
+            == (BitVec::<64, false>::from_int(w)
+                ^ BitVec::from_int(
+                    (BitVec::<64, false>::from_int(1)
+                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
+                )).to_int()
+    )]
     #[thrust_macros::ensures(b < 64 && 0 <= v && v <= 18446744073709551615u64)]
-    #[thrust_macros::ensures(bit_to_come(s, pos, w, 64 * (pos - 1) + b) == 1
-        && bit_to_come(s, pos, v, 64 * (pos - 1) + b) == 0)]
-    #[thrust_macros::ensures(forall(|p: USize| !(0 <= p && p < 64 * s.len() && p != 64 * (pos - 1) + b)
-        || bit_to_come(s, pos, v, p) == bit_to_come(s, pos, w, p)))]
+    #[thrust_macros::ensures(
+        bit_to_come(s, pos, w, 64 * (pos - 1) + b) == 1
+            && bit_to_come(s, pos, v, 64 * (pos - 1) + b) == 0
+    )]
+    #[thrust_macros::ensures(forall(|p: USize|
+        !(0 <= p && p < 64 * s.len() && p != 64 * (pos - 1) + b)
+            || bit_to_come(s, pos, v, p) == bit_to_come(s, pos, w, p)))]
     pub(crate) fn bits_to_come_clear(s: Ghost<Seq<USize>>, pos: usize, w: Ghost<USize>, b: usize, v: u64) {
         lowest_bit_set(w, b);
         flipped_word(w, b, v);
@@ -1043,25 +1212,28 @@ mod bits {
     /// `bit_to_come_exhausted` at every bit of the words.
     #[thrust::reveal]
     #[thrust_macros::lemma]
-    #[thrust_macros::ensures(forall(|p: USize| !(0 <= p && p < 64 * s.len() && s.len() <= pos)
-        || bit_to_come(s, pos, int_lit(0), p) == 0))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        !(0 <= p && p < 64 * s.len() && s.len() <= pos)
+            || bit_to_come(s, pos, int_lit(0), p) == 0))]
     pub(crate) fn bits_to_come_exhausted(s: Ghost<Seq<USize>>, pos: usize) {}
 
     /// A word masked as `clear_excess_bits_in_final_word` masks the last word of a domain of `n`
     /// bits has no bit set at or past `n % 64`.
     #[thrust::reveal]
     #[thrust_macros::lemma]
-    #[thrust_macros::ensures(forall(|p: USize| 0 <= p && n % 64 <= p % 64 && s[p / 64] == masked(x, n)
-        ==> bit(s, p) == 0))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        0 <= p && n % 64 <= p % 64 && s[p / 64] == masked(x, n) ==> bit(s, p) == 0))]
     pub(crate) fn high_mask_bits(s: Ghost<Seq<USize>>, x: u64, n: usize) {}
 
     /// A bit whose test in the words is 0, the form `BitMatrix::cols_below` states, is clear.
     #[thrust::reveal]
     #[thrust_macros::lemma]
-    #[thrust_macros::ensures(forall(|p: USize| 0 <= p
-        && (BitVec::<64, false>::from_int(s[p / 64]) >> BitVec::from_int(p % 64)) & BitVec::from_int(1)
-            == BitVec::from_int(0)
-        ==> bit(s, p) == 0))]
+    #[thrust_macros::ensures(forall(|p: USize|
+        0 <= p
+            && (BitVec::<64, false>::from_int(s[p / 64]) >> BitVec::from_int(p % 64))
+                & BitVec::from_int(1)
+                == BitVec::from_int(0)
+            ==> bit(s, p) == 0))]
     pub(crate) fn bits_clear_of(s: Ghost<Seq<USize>>) {}
 }
 
@@ -1086,11 +1258,7 @@ mod count {
     #[thrust::opaque]
     #[thrust_macros::variant(m)]
     pub(crate) fn ones(words: Seq<USize>, m: USize) -> Int {
-        if m <= 0 {
-            0
-        } else {
-            ones(words, m - 1) + bit(words, m - 1)
-        }
+        if m <= 0 { 0 } else { ones(words, m - 1) + bit(words, m - 1) }
     }
 
     /// The first `m` bits of `s` are clear when the words they lie in are zero. `s` is a
@@ -1098,7 +1266,9 @@ mod count {
     #[thrust::reveal]
     #[thrust_macros::lemma]
     #[thrust_macros::variant(m)]
-    #[thrust_macros::ensures(forall(|k: USize| 0 <= k && k * 64 < m ==> s[k] == 0) ==> ones(s, m) == 0)]
+    #[thrust_macros::ensures(
+        forall(|k: USize| 0 <= k && k * 64 < m ==> s[k] == 0) ==> ones(s, m) == 0
+    )]
     pub(crate) fn zero_bits_ones(s: Ghost<Seq<USize>>, m: usize) {
         if m > 0 {
             zero_bits_ones(s, m - 1);
@@ -1136,10 +1306,17 @@ mod count {
     #[thrust_macros::lemma]
     #[thrust_macros::variant(m)]
     #[thrust_macros::requires(0 <= i && i / 64 < s.len() && m <= 64 * s.len())]
-    #[thrust_macros::requires(w == (BitVec::<64, false>::from_int(s[i / 64])
-        | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int())]
-    #[thrust_macros::ensures(i < m && bit(s, i) == 0 ==> ones(s.store(i / 64, w), m) == ones(s, m) + 1)]
-    #[thrust_macros::ensures(!(i < m && bit(s, i) == 0) ==> ones(s.store(i / 64, w), m) == ones(s, m))]
+    #[thrust_macros::requires(
+        w
+            == (BitVec::<64, false>::from_int(s[i / 64])
+                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+    )]
+    #[thrust_macros::ensures(
+        i < m && bit(s, i) == 0 ==> ones(s.store(i / 64, w), m) == ones(s, m) + 1
+    )]
+    #[thrust_macros::ensures(
+        !(i < m && bit(s, i) == 0) ==> ones(s.store(i / 64, w), m) == ones(s, m)
+    )]
     pub(crate) fn ones_set_bit(s: Ghost<Seq<USize>>, w: u64, i: usize, m: usize) {
         if m > 0 {
             ones_set_bit(s, w, i, m - 1);
@@ -1188,7 +1365,9 @@ mod count {
     #[thrust_macros::lemma]
     #[thrust_macros::variant(m)]
     #[thrust_macros::requires(0 < pos && pos <= s.len() && m <= 64 * s.len())]
-    #[thrust_macros::ensures(ones_to_come(s, pos, s[pos - 1], m) == ones_to_come(s, pos - 1, int_lit(0), m))]
+    #[thrust_macros::ensures(
+        ones_to_come(s, pos, s[pos - 1], m) == ones_to_come(s, pos - 1, int_lit(0), m)
+    )]
     pub(crate) fn ones_to_come_next_word(s: Ghost<Seq<USize>>, pos: usize, m: usize) {
         if m > 0 {
             ones_to_come_next_word(s, pos, m - 1);
@@ -1202,16 +1381,31 @@ mod count {
     #[thrust_macros::lemma]
     #[thrust_macros::variant(m)]
     #[thrust_macros::requires(0 < pos && pos <= s.len() && m <= 64 * s.len())]
-    #[thrust_macros::requires(0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64)]
-    #[thrust_macros::requires((b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0)))]
-    #[thrust_macros::requires((b != 64)
-        == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
-            == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63))))]
-    #[thrust_macros::requires(v == (BitVec::<64, false>::from_int(w)
-        ^ BitVec::from_int((BitVec::<64, false>::from_int(1) << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()))
-        .to_int())]
-    #[thrust_macros::ensures(64 * (pos - 1) + b < m ==> ones_to_come(s, pos, v, m) + 1 == ones_to_come(s, pos, w, m))]
-    #[thrust_macros::ensures(m <= 64 * (pos - 1) + b ==> ones_to_come(s, pos, v, m) == ones_to_come(s, pos, w, m))]
+    #[thrust_macros::requires(
+        0 <= w && w <= 18446744073709551615u64 && w != 0 && 0 <= b && b <= 64
+    )]
+    #[thrust_macros::requires(
+        (b == 64) == (BitVec::<64, false>::from_int(w) == BitVec::from_int(0))
+    )]
+    #[thrust_macros::requires(
+        (b != 64)
+            == ((BitVec::<64, false>::from_int(w) << BitVec::from_int(63 - b))
+                == (BitVec::<64, false>::from_int(1) << BitVec::from_int(63)))
+    )]
+    #[thrust_macros::requires(
+        v
+            == (BitVec::<64, false>::from_int(w)
+                ^ BitVec::from_int(
+                    (BitVec::<64, false>::from_int(1)
+                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
+                )).to_int()
+    )]
+    #[thrust_macros::ensures(
+        64 * (pos - 1) + b < m ==> ones_to_come(s, pos, v, m) + 1 == ones_to_come(s, pos, w, m)
+    )]
+    #[thrust_macros::ensures(
+        m <= 64 * (pos - 1) + b ==> ones_to_come(s, pos, v, m) == ones_to_come(s, pos, w, m)
+    )]
     pub(crate) fn ones_to_come_clear(s: Ghost<Seq<USize>>, pos: usize, w: Ghost<USize>, b: usize, v: u64, m: usize) {
         if m > 0 {
             ones_to_come_clear(s, pos, w, b, v, m - 1);
@@ -1250,12 +1444,13 @@ mod count {
 /// `full_word_bits` and `low_mask_bits` at `t`, which the caller states.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(s.len() == (n + 63) / 64)]
-#[thrust_macros::requires(forall(|k: USize| 0 <= k && k < s.len() ==> s[k] == 18446744073709551615u64))]
+#[thrust_macros::requires(forall(|k: USize|
+    0 <= k && k < s.len() ==> s[k] == 18446744073709551615u64))]
 #[thrust_macros::requires(excess_cleared(s, n, t))]
-#[thrust_macros::requires(forall(|p: USize| 0 <= p && t[p / 64] == 18446744073709551615u64 ==> bit(t, p) == 1))]
-#[thrust_macros::requires(forall(|p: USize| 0 <= p && p % 64 < n % 64
-    && t[p / 64] == masked(s[s.len() - 1], n)
-    ==> bit(t, p) == 1))]
+#[thrust_macros::requires(forall(|p: USize|
+    0 <= p && t[p / 64] == 18446744073709551615u64 ==> bit(t, p) == 1))]
+#[thrust_macros::requires(forall(|p: USize|
+    0 <= p && p % 64 < n % 64 && t[p / 64] == masked(s[s.len() - 1], n) ==> bit(t, p) == 1))]
 #[thrust_macros::ensures(forall(|p: USize| 0 <= p && p < n ==> bit(t, p) == 1))]
 fn filled_bits(s: Ghost<Seq<USize>>, n: usize, t: Ghost<Seq<USize>>) {}
 
@@ -1264,10 +1459,11 @@ fn filled_bits(s: Ghost<Seq<USize>>, n: usize, t: Ghost<Seq<USize>>) {}
 #[thrust_macros::lemma]
 #[thrust_macros::requires(x == 18446744073709551615u64)]
 #[thrust_macros::requires(s.len() == (n + 63) / 64)]
-#[thrust_macros::requires(forall(|k: USize| 0 <= k && k < s.len() ==> s[k] == 18446744073709551615u64))]
+#[thrust_macros::requires(forall(|k: USize|
+    0 <= k && k < s.len() ==> s[k] == 18446744073709551615u64))]
 #[thrust_macros::requires(excess_cleared(s, n, t))]
-#[thrust_macros::requires(forall(|p: USize| 0 <= p && n % 64 <= p % 64 && t[p / 64] == masked(x, n)
-    ==> bit(t, p) == 0))]
+#[thrust_macros::requires(forall(|p: USize|
+    0 <= p && n % 64 <= p % 64 && t[p / 64] == masked(x, n) ==> bit(t, p) == 0))]
 #[thrust_macros::ensures(forall(|p: USize| !(n <= p && p < 64 * t.len()) || bit(t, p) == 0))]
 fn excess_bits_clear(s: Ghost<Seq<USize>>, x: u64, n: usize, t: Ghost<Seq<USize>>) {}
 

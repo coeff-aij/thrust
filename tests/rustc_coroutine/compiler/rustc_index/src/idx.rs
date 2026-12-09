@@ -30,22 +30,16 @@ pub trait Idx: Copy + 'static + Eq + PartialEq + Debug + Hash {
     fn index(self) -> usize;
 
     #[inline]
-    #[thrust_macros::requires(
-        thrust_models::forall(|i: USize|
-            Self::index_is(*self, i) ==> Self::can_new(i + amount)
-        )
-    )]
+    #[thrust_macros::requires(thrust_models::forall(|i: USize|
+        Self::index_is(*self, i) ==> Self::can_new(i + amount)))]
     fn increment_by(&mut self, amount: usize) {
         *self = self.plus(amount);
     }
 
     #[inline]
     #[must_use = "Use `increment_by` if you wanted to update the index in-place"]
-    #[thrust_macros::requires(
-        thrust_models::forall(|i: USize|
-            Self::index_is(self, i) ==> Self::can_new(i + amount)
-        )
-    )]
+    #[thrust_macros::requires(thrust_models::forall(|i: USize|
+        Self::index_is(self, i) ==> Self::can_new(i + amount)))]
     #[thrust_macros::ensures(forall(|i: USize, a: USize|
         Self::index_is(self, i) && a == amount ==> Self::index_is(result, i + a)))]
     fn plus(self, amount: usize) -> Self {
@@ -177,16 +171,14 @@ impl<I: Idx + thrust_models::Model> Iterator for IdxRange<I>
 {
     type Item = I;
 
-    #[thrust_macros::requires(
-        forall(|s: USize| s == (*self).start && s < (*self).end ==> <I as Idx>::can_new(s))
-    )]
-    #[thrust_macros::ensures(
-        forall(|s: USize| s == (*self).start && s < (*self).end
+    #[thrust_macros::requires(forall(|s: USize|
+        s == (*self).start && s < (*self).end ==> <I as Idx>::can_new(s)))]
+    #[thrust_macros::ensures(forall(|s: USize|
+        s == (*self).start && s < (*self).end
             ==> exists(|x: <I as thrust_models::Model>::Ty|
-                    result == Some(x) && <I as Idx>::index_is(x, s))
+                result == Some(x) && <I as Idx>::index_is(x, s))
                 && s + 1 == (!self).start
-                && (!self).end == (*self).end)
-    )]
+                && (!self).end == (*self).end))]
     #[thrust_macros::ensures(
         !((*self).start < (*self).end)
             ==> result == None && (!self).start == (*self).start && (!self).end == (*self).end
@@ -220,7 +212,9 @@ impl<I: Idx + thrust_models::Model> IteratorSpec for IdxRange<I>
                     || (a <= b
                         && (visited.len() == 0 || b <= e)
                         && visited.len() == b - a
-                        && forall(|i: USize| !(0 <= i && i < visited.len()) || <I as Idx>::index_is(visited[i], a + i))))
+                        && forall(|i: USize|
+                            !(0 <= i && i < visited.len())
+                                || <I as Idx>::index_is(visited[i], a + i))))
     }
 
     #[thrust_macros::predicate]
@@ -262,7 +256,8 @@ pub trait IntoSliceIdx<I, T: ?Sized + thrust_models::Model> {
     #[thrust_macros::law]
     #[thrust_macros::ensures(
         Self::into_is(*a, Self::into_logic(*a))
-            && forall(|o: <Self::Output as thrust_models::Model>::Ty| Self::into_is(*a, o) ==> o == Self::into_logic(*a))
+            && forall(|o: <Self::Output as thrust_models::Model>::Ty|
+                Self::into_is(*a, o) ==> o == Self::into_logic(*a))
     )]
     fn into_logic_is(a: &Self) {}
 }

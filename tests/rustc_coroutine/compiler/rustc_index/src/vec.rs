@@ -45,8 +45,10 @@ impl<I: Idx, T> IndexVec<I, T> {
     // which bit_set.rs's `new_empty` takes too.
     #[inline]
     #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result.len() == (*universe).len()
-        && forall(|k: USize| 0 <= k && k < result.len() ==> result[k] == elem))]
+    #[thrust_macros::ensures(
+        result.len() == (*universe).len()
+            && forall(|k: USize| 0 <= k && k < result.len() ==> result[k] == elem)
+    )]
     pub fn from_elem<S>(elem: T, universe: &IndexSlice<I, S>) -> Self
     where
         T: Clone,

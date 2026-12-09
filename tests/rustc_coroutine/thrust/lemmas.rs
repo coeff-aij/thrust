@@ -145,7 +145,8 @@ pub fn permutation_split<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I
 /// are at least `b`.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(b <= n && distinct::<I>(s, n))]
-#[thrust_macros::requires(forall(|p: USize, i: USize| 0 <= p && p < n && <I as Idx>::index_is(s[p], i) ==> i < n))]
+#[thrust_macros::requires(forall(|p: USize, i: USize|
+    0 <= p && p < n && <I as Idx>::index_is(s[p], i) ==> i < n))]
 #[thrust_macros::ensures(cnt_ge::<I>(s, n, b) <= n - b)]
 pub fn permutation_split_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize, b: usize) {
     below_at_least(s, n, b);
@@ -154,10 +155,9 @@ pub fn permutation_split_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32
 
 /// `distinct` from injectivity stated by `index_is`, as univariant's `arbitrary_of` states it.
 #[thrust_macros::lemma]
-#[thrust_macros::requires(
-    forall(|k: USize, k2: USize, i: USize|
-        0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && <I as Idx>::index_is(s[k], i) ==> !<I as Idx>::index_is(s[k2], i))
-)]
+#[thrust_macros::requires(forall(|k: USize, k2: USize, i: USize|
+    0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && <I as Idx>::index_is(s[k], i)
+        ==> !<I as Idx>::index_is(s[k2], i)))]
 #[thrust_macros::ensures(distinct::<I>(s, n))]
 pub fn distinct_of_injective<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize) {
 }
@@ -178,9 +178,7 @@ pub fn all_below<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: u
 #[thrust_macros::lemma]
 #[thrust_macros::variant(n - b)]
 #[thrust_macros::requires(
-    b <= n
-        && distinct::<I>(s, n)
-        && forall(|j: Int| !(0 <= j && j < n) || I::index_logic(s[j]) < n)
+    b <= n && distinct::<I>(s, n) && forall(|j: Int| !(0 <= j && j < n) || I::index_logic(s[j]) < n)
 )]
 #[thrust_macros::ensures(cnt_lt::<I>(s, n, b) >= b)]
 pub fn below_at_least<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize, b: usize) {
@@ -209,9 +207,7 @@ pub fn occurs<I: Idx + thrust_models::Model>(x: usize, s: Ghost<IndexVec<u32, I>
 /// least `i + 1` of them are below `i + 1` and at most `i` below `i`.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(
-    i < n
-        && distinct::<I>(s, n)
-        && forall(|j: Int| !(0 <= j && j < n) || I::index_logic(s[j]) < n)
+    i < n && distinct::<I>(s, n) && forall(|j: Int| !(0 <= j && j < n) || I::index_logic(s[j]) < n)
 )]
 #[thrust_macros::ensures(exists(|j: Int| 0 <= j && j < n && I::index_logic(s[j]) == i))]
 pub fn index_occurs<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize, i: usize) {
@@ -226,13 +222,10 @@ pub fn index_occurs<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n
 #[thrust_macros::lemma]
 #[thrust_macros::variant(m)]
 #[thrust_macros::requires(
-    m <= n
-        && distinct::<I>(s, n)
-        && forall(|j: Int| !(0 <= j && j < n) || I::index_logic(s[j]) < n)
+    m <= n && distinct::<I>(s, n) && forall(|j: Int| !(0 <= j && j < n) || I::index_logic(s[j]) < n)
 )]
-#[thrust_macros::ensures(
-    forall(|i: Int| !(0 <= i && i < m) || exists(|j: Int| 0 <= j && j < n && I::index_logic(s[j]) == i))
-)]
+#[thrust_macros::ensures(forall(|i: Int|
+    !(0 <= i && i < m) || exists(|j: Int| 0 <= j && j < n && I::index_logic(s[j]) == i)))]
 pub fn every_index_occurs<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize, m: usize) {
     if m > 0 {
         every_index_occurs(s, n, m - 1);
