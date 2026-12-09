@@ -5,7 +5,7 @@
 //@rustc-env: THRUST_VERIFY_ONLY=crate
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // `LayoutData::scalar_pair` of rustc_abi's layout/simple.rs, assumed on its contract (the
-// `scalar_pair` root checks its body), read as `univariant_biased` reads it: `drive` is that code,
+// generated univariant_biased_rustc_abi_layout_simple_helpers.rs root checks its body), read as `univariant_biased` reads it: `drive` is that code,
 // which the `ensures` keeps from panicking.
 // The code is the module tree under tests/rustc_coroutine/; this file selects the stage and
 // drives it.

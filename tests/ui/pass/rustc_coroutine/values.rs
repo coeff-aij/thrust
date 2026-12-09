@@ -1,13 +1,12 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=rustc_abi
+//@rustc-env: THRUST_VERIFY_ONLY=main
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
-// Stage 1 of the rustc-coroutine verification target: the value types of rustc_abi's lib.rs
-// (Size/Align/Integer/Float/Primitive/Scalar/Niche/TargetDataLayout); rustc_hashes is the
-// `hashes.rs` root's.
-// The code is the module tree under tests/rustc_coroutine/; this file selects the stage and
-// drives it.
+// The driver of the value types of rustc_abi's lib.rs (Size/Align/Integer/Float/Primitive/Scalar/
+// Niche/TargetDataLayout): `main` reads their contracts on a concrete data layout; their bodies are
+// the generated rustc_abi_helpers_values.rs root's.
+// The code is the module tree under tests/rustc_coroutine/; this file drives it.
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]
 

@@ -34,7 +34,7 @@ impl<VariantIdx: thrust_models::Model, FieldIdx: thrust_models::Model> thrust_mo
 
 /// The members of the ineligible set below `k` are `Ineligible` (stage 5's property 4), so they
 /// and the locals Assigned to any one variant are at most `k`: the count of `layout()`'s
-/// per-variant closure (stage 7), at every variant. The `counts.rs` root checks it.
+/// per-variant closure (stage 7), at every variant. The generated root layout_rustc_abi_layout_coroutine_helpers_counts.rs checks it.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
 #[thrust_macros::requires(forall(|l: usize| 0 <= l && l < k
