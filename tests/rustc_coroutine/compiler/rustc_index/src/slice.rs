@@ -48,21 +48,21 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IteratorSpec fo
     // `next` builds `I::new(pos)`, so the invariant carries `can_new` of the positions left.
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
-        0 <= self.1
-            && self.1 <= self.0.len()
-            && forall(|k: USize| !(self.1 <= k && k < self.0.len()) || <I as Idx>::can_new(k))
+        0 <= self.1 && self.1 <= self.0.len()
+        && forall(|k: USize| !(self.1 <= k && k < self.0.len()) || <I as Idx>::can_new(k))
     }
 
     #[thrust_macros::predicate]
     fn produces(self, visited: Vec<Self::Item>, o: Self) -> bool {
         self.0 == o.0
-            && self.1 <= o.1
-            && o.1 <= self.0.len()
-            && visited.len() == o.1 - self.1
-            && forall(|i: USize|
-                !(0 <= i && i < visited.len())
-                    || (<I as Idx>::index_is(visited[i].0, self.1 + i)
-                        && visited[i].1 == &self.0[self.1 + i]))
+        && self.1 <= o.1 && o.1 <= self.0.len()
+        && visited.len() == o.1 - self.1
+        && forall(|i: USize|
+            !(0 <= i && i < visited.len())
+            || (
+                <I as Idx>::index_is(visited[i].0, self.1 + i)
+                && visited[i].1 == &self.0[self.1 + i]
+            ))
     }
 
     #[thrust_macros::predicate]
@@ -93,9 +93,11 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IterEnumerated<
         o: <Self as thrust_models::Model>::Ty
     |
         !<Self as IteratorSpec>::produces(*it, s.push(e), o)
-            || ((*it).1 + s.len() < (*it).0.len()
-                && <I as Idx>::index_is(e.0, (*it).1 + s.len())
-                && e.1 == &(*it).0[(*it).1 + s.len()])))]
+        || (
+            (*it).1 + s.len() < (*it).0.len()
+            && <I as Idx>::index_is(e.0, (*it).1 + s.len())
+            && e.1 == &(*it).0[(*it).1 + s.len()]
+        )))]
     #[thrust_macros::lemma]
     pub fn yields_last(it: &Self) {}
 }
@@ -239,7 +241,7 @@ fn _extern_spec_index_slice_index<I: Idx + thrust_models::Model, T: thrust_model
 #[thrust_macros::requires(<R as IntoSliceIdx<I, [T]>>::into_logic(index) < (*slf).len())]
 #[thrust_macros::ensures(
     *result == (*slf)[<R as IntoSliceIdx<I, [T]>>::into_logic(index)]
-        && !slf == (*slf).store(<R as IntoSliceIdx<I, [T]>>::into_logic(index), !result)
+    && !slf == (*slf).store(<R as IntoSliceIdx<I, [T]>>::into_logic(index), !result)
 )]
 fn _extern_spec_index_slice_index_mut<I: Idx + thrust_models::Model, T: thrust_models::Model, R: IntoSliceIdx<I, [T], Output = usize> + thrust_models::Model>(slf: &mut IndexSlice<I, T>, index: R) -> &mut T
 {

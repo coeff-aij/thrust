@@ -157,7 +157,7 @@ pub fn permutation_split_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32
 #[thrust_macros::lemma]
 #[thrust_macros::requires(forall(|k: USize, k2: USize, i: USize|
     0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && <I as Idx>::index_is(s[k], i)
-        ==> !<I as Idx>::index_is(s[k2], i)))]
+    ==> !<I as Idx>::index_is(s[k2], i)))]
 #[thrust_macros::ensures(distinct::<I>(s, n))]
 pub fn distinct_of_injective<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize) {
 }

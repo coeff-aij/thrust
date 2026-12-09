@@ -38,20 +38,19 @@ pub fn sel_list_nth<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model
 #[thrust_macros::lemma]
 #[thrust_macros::requires(mi == m && selects::<J, L, K, T>(vf, a, e, f, mi, vf.len()))]
 #[thrust_macros::requires(forall(|p: Int, q: Int|
-    !(0 <= p
-        && p < vf.len()
-        && 0 <= q
-        && q < vf.len()
-        && L::index_logic(vf[p]) == L::index_logic(vf[q])
-        && a[L::index_logic(vf[p])] == e)
-        || p == q))]
+    !(0 <= p && p < vf.len()
+    && 0 <= q && q < vf.len()
+    && L::index_logic(vf[p]) == L::index_logic(vf[q])
+    && a[L::index_logic(vf[p])] == e)
+    || p == q))]
 #[thrust_macros::ensures(distinct::<L>(sel_list::<J, L>(vf, f, m), m))]
 #[thrust_macros::ensures(forall(|j: Int|
     !(0 <= j && j < m)
-        || (sel_list::<J, L>(vf, f, m)[j] == vf[f[j]]
-            && 0 <= f[j]
-            && f[j] < vf.len()
-            && a[L::index_logic(vf[f[j]])] == e)))]
+    || (
+        sel_list::<J, L>(vf, f, m)[j] == vf[f[j]]
+        && 0 <= f[j] && f[j] < vf.len()
+        && a[L::index_logic(vf[f[j]])] == e
+    )))]
 #[thrust::reveal(selects)]
 pub fn sel_list_distinct<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K: Idx + thrust_models::Model, T: thrust_models::Model>(
     vf: Ghost<IndexVec<J, L>>,
@@ -88,15 +87,15 @@ pub fn sel_list_nth_off_by_one<J: Idx + thrust_models::Model, L: Idx + thrust_mo
 #[thrust_macros::requires(mi == m && selects::<J, L, K, T>(vf, a, e, f, mi, vf.len()))]
 #[thrust_macros::requires(
     m == 2
-        && vf.len() == 2
-        && f[0] == 0
-        && f[1] == 1
-        && L::index_logic(vf[0]) == L::index_logic(vf[1])
+    && vf.len() == 2
+    && f[0] == 0
+    && f[1] == 1
+    && L::index_logic(vf[0]) == L::index_logic(vf[1])
 )]
 #[thrust_macros::requires(
     sel_list::<J, L>(vf, f, m).len() == 2
-        && sel_list::<J, L>(vf, f, m)[0] == vf[0]
-        && sel_list::<J, L>(vf, f, m)[1] == vf[1]
+    && sel_list::<J, L>(vf, f, m)[0] == vf[0]
+    && sel_list::<J, L>(vf, f, m)[1] == vf[1]
 )]
 #[thrust_macros::ensures(distinct::<L>(sel_list::<J, L>(vf, f, m), m))]
 #[thrust::reveal(selects)]

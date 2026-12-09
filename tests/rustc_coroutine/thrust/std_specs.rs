@@ -36,7 +36,7 @@ fn _extern_spec_u64_wrapping_add(x: u64, y: u64) -> u64 {
 #[thrust::extern_spec_fn]
 #[thrust_macros::ensures(
     (x + y <= 18446744073709551615usize && result == x + y)
-        || (18446744073709551615usize < x + y && result == x + y - 18446744073709551615usize - 1)
+    || (18446744073709551615usize < x + y && result == x + y - 18446744073709551615usize - 1)
 )]
 fn _extern_spec_usize_wrapping_add(x: usize, y: usize) -> usize {
     usize::wrapping_add(x, y)

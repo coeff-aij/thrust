@@ -31,15 +31,15 @@ impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
         i1: USize
     |
         result.fields == FieldsShape::Arbitrary { offsets: o, in_memory_order: m }
-            && os == o
-            && ms == m
-            && os.len() == 2
-            && ms.len() == 2
-            && os[0].raw == 0
-            && i0 == 0usize
-            && i1 == 1usize
-            && <FieldIdx as Idx>::index_is(ms[0], i0)
-            && <FieldIdx as Idx>::index_is(ms[1], i1)))]
+        && os == o
+        && ms == m
+        && os.len() == 2
+        && ms.len() == 2
+        && os[0].raw == 0
+        && i0 == 0usize
+        && i1 == 1usize
+        && <FieldIdx as Idx>::index_is(ms[0], i0)
+        && <FieldIdx as Idx>::index_is(ms[1], i1)))]
     pub fn scalar_pair<C: HasDataLayout>(cx: &C, a: Scalar, b: Scalar) -> Self {
         let dl = cx.data_layout();
         let b_align = b.align(dl).abi;

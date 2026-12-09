@@ -75,7 +75,7 @@ pub fn weight_l3<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<In
 #[thrust_macros::requires(0 <= ts[x])]
 #[thrust_macros::ensures(
     (occ::<I>(x, s, k) != 0 || weight_of::<I>(ts, s, k, x) == 0)
-        && (occ::<I>(x, s, k) > 1 || weight_of::<I>(ts, s, k, x) <= (ts)[x])
+    && (occ::<I>(x, s, k) > 1 || weight_of::<I>(ts, s, k, x) <= (ts)[x])
 )]
 pub fn weight_of_le<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, x: usize) {
     if k > 0 {
