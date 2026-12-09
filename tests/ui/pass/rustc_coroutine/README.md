@@ -43,7 +43,9 @@ done: `Hash64`, `Endian` and `IndexVec` would need only a panic-freedom spec of 
 `Formatter::write_str`, but `Size`, `Align` and `WrappingRange` use `write!`, which builds
 `fmt::Arguments` through `fmt::rt` functions that Thrust leaves without a specification on purpose
 (a panic message is built by them, and its branch is checked unreachable). A derived `Debug::fmt`
-is not verified and the check does not cover it (it tests the attribute only).
+is code rustc generates: the check follows it as it follows std code and so reaches the `fmt` of
+each field, but its own glue is not verified (`AddressSpace`'s, formatted in `pointer_size_in`'s
+panic messages).
 `LocalIdx: Model<Ty: PartialEq>` on the stage function is a verification
 bound on a type parameter, not a change to rustc's code: the proved `DenseBitSet::insert` requires it.
 So are `VariantIdx: Model<Ty: PartialEq>` and `Cx: Model<Ty: PartialEq>` on `univariant` and

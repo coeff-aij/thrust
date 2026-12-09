@@ -1386,8 +1386,11 @@ impl<'tcx> Analyzer<'tcx> {
     /// type cannot name a closure or a function item, and the analysis stops on a function pointer
     /// or a trait object in a constant's value), and a static has no type parameters, so what a
     /// trusted body reaches through one is its author's fixed choice. An instance is followed once
-    /// per mode it is reached in. This over-approximates what the verified functions can run: an
-    /// instance reached only on a path to a panic counts.
+    /// per mode it is reached in. A derived `Debug::fmt` is
+    /// followed like std code, so the `fmt` of each field is reached; its own glue, which only
+    /// calls `Formatter`'s helpers and those `fmt`s, is not verified, as std's bodies are not.
+    /// This over-approximates what the verified functions can run: an instance reached only on a
+    /// path to a panic counts.
     pub fn stop_ignored_reached(
         &self,
         roots: Vec<mir_ty::Instance<'tcx>>,
