@@ -52,10 +52,13 @@ So are `VariantIdx: Model<Ty: PartialEq>` and `Cx: Model<Ty: PartialEq>` on `uni
 and each point where `layout()` had an `assume!` has a reachability root, `layout_reach_<name>.rs`
 (`--cfg thrust_layout_reach_<name>`), with a `proof_assert!(false)` after the proof that replaced it: a
 refutation shows that the path after the proof is reachable. `layout_reach_pair.rs` follows the `proof_assert!` that replaced the
-pair's `assume!`; with fptprove e74f0750b at 300 s its target is `unsat`, so the closure's
-`requires`, which proves the pair, leaves the path after it reachable. `layout_reach_prefix.rs` and
+pair's `assume!`. `layout_reach_prefix.rs` and
 `layout_reach_variant.rs` put the `proof_assert!(false)` after the proofs that replaced the prefix's and the
-variants' `assume!`s (`prefix_fits_in_any_order` and `variant_weights_ok_of`); with fptprove 16064279f at 300 s, 2 CPUs, 6 GB, their target parts (761 of 1160 and 785 of 1150) get no answer. So the goals after those proofs are not
+variants' `assume!`s (`prefix_fits_in_any_order` and `variant_weights_ok_of`). On fork 2788e57e with fptprove
+3354a3d6d at 300 s a part, 4 CPUs and 16 GB, one run each, `layout_reach_pair`'s target (part 325 of 763) is
+`unsat` in 22 s, so the closure's `requires`, which proves the pair, leaves the path after it reachable; the
+targets of `layout_reach_prefix` (part 678 of 966) and `layout_reach_variant` (part 702 of 956) get no answer
+(fptprove's thrust-benchmarks branch holds them at 20a02ca429). So the goals after those proofs are not
 shown to hold non-vacuously.
 Seventeen of `univariant_biased.rs`'s goals are `proof_assert!`s that were `assume!`s or a wrapper's
 assumption: the index bounds `offsets[i]` and `offsets[j]` of the pair step (layout.rs 1671, 1672),
@@ -76,16 +79,16 @@ the 38 parts of `univariant_biased.rs` that change against fork main 81a956bb ar
 (`THRUST_VERIFY_ONLY=case_study::iter::Map::preservation_inv_of_stable_closure` with this root's header;
 `univariant_biased.rs` takes the lemma on its contract, and `layout.rs`, which selects `case_study::iter`, checks it) are all `sat`.
 The remaining `assume!`s of `univariant_biased.rs` each have a reachability root, `univariant_biased_reach_<name>.rs`
-(`--cfg thrust_univariant_biased_reach="<name>"`). On f25eb5e0, with fptprove 27431dba0 at 300 s and
-16 GB, solving the parts each twin adds to the pass root's (the goal of its `proof_assert!`), three
-of the ten are refuted: `largest_niche`, `alignment_group_key` and `variant_index`; the other
-seven get no answer. The twins `map_or`, `iter_enumerated` and `variant_index` are removed with their `assume!`s.
-`largest_niche`'s point now follows the proof of `Map::new`'s `requires` (PR #377): with fptprove 16064279f at 60 s, of the 36 parts of
-the twin that change against fork main 81a956bb, 35 are `sat` and one is `unsat` (part 80, 23 s), the goal of its `proof_assert!(false)` (layout.rs 1240), the only `unsat` part (the pass root has none), so it stays refuted; the goal is `unsat` on main too (part 63, 22 s).
-The `map` twin's 38 changed parts are all `sat`: it is unaffected by the change, and stays unanswered at f25eb5e0.
-So the goals after the other points are not shown to hold non-vacuously.
+(`--cfg thrust_univariant_biased_reach="<name>"`); the twins `map_or`, `iter_enumerated` and `variant_index`
+are removed with their `assume!`s. A twin's target parts are those that differ from a dump of the same file with
+a `--cfg` value no twin uses. At 300 s a part, 4 CPUs and 16 GB, one run each: `largest_niche` and
+`alignment_group_key` are refuted on fork b61282ac with fptprove a67f21d71 (an `unsat` target part each), and
+`map` on fork abc2980d with fptprove 8388e6403 (its four target parts `unsat` in 4-5 s). On abc2980d with
+8388e6403, `arbitrary`, `pair`, `scalar_pair` and `pair_condition` get no answer on their one target part each,
+in `__block_contract_5_of_univariant_biased_finish` (fptprove's thrust-benchmarks branch holds them at
+67ec2bb894), so the goals after those points are not shown to hold non-vacuously; for `arbitrary`, the
+unreachable-arm `proof_assert!` after `scalar_pair` is shown to hold but its path is not shown reachable.
 The twins `pair`, `scalar_pair` and `pair_condition` follow goals that are `proof_assert!`s.
-With fptprove develop 2f4da5e8f1 (cvc5 1.4.1), 4 CPUs per container, four parts at a time, at 300 s: `alignment_group_key` is refuted (part 42 of 154 `Unsat`) and another part times out, so its ui test, which expects only `Unsat`, fails on that part; `arbitrary` gives no answer (part 109 of 145 `Timeout`), so the unreachable-arm `proof_assert!` after `scalar_pair` is shown to hold but its path is not shown reachable.
 The probes `probes/arbitrary_parts.rs` (`arbitrary_parts` alone) and `probes/univariant_biased_place.rs` (the body of `univariant_biased_place` and the lemma `fields_ok_of_layout_pre`, which its call of `place_fields` uses) are `//@ignore-on-host` groundwork and not counted: the root trusts the place body, whose parts 41 and 38 get no answer.
 The twins are `//@ignore-on-host` diagnostics run on demand; one runs with
 `THRUST_UI_CASE_STUDY=1 COAR_IMAGE=<image> cargo test --test ui -- --ignored univariant_biased_reach_<name>`
