@@ -329,3 +329,65 @@ fn the_token_check_accepts_no_other_parentheses() {
     assert_ne!(token_texts("a && b"), token_texts("(a && b)"));
     assert_ne!(token_texts("a && b ==> c"), token_texts("a && (b ==> c)"));
 }
+
+#[test]
+fn pairs_bounds_as_the_lint_does_with_the_divergences_stated() {
+    let long = "long_condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)";
+    let tail = "long_condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)";
+    // Redundant parentheses around the shared operand, a cast operand and no constant bound.
+    for pair in [
+        "0 <= y && (y) < n",
+        "0 <= (x as u8) && (x as u8) < n",
+        "a <= x && x < b",
+    ] {
+        let src = attr(&format!("{long} && {pair} && {tail}"));
+        let expected = format!(
+            "#[thrust_macros::requires(\n    {long}\n    && {pair}\n    && {tail}\n)]\nfn f() {{}}\n"
+        );
+        assert_formats(&src, &expected);
+    }
+    // Two lesser sides, or two greater sides, bound nothing in common.
+    let src = attr(&format!("{long} && x < a && x < b && {tail}"));
+    assert!(
+        format(&src).contains("&& x < a\n    && x < b\n"),
+        "{}",
+        format(&src)
+    );
+}
+
+#[test]
+fn lays_out_parentheses_under_a_negation_as_a_block() {
+    let src = attr("!(condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)) || c(x)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    !(
+        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+    )
+    || c(x)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn grouping_markers_must_enclose_an_operand_of_a_looser_operator() {
+    use super::{grouping_is_sound, split_markers, Kind};
+    let marked = |text: &str, kind| {
+        let (plain, pairs) = split_markers(text).unwrap();
+        grouping_is_sound(&plain, &pairs, kind)
+    };
+    // An `&&` chain under `==>`, with the layout's spaces around it.
+    assert!(marked("\u{e000}\n a && b\n\u{e001} ==> c", Kind::Args));
+    assert!(marked("c ==> \u{e000}a || b\u{e001}", Kind::Body));
+    // A call argument, a whole operand of an equal operator, and half of a chain.
+    assert!(!marked("f(\u{e000}a && b\u{e001})", Kind::Args));
+    assert!(!marked("\u{e000}a && b\u{e001} && c", Kind::Args));
+    assert!(!marked("a && \u{e000}b && c\u{e001} ==> d", Kind::Args));
+    assert!(!marked("\u{e000}a ==> b\u{e001} && c", Kind::Args));
+    // Unbalanced markers.
+    assert!(split_markers("\u{e000}a && b").is_err());
+    assert!(split_markers("a && b\u{e001}").is_err());
+}

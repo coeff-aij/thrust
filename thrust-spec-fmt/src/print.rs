@@ -9,7 +9,8 @@
 //!   first: `a && b ==> c` breaks before `==>` and keeps `a && b` on a line while that fits;
 //! - an operand that is a chain of a higher-precedence operator and does not fit on a line is
 //!   wrapped in parentheses, with its lines indented by four inside them, so that its grouping
-//!   shows; parentheses the source has around such an operand are used in the same way;
+//!   shows; parentheses the source has around a chain, as an operand or under `!`, are used in the
+//!   same way;
 //! - two adjacent conjuncts that bound one operand (`0 <= x && x < n`) are one unit of a `&&`
 //!   chain and never separated;
 //! - the arguments of a call, of a region, and the parameters of a closure go one per line,
@@ -125,7 +126,10 @@ impl<'a> Printer<'a> {
         match expr {
             Expr::Binary(binary) => self.chain(binary),
             Expr::Unary(unary) => Ok(self.leaf(&unary.op)?.append(self.expr(&unary.expr)?)),
-            Expr::Paren(paren) => Ok(RcDoc::text("(").append(self.expr(&paren.expr)?).append(")")),
+            Expr::Paren(paren) => match &*paren.expr {
+                Expr::Binary(binary) if binary.attrs.is_empty() => self.grouped(binary, true),
+                inner => Ok(RcDoc::text("(").append(self.expr(inner)?).append(")")),
+            },
             Expr::Group(group) => self.expr(&group.expr),
             Expr::Call(call) => Ok(self.expr(&call.func)?.append(self.args(&call.args)?)),
             Expr::MethodCall(call) => {
@@ -190,6 +194,9 @@ impl<'a> Printer<'a> {
     /// The lines of a chain and its number of units, without the group that lays them out. A unit
     /// is an operand, or two conjuncts that bound one operand.
     fn chain_lines(&self, binary: &syn::ExprBinary) -> Result<(Doc<'a>, usize), Unsupported> {
+        if precedence(&binary.op).is_none() {
+            return Err("the printer does not know an operator".to_owned());
+        }
         let mut operands = vec![];
         let mut ops = vec![];
         flatten(binary, &binary.op, &mut operands, &mut ops);
@@ -233,13 +240,19 @@ impl<'a> Printer<'a> {
         Ok((first.append(rest.nest(indent)), count))
     }
 
-    /// An operand of the operator `parent`. One that is a chain of an operator binding tighter,
-    /// or is parenthesised in the source, lays out as a block of its own where it does not fit:
-    /// `(`, its lines indented by four, `)`; the parentheses the printer adds show only then.
+    /// An operand of the operator `parent`: one that is a chain of an operator binding tighter
+    /// lays out as a block of its own where it does not fit (see [`Self::grouped`]).
     fn operand(&self, parent: &BinOp, expr: &Expr) -> Result<Doc<'a>, Unsupported> {
-        let Some((binary, written)) = as_group(parent, expr) else {
-            return self.expr(expr);
-        };
+        match as_group(parent, expr) {
+            Some((binary, false)) => self.grouped(binary, false),
+            Some((_, true)) | None => self.expr(expr),
+        }
+    }
+
+    /// `binary` as a block where it does not fit: `(`, its lines indented by four, `)`. The
+    /// parentheses are the source's where `written`, and otherwise the printer's, which show
+    /// only in the broken layout.
+    fn grouped(&self, binary: &syn::ExprBinary, written: bool) -> Result<Doc<'a>, Unsupported> {
         let (lines, units) = self.chain_lines(binary)?;
         let (open, close) = match written {
             true => (RcDoc::text("("), RcDoc::text(")")),
@@ -264,8 +277,12 @@ impl<'a> Printer<'a> {
 
     /// Whether two conjuncts bound one operand: each is `<`, `<=`, `>` or `>=`, and the greater
     /// side of one is the lesser side of the other, as `thrust::noncanonical_bounds` reads them
-    /// (`0 <= x && x < n`, `x >= 0 && x <= n`). Unlike the lint, the formatter does not ask that
-    /// one bound be a constant: it has no types, and the layout is the same either way.
+    /// (`0 <= x && x < n`, `x >= 0 && x <= n`), compared as text without spaces. Where it differs
+    /// from the lint, it pairs more, because the layout is the same either way:
+    /// - it does not ask that one bound be a constant, which needs types;
+    /// - it reads through redundant parentheses (`0 <= y && (y) < n`);
+    /// - it pairs cast operands (`(x as u8) < n`), which the lint leaves alone only because its
+    ///   rewriting could not write them without parentheses.
     fn bound_pair(&self, first: &Expr, second: &Expr) -> bool {
         let (Some((a_less, a_greater)), Some((b_less, b_greater))) =
             (self.comparison(first), self.comparison(second))
@@ -286,6 +303,7 @@ impl<'a> Printer<'a> {
             _ => return None,
         };
         let squash = |e: &Expr| -> String {
+            let e = strip_parens(e);
             let start = self.lines.offset(e.span().start());
             let end = self.lines.offset(e.span().end());
             self.lines.text[start..end]
@@ -454,13 +472,19 @@ fn same_chain<'e>(expr: &'e Expr, op: &BinOp) -> Option<&'e syn::ExprBinary> {
     }
 }
 
+/// `expr` without the parentheses around it.
+fn strip_parens(mut expr: &Expr) -> &Expr {
+    while let Expr::Paren(paren) = expr {
+        expr = &paren.expr;
+    }
+    expr
+}
+
 /// `expr` as an operand of `parent` that is laid out as a block where it does not fit: a chain
 /// of an operator binding tighter, and whether it is parenthesised in the source.
 fn as_group<'e>(parent: &BinOp, expr: &'e Expr) -> Option<(&'e syn::ExprBinary, bool)> {
     match expr {
-        Expr::Binary(b) if b.attrs.is_empty() && precedence(&b.op) > precedence(parent) => {
-            Some((b, false))
-        }
+        Expr::Binary(b) if b.attrs.is_empty() && binds_tighter(&b.op, parent) => Some((b, false)),
         Expr::Paren(p) if p.attrs.is_empty() => match &*p.expr {
             Expr::Binary(b) if b.attrs.is_empty() => Some((b, true)),
             _ => None,
@@ -469,9 +493,16 @@ fn as_group<'e>(parent: &BinOp, expr: &'e Expr) -> Option<(&'e syn::ExprBinary, 
     }
 }
 
-/// How tightly `op` binds, as in Rust; `>>=`, which stands for `==>`, is the loosest.
-fn precedence(op: &BinOp) -> u8 {
-    match op {
+/// Whether `op` binds tighter than `parent`; an operator this does not know binds no tighter.
+pub(crate) fn binds_tighter(op: &BinOp, parent: &BinOp) -> bool {
+    matches!((precedence(op), precedence(parent)), (Some(a), Some(b)) if a > b)
+}
+
+/// How tightly `op` binds, as in Rust; `>>=`, which stands for `==>`, is the loosest. syn's
+/// `BinOp` is `non_exhaustive`, so an operator a later syn adds has none, and its chain is
+/// kept as written.
+fn precedence(op: &BinOp) -> Option<u8> {
+    Some(match op {
         BinOp::AddAssign(_)
         | BinOp::SubAssign(_)
         | BinOp::MulAssign(_)
@@ -493,8 +524,8 @@ fn precedence(op: &BinOp) -> u8 {
         BinOp::Shl(_) | BinOp::Shr(_) => 7,
         BinOp::Add(_) | BinOp::Sub(_) => 8,
         BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => 9,
-        _ => 0,
-    }
+        _ => return None,
+    })
 }
 
 /// The connectives of formulas, whose chains keep their operators flush with the first operand.
