@@ -13,8 +13,8 @@ needs in order to compile is dropped, also where `target.rs` still has it.
 
 Each root is a crate root that includes the whole tree and selects part of it with a
 `//@rustc-env: THRUST_VERIFY_ONLY=..` header; functions outside the selection that have a contract
-are trusted. Most roots are generated from the call graph of `layout()` (their first comment line
-starts with `// Generated root:`; do not edit them by hand, regenerate them). Every function that
+are trusted. Most roots are generated from the call graph of `layout()` (the comment after their
+`//@` headers starts with `// Generated root:`; do not edit them by hand, regenerate them). Every function that
 `layout()` can run is in scope: the functions its calls reach, every impl of a reached trait method,
 and the law proofs, lemmas and specifications that go with a reached type, impl or module (a law of
 a reached impl is assumed by reached code, so it is proved). A reached rustc function of at least 40
@@ -29,8 +29,9 @@ entered through `Niche::available`): at such an entry Thrust would fix the preco
 and the function panics on overflow; and a lemma whose closure argument Thrust follows only when it
 is analyzed with its caller is selected with that caller too. A reached function whose goals are not
 all answered is parked: its root of its own is `//@ignore-on-host` (`place_fields.rs`,
-`univariant_biased_place.rs`). Two defined functions are not reached and no root selects them:
-`IntoIterator::into_iter` of `IndexVec` (vec.rs) and `IndexVec::extend_from` (thrust/iter.rs).
+`univariant_biased_place.rs`). One defined function is not reached and no root selects it:
+`IndexVec::extend_from` (thrust/iter.rs). `IntoIterator::into_iter` of `IndexVec` (vec.rs) is not
+reached either; `index.rs` checks it with the rest of `IndexVec`.
 The roots written by hand drive the code with their own functions (`crate`, `main`), which take the
 case study's functions on their contracts: `index.rs`, `values.rs`, `lemmas.rs`, `scalar_pair.rs`,
 `simple.rs`, `univariant_caller.rs`; `repr_options_default.rs` checks the derived
