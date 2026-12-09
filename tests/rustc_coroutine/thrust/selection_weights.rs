@@ -69,3 +69,25 @@ pub fn sel_list_nth_off_by_one<J: Idx + thrust_models::Model, L: Idx + thrust_mo
         sel_list_nth_off_by_one(vf, f, m - 1);
     }
 }
+
+// The twin of `sel_list_distinct` whose class holds a local twice: `vf` has the same local at its two
+// positions, both selected (`f = [0, 1]`), so the selection is not distinct and the lemma's claim
+// fails. `sel_list_distinct`'s call of `sel_list_nth` is replaced by what that lemma ensures at the
+// two positions (it holds, `sel_list_nth` verifies): through the call's quantified ensures the
+// solver gives the refutation no answer.
+#[cfg(thrust_selection_weights_fail)]
+#[thrust_macros::lemma]
+#[thrust_macros::requires(mi == m && selects::<J, L, K, T>(vf, a, e, f, mi, vf.len()))]
+#[thrust_macros::requires(m == 2 && vf.len() == 2 && f[0] == 0 && f[1] == 1 && L::index_logic(vf[0]) == L::index_logic(vf[1]))]
+#[thrust_macros::requires(sel_list::<J, L>(vf, f, m).len() == 2 && sel_list::<J, L>(vf, f, m)[0] == vf[0] && sel_list::<J, L>(vf, f, m)[1] == vf[1])]
+#[thrust_macros::ensures(distinct::<L>(sel_list::<J, L>(vf, f, m), m))]
+#[thrust::reveal(selects)]
+pub fn sel_list_distinct_duplicate_local<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K: Idx + thrust_models::Model, T: thrust_models::Model>(
+    vf: Ghost<IndexVec<J, L>>,
+    f: Ghost<Array<Int, Int>>,
+    a: Ghost<IndexVec<K, T>>,
+    e: Ghost<T>,
+    m: usize,
+    mi: Ghost<Int>,
+) {
+}
