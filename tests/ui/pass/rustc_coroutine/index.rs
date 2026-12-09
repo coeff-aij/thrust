@@ -1,12 +1,14 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=crate
+//@rustc-env: THRUST_VERIFY_ONLY=crate,rustc_index::vec::IndexVec,rustc_index::slice::IndexSlice::index
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // The test code of this file (`crate`): `filled`, `two_members` and `column_bound`, the callers
 // the contracts of rustc_index (`Idx`, `IndexVec` and `IndexSlice`, the bit sets, and the own
 // iterators of rewrites.md R2 to R4) are checked against (rewrites.md S5); rustc_index's bodies
-// are the generated rustc_index_*_helpers.rs roots'.
+// are the generated rustc_index_*_helpers.rs roots', but for `IndexVec` and `IndexSlice::index`,
+// which are analyzed here too: the drivers hand `deref` a function pointer and read through
+// `read_entry`, which Thrust follows only into analyzed code.
 // The code is the module tree under tests/rustc_coroutine/; this file drives it.
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]
