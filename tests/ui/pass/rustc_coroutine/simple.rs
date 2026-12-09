@@ -4,9 +4,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
 //@rustc-env: THRUST_VERIFY_ONLY=crate,rustc_abi::Niche::available,rustc_abi::Niche::from_scalar,rustc_abi::Primitive::align,rustc_abi::Primitive::size,rustc_abi::Scalar::align,rustc_abi::Scalar::size,rustc_abi::layout::simple::LayoutData::scalar_pair,rustc_index::slice::IndexSlice::index,rustc_index::vec::IndexVec::deref
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
-// `LayoutData::scalar_pair` of rustc_abi's layout/simple.rs, assumed on its contract (the
-// generated univariant_biased_rustc_abi_layout_simple_helpers.rs root checks its body), read as `univariant_biased` reads it: `drive` is that code,
-// which the `ensures` keeps from panicking.
+// `LayoutData::scalar_pair` of rustc_abi's layout/simple.rs read as `univariant_biased` reads it:
+// `drive` is that code, which the `ensures` keeps from panicking. The root also checks the
+// functions with type parameters `drive` runs at its instances (`scalar_pair` and the scalar
+// sizes and alignments it calls), which Thrust checks there only when they are selected.
 // The code is the module tree under tests/rustc_coroutine/; this file selects the stage and
 // drives it.
 #![feature(new_range_api)]

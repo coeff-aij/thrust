@@ -34,12 +34,22 @@ body and a written contract is checked at an instance only in a root that analyz
 function that makes the instance (outside the selection it is trusted unread, see the README's
 `THRUST_VERIFY_ONLY`), so a root also selects those its functions run at their instances, directly
 or through a call of a trait method at a type parameter (every impl of that method), and through
-such functions in turn; a function with a root of its own is not added, so its instances are not
-checked (`univariant_biased` at `layout()`'s instance), and a function can be selected by several
-roots. A root whose functions another root with the same settings selects too is not written.
-A reached function whose goals are not
-all answered is parked: its root of its own is `//@ignore-on-host` (`place_fields.rs`,
-`univariant_biased_place.rs`). One defined function is not reached and no root selects it:
+such functions in turn, and a function can be selected by several roots. A function with a root
+of its own is not added to its callers' roots. Six calls are left out so: `layout()` calling
+`coroutine_saved_local_eligibility` and `univariant`, `variant_layout` calling `univariant`,
+`univariant` calling `univariant_biased`, `univariant_biased` calling `univariant_biased_place`
+(parked), and `drive` in `univariant_caller.rs` calling `univariant`. Each passes the caller's own
+type parameters through unchanged (`FieldIdx`, `VariantIdx`, `LocalIdx`, `F`, and `C` as the
+calculator's `Cx`), so what the callee assumes at its type parameters becomes an assumption of the
+caller at the same parameters, and the chain ends at `layout()` and `drive`, which no function of
+the case study instantiates; the trait methods these callees call at a type parameter are
+`HasDataLayout::data_layout` and `Idx::new`, whose impls in the tree are not generic, and
+`Deref::deref`, whose impls in the tree are `AbiAlign`'s and `IndexVec`'s (which
+`univariant_biased.rs` selects). Selecting them would add no check, only the analysis of the largest
+functions again in their callers' roots. A root whose functions another root with the same settings
+selects too is not written. A reached function whose goals are not all answered is parked: its root
+of its own is `//@ignore-on-host` (`place_fields.rs`, `univariant_biased_place.rs`). One defined
+function is not reached and no root selects it:
 `IndexVec::extend_from` (thrust/iter.rs).
 The roots written by hand drive the code with their own functions (`crate`, `main`), which take the
 case study's functions on their contracts, and select besides the functions with type parameters

@@ -7,8 +7,10 @@
 // the contracts of rustc_index (`Idx`, `IndexVec` and `IndexSlice`, the bit sets, and the own
 // iterators of rewrites.md R2 to R4) are checked against (rewrites.md S5); rustc_index's bodies
 // are the generated rustc_index_*_helpers.rs roots', but for `IndexVec` and `IndexSlice::index`,
-// which are analyzed here too: the drivers hand `deref` a function pointer and read through
-// `read_entry`, which Thrust follows only into analyzed code.
+// which are analyzed here too (the drivers hand `deref` a function pointer and read through
+// `read_entry`, which Thrust follows only into analyzed code), and for the slice, bit-set and
+// range functions the drivers run at their instances, which Thrust checks there only when they
+// are selected.
 // The code is the module tree under tests/rustc_coroutine/; this file drives it.
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]

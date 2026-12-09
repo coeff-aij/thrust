@@ -1,6 +1,6 @@
 --- pass/index.rs
 +++ fail/index.rs
-@@ -1,15 +1,14 @@
+@@ -1,17 +1,14 @@
 -//@check-pass
  //@compile-flags: -Adead_code -C debug-assertions=off
 +//@no-rustfix
@@ -12,8 +12,10 @@
 -// the contracts of rustc_index (`Idx`, `IndexVec` and `IndexSlice`, the bit sets, and the own
 -// iterators of rewrites.md R2 to R4) are checked against (rewrites.md S5); rustc_index's bodies
 -// are the generated rustc_index_*_helpers.rs roots', but for `IndexVec` and `IndexSlice::index`,
--// which are analyzed here too: the drivers hand `deref` a function pointer and read through
--// `read_entry`, which Thrust follows only into analyzed code.
+-// which are analyzed here too (the drivers hand `deref` a function pointer and read through
+-// `read_entry`, which Thrust follows only into analyzed code), and for the slice, bit-set and
+-// range functions the drivers run at their instances, which Thrust checks there only when they
+-// are selected.
 -// The code is the module tree under tests/rustc_coroutine/; this file drives it.
 +// Stages 2 to 4 of the rustc-coroutine verification target: rustc_index (`Idx`, `IndexVec` and
 +// `IndexSlice`, the bit sets, and the own iterators of rewrites.md R2 to R4), and the test code of
@@ -24,7 +26,7 @@
  // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
  #![feature(new_range_api)]
  
-@@ -61,7 +60,7 @@
+@@ -63,7 +60,7 @@
  #[thrust_macros::ensures(result.len() == n)]
  #[thrust_macros::ensures(forall(|k: USize| 0 <= k && k < n ==> result[k] == elem))]
  #[thrust_macros::context]
@@ -33,7 +35,7 @@
      let mut v: IndexVec<usize, i64> = IndexVec::new();
      let mut i = 0;
      while i < n {
-@@ -74,7 +73,9 @@
+@@ -76,7 +73,9 @@
                      && i <= n.at_entry()
                      && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry())
          );
@@ -44,7 +46,7 @@
          i += 1;
      }
      v
-@@ -95,15 +96,16 @@
+@@ -97,15 +96,16 @@
  #[thrust_macros::requires(BitMatrix::<usize, usize>::wf(*m) && 0 < (*m).num_rows && *(*m).col_bound == 5
      && BitMatrix::<usize, usize>::cols_below(*m, *(*m).col_bound))]
  #[thrust_macros::ensures(true)]
@@ -64,7 +66,7 @@
      drive_iterators();
      drive_index_vec();
      drive_bit_sets();
-@@ -116,7 +118,8 @@
+@@ -118,7 +118,8 @@
      // Verified via the `next` contract above: `Idx for usize` reads
      // `index_is(self, i)` as `self == i`, so the k-th call yields `Some(k)`.
      let a = range.next();
