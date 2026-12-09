@@ -15,7 +15,7 @@ fn get() -> Result<u64, ()> {
 }
 
 #[thrust::trusted]
-#[thrust_macros::ensures(forall(|i: u64| result == Some(i) ==> i < 10))]
+#[thrust_macros::ensures(forall(|i| result == Some(i) ==> i < 10))]
 fn next() -> Option<u64> {
     None
 }
