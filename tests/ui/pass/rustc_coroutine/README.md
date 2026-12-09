@@ -13,8 +13,10 @@ needs in order to compile is dropped, also where `target.rs` still has it.
 
 Each root is a crate root that includes the whole tree and selects part of it with a
 `//@rustc-env: THRUST_VERIFY_ONLY=..` header; functions outside the selection that have a contract
-are trusted. Most roots are generated from the call graph of `layout()` (the comment after their
-`//@` headers starts with `// Generated root:`; do not edit them by hand, regenerate them). Every function that
+are trusted. Most roots are generated from the call graph of `layout()` by the rules below (the
+comment after their `//@` headers starts with `// Generated root:`). The generator and its inputs
+(the earlier roots' settings, the parked functions, the companions) are kept with the case study's
+evaluation; it rewrites these roots, so a change to one by hand does not last. Every function that
 `layout()` can run is in scope: the functions its calls reach, every impl of a reached trait method,
 and the law proofs, lemmas and specifications that go with a reached type, impl or module (a law of
 a reached impl is assumed by reached code, so it is proved). A reached rustc function of at least 40
@@ -27,14 +29,22 @@ where a selected caller calls it, in each such root. A root also selects the fun
 code outside its selection enters a function whose contract is inferred (`Size::unsigned_int_max`,
 entered through `Niche::available`): at such an entry Thrust would fix the precondition to `true`,
 and the function panics on overflow; and a lemma whose closure argument Thrust follows only when it
-is analyzed with its caller is selected with that caller too. A reached function whose goals are not
+is analyzed with its caller is selected with that caller too. A function with type parameters, a
+body and a written contract is checked at an instance only in a root that analyzes it with the
+function that makes the instance (outside the selection it is trusted unread, see the README's
+`THRUST_VERIFY_ONLY`), so a root also selects those its functions run at their instances, directly
+or through a call of a trait method at a type parameter (every impl of that method), and through
+such functions in turn; a function with a root of its own is not added, so its instances are not
+checked (`univariant_biased` at `layout()`'s instance), and a function can be selected by several
+roots. A root whose functions another root with the same settings selects too is not written.
+A reached function whose goals are not
 all answered is parked: its root of its own is `//@ignore-on-host` (`place_fields.rs`,
 `univariant_biased_place.rs`). One defined function is not reached and no root selects it:
-`IndexVec::extend_from` (thrust/iter.rs). `IntoIterator::into_iter` of `IndexVec` (vec.rs) is not
-reached either; `index.rs` checks it with the rest of `IndexVec`.
+`IndexVec::extend_from` (thrust/iter.rs).
 The roots written by hand drive the code with their own functions (`crate`, `main`), which take the
-case study's functions on their contracts: `index.rs`, `values.rs`, `lemmas.rs`, `scalar_pair.rs`,
-`simple.rs`, `univariant_caller.rs`; `repr_options_default.rs` checks the derived
+case study's functions on their contracts, and select besides the functions with type parameters
+they run at their instances: `index.rs`, `values.rs`, `lemmas.rs`, `scalar_pair.rs`, `simple.rs`,
+`univariant_caller.rs`; `repr_options_default.rs` checks the derived
 `ReprOptions::default`, which no source line holds; `indexvec_int_range.rs` checks an option.
 A root that splits splits by goal (`THRUST_SPLIT_GOALS`, or `THRUST_SPLIT` with
 `#[thrust::split_goals]`; `indexvec_int_range.rs` splits only into the classes of clauses that
@@ -119,44 +129,43 @@ because the harness splits the header like a shell and drops unquoted double quo
 
 | root | Table row | kind | selection |
 | --- | --- | --- | --- |
-| `coroutine_saved_local_eligibility.rs` | coroutine_saved_local_eligibility | own | `rustc_abi::layout::coroutine::coroutine_saved_local_eligibility` |
-| `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` |
+| `coroutine_saved_local_eligibility.rs` | coroutine_saved_local_eligibility | own | `rustc_abi::layout::coroutine::coroutine_saved_local_eligibility` and 20 functions it runs at its instances or with it |
+| `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 123 functions it runs at its instances or with it |
 | `layout_case_study_counts_helpers.rs` | layout | group | 23 functions |
 | `layout_case_study_lemmas_helpers.rs` | layout | group | 15 functions |
 | `layout_case_study_selection_weights_helpers.rs` | layout | group | 2 functions |
-| `layout_case_study_weights_helpers.rs` | layout | group | 9 functions |
+| `layout_case_study_weights_helpers.rs` | layout | group | 11 functions |
 | `layout_rustc_abi_layout_coroutine_helpers_counts.rs` | layout | group | 3 functions |
-| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 41 functions |
-| `place_fields.rs` | univariant_biased | parked | `rustc_abi::layout::LayoutCalculator::place_fields` |
-| `rustc_abi_helpers_place_field.rs` | rustc_abi | group | `rustc_abi::Niche::available` |
+| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 110 functions |
+| `place_fields.rs` | univariant_biased | parked | `rustc_abi::layout::LayoutCalculator::place_fields` and 22 functions it runs at its instances or with it |
 | `rustc_abi_helpers_repr_options_default.rs` | rustc_abi | group | 4 functions |
-| `rustc_abi_helpers_values.rs` | rustc_abi | group | 42 functions |
+| `rustc_abi_helpers_values.rs` | rustc_abi | group | 47 functions |
 | `rustc_hashes_helpers.rs` | rustc_hashes | group | 2 functions |
-| `rustc_index_bit_set_helpers.rs` | rustc_index | group | 61 functions |
+| `rustc_index_bit_set_helpers.rs` | rustc_index | group | 62 functions |
 | `rustc_index_idx_helpers.rs` | rustc_index | group | 15 functions |
-| `rustc_index_slice_helpers.rs` | rustc_index | group | 11 functions |
-| `rustc_index_vec_helpers.rs` | rustc_index | group | 13 functions |
-| `standins_case_study_iter_helpers_filter.rs` | standins | group | 7 functions |
-| `standins_case_study_iter_helpers_layout.rs` | standins | group | 11 functions |
+| `rustc_index_slice_helpers.rs` | rustc_index | group | 14 functions |
+| `rustc_index_vec_helpers.rs` | rustc_index | group | 16 functions |
+| `standins_case_study_iter_helpers_filter.rs` | standins | group | 11 functions |
+| `standins_case_study_iter_helpers_layout.rs` | standins | group | 21 functions |
 | `standins_rustc_index_bit_set_helpers.rs` | standins | group | 4 functions |
 | `standins_rustc_index_idx_helpers.rs` | standins | group | 5 functions |
 | `standins_rustc_index_slice_helpers.rs` | standins | group | 4 functions |
-| `univariant.rs` | univariant | own | `rustc_abi::layout::LayoutCalculator::univariant` |
-| `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` |
-| `univariant_biased_case_study_iter_helpers.rs` | univariant_biased | group | `case_study::iter::iter_enumerated_trusted` |
-| `univariant_biased_place.rs` | univariant_biased | parked | `rustc_abi::layout::LayoutCalculator::univariant_biased_place` |
-| `univariant_biased_rustc_abi_layout_helpers_layout.rs` | univariant_biased | group | 11 functions |
-| `univariant_biased_rustc_abi_layout_helpers_place_field.rs` | univariant_biased | group | 11 functions |
-| `univariant_biased_rustc_abi_layout_helpers_univariant_biased.rs` | univariant_biased | group | 3 functions |
-| `univariant_biased_rustc_abi_layout_simple_helpers.rs` | univariant_biased | group | 2 functions |
+| `univariant.rs` | univariant | own | `rustc_abi::layout::LayoutCalculator::univariant` and 2 functions it runs at its instances or with it |
+| `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` and 29 functions it runs at its instances or with it |
+| `univariant_biased_case_study_iter_helpers.rs` | univariant_biased | group | 2 functions |
+| `univariant_biased_place.rs` | univariant_biased | parked | `rustc_abi::layout::LayoutCalculator::univariant_biased_place` and 31 functions it runs at its instances or with it |
+| `univariant_biased_rustc_abi_layout_helpers_layout.rs` | univariant_biased | group | 22 functions |
+| `univariant_biased_rustc_abi_layout_helpers_place_field.rs` | univariant_biased | group | 17 functions |
+| `univariant_biased_rustc_abi_layout_helpers_univariant_biased.rs` | univariant_biased | group | 29 functions |
+| `univariant_biased_rustc_abi_layout_simple_helpers.rs` | univariant_biased | group | 7 functions |
 | `univariant_rustc_abi_layout_helpers.rs` | univariant | group | `rustc_abi::layout::LayoutCalculator::fields_ok_of_layout_pre` |
-| `index.rs` | - | by hand | `crate`: `filled`, `two_members`, `column_bound` and their drivers, over rustc_index |
-| `values.rs` | - | by hand | `main`, over the value types of rustc_abi's lib.rs |
-| `lemmas.rs` | - | by hand | `split`, the permutation split as `layout()` uses it |
-| `scalar_pair.rs` | - | by hand | `drive_max_by_key`, a call of `Iterator::max_by_key` as `scalar_pair` makes it |
-| `simple.rs` | - | by hand | `crate`: `drive`, which reads `scalar_pair`'s result as `univariant_biased` does |
-| `univariant_caller.rs` | - | by hand | `crate`: `drive`, a caller of `univariant` that establishes its precondition |
-| `repr_options_default.rs` | - | by hand | `ReprOptions` with its derived `default`, and `main` |
+| `index.rs` | rustc_index | by hand | `crate`: `filled`, `two_members`, `column_bound` and their drivers, over rustc_index |
+| `values.rs` | rustc_abi | by hand | `main`, over the value types of rustc_abi's lib.rs |
+| `lemmas.rs` | layout | by hand | `split`, the permutation split as `layout()` uses it |
+| `scalar_pair.rs` | univariant_biased | by hand | `drive_max_by_key`, a call of `Iterator::max_by_key` as `scalar_pair` makes it |
+| `simple.rs` | univariant_biased | by hand | `crate`: `drive`, which reads `scalar_pair`'s result as `univariant_biased` does |
+| `univariant_caller.rs` | univariant | by hand | `crate`: `drive`, a caller of `univariant` that establishes its precondition |
+| `repr_options_default.rs` | rustc_abi | by hand | `ReprOptions` with its derived `default`, and `main` |
 | `indexvec_int_range.rs` | - | by hand | a check of `THRUST_INT_RANGE=conversions` over rustc_index's vec and slice |
 
 The states below were measured on the earlier hand-written roots, which selected the functions named

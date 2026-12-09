@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=split
+//@rustc-env: THRUST_VERIFY_ONLY=split,case_study::lemmas::permutation_split,case_study::lemmas::absent,case_study::lemmas::l0,case_study::lemmas::l3,case_study::lemmas::l4_all,case_study::lemmas::l5,case_study::lemmas::l6
 // The permutation split as `layout()` uses it (`split`), over the counting lemmas of
 // thrust/lemmas.rs taken on their contracts (their bodies are the generated
 // layout_case_study_lemmas_helpers.rs root's). The code is the module tree under

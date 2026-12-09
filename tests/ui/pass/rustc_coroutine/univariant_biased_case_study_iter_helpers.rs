@@ -2,7 +2,7 @@
 //@edition: 2024
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
-//@rustc-env: THRUST_VERIFY_ONLY=case_study::iter::iter_enumerated_trusted
+//@rustc-env: THRUST_VERIFY_ONLY=case_study::iter::iter_enumerated_trusted,rustc_index::slice::IndexSlice::len
 //@rustc-env: THRUST_TRY_SPECS=1 THRUST_SPLIT=1 THRUST_CALL_RESULT_DIRECT=1
 // Generated root: the call graph of `layout()` reaches the functions of row univariant_biased this root selects; see README.md.
 #![feature(new_range_api)]

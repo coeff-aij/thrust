@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=main
+//@rustc-env: THRUST_VERIFY_ONLY=main,rustc_abi::Primitive::size
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // The driver of the value types of rustc_abi's lib.rs (Size/Align/Integer/Float/Primitive/Scalar/
 // Niche/TargetDataLayout): `main` reads their contracts on a concrete data layout; their bodies are
