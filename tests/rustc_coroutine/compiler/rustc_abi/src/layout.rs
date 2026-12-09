@@ -440,16 +440,47 @@ fn sum_at_last<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usi
     ==> sum_at::<I>(ts, s, j) == sum_occurring::<I>(ts, s, j, n)))]
 fn sum_at_occurring_last<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {}
 
-/// Up to the first `k` entries of `s`, distinct and below `n`, sum `ts` as the indices that occur.
+// Temporary (triage): `sum_at_occurring`'s induction over the count of entries below `n`
+// (`lemmas::cnt_lt`) instead of the quantified bound, with `sum_at_occurring` as the wrapper that
+// keeps its contract. With the quantified bound in the entry state the solver gets no answer for the
+// goal of the recursive call's `k - 1` (permutation_sum part 118 of 161 at fork develop da807fea),
+// which holds for any entry state; without the bound it is `sat` in 5 s. These lemmas go once the
+// solver answers that goal without them (the with/without pair is in fptprove thrust-benchmarks
+// `unsolved/coroutine_permutation_sum_steps_2026-12-09/`).
+
+/// The count of the first `k` entries below `b` is at most `k`.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(lemmas::distinct::<I>(s, k))]
-#[thrust_macros::requires(forall(|j: USize| 0 <= j && j < k ==> I::index_logic(s[j]) < n))]
+#[thrust_macros::ensures(lemmas::cnt_lt::<I>(s, k, b) <= k)]
+fn cnt_lt_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, b: usize) {
+    if k > 0 {
+        cnt_lt_le(s, k - 1, b);
+    }
+}
+
+/// The first `k` entries all counted below `b` are all below `b`.
+#[thrust_macros::lemma]
+#[thrust_macros::variant(k)]
+#[thrust_macros::requires(lemmas::cnt_lt::<I>(s, k, b) == k)]
+#[thrust_macros::ensures(forall(|j: USize| 0 <= j && j < k ==> I::index_logic(s[j]) < b))]
+fn below_of_counted<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, b: usize) {
+    if k > 0 {
+        cnt_lt_le(s, k - 1, b);
+        below_of_counted(s, k - 1, b);
+    }
+}
+
+/// `sum_at_occurring` for the first `k` entries, distinct and all counted below `n`.
+#[thrust_macros::lemma]
+#[thrust_macros::variant(k)]
+#[thrust_macros::requires(lemmas::distinct::<I>(s, k) && lemmas::cnt_lt::<I>(s, k, n) == k)]
 #[thrust_macros::ensures(forall(|ts: Seq<Int>, j: USize| 0 <= j && j <= k
     ==> sum_at::<I>(ts, s, j) == sum_occurring::<I>(ts, s, j, n)))]
-fn sum_at_occurring<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
+fn sum_at_occurring_counted<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
     if k > 0 {
-        sum_at_occurring(s, k - 1, n);
+        cnt_lt_le(s, k - 1, n);
+        below_of_counted(s, k, n);
+        sum_at_occurring_counted(s, k - 1, n);
         lemmas::absent(s, k - 1, k - 1);
         sum_occurring_step(s, k, n);
         sum_at_last(s, k, n);
@@ -457,6 +488,17 @@ fn sum_at_occurring<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k
     } else {
         sum_occurring_none(s, n);
     }
+}
+
+/// Up to the first `k` entries of `s`, distinct and below `n`, sum `ts` as the indices that occur.
+#[thrust_macros::lemma]
+#[thrust_macros::requires(lemmas::distinct::<I>(s, k))]
+#[thrust_macros::requires(forall(|j: USize| 0 <= j && j < k ==> I::index_logic(s[j]) < n))]
+#[thrust_macros::ensures(forall(|ts: Seq<Int>, j: USize| 0 <= j && j <= k
+    ==> sum_at::<I>(ts, s, j) == sum_occurring::<I>(ts, s, j, n)))]
+fn sum_at_occurring<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
+    lemmas::all_below(s, k, n);
+    sum_at_occurring_counted(s, k, n);
 }
 
 /// The first `m` entries of `ts` whose index occurs sum to at most all of them, none being
