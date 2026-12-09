@@ -1,4 +1,5 @@
 use super::{format_source, token_texts};
+use syn::Expr;
 
 fn format(src: &str) -> String {
     format_source(src).unwrap().text
@@ -19,7 +20,7 @@ fn breaks_a_long_attribute_at_its_operators() {
         src,
         "#[thrust_macros::requires(
     0 <= first_index_of_the_range && first_index_of_the_range < length_of_the_slice_given
-        ==> slice_is_sorted_up_to(first_index_of_the_range)
+    ==> slice_is_sorted_up_to(first_index_of_the_range)
 )]
 fn f() {}
 ",
@@ -152,4 +153,280 @@ fn keeps_crlf_line_ends_and_a_byte_order_mark() {
         "\u{feff}#[thrust_macros::requires(a  ==  b)]\r\nfn f() {}\r\n",
         "\u{feff}#[thrust_macros::requires(a == b)]\r\nfn f() {}\r\n",
     );
+}
+
+/// Wraps `formula` as a `requires` attribute.
+fn attr(formula: &str) -> String {
+    format!("#[thrust_macros::requires({formula})]\nfn f() {{}}\n")
+}
+
+#[test]
+fn keeps_a_bound_pair_on_one_line() {
+    let src = attr("first_condition_of_the_chain(x) && 0 <= iteration_counter_value && iteration_counter_value < length_of_the_slice && last_condition_of_the_chain(x)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    first_condition_of_the_chain(x)
+    && 0 <= iteration_counter_value && iteration_counter_value < length_of_the_slice
+    && last_condition_of_the_chain(x)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn reads_a_bound_pair_in_either_order_and_strictness() {
+    for pair in [
+        "iter.1 >= 0 && iter.1 <= iter.0.len()",
+        "x < n && 0 <= x",
+        "n > x && x > 0",
+    ] {
+        let src = attr(&format!(
+            "long_condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && {pair} && long_condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)"
+        ));
+        let expected = format!(
+            "#[thrust_macros::requires(
+    long_condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    && {pair}
+    && long_condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+)]
+fn f() {{}}
+"
+        );
+        assert_formats(&src, &expected);
+    }
+}
+
+#[test]
+fn separates_conjuncts_that_bound_different_operands() {
+    let src = attr("long_condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && 0 <= x && y < n && long_condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    long_condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    && 0 <= x
+    && y < n
+    && long_condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn breaks_a_mixed_expression_at_its_loosest_operator() {
+    let src = attr("condition_number_one_of_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_spec(bbbbbbbbbb) ==> conclusion_of_the_implication(x)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    condition_number_one_of_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_spec(bbbbbbbbbb)
+    ==> conclusion_of_the_implication(x)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn breaks_a_disjunction_before_its_conjunctions() {
+    let src = attr("condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && c1(x) || condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb) && c2(y)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && c1(x)
+    || condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb) && c2(y)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn parenthesises_an_operand_that_must_break() {
+    let src = attr("condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb) && condition_number_three(cccccccccccccc) ==> conclusion_of_the_implication(x)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    (
+        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+        && condition_number_three(cccccccccccccc)
+    )
+    ==> conclusion_of_the_implication(x)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn parenthesises_the_right_operand_after_its_operator() {
+    let src = attr("conclusion_of_the_implication(x) ==> condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) || condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb) || condition_number_three(cccccccccccccc)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    conclusion_of_the_implication(x)
+    ==> (
+        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        || condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+        || condition_number_three(cccccccccccccc)
+    )
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn parenthesises_a_sum_under_a_comparison() {
+    let src = attr("first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa) + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb) == third_value_of_the_comparison(ccccccccccccc)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    (
+        first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa)
+            + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb)
+    )
+    == third_value_of_the_comparison(ccccccccccccc)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn reuses_the_parentheses_of_the_source() {
+    let src = attr("(condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)) ==> conclusion(x)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    (
+        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+    )
+    ==> conclusion(x)
+)]
+fn f() {}
+",
+    );
+    // Parentheses that are not needed to show the grouping stay as written.
+    assert_formats(&attr("(a && b) ==> c"), &attr("(a && b) ==> c"));
+}
+
+#[test]
+fn adds_no_parentheses_where_the_operand_fits_or_is_not_an_operator_chain() {
+    assert_formats(&attr("a && b ==> c"), &attr("a && b ==> c"));
+    let src = attr("call_with_a_long_name(argument_number_one_aaaaaaaaaaaaaaaa, argument_number_two_bbbbbbbbbbbbbbbbbbb) && c");
+    assert!(
+        !format(&src).lines().any(|l| l.trim() == "("),
+        "{}",
+        format(&src)
+    );
+}
+
+#[test]
+fn the_token_check_accepts_no_other_parentheses() {
+    assert_ne!(token_texts("a && b"), token_texts("(a && b)"));
+    assert_ne!(token_texts("a && b ==> c"), token_texts("a && (b ==> c)"));
+}
+
+#[test]
+fn pairs_bounds_as_the_lint_does_with_the_divergences_stated() {
+    let long = "long_condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)";
+    let tail = "long_condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)";
+    // Redundant parentheses around the shared operand, a cast operand and no constant bound.
+    for pair in [
+        "0 <= y && (y) < n",
+        "0 <= (x as u8) && (x as u8) < n",
+        "a <= x && x < b",
+    ] {
+        let src = attr(&format!("{long} && {pair} && {tail}"));
+        let expected = format!(
+            "#[thrust_macros::requires(\n    {long}\n    && {pair}\n    && {tail}\n)]\nfn f() {{}}\n"
+        );
+        assert_formats(&src, &expected);
+    }
+    // Two lesser sides, or two greater sides, bound nothing in common.
+    let src = attr(&format!("{long} && x < a && x < b && {tail}"));
+    assert!(
+        format(&src).contains("&& x < a\n    && x < b\n"),
+        "{}",
+        format(&src)
+    );
+}
+
+#[test]
+fn lays_out_parentheses_under_a_negation_as_a_block() {
+    let src = attr("!(condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)) || c(x)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    !(
+        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+    )
+    || c(x)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn grouping_markers_must_enclose_an_operand_of_a_looser_operator() {
+    use super::{grouping_is_sound, split_markers, Kind};
+    let marked = |text: &str, kind| {
+        let (plain, pairs) = split_markers(text).unwrap();
+        grouping_is_sound(&plain, &pairs, kind)
+    };
+    // An `&&` chain under `==>`, with the layout's spaces around it.
+    assert!(marked("\u{e000}\n a && b\n\u{e001} ==> c", Kind::Args));
+    assert!(marked("c ==> \u{e000}a || b\u{e001}", Kind::Body));
+    // A call argument, a whole operand of an equal operator, and half of a chain.
+    assert!(!marked("f(\u{e000}a && b\u{e001})", Kind::Args));
+    assert!(!marked("\u{e000}a && b\u{e001} && c", Kind::Args));
+    assert!(!marked("a && \u{e000}b && c\u{e001} ==> d", Kind::Args));
+    assert!(!marked("\u{e000}a ==> b\u{e001} && c", Kind::Args));
+    // Unbalanced markers.
+    assert!(split_markers("\u{e000}a && b").is_err());
+    assert!(split_markers("a && b\u{e001}").is_err());
+}
+
+#[test]
+fn the_precedence_table_agrees_with_the_parser() {
+    use super::print::binds_tighter;
+    let ops = [
+        "||", "&&", "==", "<", "|", "^", "&", "<<", "+", "-", "*", "/", "%", ">>=",
+    ];
+    for first in ops {
+        for second in ops {
+            // `>>=` nests to the right at one level, which no other operator does.
+            if first == ">>=" && second == ">>=" {
+                continue;
+            }
+            let Ok(syn::Expr::Binary(root)) =
+                syn::parse_str::<syn::Expr>(&format!("a {first} b {second} c"))
+            else {
+                continue;
+            };
+            // The parser nests `b second c` under `first` exactly where `second` binds tighter.
+            let tighter = matches!(&*root.right, syn::Expr::Binary(_));
+            let Expr::Binary(second_op) =
+                syn::parse_str::<syn::Expr>(&format!("b {second} c")).unwrap()
+            else {
+                unreachable!()
+            };
+            let Expr::Binary(first_op) =
+                syn::parse_str::<syn::Expr>(&format!("b {first} c")).unwrap()
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                binds_tighter(&second_op.op, &first_op.op),
+                tighter,
+                "{first} then {second}"
+            );
+        }
+    }
 }

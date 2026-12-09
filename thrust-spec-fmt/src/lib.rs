@@ -12,6 +12,10 @@
 //! the operator of the same width that binds as loosely and also to the right. A region whose
 //! result differs from its text in more than whitespace, or that holds a comment or a form the
 //! printer does not lay out, is kept as written and reported.
+//!
+//! The layout of binary operators, with the parentheses the printer adds around an operand, is
+//! stated in the documentation of [`print`]. The parentheses it adds are the only tokens it adds,
+//! and the token check accepts exactly those, in the places it allows.
 
 mod print;
 
@@ -20,6 +24,14 @@ use syn::visit::Visit;
 
 /// The width of a line, rustfmt's default `max_width`.
 pub const WIDTH: usize = 100;
+
+/// Stand in the printer's output for the parentheses it adds around an operand, so that the
+/// token check can tell them from the tokens of the source (private-use characters, which no
+/// source in a region has).
+pub(crate) const GROUP_OPEN: &str = "\u{e000}";
+pub(crate) const GROUP_CLOSE: &str = "\u{e001}";
+const GROUP_OPEN_CHAR: char = '\u{e000}';
+const GROUP_CLOSE_CHAR: char = '\u{e001}';
 
 /// Formatting a region can move another on the same line; a file is formatted again until it
 /// settles, at most this many times.
@@ -139,6 +151,9 @@ fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
     if inner.contains("//") || inner.contains("/*") {
         return Err("it holds a comment".to_owned());
     }
+    if inner.contains([GROUP_OPEN_CHAR, GROUP_CLOSE_CHAR]) {
+        return Err("it holds a character the printer marks its parentheses with".to_owned());
+    }
     if inner.contains(">>=") {
         return Err("it holds `>>=`, which stands for `==>` while formatting".to_owned());
     }
@@ -173,10 +188,97 @@ fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
         .and_then(|r| r.strip_suffix(suffix))
         .and_then(|r| r.strip_suffix(close))
         .ok_or("the printer changed the text around it")?;
-    if token_texts(formatted) != token_texts(inner) {
+    // The only tokens the printer adds are grouping parentheses, which it marks (see
+    // `GROUP_OPEN`); without them the tokens are those of the source.
+    let (ungrouped, marked) = split_markers(formatted)?;
+    if token_texts(&ungrouped) != token_texts(inner) {
         return Err("formatting would change its tokens".to_owned());
     }
-    Ok((formatted != inner).then(|| formatted.to_owned()))
+    if !grouping_is_sound(&ungrouped, &marked, region.kind) {
+        return Err("the parentheses it would add do not group an operand".to_owned());
+    }
+    let formatted = formatted
+        .replace(GROUP_OPEN_CHAR, "(")
+        .replace(GROUP_CLOSE_CHAR, ")");
+    Ok((formatted != inner).then_some(formatted))
+}
+
+/// `text` without the printer's grouping markers, and the byte ranges between the markers of
+/// each pair; `Err` where the markers are not balanced.
+fn split_markers(text: &str) -> Result<(String, Vec<(usize, usize)>), String> {
+    let mut plain = String::new();
+    let mut open = vec![];
+    let mut pairs = vec![];
+    for c in text.chars() {
+        match c {
+            GROUP_OPEN_CHAR => open.push(plain.len()),
+            GROUP_CLOSE_CHAR => {
+                let start = open.pop().ok_or("the grouping markers are unbalanced")?;
+                pairs.push((start, plain.len()));
+            }
+            _ => plain.push(c),
+        }
+    }
+    match open.is_empty() {
+        true => Ok((plain, pairs)),
+        false => Err("the grouping markers are unbalanced".to_owned()),
+    }
+}
+
+/// Whether every range of `marked` in `plain`, the formatted text of a region of `kind` without
+/// markers, is exactly an operand (spaces apart) that is a chain of an operator binding tighter
+/// than the operator it is an operand of: the only place grouping parentheses may be added.
+fn grouping_is_sound(plain: &str, marked: &[(usize, usize)], kind: Kind) -> bool {
+    use syn::parse::Parser as _;
+    struct Operands<'a> {
+        lines: &'a LineIndex<'a>,
+        grouped: Vec<(usize, usize)>,
+    }
+    impl<'ast> Visit<'ast> for Operands<'_> {
+        fn visit_expr_binary(&mut self, binary: &'ast syn::ExprBinary) {
+            for operand in [&*binary.left, &*binary.right] {
+                let tighter = matches!(operand, syn::Expr::Binary(b)
+                    if print::binds_tighter(&b.op, &binary.op));
+                if tighter {
+                    let span = syn::spanned::Spanned::span(operand);
+                    self.grouped.push((
+                        self.lines.offset(span.start()),
+                        self.lines.offset(span.end()),
+                    ));
+                }
+            }
+            syn::visit::visit_expr_binary(self, binary);
+        }
+    }
+    let stand_in = plain.replace("==>", ">>=");
+    let lines = LineIndex::new(&stand_in);
+    let mut operands = Operands {
+        lines: &lines,
+        grouped: vec![],
+    };
+    match kind {
+        Kind::Args => {
+            let Ok(args) =
+                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                    .parse_str(&stand_in)
+            else {
+                return false;
+            };
+            args.iter().for_each(|e| operands.visit_expr(e));
+        }
+        Kind::Body => {
+            let Ok(body) = syn::parse_str::<syn::Expr>(&stand_in) else {
+                return false;
+            };
+            operands.visit_expr(&body);
+        }
+    }
+    marked.iter().all(|&(start, end)| {
+        let text = &plain[start..end];
+        let start = start + (text.len() - text.trim_start().len());
+        let end = end - (text.len() - text.trim_end().len());
+        operands.grouped.contains(&(start, end))
+    })
 }
 
 /// The operators of more than one character. proc-macro2 gives them as single-character puncts,
