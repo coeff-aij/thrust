@@ -93,10 +93,12 @@ pub fn acc_distinct<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model
     k: USize,
 ) -> bool {
     forall(|p: Int, q: Int| {
-        !(0 <= p && p < q
-        && q < k
-        && L::index_logic(fields[p]) == L::index_logic(fields[q])
-        && a[L::index_logic(fields[p])] == e)
+        !(
+            0 <= p && p < q
+            && q < k
+            && L::index_logic(fields[p]) == L::index_logic(fields[q])
+            && a[L::index_logic(fields[p])] == e
+        )
     })
 }
 
@@ -350,9 +352,12 @@ pub fn selection_of<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model
     f: Array<Int, Int>,
     m: Int
 |
-    !(m == vs.len()
-    && selects::<J, L, K, T>(*fields, *a, *e, f, m, (*fields).len())
-    && forall(|k: Int| !(0 <= k && k < vs.len()) || vs[k] == (*l)[L::index_logic((*fields)[f[k]])]))
+    !(
+        m == vs.len()
+        && selects::<J, L, K, T>(*fields, *a, *e, f, m, (*fields).len())
+        && forall(|k: Int|
+            !(0 <= k && k < vs.len()) || vs[k] == (*l)[L::index_logic((*fields)[f[k]])])
+    )
     || selection_of::<J, L, K, T, B>(&vs, *fields, *a, *e, l)))]
 #[thrust::reveal(selection_of)]
 pub fn selection_of_intro<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K: Idx + thrust_models::Model, T: thrust_models::Model, B: thrust_models::Model>(
@@ -457,12 +462,16 @@ pub fn selects_all<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model,
 /// class `e`: the last position is `k` (the map increases and stays below `k + 1`).
 #[thrust_macros::lemma]
 #[thrust_macros::ensures(forall(|m: Int, f: Array<Int, Int>|
-    !(selects_all::<J, L, K, T>(*fields, *a, *e, f, m, k + 1)
-    && (*a)[L::index_logic((*fields)[k])] == *e)
+    !(
+        selects_all::<J, L, K, T>(*fields, *a, *e, f, m, k + 1)
+        && (*a)[L::index_logic((*fields)[k])] == *e
+    )
     || (0 < m && f[m - 1] == k && selects_all::<J, L, K, T>(*fields, *a, *e, f, m - 1, k))))]
 #[thrust_macros::ensures(forall(|m: Int, f: Array<Int, Int>|
-    !(selects_all::<J, L, K, T>(*fields, *a, *e, f, m, k + 1)
-    && !((*a)[L::index_logic((*fields)[k])] == *e))
+    !(
+        selects_all::<J, L, K, T>(*fields, *a, *e, f, m, k + 1)
+        && !((*a)[L::index_logic((*fields)[k])] == *e)
+    )
     || selects_all::<J, L, K, T>(*fields, *a, *e, f, m, k)))]
 #[thrust::reveal(selects, selects_all)]
 pub fn selects_all_step<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K: Idx + thrust_models::Model, T: thrust_models::Model>(
@@ -503,9 +512,11 @@ pub fn map_exact<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K
     f: Array<Int, Int>,
     p: Int
 |
-    !(Filter::<core::slice::Iter<'a, L>, P>::produces_at((*it).0, w, o, s, f)
-    && 0 <= p && p < s.len()
-    && (*a)[L::index_logic((*fields)[p])] == *e)
+    !(
+        Filter::<core::slice::Iter<'a, L>, P>::produces_at((*it).0, w, o, s, f)
+        && 0 <= p && p < s.len()
+        && (*a)[L::index_logic((*fields)[p])] == *e
+    )
     || exists(|j: Int| 0 <= j && j < w.len() && f[j] == p)))]
 #[thrust_macros::lemma]
 pub fn filter_covers_passed<'a, J, L, K, T, P, M, B>(
@@ -539,9 +550,11 @@ pub fn filter_covers_passed<'a, J, L, K, T, P, M, B>(
     f: Array<Int, Int>,
     p: Int
 |
-    !(Filter::<core::slice::Iter<'a, L>, P>::produces_at((*it).0, w, o, s, f)
-    && <Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::completed(Mut::new(o, fin))
-    && s.len() <= p && p < (*fields).len())
+    !(
+        Filter::<core::slice::Iter<'a, L>, P>::produces_at((*it).0, w, o, s, f)
+        && <Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::completed(Mut::new(o, fin))
+        && s.len() <= p && p < (*fields).len()
+    )
     || !((*a)[L::index_logic((*fields)[p])] == *e)))]
 #[thrust_macros::lemma]
 pub fn filter_rejects_rest<'a, J, L, K, T, P, M, B>(
@@ -576,9 +589,11 @@ pub fn filter_rejects_rest<'a, J, L, K, T, P, M, B>(
     f: Array<Int, Int>,
     m: Int
 |
-    !(Filter::<core::slice::Iter<'a, L>, P>::produces_at((*it).0, w, o, s, f)
-    && <Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::completed(Mut::new(o, fin))
-    && m == w.len())
+    !(
+        Filter::<core::slice::Iter<'a, L>, P>::produces_at((*it).0, w, o, s, f)
+        && <Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::completed(Mut::new(o, fin))
+        && m == w.len()
+    )
     || selects_all::<J, L, K, T>(*fields, *a, *e, f, m, (*fields).len())))]
 #[thrust_macros::lemma]
 #[thrust::reveal(selects_all)]
@@ -615,8 +630,12 @@ pub fn filter_selects_all<'a, J, L, K, T, P, M, B>(
     mid: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty,
     fin: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty
 |
-    !(<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
-    && <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::completed(Mut::new(mid, fin)))
+    !(
+        <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
+        && <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::completed(
+            Mut::new(mid, fin)
+        )
+    )
     || v.len() == acc_cnt::<J, L, K, T>(*fields, *a, *e, (*fields).len())))]
 #[thrust_macros::lemma]
 pub fn map_count_exact<'a, J, L, K, T, P, M, B>(
@@ -648,10 +667,12 @@ pub fn map_count_exact<'a, J, L, K, T, P, M, B>(
             mid: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty,
             fin: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty
         |
-            !(<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
-            && <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::completed(
-                Mut::new(mid, fin)
-            ))
+            !(
+                <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
+                && <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::completed(
+                    Mut::new(mid, fin)
+                )
+            )
             || v.len() == acc_cnt::<J, L, K, T>(*fields, *a, *e, (*fields).len())));
 }
 
@@ -723,8 +744,10 @@ pub fn filter_count<'a, J, L, K, T, P, M, B>(
     o: <Filter<core::slice::Iter<'a, L>, P> as thrust_models::Model>::Ty,
     j: Int
 |
-    !(<Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::produces(*it, v, o)
-    && 0 <= j && j < v.len())
+    !(
+        <Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::produces(*it, v, o)
+        && 0 <= j && j < v.len()
+    )
     || L::index_logic(*v[j]) < n))]
 // The last of two items after others, in the form `preservation_inv` reads.
 #[thrust_macros::ensures(forall(|

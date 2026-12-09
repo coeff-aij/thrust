@@ -62,10 +62,12 @@ where
                         forall(|f1: Closure<F>|
                             forall(|f2: Closure<F>|
                                 forall(|b: <B as thrust_models::Model>::Ty|
-                                    !(thrust_macros::hist_inv!(func, f1)
-                                    && I::produces(iter, s.push(e1).push(e2), i)
-                                    && thrust_macros::pre!(f1(e1))
-                                    && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
+                                    !(
+                                        thrust_macros::hist_inv!(func, f1)
+                                        && I::produces(iter, s.push(e1).push(e2), i)
+                                        && thrust_macros::pre!(f1(e1))
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b)
+                                    )
                                     || thrust_macros::pre!(f2(e2)))))))))
     }
 
@@ -385,8 +387,10 @@ where
         forall(|sbc: Seq<<I::Item as thrust_models::Model>::Ty>|
             forall(|fab: Array<Int, Int>|
                 forall(|fbc: Array<Int, Int>|
-                    !(Self::produces_at(a, ab, b, sab, fab)
-                    && Self::produces_at(b, bc, c, sbc, fbc))
+                    !(
+                        Self::produces_at(a, ab, b, sab, fab)
+                        && Self::produces_at(b, bc, c, sbc, fbc)
+                    )
                     || Self::produces_at(
                         a,
                         ab.concat(bc),

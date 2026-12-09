@@ -212,9 +212,11 @@ impl TargetDataLayout {
 
     #[inline]
     #[thrust_macros::requires(
-        ((*self).default_address_space_pointer_spec.pointer_size.raw == 2
-        || (*self).default_address_space_pointer_spec.pointer_size.raw == 4
-        || (*self).default_address_space_pointer_spec.pointer_size.raw == 8)
+        (
+            (*self).default_address_space_pointer_spec.pointer_size.raw == 2
+            || (*self).default_address_space_pointer_spec.pointer_size.raw == 4
+            || (*self).default_address_space_pointer_spec.pointer_size.raw == 8
+        )
     )]
     #[thrust_macros::ensures(result >= 1)]
     #[thrust_macros::ensures(result == obj_bound(*self))]
@@ -295,15 +297,18 @@ impl TargetDataLayout {
     (
         (
             m + 1
-            == (BitVec::<64, false>::from_int(1)
-                << (BitVec::from_int(q) & BitVec::from_int(63))).to_int()
+            == (
+                BitVec::<64, false>::from_int(1)
+                    << (BitVec::from_int(q) & BitVec::from_int(63))
+            ).to_int()
         )
         && x + m <= u64::MAX
     )
     ==> (x
-        <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int(
-        
-        ) && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int() && (
+        BitVec::<64, false>::from_int(x + m)
+            & !BitVec::<64, false>::from_int(m)
+    ).to_int()
         <= x + m)
 )]
 fn round_up(x: u64, m: u64, q: u64) {}
@@ -445,8 +450,10 @@ impl Size {
         (
             (
                 b
-                    == (BitVec::<64, false>::from_int(1)
-                        << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int()
+                    == (
+                        BitVec::<64, false>::from_int(1)
+                            << (BitVec::from_int(align.pow2) & BitVec::from_int(63))
+                    ).to_int()
             )
             && self.raw + b - 1 <= u64::MAX
         )
@@ -535,8 +542,10 @@ impl Align {
     #[thrust_macros::ensures(result >= 1)]
     #[thrust_macros::ensures(
         result
-            == (BitVec::<64, false>::from_int(1)
-                << (BitVec::from_int(self.pow2) & BitVec::from_int(63))).to_int()
+            == (
+                BitVec::<64, false>::from_int(1)
+                    << (BitVec::from_int(self.pow2) & BitVec::from_int(63))
+            ).to_int()
     )]
     pub const fn bytes(self) -> u64 {
         1 << self.pow2
@@ -830,11 +839,13 @@ impl Scalar {
     #[thrust_macros::predicate]
     pub(crate) fn wf_in(self, dl: TargetDataLayout) -> bool {
         forall(|p: Primitive, r: WrappingRange, a: AddressSpace|
-            !((
-                self == Scalar::Initialized { value: p, valid_range: r }
-                || self == Scalar::Union { value: p }
+            !(
+                (
+                    self == Scalar::Initialized { value: p, valid_range: r }
+                    || self == Scalar::Union { value: p }
+                )
+                && p == Primitive::Pointer(a)
             )
-            && p == Primitive::Pointer(a))
             || (
                 TargetDataLayout::pointer_space_ok(dl, a)
                 && forall(|n: Size|
@@ -927,10 +938,12 @@ impl<FieldIdx: Idx + thrust_models::Model> FieldsShape<FieldIdx> {
             && forall(|k: USize, i: USize|
                 !(0 <= k && k < n && <FieldIdx as Idx>::index_is(ms[k], i)) || (0 <= i && i < n))
             && forall(|k: USize, k2: USize, i: USize|
-                !(0 <= k && k < n
-                && 0 <= k2 && k2 < n
-                && !(k == k2)
-                && <FieldIdx as Idx>::index_is(ms[k], i))
+                !(
+                    0 <= k && k < n
+                    && 0 <= k2 && k2 < n
+                    && !(k == k2)
+                    && <FieldIdx as Idx>::index_is(ms[k], i)
+                )
                 || !<FieldIdx as Idx>::index_is(ms[k2], i)))
     }
 }

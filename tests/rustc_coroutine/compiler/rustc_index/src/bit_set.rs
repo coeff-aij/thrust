@@ -50,8 +50,10 @@ impl<T: Idx> DenseBitSet<T> {
         && dist.1 == self.1.store(i / 64, dist.1[i / 64])
         && (
             dist.1[i / 64]
-                == (BitVec::<64, false>::from_int(self.1[i / 64])
-                    | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+                == (
+                    BitVec::<64, false>::from_int(self.1[i / 64])
+                        | (BitVec::from_int(1) << BitVec::from_int(i % 64))
+                ).to_int()
         )
     }
 
@@ -912,8 +914,10 @@ mod bits {
     #[thrust_macros::requires(0 <= i && i / 64 < s.len() && 0 <= p && p / 64 < s.len())]
     #[thrust_macros::requires(
         w
-            == (BitVec::<64, false>::from_int(s[i / 64])
-                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+            == (
+                BitVec::<64, false>::from_int(s[i / 64])
+                    | (BitVec::from_int(1) << BitVec::from_int(i % 64))
+            ).to_int()
     )]
     #[thrust_macros::ensures(bit(s.store(i / 64, w), i) == 1)]
     #[thrust_macros::ensures(bit(s, i) == 0 || bit(s, i) == 1)]
@@ -929,14 +933,18 @@ mod bits {
     )]
     #[thrust_macros::requires(
         w
-            == (BitVec::<64, false>::from_int(s[i / 64])
-                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+            == (
+                BitVec::<64, false>::from_int(s[i / 64])
+                    | (BitVec::from_int(1) << BitVec::from_int(i % 64))
+            ).to_int()
     )]
     // The word, restated so that the caller's `DenseBitSet::inserted` reads it after the call.
     #[thrust_macros::ensures(
         w
-            == (BitVec::<64, false>::from_int(s[i / 64])
-                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+            == (
+                BitVec::<64, false>::from_int(s[i / 64])
+                    | (BitVec::from_int(1) << BitVec::from_int(i % 64))
+            ).to_int()
     )]
     #[thrust_macros::ensures(bit(s.store(i / 64, w), i) == 1)]
     #[thrust_macros::ensures(bit(s, i) == 0 || bit(s, i) == 1)]
@@ -981,10 +989,12 @@ mod bits {
     #[thrust_macros::ensures(
         (bit(s, i) == 1)
         == (
-            (BitVec::<64, false>::from_int(s[i / 64])
-                & BitVec::from_int(
-                    (BitVec::<64, false>::from_int(1) << BitVec::from_int(i % 64)).to_int()
-                )).to_int()
+            (
+                BitVec::<64, false>::from_int(s[i / 64])
+                    & BitVec::from_int(
+                        (BitVec::<64, false>::from_int(1) << BitVec::from_int(i % 64)).to_int()
+                    )
+            ).to_int()
                 != 0
         )
     )]
@@ -1065,8 +1075,10 @@ mod bits {
     #[thrust_macros::requires(0 <= b && b < 64)]
     #[thrust_macros::requires(
         u
-            == (BitVec::<64, false>::from_int(1)
-                << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
+            == (
+                BitVec::<64, false>::from_int(1)
+                    << (BitVec::from_int(b) & BitVec::from_int(63))
+            ).to_int()
     )]
     #[thrust_macros::ensures(
         BitVec::<64, false>::from_int(u)
@@ -1090,11 +1102,15 @@ mod bits {
     #[thrust_macros::requires(0 <= b && b < 64)]
     #[thrust_macros::requires(
         v
-            == (BitVec::<64, false>::from_int(w)
-                ^ BitVec::from_int(
-                    (BitVec::<64, false>::from_int(1)
-                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
-                )).to_int()
+            == (
+                BitVec::<64, false>::from_int(w)
+                    ^ BitVec::from_int(
+                        (
+                            BitVec::<64, false>::from_int(1)
+                                << (BitVec::from_int(b) & BitVec::from_int(63))
+                        ).to_int()
+                    )
+            ).to_int()
     )]
     #[thrust_macros::ensures(
         BitVec::<64, false>::from_int(v)
@@ -1189,11 +1205,15 @@ mod bits {
     )]
     #[thrust_macros::requires(
         v
-            == (BitVec::<64, false>::from_int(w)
-                ^ BitVec::from_int(
-                    (BitVec::<64, false>::from_int(1)
-                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
-                )).to_int()
+            == (
+                BitVec::<64, false>::from_int(w)
+                    ^ BitVec::from_int(
+                        (
+                            BitVec::<64, false>::from_int(1)
+                                << (BitVec::from_int(b) & BitVec::from_int(63))
+                        ).to_int()
+                    )
+            ).to_int()
     )]
     #[thrust_macros::ensures(b < 64 && 0 <= v && v <= 18446744073709551615u64)]
     #[thrust_macros::ensures(
@@ -1228,11 +1248,15 @@ mod bits {
     )]
     #[thrust_macros::requires(
         v
-            == (BitVec::<64, false>::from_int(w)
-                ^ BitVec::from_int(
-                    (BitVec::<64, false>::from_int(1)
-                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
-                )).to_int()
+            == (
+                BitVec::<64, false>::from_int(w)
+                    ^ BitVec::from_int(
+                        (
+                            BitVec::<64, false>::from_int(1)
+                                << (BitVec::from_int(b) & BitVec::from_int(63))
+                        ).to_int()
+                    )
+            ).to_int()
     )]
     #[thrust_macros::ensures(b < 64 && 0 <= v && v <= 18446744073709551615u64)]
     #[thrust_macros::ensures(
@@ -1360,8 +1384,10 @@ mod count {
     #[thrust_macros::requires(0 <= i && i / 64 < s.len() && m <= 64 * s.len())]
     #[thrust_macros::requires(
         w
-            == (BitVec::<64, false>::from_int(s[i / 64])
-                | (BitVec::from_int(1) << BitVec::from_int(i % 64))).to_int()
+            == (
+                BitVec::<64, false>::from_int(s[i / 64])
+                    | (BitVec::from_int(1) << BitVec::from_int(i % 64))
+            ).to_int()
     )]
     #[thrust_macros::ensures(
         i < m && bit(s, i) == 0 ==> ones(s.store(i / 64, w), m) == ones(s, m) + 1
@@ -1448,11 +1474,15 @@ mod count {
     )]
     #[thrust_macros::requires(
         v
-            == (BitVec::<64, false>::from_int(w)
-                ^ BitVec::from_int(
-                    (BitVec::<64, false>::from_int(1)
-                        << (BitVec::from_int(b) & BitVec::from_int(63))).to_int()
-                )).to_int()
+            == (
+                BitVec::<64, false>::from_int(w)
+                    ^ BitVec::from_int(
+                        (
+                            BitVec::<64, false>::from_int(1)
+                                << (BitVec::from_int(b) & BitVec::from_int(63))
+                        ).to_int()
+                    )
+            ).to_int()
     )]
     #[thrust_macros::ensures(
         64 * (pos - 1) + b < m ==> ones_to_come(s, pos, v, m) + 1 == ones_to_come(s, pos, w, m)

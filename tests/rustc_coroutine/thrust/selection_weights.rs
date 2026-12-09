@@ -38,10 +38,12 @@ pub fn sel_list_nth<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model
 #[thrust_macros::lemma]
 #[thrust_macros::requires(mi == m && selects::<J, L, K, T>(vf, a, e, f, mi, vf.len()))]
 #[thrust_macros::requires(forall(|p: Int, q: Int|
-    !(0 <= p && p < vf.len()
-    && 0 <= q && q < vf.len()
-    && L::index_logic(vf[p]) == L::index_logic(vf[q])
-    && a[L::index_logic(vf[p])] == e)
+    !(
+        0 <= p && p < vf.len()
+        && 0 <= q && q < vf.len()
+        && L::index_logic(vf[p]) == L::index_logic(vf[q])
+        && a[L::index_logic(vf[p])] == e
+    )
     || p == q))]
 #[thrust_macros::ensures(distinct::<L>(sel_list::<J, L>(vf, f, m), m))]
 #[thrust_macros::ensures(forall(|j: Int|
