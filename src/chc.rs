@@ -4374,7 +4374,7 @@ impl System {
             }
         }
         let query = system.query(&config).to_string();
-        if let Err(err) = config.save_query("thrust_output.smt2", &query) {
+        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query) {
             return Answer::of(Err(err.into()));
         }
         self.answer(&config, query, requests)
@@ -4475,14 +4475,24 @@ impl System {
     /// ([`System::components`]) or the cones of the goals ([`System::goal_cones`]), `jobs` at a
     /// time, reusing the verdicts `THRUST_CACHE_DIR` keeps. The system is satisfiable exactly when
     /// every part is. `THRUST_OUTPUT_DIR` gets each part's query as `thrust_output_part<i>.smt2`,
-    /// numbered from 1 as the parts are named.
-    pub fn solve_parts(&self, jobs: usize, parts: Vec<Vec<ClauseId>>) -> Vec<Part> {
+    /// numbered from 1 as the parts are named, with a `; goal: <location>` line for each of the
+    /// locations in `goals[i]`, where the goals of part `i` are in the source.
+    pub fn solve_parts(
+        &self,
+        jobs: usize,
+        parts: Vec<Vec<ClauseId>>,
+        goals: &[Vec<String>],
+    ) -> Vec<Part> {
         let config = Config::from_env();
         let cache = cache::Cache::from_env();
         let solve = |i: usize| {
             let query = self.part(&parts[i]).part_query(&config);
             let file = format!("thrust_output_part{}.smt2", i + 1);
-            if let Err(err) = config.save_query(&file, &query) {
+            let notes: Vec<String> = goals[i]
+                .iter()
+                .map(|goal| format!("goal: {goal}"))
+                .collect();
+            if let Err(err) = config.save_query(&file, &notes, &query) {
                 return cache::Verdict {
                     result: Err(err.into()),
                     cached: false,

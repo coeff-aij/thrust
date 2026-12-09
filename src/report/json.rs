@@ -40,6 +40,8 @@ enum Line<'a> {
         id: usize,
         clauses: usize,
         functions: Vec<FnSpan>,
+        /// Where each goal the part checks is in the source (`file:line:col`).
+        goals: &'a [String],
         verdict: &'a str,
         /// What the solver answered when it is neither `sat` nor `unsat`.
         message: Option<&'a str>,
@@ -374,6 +376,7 @@ impl Json<'_, '_> {
                 id: part.id,
                 clauses: part.clauses,
                 functions: self.fn_spans(&part.functions),
+                goals: &part.goals,
                 verdict: part.verdict,
                 message: part.message.as_deref(),
                 cached: part.cached,
