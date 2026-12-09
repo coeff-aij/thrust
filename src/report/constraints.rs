@@ -41,8 +41,18 @@ impl Provenance {
     /// empty after the closing brace, widened over the brace), or else its function's signature.
     pub fn span(&self, tcx: TyCtxt<'_>) -> Option<Span> {
         let def = self.def?.to_def_id();
+        Some(
+            self.span_in_body(tcx)
+                .unwrap_or_else(|| tcx.def_span(def).source_callsite()),
+        )
+    }
+
+    /// The span of the statement or terminator the clause was made at, `None` for a clause made
+    /// at no code of a body (see [`Self::span`]).
+    pub fn span_in_body(&self, tcx: TyCtxt<'_>) -> Option<Span> {
+        let def = self.def?.to_def_id();
         let body = tcx.is_mir_available(def).then(|| tcx.optimized_mir(def));
-        let in_body = body.zip(self.bb).and_then(|(body, bb)| {
+        body.zip(self.bb).and_then(|(body, bb)| {
             let span = super::body::span_in(body, bb, self.stmt)?;
             if !span.is_empty() {
                 return Some(span);
@@ -53,8 +63,7 @@ impl Provenance {
             let brace = span.with_lo(rustc_span::BytePos(span.lo().0.checked_sub(1)?));
             let snippet = tcx.sess.source_map().span_to_snippet(brace).ok()?;
             (snippet == "}").then_some(brace)
-        });
-        Some(in_body.unwrap_or_else(|| tcx.def_span(def).source_callsite()))
+        })
     }
 
     /// Whether the clause was made at a return: the terminator of its block, not a statement.

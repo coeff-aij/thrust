@@ -3380,15 +3380,16 @@ impl<'tcx> Analyzer<'tcx> {
     fn solve_parts(&self, jobs: usize, report: Option<&crate::report::Config>) {
         let system = self.system.borrow();
         let (clauses, kind) = self.parts_to_solve(&system);
-        let goals: Vec<Vec<String>> = clauses
-            .iter()
-            .map(|ids| match kind {
-                crate::report::Parts::Classes => Vec::new(),
-                crate::report::Parts::GoalCones | crate::report::Parts::GoalsApart => {
-                    crate::report::goal_locations(self.tcx, &system, ids)
-                }
-            })
-            .collect();
+        let goals: Vec<Vec<String>> = match kind {
+            crate::report::Parts::Classes => vec![Vec::new(); clauses.len()],
+            crate::report::Parts::GoalCones | crate::report::Parts::GoalsApart => {
+                let all = system.goal_clauses().unwrap_or_default();
+                let locate = |ids: &Vec<chc::ClauseId>| {
+                    crate::report::goal_locations(self.tcx, &system, &all, ids)
+                };
+                clauses.iter().map(locate).collect()
+            }
+        };
         let parts = system.solve_parts(jobs, clauses, &goals);
         let summaries: Vec<crate::report::Part> = parts
             .iter()

@@ -154,25 +154,36 @@ pub fn code(tcx: TyCtxt<'_>, system: &chc::System, ids: &[chc::ClauseId]) -> Vec
     code
 }
 
-/// Where the goals among the clauses `ids` are in the source, as `file:line:col` of the code each
-/// was made at (the call of a macro, not its expansion), in the order of the clauses, without
-/// repeats. A goal is a clause whose head is a constraint (an assertion, a postcondition, a law)
-/// rather than an unknown.
-pub fn goal_locations(tcx: TyCtxt<'_>, system: &chc::System, ids: &[chc::ClauseId]) -> Vec<String> {
+/// Where the goals among the clauses `ids` are in the source, as `file:line:col` (the file as the
+/// report names it) of the code each was made at, the call of a macro rather than its expansion,
+/// in the order of the clauses, without repeats. `goals` are the system's goals
+/// ([`chc::System::goal_clauses`]). A goal made at no code of a body is at its function, marked
+/// ` (function)`.
+pub fn goal_locations(
+    tcx: TyCtxt<'_>,
+    system: &chc::System,
+    goals: &[chc::ClauseId],
+    ids: &[chc::ClauseId],
+) -> Vec<String> {
     let source_map = tcx.sess.source_map();
     let mut locations: Vec<String> = Vec::new();
-    for &id in ids {
-        let clause = &system.clauses[id];
-        let is_goal = matches!(&clause.head.pred, chc::Pred::Known(p) if !p.is_top());
-        let Some(span) = Some(&clause.debug_info)
-            .filter(|_| is_goal)
-            .and_then(|info| Provenance::of(info).span(tcx))
-        else {
-            continue;
+    for &id in ids.iter().filter(|id| goals.contains(id)) {
+        let provenance = Provenance::of(&system.clauses[id].debug_info);
+        let (span, at) = match provenance.span_in_body(tcx) {
+            Some(span) => (span, ""),
+            None => match provenance.span(tcx) {
+                Some(span) => (span, " (function)"),
+                None => continue,
+            },
         };
         let site = span.source_callsite();
         let pos = source_map.lookup_char_pos(site.lo());
-        let location = format!("{}:{}:{}", file_name(tcx, site), pos.line, pos.col.0 + 1);
+        let location = format!(
+            "{}:{}:{}{at}",
+            file_name(tcx, site),
+            pos.line,
+            pos.col.0 + 1
+        );
         if !locations.contains(&location) {
             locations.push(location);
         }

@@ -389,6 +389,13 @@ impl System {
         Ok(cones.into_iter().map(|(_, cone)| cone).collect())
     }
 
+    /// The goals of the system, in the order of their clauses: the clauses
+    /// [`Self::goal_cones`] gives a cone to.
+    pub fn goal_clauses(&self) -> Result<Vec<ClauseId>, NotHorn> {
+        let cones = self.goals_with_cones()?;
+        Ok(cones.into_iter().map(|(goal, _)| goal).collect())
+    }
+
     /// The classes of clauses that share an unknown, with each goal `apart` picks set apart as a
     /// part of its own, its cone (`#[thrust::split_goals]`): a class holding such a goal keeps
     /// only the union of the cones of its other goals, and is no part when that is empty; the
