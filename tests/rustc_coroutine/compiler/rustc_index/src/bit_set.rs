@@ -498,7 +498,7 @@ impl<'a, T: Idx + thrust_models::Model> IteratorSpec for BitIter<'a, T>
                     || (k < self.4 && self.7[k] != 0 && o.7[k] == 0))
             && forall(|k: USize| !(o.7[k] != 0) || self.7[k] != 0)
             // No index is yielded twice: the elements of one `visited` sequence are pairwise
-            // distinct, which a sum over them (`sum_at`) needs to stay below the sum over all
+            // distinct, which a sum over them (`weight_at`) needs to stay below the sum over all
             // indices.
             && forall(|i: USize, j: USize, k: USize|
                 !(0 <= i && i < j && j < visited.len()

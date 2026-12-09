@@ -1,5 +1,5 @@
-// `thrust_place_field_fail`, `thrust_place_fields_fail` and `thrust_permutation_sum_fail` are set
-// only by the fail twins of the place_field, place_fields and permutation_sum roots.
+// `thrust_place_field_fail` and `thrust_place_fields_fail` are set only by the fail twins of the
+// place_field and place_fields roots.
 #![allow(unexpected_cfgs)]
 use crate::thrust_models;
 use std::cmp;
@@ -108,7 +108,7 @@ fn weight_seq<F: Weighted>(s: Seq<<F as thrust_models::Model>::Ty>, k: USize) ->
 #[thrust_macros::context]
 #[thrust_macros::logic]
 pub(crate) fn weight_total<I: Idx, F: Weighted>(fields: &IndexSlice<I, F>) -> Int {
-    sum_first(weight_seq::<F>(*fields, (*fields).len()), (*fields).len())
+    weights::weight_first(weight_seq::<F>(*fields, (*fields).len()), (*fields).len())
 }
 
 /// The first `k` entries of `weight_seq` are `k` weights.
@@ -146,21 +146,11 @@ pub(crate) fn weight_seq_nth<F: Weighted>(k: usize) {
     }
 }
 
-/// `weights::weight_first` is `sum_first`.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>| crate::case_study::weights::weight_first(ts, k) == sum_first(ts, k)))]
-pub(crate) fn weight_first_is_sum_first(k: usize) {
-    if k > 0 {
-        weight_first_is_sum_first(k - 1);
-    }
-}
-
 /// A sequence pushed with one more entry keeps the sum of its first `k` entries.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
 #[thrust_macros::requires(k <= ts.len())]
-#[thrust_macros::ensures(sum_first(ts.push(w), k) == sum_first(ts, k))]
+#[thrust_macros::ensures(weights::weight_first(ts.push(w), k) == weights::weight_first(ts, k))]
 pub(crate) fn sum_first_push_prefix(ts: Ghost<Seq<Int>>, w: Ghost<Int>, k: usize) {
     if k > 0 {
         sum_first_push_prefix(ts, w, k - 1);
@@ -170,7 +160,7 @@ pub(crate) fn sum_first_push_prefix(ts: Ghost<Seq<Int>>, w: Ghost<Int>, k: usize
 /// A sequence pushed with one more entry keeps the sum of its first `k` entries, for every sequence.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, w: Int| k <= ts.len() ==> sum_first(ts.push(w), k) == sum_first(ts, k)))]
+#[thrust_macros::ensures(forall(|ts: Seq<Int>, w: Int| k <= ts.len() ==> weights::weight_first(ts.push(w), k) == weights::weight_first(ts, k)))]
 pub(crate) fn sum_first_push_prefix_all(k: usize) {
     if k > 0 {
         sum_first_push_prefix_all(k - 1);
@@ -183,7 +173,7 @@ pub(crate) fn sum_first_push_prefix_all(k: usize) {
 #[thrust_macros::variant(k)]
 #[thrust_macros::requires(k <= s.len())]
 #[thrust_macros::requires(forall(|x: <F as thrust_models::Model>::Ty| 0 <= F::weight_of(x)))]
-#[thrust_macros::ensures(0 <= sum_first(weight_seq::<F>(s, k), k))]
+#[thrust_macros::ensures(0 <= weights::weight_first(weight_seq::<F>(s, k), k))]
 pub(crate) fn weight_seq_sum_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_models::Model>::Ty>>, k: usize) {
     if k > 0 {
         weight_seq_sum_nonneg::<F>(s, k - 1);
@@ -201,7 +191,7 @@ pub(crate) fn weight_seq_sum_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_model
 #[thrust_macros::requires(n <= l.len() && k <= fs.len())]
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k)
     || (fs[j] == l[L::index_logic(s[j])] && L::index_logic(s[j]) < n)))]
-#[thrust_macros::ensures(sum_first(weight_seq::<F>(fs, k), k) == weights::weight_at::<L>(weight_seq::<F>(l, n), s, k))]
+#[thrust_macros::ensures(weights::weight_first(weight_seq::<F>(fs, k), k) == weights::weight_at::<L>(weight_seq::<F>(l, n), s, k))]
 pub(crate) fn weight_total_of_list<F: Weighted, L: Idx + thrust_models::Model>(
     l: Ghost<Seq<<F as thrust_models::Model>::Ty>>,
     n: usize,
@@ -246,10 +236,10 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_models::M
         || p1 == q1))]
 #[thrust_macros::ensures(forall(|fs: Seq<<F as thrust_models::Model>::Ty>|
     !crate::case_study::counts::selection_of::<J, L, K, T, F>(&fs, *vf, *a, *e, local_layouts)
-        || (0 <= sum_first(weight_seq::<F>(fs, fs.len()), fs.len())
-            && sum_first(weight_seq::<F>(fs, fs.len()), fs.len())
+        || (0 <= weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len())
+            && weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len())
                 + crate::case_study::weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), p, c)
-                <= sum_first(weight_seq::<F>(*local_layouts, n), n))))]
+                <= weights::weight_first(weight_seq::<F>(*local_layouts, n), n))))]
 #[thrust::reveal(crate::case_study::counts::selection_of, crate::case_study::counts::selects)]
 #[thrust::split_goals]
 pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K: Idx + thrust_models::Model, T: thrust_models::Model>(
@@ -265,7 +255,6 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
     let l = thrust_macros::ghost!(|local_layouts: &IndexSlice<L, F>| -> Seq<<F as thrust_models::Model>::Ty> { *local_layouts });
     let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<L, F>, n: usize| -> Seq<Int> { weight_seq::<F>(*local_layouts, n) });
     thrust_macros::proof!(weight_seq_nonneg::<F>(l, n));
-    thrust_macros::proof!(weight_first_is_sum_first(n));
     thrust_macros::proof!(lemmas::l4_all(p, c));
     thrust_macros::proof!(forall(|x: usize| lemmas::occurs(x, p, c)));
     // Each lemma at every selection `f` of `m` positions, and at every list `s`.
@@ -321,8 +310,8 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
             !(m == mu && mu == fs.len()
                 && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
                 && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || (sum_first(weight_seq::<F>(fs, fs.len()), fs.len()) == weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
-                && 0 <= sum_first(weight_seq::<F>(fs, fs.len()), fs.len()))));
+            || (weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len()) == weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
+                && 0 <= weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len()))));
     thrust_macros::proof_assert!(|vf: &IndexVec<J, L>,
          a: &IndexVec<K, T>,
          e: &T,
@@ -334,7 +323,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
             !(m == mu && mu == fs.len()
                 && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
                 && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), p, c) + weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= sum_first(weight_seq::<F>(*local_layouts, n), n)));
+            || weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), p, c) + weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= weights::weight_first(weight_seq::<F>(*local_layouts, n), n)));
 }
 
 /// A list pushed with one more field keeps the weights of its first `k` fields.
@@ -354,190 +343,14 @@ pub(crate) fn weight_seq_push_prefix<F: Weighted>(s: Ghost<Seq<<F as thrust_mode
 #[thrust_macros::lemma]
 #[thrust_macros::requires(n == s.len())]
 #[thrust_macros::ensures(
-    sum_first(weight_seq::<F>(s.push(x), s.len() + 1), s.len() + 1)
-        == sum_first(weight_seq::<F>(s, s.len()), s.len()) + F::weight_of(x))]
+    weights::weight_first(weight_seq::<F>(s.push(x), s.len() + 1), s.len() + 1)
+        == weights::weight_first(weight_seq::<F>(s, s.len()), s.len()) + F::weight_of(x))]
 pub(crate) fn weight_total_push<F: Weighted>(s: Ghost<Seq<<F as thrust_models::Model>::Ty>>, x: F, n: usize) {
     weight_seq_push_prefix::<F>(s, x, n);
     weight_seq_len_of::<F>(s, n);
     let ts = thrust_macros::ghost!(|s: Ghost<Seq<<F as thrust_models::Model>::Ty>>, n: usize| -> Seq<Int> { weight_seq::<F>(s, n) });
     let w = thrust_macros::ghost!(|x: F| -> Int { F::weight_of(x) });
     sum_first_push_prefix(ts, w, n);
-}
-
-/// The sum of the first `k` entries of `ts`. A sum, it is an `Int` over `Int`s, as `ones` is: at
-/// `u64` its result would be checked `>= 0` without the facts of the sequence's elements, which
-/// the README says such a sum cannot be shown.
-#[thrust_macros::logic]
-#[thrust_macros::variant(k)]
-fn sum_first(ts: Seq<Int>, k: USize) -> Int {
-    if k <= 0 { 0 } else { sum_first(ts, k - 1) + ts[k - 1] }
-}
-
-/// The sum of the entries of `ts` at the indices the first `k` entries of `s` hold: the weight of
-/// the fields placed first, with `ts` the fields' weights and `s` the memory order.
-#[thrust_macros::logic]
-#[thrust_macros::variant(k)]
-fn sum_at<I: Idx + thrust_models::Model>(ts: Seq<Int>, s: IndexVec<u32, I>, k: USize) -> Int {
-    if k <= 0 { 0 } else { sum_at::<I>(ts, s, k - 1) + ts[I::index_logic(s[k - 1])] }
-}
-
-/// The sum of the first `m` entries of `ts` whose index occurs among the first `k` entries of `s`.
-#[thrust_macros::logic]
-#[thrust_macros::variant(m)]
-fn sum_occurring<I: Idx + thrust_models::Model>(ts: Seq<Int>, s: IndexVec<u32, I>, k: USize, m: USize) -> Int {
-    if m <= 0 {
-        0
-    } else if lemmas::occ::<I>(m - 1, s, k) > 0 {
-        sum_occurring::<I>(ts, s, k, m - 1) + ts[m - 1]
-    } else {
-        sum_occurring::<I>(ts, s, k, m - 1)
-    }
-}
-
-/// Entry `k - 1` of `s`, whose index does not occur before it, adds the entry of `ts` at its index.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(m)]
-#[thrust_macros::requires(k > 0 && lemmas::occ::<I>(I::index_logic(s[k - 1]), s, k - 1) == 0)]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, x: USize| x == I::index_logic(s[k - 1]) && x < m
-    ==> sum_occurring::<I>(ts, s, k, m) == sum_occurring::<I>(ts, s, k - 1, m) + ts[x]))]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, x: USize| x == I::index_logic(s[k - 1]) && x >= m
-    ==> sum_occurring::<I>(ts, s, k, m) == sum_occurring::<I>(ts, s, k - 1, m)))]
-fn sum_occurring_step<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, m: usize) {
-    if m > 0 {
-        sum_occurring_step(s, k, m - 1);
-    }
-}
-
-/// No index occurs among none of the entries: the base case of `sum_at_occurring`.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(m)]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, z: USize| z == 0usize ==> sum_occurring::<I>(ts, s, z, m) == 0))]
-fn sum_occurring_none<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, m: usize) {
-    if m > 0 {
-        sum_occurring_none(s, m - 1);
-    }
-}
-
-/// The step of `sum_at_occurring` at `j == k`: entry `k - 1` is below `n`, and `sum_at` adds its
-/// entry of `ts`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(k > 0 && forall(|j: USize| 0 <= j && j < k ==> I::index_logic(s[j]) < n))]
-#[thrust_macros::ensures(I::index_logic(s[k - 1]) < n)]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>|
-    sum_at::<I>(ts, s, k) == sum_at::<I>(ts, s, k - 1) + ts[I::index_logic(s[k - 1])]))]
-fn sum_at_last<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {}
-
-/// `sum_at_occurring` up to `k` from the case up to `k - 1` and the two steps at `k`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(k > 0 && I::index_logic(s[k - 1]) < n)]
-#[thrust_macros::requires(forall(|ts: Seq<Int>, j: USize| 0 <= j && j <= k - 1
-    ==> sum_at::<I>(ts, s, j) == sum_occurring::<I>(ts, s, j, n)))]
-#[thrust_macros::requires(forall(|ts: Seq<Int>|
-    sum_at::<I>(ts, s, k) == sum_at::<I>(ts, s, k - 1) + ts[I::index_logic(s[k - 1])]))]
-#[thrust_macros::requires(forall(|ts: Seq<Int>|
-    sum_occurring::<I>(ts, s, k, n) == sum_occurring::<I>(ts, s, k - 1, n) + ts[I::index_logic(s[k - 1])]))]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, j: USize| 0 <= j && j <= k
-    ==> sum_at::<I>(ts, s, j) == sum_occurring::<I>(ts, s, j, n)))]
-fn sum_at_occurring_last<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {}
-
-// Temporary (triage): `sum_at_occurring`'s induction over the count of entries below `n`
-// (`lemmas::cnt_lt`) instead of the quantified bound, with `sum_at_occurring` as the wrapper that
-// keeps its contract. With the quantified bound in the entry state the solver gets no answer for the
-// goal of the recursive call's `k - 1` (permutation_sum part 118 of 161 at fork develop da807fea),
-// which holds for any entry state; without the bound it is `sat` in 5 s. These lemmas go once the
-// solver answers that goal without them (the with/without pair is in fptprove thrust-benchmarks
-// `unsolved/coroutine_permutation_sum_steps_2026-12-09/`).
-
-/// The count of the first `k` entries below `b` is at most `k`.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::ensures(lemmas::cnt_lt::<I>(s, k, b) <= k)]
-fn cnt_lt_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, b: usize) {
-    if k > 0 {
-        cnt_lt_le(s, k - 1, b);
-    }
-}
-
-/// The first `k` entries all counted below `b` are all below `b`.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::requires(lemmas::cnt_lt::<I>(s, k, b) == k)]
-#[thrust_macros::ensures(forall(|j: USize| 0 <= j && j < k ==> I::index_logic(s[j]) < b))]
-fn below_of_counted<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, b: usize) {
-    if k > 0 {
-        cnt_lt_le(s, k - 1, b);
-        below_of_counted(s, k - 1, b);
-    }
-}
-
-/// `sum_at_occurring` for the first `k` entries, distinct and all counted below `n`.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::requires(lemmas::distinct::<I>(s, k) && lemmas::cnt_lt::<I>(s, k, n) == k)]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, j: USize| 0 <= j && j <= k
-    ==> sum_at::<I>(ts, s, j) == sum_occurring::<I>(ts, s, j, n)))]
-fn sum_at_occurring_counted<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
-    if k > 0 {
-        cnt_lt_le(s, k - 1, n);
-        below_of_counted(s, k, n);
-        sum_at_occurring_counted(s, k - 1, n);
-        lemmas::absent(s, k - 1, k - 1);
-        sum_occurring_step(s, k, n);
-        sum_at_last(s, k, n);
-        sum_at_occurring_last(s, k, n);
-    } else {
-        sum_occurring_none(s, n);
-    }
-}
-
-/// Up to the first `k` entries of `s`, distinct and below `n`, sum `ts` as the indices that occur.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(lemmas::distinct::<I>(s, k))]
-#[thrust_macros::requires(forall(|j: USize| 0 <= j && j < k ==> I::index_logic(s[j]) < n))]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, j: USize| 0 <= j && j <= k
-    ==> sum_at::<I>(ts, s, j) == sum_occurring::<I>(ts, s, j, n)))]
-fn sum_at_occurring<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
-    lemmas::all_below(s, k, n);
-    sum_at_occurring_counted(s, k, n);
-}
-
-/// The first `m` entries of `ts` whose index occurs sum to at most all of them, none being
-/// negative.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(m)]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, k: USize| forall(|i: USize| 0 <= i && i < m ==> ts[i] >= 0)
-    ==> sum_occurring::<I>(ts, s, k, m) <= sum_first(ts, m)))]
-fn sum_occurring_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, m: usize) {
-    if m > 0 {
-        sum_occurring_le(s, m - 1);
-    }
-}
-
-/// The permutation sum: the entries of `ts` at the indices the first `k <= n` entries of `s` hold,
-/// which are distinct and below `n`, sum to at most the first `n`, none of which is negative. The
-/// fields placed first in memory order weigh at most all the fields.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(lemmas::distinct::<I>(s, n))]
-#[thrust_macros::requires(forall(|j: USize| 0 <= j && j < n ==> I::index_logic(s[j]) < n))]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, k: USize|
-    0 <= k && k <= n && forall(|i: USize| 0 <= i && i < n ==> ts[i] >= 0)
-        ==> sum_at::<I>(ts, s, k) <= sum_first(ts, n)))]
-fn sum_at_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize) {
-    sum_at_occurring(s, n, n);
-    sum_occurring_le(s, n);
-}
-
-// The fail twin of the permutation_sum root sets this cfg: `sum_at_le` with its proof unchanged
-// and without the distinct indices it needs, under which an index counted twice can exceed the sum.
-#[cfg(thrust_permutation_sum_fail)]
-#[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|j: USize| 0 <= j && j < n ==> I::index_logic(s[j]) < n))]
-#[thrust_macros::ensures(forall(|ts: Seq<Int>, k: USize|
-    0 <= k && k <= n && forall(|i: USize| 0 <= i && i < n ==> ts[i] >= 0)
-        ==> sum_at::<I>(ts, s, k) <= sum_first(ts, n)))]
-fn sum_at_le_repeated<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize) {
-    sum_at_occurring(s, n, n);
-    sum_occurring_le(s, n);
 }
 
 /// `pow2` is monotone.
@@ -745,7 +558,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         fields: &IndexSlice<I, F>,
         w: USize,
     ) -> bool {
-        w == sum_first(weight_seq::<F>(*fields, (*fields).len()), (*fields).len())
+        w == weights::weight_first(weight_seq::<F>(*fields, (*fields).len()), (*fields).len())
     }
 
     /// `s` is the weight of `fields` with the prefix's size and twice its alignment, the `repr`
@@ -2005,11 +1818,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         ==> ((!offset).raw <= 4611686018427387904u64 && niche_ends_by(!largest_niche, *dl, !offset))))]
     #[thrust_macros::ensures(forall(|u: Option<&<F as thrust_models::Model>::Ty>, ts: Seq<Int>, q: USize, q0: USize|
         !(result == Ok(u) && Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q == (!align).pow2 && q0 == (*align).pow2)
-        || (!offset).raw + pow2(q) <= (*offset).raw + pow2(q0) + sum_first(ts, (*fields).len())))]
+        || (!offset).raw + pow2(q) <= (*offset).raw + pow2(q0) + weights::weight_first(ts, (*fields).len())))]
     #[thrust_macros::ensures(forall(|ts: Seq<Int>, q0: USize|
         !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
             && q0 == (*align).pow2
-            && (*offset).raw + pow2(q0) + sum_first(ts, (*fields).len()) <= super::obj_bound(*dl))
+            && (*offset).raw + pow2(q0) + weights::weight_first(ts, (*fields).len()) <= super::obj_bound(*dl))
         || result != Err(LayoutCalculatorError::SizeOverflow)))]
     #[thrust_macros::ensures((!largest_niche) != None ==> Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))]
     #[thrust_macros::ensures(forall(|u: Option<&<F as thrust_models::Model>::Ty>|
@@ -2043,7 +1856,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let order = thrust_macros::ghost!(|in_memory_order: &IndexVec<u32, FieldIdx>| -> IndexVec<u32, FieldIdx> {
             *in_memory_order
         });
-        thrust_macros::proof!(sum_at_le(order, fields.len()));
+        thrust_macros::proof!(forall(|ts: Ghost<Seq<Int>>, k: usize| weights::weight_at_le_distinct(order, ts, k, fields.len())));
         thrust_macros::proof!(no_niche_ends_by(dl, *offset));
         // The fail twin of the place_fields root sets this cfg: the invariant lets the loop move
         // the offset, so an assertion that it ends where it started is refuted.
@@ -2082,13 +1895,13 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         && Self::order_ok::<FieldIdx>(*in_memory_order.at_entry(), (*fields).len(), kind)
                         && forall(|ts: Seq<Int>, k: USize|
                             !(0 <= k && k <= (*fields).len() && forall(|i: USize| !(0 <= i && i < (*fields).len()) || ts[i] >= 0))
-                                || sum_at::<FieldIdx>(ts, *in_memory_order.at_entry(), k) <= sum_first(ts, (*fields).len()))
+                                || weights::weight_at::<FieldIdx>(ts, *in_memory_order.at_entry(), k) <= weights::weight_first(ts, (*fields).len()))
                         && (*offsets).len() == (*fields).len()
                         && (*next_offset).raw <= 4611686018427387904u64
                         && niche_ends_by(*largest_niche, *dl, *next_offset)
                         && forall(|ts: Seq<Int>, q: USize, q0: USize|
                             !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q == (*struct_align).pow2 && q0 == (*align.at_entry()).pow2)
-                                || (*next_offset).raw + pow2(q) <= (*offset.at_entry()).raw + pow2(q0) + sum_at::<FieldIdx>(ts, *in_memory_order.at_entry(), produced.len()))
+                                || (*next_offset).raw + pow2(q) <= (*offset.at_entry()).raw + pow2(q0) + weights::weight_at::<FieldIdx>(ts, *in_memory_order.at_entry(), produced.len()))
                         && (*largest_niche != None || *largest_niche_available == 0)
                         && (*largest_niche == None || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
                         && (!(matches!(*niche_bias, NicheBias::End) && *largest_niche == None)
