@@ -2258,46 +2258,38 @@ fn assumed_variant_facts(
     facts.guarded(discr.into())
 }
 
-/// `forall f. v = C(f) => checks(f)` of `variant` of `ty`; top when its fields have no facts.
+/// `is_C(v) => checks(sel_C(v))` of `variant` of `ty`, the selector form of
+/// `forall f. v = C(f) => checks(f)`, quantifier-free as [`char_domain_formula`]'s is; top when
+/// its fields have no facts.
 fn checked_variant_facts(
     ty: &EnumType<Closed>,
     variant: EnumVariant,
     cx: &mut FactsCx,
 ) -> Refinement<Closed> {
-    let depth = cx.enclosing.len() - 1;
-    let vars: QuantifiedVars = variant
-        .field_tys
-        .iter()
-        .enumerate()
-        .map(|(index, field_ty)| (enum_payload_var(depth, index), field_ty.to_sort()))
-        .collect();
-    let field = |(var, sort): &(chc::UserQuantifiedVarId, chc::Sort)| {
-        chc::Term::UserQuantifiedVar(sort.clone(), *var)
-    };
+    let value = || chc::Term::var(RefinedTypeVar::Value);
+    let sort = chc::DatatypeSort::new(ty.symbol.clone(), ty.arg_sorts());
     let mut checks = Refinement::top();
-    for (field_ty, var) in variant.field_tys.iter().zip(&vars) {
+    for (index, field_ty) in variant.field_tys.iter().enumerate() {
+        let field = || {
+            chc::Term::datatype_selector(
+                sort.clone(),
+                variant.ctor.clone(),
+                index,
+                field_ty.to_sort(),
+                value(),
+            )
+        };
         let field_checks = RefinedType::unrefined(field_ty.clone()).facts(cx);
-        checks.push_conj(field_checks.subst_value_var(|| field(var)));
+        checks.push_conj(field_checks.subst_value_var(field));
     }
     if checks.is_top() {
         return checks;
     }
     assert!(!checks.has_existentials(), "a check states no existential");
-    let fields = vars.iter().map(field).collect();
-    let ctor = chc::Term::datatype_ctor(ty.symbol.clone(), ty.arg_sorts(), variant.ctor, fields);
-    let is_variant = chc::Formula::Atom(chc::Term::var(RefinedTypeVar::Value).equal_to(ctor));
-    chc::Formula::forall(vars, is_variant.implies(checks.body.into_formula())).into()
-}
-
-/// The variable of the field `field` of a variant in the check of an enum's payloads at nesting
-/// `depth` ([`checked_variant_facts`]). Quantifiers of different depths nest, those of one depth
-/// do not; the identifiers are reserved, as [`seq_elem_var`]'s is.
-fn enum_payload_var(depth: usize, field: usize) -> chc::UserQuantifiedVarId {
-    assert!(
-        depth < 0x100 && field < 0x100,
-        "enum payload check too deep or too wide"
-    );
-    chc::UserQuantifiedVarId::from_usize(0xFFFE_0000 + (depth << 8) + field)
+    // The constructor's tester rather than `discr(v) = d`, on which Z3's Spacer answers `unknown`
+    // in a goal (tests/ui/fail/unsigned_soundness_enum_payload.rs).
+    let is_variant = chc::Atom::new(chc::Pred::Tester(variant.ctor), vec![value()]);
+    checks.guarded(is_variant.into())
 }
 
 /// Whether the payloads of the enum type `ty` have facts to state ([`has_range_facts`]).
