@@ -1705,20 +1705,12 @@ fn holds_char(
 }
 
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
-/// every value of `ty` when [`int_range_mode`] is on, and only those of the `char`s it holds when it
-/// is off, as [`enum_payload_facts`] states them; `None` when there are none.
+/// every value of `ty`, as [`enum_payload_facts`] states them.
 pub fn int_range_type_facts<FV>(ty: &Type<FV>, defs: &dyn EnumDefProvider) -> Option<Refinement<FV>>
 where
     FV: chc::Var,
 {
-    if int_range_mode() != IntRange::Off {
-        return Some(RefinedType::unrefined(ty.clone()).formula_with(Some(defs)));
-    }
-    // The refinements inside `ty` are the place's own, not facts of its type.
-    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.chars_only = true;
-    let facts = RefinedType::unrefined(ty.clone().strip_refinement()).facts(&mut cx);
-    (!facts.is_top()).then(|| facts.map_free_var(|v| match v {}))
+    Some(RefinedType::unrefined(ty.clone()).formula_with(Some(defs)))
 }
 
 /// Variables a quantifier binds, with their sorts.
@@ -1863,8 +1855,6 @@ struct FactsCx<'a> {
     defs: Option<&'a dyn EnumDefProvider>,
     enclosing: Vec<EnumType<Closed>>,
     seq_depth: usize,
-    /// Whether only the facts of `char`s are stated, of no integer.
-    chars_only: bool,
     /// Which facts are stated, of the elements of sequences and of the rest.
     seq_elems: SeqElems,
     /// A checked enum type whose facts no finite formula states, met on the way.
@@ -1878,7 +1868,6 @@ impl<'a> FactsCx<'a> {
             defs,
             enclosing: Vec::new(),
             seq_depth: 0,
-            chars_only: false,
             seq_elems: SeqElems::With,
             unsupported: None,
         }
@@ -1888,13 +1877,6 @@ impl<'a> FactsCx<'a> {
     /// ([`SeqElems::Only`]).
     fn skips_outside_elems(&self) -> bool {
         self.seq_elems == SeqElems::Only && self.seq_depth == 0
-    }
-
-    /// Whether the facts of the integers at the position are stated: everywhere when
-    /// [`int_range_mode`] is on, and outside enum payloads when it is off, unless only those of
-    /// `char`s are. Those of a `char` are stated everywhere.
-    fn states_int_facts(&self) -> bool {
-        !self.chars_only && (int_range_mode() != IntRange::Off || self.enclosing.is_empty())
     }
 }
 
@@ -2206,15 +2188,12 @@ fn enum_value<V: Clone>(
 }
 
 /// The facts of the payloads of a value of the enum type `ty` when `cx` has the definitions, for each
-/// variant whose fields have facts: all of them when [`int_range_mode`] is on, and those of the
-/// `char`s when it is off ([`FactsCx::states_int_facts`]). Assumed:
+/// variant whose fields have facts (`0 <=` of an unsigned integer and a `char`'s code point in every
+/// mode, an integer's range when [`int_range_mode`] is on). Assumed:
 /// `exists f. discr(v) = d => v = C(f) && facts(f)`, quantifier-free in a clause body; where the
 /// variant is the value's, `f` is its payload, and elsewhere the implication holds for any `f`.
 /// Checked: `forall f. v = C(f) => facts(f)`. Both say of the value's payload what the facts of
 /// its type say, and nothing of the other variants.
-///
-/// When the mode is off, an enum whose definition is not registered, or whose payloads hold no
-/// `char`, gets no facts ([`has_payload_facts`]), the same of a value and of a quantified variable.
 ///
 /// An enum type inside its own payload (the same type, as a recursive definition makes it) gets no
 /// facts, since a finite formula cannot follow it; nor does one nested past
@@ -2225,9 +2204,6 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         return Refinement::top();
     };
     let enum_ty = Type::Enum(ty.clone());
-    if int_range_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
-        return Refinement::top();
-    }
     if cx.enclosing.contains(ty) || cx.enclosing.len() >= ENUM_NESTING_LIMIT {
         if cx.use_ == FactsUse::Checked && has_payload_facts(&enum_ty, defs) {
             cx.unsupported.get_or_insert(enum_ty);
@@ -2324,22 +2300,15 @@ fn enum_payload_var(depth: usize, field: usize) -> chc::UserQuantifiedVarId {
     chc::UserQuantifiedVarId::from_usize(0xFFFE_0000 + (depth << 8) + field)
 }
 
-/// Whether the payloads of the enum type `ty` have facts to state: those of [`has_range_facts`]
-/// when [`int_range_mode`] is on, and only those of a `char` when it is off.
+/// Whether the payloads of the enum type `ty` have facts to state ([`has_range_facts`]).
 pub(super) fn has_payload_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
-    if int_range_mode() == IntRange::Off {
-        return holds_char(ty, defs, &mut Vec::new());
-    }
     has_range_facts(ty, defs, &mut Vec::new())
 }
 
 /// Whether a value of `ty` has facts: an integer with facts under [`int_range_mode`], a `char`, or an
-/// array of a fixed length, through tuples, pointers, sequences and enum payloads; an integer in an
-/// enum's payload has none when the mode is off ([`FactsCx::states_int_facts`]), nor does an enum
-/// whose definition is not registered ([`EnumDefProvider::has_enum_def`]). An enum met again on the
-/// way (`visited`) is searched no
-/// further, except in its arguments: what its recursive fields add over the first visit comes from
-/// them.
+/// array of a fixed length, through tuples, pointers, sequences and enum payloads. An enum met
+/// again on the way (`visited`) is searched no further, except in its arguments: what its
+/// recursive fields add over the first visit comes from them.
 pub(super) fn has_range_facts(
     ty: &Type<Closed>,
     defs: &dyn EnumDefProvider,
@@ -2358,12 +2327,6 @@ fn has_facts_within(
 ) -> bool {
     let value = chc::Term::<RefinedTypeVar<Closed>>::var(RefinedTypeVar::Value);
     match ty {
-        // `visited` holds the enums whose payloads enclose the position.
-        Type::Int(_) | Type::UInt(_)
-            if int_range_mode() == IntRange::Off && !visited.is_empty() =>
-        {
-            false
-        }
         Type::Int(_) | Type::UInt(_) => {
             int_range_atoms(ty, value).is_some_and(|atoms| !atoms.is_empty())
         }
@@ -2380,9 +2343,6 @@ fn has_facts_within(
             .args
             .iter()
             .any(|arg| has_facts_within(&arg.ty, defs, visited, in_elem)),
-        Type::Enum(ty) if int_range_mode() == IntRange::Off && !defs.has_enum_def(&ty.symbol) => {
-            false
-        }
         Type::Enum(ty) => {
             visited.push(ty.symbol.clone());
             let found = ty.variants(defs).iter().any(|variant| {
@@ -3473,7 +3433,7 @@ impl<FV> RefinedType<FV> {
     {
         let mut formula = self.refinement.clone();
         match &self.ty {
-            Type::UInt(_) | Type::Int(_) if !cx.states_int_facts() || cx.skips_outside_elems() => {}
+            Type::UInt(_) | Type::Int(_) if cx.skips_outside_elems() => {}
             Type::UInt(_) | Type::Int(_) => {
                 let atoms = int_range_atoms(&self.ty, chc::Term::var(RefinedTypeVar::Value))
                     .expect("an integer type");
@@ -3490,8 +3450,8 @@ impl<FV> RefinedType<FV> {
             Type::Seq { elem, fixed_len } => {
                 // An array's length is stated outside the elements of sequences only: inside them
                 // it is left out, which only weakens what is assumed.
-                if let Some(len) = fixed_len
-                    .filter(|_| !cx.chars_only && !cx.skips_outside_elems() && cx.seq_depth == 0)
+                if let Some(len) =
+                    fixed_len.filter(|_| !cx.skips_outside_elems() && cx.seq_depth == 0)
                 {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
