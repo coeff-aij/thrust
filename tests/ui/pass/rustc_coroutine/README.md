@@ -33,15 +33,17 @@ its module; `hashes.rs` has no fail twin. Its twin sets `--cfg thrust_eligibilit
 which the block contract of the last loop's write to `assignments` says what the write refutes.
 The hand-written `Debug::fmt` impls (`Hash64`, `IndexVec`, `Endian`, `Size`, `Align`,
 `WrappingRange`) are `#[thrust::ignored]` and no root checks their bodies: nothing in the case study
-formats a value. That no verified function can run one is checked by Thrust itself, at every
-compilation, over the call graph of the functions it verifies (`check_ignored_not_run`): a root that
-passes has none reaching an ignored `fmt`, and `tests/ui/fail/rustc_coroutine/ignored_debug_fmt_reached.rs`
-shows the check refusing `Result<_, Size>::unwrap`, which prints its error with `Size`'s. Verifying the
-bodies instead is not done: `Hash64`, `Endian` and `IndexVec` would need only a panic-freedom spec of
-`Debug::fmt` and `Formatter::write_str`, but `Size`, `Align` and `WrappingRange` use `write!`, which
-builds `fmt::Arguments` through `fmt::rt` functions that Thrust leaves without a specification on
-purpose (a panic message is built by them, and its branch is checked unreachable). A derived
-`Debug::fmt` is ignored in the same way.
+formats a value of one of these six types. Thrust checks that no verified function can run an
+ignored one (`check_ignored_not_run`), over the call graph of the functions a compilation verifies,
+so for each root the claim holds for that root's selection: a root that passes has no selected
+function reaching an ignored `fmt`.
+`tests/ui/fail/rustc_coroutine/ignored_debug_fmt_reached.rs` shows the check refusing
+`Result<_, Size>::unwrap`, which prints its error with `Size`'s. Verifying the bodies instead is not
+done: `Hash64`, `Endian` and `IndexVec` would need only a panic-freedom spec of `Debug::fmt` and
+`Formatter::write_str`, but `Size`, `Align` and `WrappingRange` use `write!`, which builds
+`fmt::Arguments` through `fmt::rt` functions that Thrust leaves without a specification on purpose
+(a panic message is built by them, and its branch is checked unreachable). A derived `Debug::fmt`
+is not verified and the check does not cover it (it tests the attribute only).
 `LocalIdx: Model<Ty: PartialEq>` on the stage function is a verification
 bound on a type parameter, not a change to rustc's code: the proved `DenseBitSet::insert` requires it.
 So are `VariantIdx: Model<Ty: PartialEq>` and `Cx: Model<Ty: PartialEq>` on `univariant` and
