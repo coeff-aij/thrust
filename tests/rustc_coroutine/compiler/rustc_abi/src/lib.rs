@@ -95,9 +95,20 @@ pub struct ReprOptions {
 // `variant_fits_wf` and `univariant`'s `prefix_fits` read. Without a spec, a derived `default`
 // is trusted on std.rs's `ensures(true)`; with this one, its body is analyzed against it where it
 // is selected, and reads std.rs's `Option::default`.
+// The fail root repr_options_default.rs (`thrust_repr_default_fail`) states `align != None`, which
+// the derived body refutes.
+#[cfg(not(thrust_repr_default_fail))]
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result.align == None && result.pack == None)]
+fn _extern_spec_repr_options_default() -> ReprOptions {
+    <ReprOptions as Default>::default()
+}
+
+#[cfg(thrust_repr_default_fail)]
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(result.align != None && result.pack == None)]
 fn _extern_spec_repr_options_default() -> ReprOptions {
     <ReprOptions as Default>::default()
 }

@@ -1,0 +1,22 @@
+--- pass/repr_options_default.rs
++++ fail/repr_options_default.rs
+@@ -1,5 +1,6 @@
+-//@check-pass
+-//@compile-flags: -Adead_code -C debug-assertions=off
++//@no-rustfix
++//@error-in-other-file: Unsat
++//@compile-flags: -Adead_code -C debug-assertions=off --cfg thrust_repr_default_fail
+ //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+ //@rustc-env: THRUST_VERIFY_ONLY=rustc_abi::ReprOptions,main
+ // The derived `ReprOptions::default` against the extern spec `_extern_spec_repr_options_default`
+@@ -21,7 +22,8 @@
+ 
+ use rustc_abi::*;
+ 
++// The fail twin (`--cfg thrust_repr_default_fail`) states `align != None` in the spec, and `main`
++// asserts nothing: the derived body refutes the spec, not `main`.
+ fn main() {
+-    let r = ReprOptions::default();
+-    assert!(r.align.is_none() && r.pack.is_none());
++    let _r = ReprOptions::default();
+ }
