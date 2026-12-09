@@ -1511,8 +1511,9 @@ fn char_seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
 /// `value` but for the elements of a sequence: through tuples, pointers (the current and final
 /// values of a `&mut`), the payloads of enums, each variant's as `is_C(v) => facts(sel_C(v))`, and
 /// the elements of sequences, as `forall k. 0 <= k < len(v) => facts(v[k])`. `Ok(None)` when it
-/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them in every
-/// mode, as every value of `ty` has them; the enums of `ty` are registered (`defs`).
+/// holds none. A variable an annotation's `forall` or `exists` binds is rejected where this is an
+/// error, since the facts of its type it ranges over ([`int_range_type_formula`]) leave those
+/// `char`s out; the enums of `ty` are registered (`defs`).
 ///
 /// An enum met again inside its own payload, or nested past [`ENUM_NESTING_LIMIT`], cannot be
 /// followed by a finite formula: when a `char` is in it, the error names it, as
@@ -1701,24 +1702,6 @@ fn holds_char(
         | Type::Function(_)
         | Type::Array(_) => false,
     }
-}
-
-/// The range of a value `x` of the integer type `ty` as a formula, when [`int_range`] is in use for
-/// `ty`; `None` otherwise.
-pub fn int_range_formula<T, V>(ty: &Type<T>, x: chc::Term<V>) -> Option<chc::Formula<V>>
-where
-    V: Clone,
-{
-    let (signed, width) = match ty {
-        Type::Int(width) => (true, *width),
-        Type::UInt(width) => (false, *width),
-        _ => return None,
-    };
-    int_range(signed, width)?;
-    int_range_atoms(ty, x)?
-        .into_iter()
-        .map(chc::Formula::Atom)
-        .reduce(chc::Formula::and)
 }
 
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
@@ -1936,8 +1919,8 @@ pub fn type_fact_checks(
 /// every value of `ty` ([`RefinedType::formula_with`]) but for those of the elements of sequences.
 /// Its definition is made total only by the quantifier-free facts of its parameters' types
 /// ([`domain_guard`]), which do not state the elements' either, so an argument whose elements lack
-/// them, such as a value a quantifier binds, may give a value whose elements lack them too (an
-/// identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
+/// them, such as one inside the payload of an enum that recurs in its own payload, may give a value
+/// whose elements lack them too (an identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
 pub fn logic_fn_value_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
     cx.seq_elems = SeqElems::Without;
@@ -2019,20 +2002,11 @@ pub fn domain_guard<V>(ty: &Type<Closed>, value: chc::Term<V>) -> Option<chc::Te
 where
     V: Clone,
 {
-    facts_guard(ty, value, true)
-}
-
-/// [`domain_guard`] with the ranges of the integers only when `ranges` is set.
-fn facts_guard<V>(ty: &Type<Closed>, value: chc::Term<V>, ranges: bool) -> Option<chc::Term<V>>
-where
-    V: Clone,
-{
     let conj = |a: Option<chc::Term<V>>, b: Option<chc::Term<V>>| match (a, b) {
         (Some(a), Some(b)) => Some(a.and(b)),
         (a, b) => a.or(b),
     };
     match ty {
-        Type::Int(_) | Type::UInt(_) if !ranges => None,
         Type::Int(_) | Type::UInt(_) => {
             let bounds = int_range_bounds(ty, value)?;
             // `lower` is `x >= min` and `upper` is `x < end`.
@@ -2046,23 +2020,18 @@ where
             });
             conj(lower.flatten(), upper.flatten())
         }
-        Type::Char if !ranges => None,
         Type::Char => Some(char_code_point_term(value)),
         Type::Tuple(tuple) => tuple
             .elems
             .iter()
             .enumerate()
-            .map(|(index, elem)| facts_guard(&elem.ty, value.clone().tuple_proj(index), ranges))
+            .map(|(index, elem)| domain_guard(&elem.ty, value.clone().tuple_proj(index)))
             .fold(None, conj),
         Type::Pointer(pointer) => {
-            let current = facts_guard(
-                &pointer.elem.ty,
-                pointer.kind.deref_term(value.clone()),
-                ranges,
-            );
+            let current = domain_guard(&pointer.elem.ty, pointer.kind.deref_term(value.clone()));
             let final_ = pointer
                 .is_mut()
-                .then(|| facts_guard(&pointer.elem.ty, value.mut_final(), ranges))
+                .then(|| domain_guard(&pointer.elem.ty, value.mut_final()))
                 .flatten();
             conj(current, final_)
         }
@@ -2072,22 +2041,6 @@ where
         } => Some(value.seq_len().eq(chc::Term::int(*len))),
         _ => None,
     }
-}
-
-/// The values a quantifier's binder of type `ty` ranges over, as a formula about `value`: the
-/// range of an integer type in use, and the length of an array, also through tuples and pointers,
-/// so that the binder's domain is the type's, as a binding's is. `None` when the type has none.
-/// The code points of a binder's `char`s are stated by [`char_domain_formula`], which also follows
-/// enums and sequences.
-pub fn binder_domain<V>(ty: &Type<Closed>, value: chc::Term<V>) -> Option<chc::Formula<V>>
-where
-    V: Clone,
-{
-    if let Some(range) = int_range_formula(ty, value.clone()) {
-        return Some(range);
-    }
-    let guard = facts_guard(ty, value, false)?;
-    Some(chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))))
 }
 
 /// A value of `ty` that has the facts of its type (`type_fact_checks`), for the value of a logic
