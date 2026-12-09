@@ -2367,8 +2367,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// The parameters of an `exists` / `forall` closure as quantified variables, the facts of
-    /// their types ([`rty::int_range_type_formula`]), over which they range as a binding of
-    /// those types does, and the body.
+    /// their types they range over ([`rty::binder_facts_formula`]), and the body.
     fn to_formula_with_quantified_vars(&self, closure: &rustc_hir::Body<'tcx>) -> QuantifiedBody {
         let mut inner_translator = self.clone();
         let mut vars = Vec::new();
@@ -2393,28 +2392,24 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
             let closed_ty = param_rty.ty.clone().strip_refinement();
-            // The facts below leave out the `char`s inside an enum they cannot follow; a variable
-            // over such a type would range over code points no `char` has, so it is rejected.
-            if let Err(enum_ty) =
-                rty::char_domain_formula(&closed_ty, term.clone(), &self.analyzer.enum_defs)
-            {
-                self.tcx.dcx().span_fatal(
-                    param.pat.span,
-                    format!(
-                        "thrust: the `char`s of a variable of type `{param_ty}` cannot all be \
-                         given their code points: `{}` recurs in its own payload or is nested \
-                         too deep",
-                        enum_ty.display()
-                    ),
-                )
-            }
             let fresh = || {
                 self.analyzer
                     .generate_user_quantified_var(format!("a payload of {ident}"))
             };
-            if let Some((payloads, fact)) =
-                rty::int_range_type_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
-            {
+            let binder_facts =
+                rty::binder_facts_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
+                    .unwrap_or_else(|enum_ty| {
+                        self.tcx.dcx().span_fatal(
+                            param.pat.span,
+                            format!(
+                                "thrust: the `char`s of a variable of type `{param_ty}` cannot \
+                                 all be given their code points: `{}` recurs in its own \
+                                 payload or is nested too deep",
+                                enum_ty.display()
+                            ),
+                        )
+                    });
+            if let Some((payloads, fact)) = binder_facts {
                 fact_vars.extend(payloads);
                 facts = Some(match facts {
                     Some(facts) => facts.and(fact),
