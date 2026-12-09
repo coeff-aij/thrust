@@ -3819,17 +3819,11 @@ fn subst_ty_params_in_atom<T, V>(atom: &mut chc::Atom<V>, subst: &TypeParamSubst
 
 /// Substitutes type parameters in all sorts appearing in a formula.
 fn subst_ty_params_in_formula<T, V>(formula: &mut chc::Formula<V>, subst: &TypeParamSubst<T>) {
-    match formula {
-        chc::Formula::Atom(atom) => subst_ty_params_in_atom(atom, subst),
-        chc::Formula::Exists(vars, _) | chc::Formula::Forall(vars, _) => {
-            for (_, sort) in vars {
-                subst_ty_params_in_sort(sort, subst);
-            }
-        }
-        chc::Formula::Not(_)
-        | chc::Formula::And(_)
-        | chc::Formula::Or(_)
-        | chc::Formula::Implies(..) => {}
+    if let chc::Formula::Atom(atom) = formula {
+        subst_ty_params_in_atom(atom, subst);
+    }
+    for sort in formula.sorts_mut() {
+        subst_ty_params_in_sort(sort, subst);
     }
     for f in formula.subformulas_mut() {
         subst_ty_params_in_formula(f, subst);
@@ -3838,43 +3832,8 @@ fn subst_ty_params_in_formula<T, V>(formula: &mut chc::Formula<V>, subst: &TypeP
 
 /// Substitutes type parameters in all sorts appearing in a term.
 fn subst_ty_params_in_term<T, V>(term: &mut chc::Term<V>, subst: &TypeParamSubst<T>) {
-    match term {
-        chc::Term::DatatypeSelector(sel, _) => {
-            for arg in sel.sort.args_mut() {
-                subst_ty_params_in_sort(arg, subst);
-            }
-            subst_ty_params_in_sort(&mut sel.field, subst);
-        }
-        chc::Term::UserDefinedFn(_, sort, _)
-        | chc::Term::SeqEmpty(sort)
-        | chc::Term::UserQuantifiedVar(sort, _)
-        | chc::Term::ArrayLambda(_, sort, _) => subst_ty_params_in_sort(sort, subst),
-        chc::Term::ArrayEmpty(s1, s2) => {
-            subst_ty_params_in_sort(s1, subst);
-            subst_ty_params_in_sort(s2, subst);
-        }
-        chc::Term::DatatypeCtor(s, _, _) => {
-            for arg in s.args_mut() {
-                subst_ty_params_in_sort(arg, subst);
-            }
-        }
-        chc::Term::Null
-        | chc::Term::ForallDefault(_)
-        | chc::Term::Var(_)
-        | chc::Term::Bool(_)
-        | chc::Term::Int(_)
-        | chc::Term::String(_)
-        | chc::Term::Box(_)
-        | chc::Term::Mut(..)
-        | chc::Term::BoxCurrent(_)
-        | chc::Term::MutCurrent(_)
-        | chc::Term::MutFinal(_)
-        | chc::Term::App(..)
-        | chc::Term::Tuple(_)
-        | chc::Term::TupleProj(..)
-        | chc::Term::DatatypeDiscr(..)
-        | chc::Term::ForallFn(..)
-        | chc::Term::IntToBitVec { .. } => {}
+    for sort in term.sorts_mut() {
+        subst_ty_params_in_sort(sort, subst);
     }
     for t in term.subterms_mut() {
         subst_ty_params_in_term(t, subst);

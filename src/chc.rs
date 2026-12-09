@@ -517,24 +517,21 @@ impl Sort {
                     *self = args[local_idx].clone();
                 }
             }
-            Sort::Box(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Mut(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Seq(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Tuple(ss) => {
-                for s in ss {
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Box(_)
+            | Sort::Mut(_)
+            | Sort::Seq(_)
+            | Sort::Tuple(_)
+            | Sort::Array(..)
+            | Sort::Datatype(_) => {
+                for s in self.children_mut() {
                     s.instantiate_params(args, forall_sort_resolver);
                 }
             }
-            Sort::Array(s1, s2) => {
-                s1.instantiate_params(args, forall_sort_resolver);
-                s2.instantiate_params(args, forall_sort_resolver);
-            }
-            Sort::Datatype(sort) => {
-                for s in &mut sort.args {
-                    s.instantiate_params(args, forall_sort_resolver);
-                }
-            }
-            Sort::Null | Sort::Int | Sort::BitVec { .. } | Sort::Bool | Sort::String => {}
         }
     }
 }
@@ -1188,6 +1185,42 @@ impl<V> Term<V> {
             | Term::ArrayEmpty(_, _)
             | Term::SeqEmpty(_)
             | Term::UserQuantifiedVar(_, _) => Vec::new(),
+        }
+    }
+
+    /// The sorts this term states itself, to modify in place: not those of its subterms, nor
+    /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
+    pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
+        match self {
+            Term::ArrayEmpty(s1, s2) => vec![s1, s2],
+            Term::SeqEmpty(s)
+            | Term::UserDefinedFn(_, s, _)
+            | Term::UserQuantifiedVar(s, _)
+            | Term::ArrayLambda(_, s, _) => vec![s],
+            Term::DatatypeCtor(sort, _, _) => sort.args_mut().iter_mut().collect(),
+            Term::DatatypeSelector(sel, _) => {
+                let Selector { sort, field, .. } = &mut **sel;
+                let mut sorts: Vec<&mut Sort> = sort.args_mut().iter_mut().collect();
+                sorts.push(field);
+                sorts
+            }
+            Term::Null
+            | Term::ForallDefault(_)
+            | Term::Var(_)
+            | Term::Bool(_)
+            | Term::Int(_)
+            | Term::String(_)
+            | Term::Box(_)
+            | Term::Mut(..)
+            | Term::BoxCurrent(_)
+            | Term::MutCurrent(_)
+            | Term::MutFinal(_)
+            | Term::App(..)
+            | Term::Tuple(_)
+            | Term::TupleProj(..)
+            | Term::DatatypeDiscr(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. } => Vec::new(),
         }
     }
 
@@ -2511,6 +2544,20 @@ impl<V> Formula<V> {
             Formula::Not(f) | Formula::Exists(_, f) | Formula::Forall(_, f) => vec![&mut **f],
             Formula::And(fs) | Formula::Or(fs) => fs.iter_mut().collect(),
             Formula::Implies(lhs, rhs) => vec![&mut **lhs, &mut **rhs],
+        }
+    }
+
+    /// The sorts of the variables this formula binds, to modify in place.
+    pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
+        match self {
+            Formula::Exists(vars, _) | Formula::Forall(vars, _) => {
+                vars.iter_mut().map(|(_, sort)| sort).collect()
+            }
+            Formula::Atom(_)
+            | Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..) => Vec::new(),
         }
     }
 

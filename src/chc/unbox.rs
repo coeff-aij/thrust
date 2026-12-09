@@ -3,25 +3,9 @@
 use super::*;
 
 fn unbox_term<V>(term: Term<V>) -> Term<V> {
-    let term = match term {
+    let mut term = match term {
         Term::Box(t) | Term::BoxCurrent(t) => return unbox_term(*t),
-        Term::ArrayEmpty(s1, s2) => Term::ArrayEmpty(unbox_sort(s1), unbox_sort(s2)),
-        Term::SeqEmpty(s) => Term::SeqEmpty(unbox_sort(s)),
-        Term::DatatypeCtor(s1, s2, args) => Term::DatatypeCtor(unbox_datatype_sort(s1), s2, args),
-        Term::DatatypeSelector(sel, arg) => {
-            let sel = Selector {
-                sort: unbox_datatype_sort(sel.sort),
-                field: unbox_sort(sel.field),
-                ..*sel
-            };
-            Term::DatatypeSelector(Box::new(sel), arg)
-        }
-        Term::UserDefinedFn(symbol, sort, args) => {
-            Term::UserDefinedFn(symbol, unbox_sort(sort), args)
-        }
         Term::ForallFn(pred, args) => Term::ForallFn(unbox_forall_pred_var_def(pred), args),
-        Term::UserQuantifiedVar(sort, var) => Term::UserQuantifiedVar(unbox_sort(sort), var),
-        Term::ArrayLambda(var, sort, t) => Term::ArrayLambda(var, unbox_sort(sort), t),
         term @ (Term::Null
         | Term::ForallDefault(_)
         | Term::Var(_)
@@ -32,11 +16,21 @@ fn unbox_term<V>(term: Term<V>) -> Term<V> {
         | Term::MutCurrent(_)
         | Term::MutFinal(_)
         | Term::App(..)
+        | Term::ArrayEmpty(..)
+        | Term::SeqEmpty(_)
         | Term::Tuple(_)
         | Term::TupleProj(..)
+        | Term::DatatypeCtor(..)
         | Term::DatatypeDiscr(..)
-        | Term::IntToBitVec { .. }) => term,
+        | Term::DatatypeSelector(..)
+        | Term::UserDefinedFn(..)
+        | Term::IntToBitVec { .. }
+        | Term::UserQuantifiedVar(..)
+        | Term::ArrayLambda(..)) => term,
     };
+    for sort in term.sorts_mut() {
+        unbox_sort_in_place(sort);
+    }
     term.map_subterms(unbox_term)
 }
 
@@ -71,12 +65,6 @@ fn unbox_atom<V>(atom: Atom<V>) -> Atom<V> {
     Atom { guard, pred, args }
 }
 
-fn unbox_datatype_sort(sort: DatatypeSort) -> DatatypeSort {
-    let DatatypeSort { symbol, args } = sort;
-    let args = args.into_iter().map(unbox_sort).collect();
-    DatatypeSort { symbol, args }
-}
-
 pub fn unbox_sort(sort: Sort) -> Sort {
     match sort {
         Sort::Box(inner) => unbox_sort(*inner),
@@ -95,22 +83,18 @@ pub fn unbox_sort(sort: Sort) -> Sort {
     }
 }
 
-pub fn unbox_formula<V>(formula: Formula<V>) -> Formula<V> {
-    let formula = match formula {
-        Formula::Atom(atom) => return Formula::Atom(unbox_atom(atom)),
-        Formula::Exists(vars, fo) => Formula::Exists(unbox_quantified_vars(vars), fo),
-        Formula::Forall(vars, fo) => Formula::Forall(unbox_quantified_vars(vars), fo),
-        formula @ (Formula::Not(_) | Formula::And(_) | Formula::Or(_) | Formula::Implies(..)) => {
-            formula
-        }
-    };
-    formula.map_subformulas(unbox_formula)
+pub fn unbox_formula<V>(mut formula: Formula<V>) -> Formula<V> {
+    for sort in formula.sorts_mut() {
+        unbox_sort_in_place(sort);
+    }
+    match formula.map_subformulas_or_atom(unbox_formula) {
+        Ok(formula) => formula,
+        Err(atom) => Formula::Atom(unbox_atom(*atom)),
+    }
 }
 
-fn unbox_quantified_vars(
-    vars: Vec<(UserQuantifiedVarId, Sort)>,
-) -> Vec<(UserQuantifiedVarId, Sort)> {
-    vars.into_iter().map(|(v, s)| (v, unbox_sort(s))).collect()
+fn unbox_sort_in_place(sort: &mut Sort) {
+    *sort = unbox_sort(std::mem::replace(sort, Sort::Null));
 }
 
 fn unbox_body(body: Body) -> Body {
