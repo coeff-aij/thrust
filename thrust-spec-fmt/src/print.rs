@@ -2,8 +2,16 @@
 //! out Verus syntax. A group is printed on one line where it fits in [`crate::WIDTH`] and is
 //! broken otherwise:
 //!
-//! - a chain of one binary operator puts each operator at the head of a line, indented by four
-//!   (`&&`, `||`, `==>`, `+`, and the comparisons);
+//! - a chain of one binary operator puts each operator at the head of a line (`&&`, `||`, `==>`,
+//!   `+`, and the comparisons). The operators of `&&`, `||` and `==>` stand flush with the first
+//!   operand; those of the other operators are indented by four;
+//! - a chain breaks only at its own operators, and the group of a lower-precedence operator breaks
+//!   first: `a && b ==> c` breaks before `==>` and keeps `a && b` on a line while that fits;
+//! - an operand that is a chain of a higher-precedence operator and does not fit on a line is
+//!   wrapped in parentheses, with its lines indented by four inside them, so that its grouping
+//!   shows; parentheses the source has around such an operand are used in the same way;
+//! - two adjacent conjuncts that bound one operand (`0 <= x && x < n`) are one unit of a `&&`
+//!   chain and never separated;
 //! - the arguments of a call, of a region, and the parameters of a closure go one per line,
 //!   indented by four, with the closing delimiter on a line of its own;
 //! - a call whose only argument is a closure (`forall(|x: Int| ..)`) keeps the closure's header
@@ -18,7 +26,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr};
 
-use crate::LineIndex;
+use crate::{LineIndex, GROUP_CLOSE, GROUP_OPEN};
 
 type Doc<'a> = RcDoc<'a, ()>;
 
@@ -176,19 +184,116 @@ impl<'a> Printer<'a> {
     /// A chain of one operator: `==>` (stood in by `>>=`) nests to the right, every other
     /// operator to the left.
     fn chain(&self, binary: &syn::ExprBinary) -> Result<Doc<'a>, Unsupported> {
+        Ok(self.chain_lines(binary)?.0.group())
+    }
+
+    /// The lines of a chain and its number of units, without the group that lays them out. A unit
+    /// is an operand, or two conjuncts that bound one operand.
+    fn chain_lines(&self, binary: &syn::ExprBinary) -> Result<(Doc<'a>, usize), Unsupported> {
         let mut operands = vec![];
         let mut ops = vec![];
         flatten(binary, &binary.op, &mut operands, &mut ops);
-        let mut rest = RcDoc::nil();
-        for (op, operand) in ops.iter().zip(&operands[1..]) {
-            rest = rest.append(
-                RcDoc::line()
-                    .append(self.leaf(*op)?)
+        let mut units = vec![];
+        let mut i = 0;
+        while i < operands.len() {
+            let start = i;
+            let pair = matches!(binary.op, BinOp::And(_))
+                && i + 1 < operands.len()
+                && self.bound_pair(operands[i], operands[i + 1]);
+            let unit = if pair {
+                i += 2;
+                self.expr(operands[start])?
                     .append(" ")
-                    .append(self.expr(operand)?),
-            );
+                    .append(self.leaf(ops[start])?)
+                    .append(" ")
+                    .append(self.expr(operands[start + 1])?)
+            } else {
+                i += 1;
+                self.operand(&binary.op, operands[start])?
+            };
+            // The operator before a unit is the one before its first operand.
+            let op = match start {
+                0 => None,
+                _ => Some(self.leaf(ops[start - 1])?),
+            };
+            units.push((op, unit));
         }
-        Ok(self.expr(operands[0])?.append(rest.nest(4)).group())
+        let count = units.len();
+        let mut units = units.into_iter();
+        let (_, first) = units.next().expect("a chain has an operand");
+        let mut rest = RcDoc::nil();
+        for (op, unit) in units {
+            let op = op.expect("a unit after the first has an operator");
+            rest = rest.append(RcDoc::line().append(op).append(" ").append(unit));
+        }
+        // The operators of the connectives stand flush, and so do those after a first operand
+        // that may be a block, whose closing parenthesis is flush with them.
+        let flush = is_logical(&binary.op) || as_group(&binary.op, operands[0]).is_some();
+        let indent = if flush { 0 } else { 4 };
+        Ok((first.append(rest.nest(indent)), count))
+    }
+
+    /// An operand of the operator `parent`. One that is a chain of an operator binding tighter,
+    /// or is parenthesised in the source, lays out as a block of its own where it does not fit:
+    /// `(`, its lines indented by four, `)`; the parentheses the printer adds show only then.
+    fn operand(&self, parent: &BinOp, expr: &Expr) -> Result<Doc<'a>, Unsupported> {
+        let Some((binary, written)) = as_group(parent, expr) else {
+            return self.expr(expr);
+        };
+        let (lines, units) = self.chain_lines(binary)?;
+        let (open, close) = match written {
+            true => (RcDoc::text("("), RcDoc::text(")")),
+            false => (
+                RcDoc::text(GROUP_OPEN).flat_alt(RcDoc::nil()),
+                RcDoc::text(GROUP_CLOSE).flat_alt(RcDoc::nil()),
+            ),
+        };
+        if units == 1 {
+            // One unit has no line to break at; only the written parentheses stay.
+            return Ok(match written {
+                true => RcDoc::text("(").append(lines).append(")"),
+                false => lines,
+            });
+        }
+        Ok(open
+            .append(RcDoc::line_().append(lines).nest(4))
+            .append(RcDoc::line_())
+            .append(close)
+            .group())
+    }
+
+    /// Whether two conjuncts bound one operand: each is `<`, `<=`, `>` or `>=`, and the greater
+    /// side of one is the lesser side of the other, as `thrust::noncanonical_bounds` reads them
+    /// (`0 <= x && x < n`, `x >= 0 && x <= n`). Unlike the lint, the formatter does not ask that
+    /// one bound be a constant: it has no types, and the layout is the same either way.
+    fn bound_pair(&self, first: &Expr, second: &Expr) -> bool {
+        let (Some((a_less, a_greater)), Some((b_less, b_greater))) =
+            (self.comparison(first), self.comparison(second))
+        else {
+            return false;
+        };
+        a_greater == b_less || b_greater == a_less
+    }
+
+    /// The text without spaces of the lesser and the greater side of an ordering comparison.
+    fn comparison(&self, expr: &Expr) -> Option<(String, String)> {
+        let Expr::Binary(b) = expr else {
+            return None;
+        };
+        let (less, greater) = match b.op {
+            BinOp::Lt(_) | BinOp::Le(_) => (&b.left, &b.right),
+            BinOp::Gt(_) | BinOp::Ge(_) => (&b.right, &b.left),
+            _ => return None,
+        };
+        let squash = |e: &Expr| -> String {
+            let start = self.lines.offset(e.span().start());
+            let end = self.lines.offset(e.span().end());
+            self.lines.text[start..end]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        Some((squash(less), squash(greater)))
     }
 
     /// `{ e }` of a block that is one expression.
@@ -347,6 +452,54 @@ fn same_chain<'e>(expr: &'e Expr, op: &BinOp) -> Option<&'e syn::ExprBinary> {
         Expr::Binary(b) if same_op(&b.op, op) && b.attrs.is_empty() => Some(b),
         _ => None,
     }
+}
+
+/// `expr` as an operand of `parent` that is laid out as a block where it does not fit: a chain
+/// of an operator binding tighter, and whether it is parenthesised in the source.
+fn as_group<'e>(parent: &BinOp, expr: &'e Expr) -> Option<(&'e syn::ExprBinary, bool)> {
+    match expr {
+        Expr::Binary(b) if b.attrs.is_empty() && precedence(&b.op) > precedence(parent) => {
+            Some((b, false))
+        }
+        Expr::Paren(p) if p.attrs.is_empty() => match &*p.expr {
+            Expr::Binary(b) if b.attrs.is_empty() => Some((b, true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// How tightly `op` binds, as in Rust; `>>=`, which stands for `==>`, is the loosest.
+fn precedence(op: &BinOp) -> u8 {
+    match op {
+        BinOp::AddAssign(_)
+        | BinOp::SubAssign(_)
+        | BinOp::MulAssign(_)
+        | BinOp::DivAssign(_)
+        | BinOp::RemAssign(_)
+        | BinOp::BitXorAssign(_)
+        | BinOp::BitAndAssign(_)
+        | BinOp::BitOrAssign(_)
+        | BinOp::ShlAssign(_)
+        | BinOp::ShrAssign(_) => 0,
+        BinOp::Or(_) => 1,
+        BinOp::And(_) => 2,
+        BinOp::Eq(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Ne(_) | BinOp::Ge(_) | BinOp::Gt(_) => {
+            3
+        }
+        BinOp::BitOr(_) => 4,
+        BinOp::BitXor(_) => 5,
+        BinOp::BitAnd(_) => 6,
+        BinOp::Shl(_) | BinOp::Shr(_) => 7,
+        BinOp::Add(_) | BinOp::Sub(_) => 8,
+        BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => 9,
+        _ => 0,
+    }
+}
+
+/// The connectives of formulas, whose chains keep their operators flush with the first operand.
+fn is_logical(op: &BinOp) -> bool {
+    matches!(op, BinOp::And(_) | BinOp::Or(_) | BinOp::ShrAssign(_))
 }
 
 fn same_op(a: &BinOp, b: &BinOp) -> bool {

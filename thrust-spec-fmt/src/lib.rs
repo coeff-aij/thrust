@@ -12,6 +12,13 @@
 //! the operator of the same width that binds as loosely and also to the right. A region whose
 //! result differs from its text in more than whitespace, or that holds a comment or a form the
 //! printer does not lay out, is kept as written and reported.
+//!
+//! The layout rules of binary operators (details in [`print`]): operators stand at the head of a
+//! line; a mixed expression breaks at its loosest operator first (`a && b` / `==> c`); an operand
+//! of a looser operator that does not fit on a line is wrapped in parentheses with its lines
+//! indented (parentheses of the source are reused); two conjuncts that bound one operand
+//! (`0 <= x && x < n`) stay together. The parentheses the printer adds are the only tokens it
+//! adds, and the token check accepts exactly those.
 
 mod print;
 
@@ -20,6 +27,14 @@ use syn::visit::Visit;
 
 /// The width of a line, rustfmt's default `max_width`.
 pub const WIDTH: usize = 100;
+
+/// Stand in the printer's output for the parentheses it adds around an operand, so that the
+/// token check can tell them from the tokens of the source (private-use characters, which no
+/// source in a region has).
+pub(crate) const GROUP_OPEN: &str = "\u{e000}";
+pub(crate) const GROUP_CLOSE: &str = "\u{e001}";
+const GROUP_OPEN_CHAR: char = '\u{e000}';
+const GROUP_CLOSE_CHAR: char = '\u{e001}';
 
 /// Formatting a region can move another on the same line; a file is formatted again until it
 /// settles, at most this many times.
@@ -139,6 +154,9 @@ fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
     if inner.contains("//") || inner.contains("/*") {
         return Err("it holds a comment".to_owned());
     }
+    if inner.contains([GROUP_OPEN_CHAR, GROUP_CLOSE_CHAR]) {
+        return Err("it holds a character the printer marks its parentheses with".to_owned());
+    }
     if inner.contains(">>=") {
         return Err("it holds `>>=`, which stands for `==>` while formatting".to_owned());
     }
@@ -173,10 +191,16 @@ fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
         .and_then(|r| r.strip_suffix(suffix))
         .and_then(|r| r.strip_suffix(close))
         .ok_or("the printer changed the text around it")?;
-    if token_texts(formatted) != token_texts(inner) {
+    // The only tokens the printer adds are grouping parentheses, which it marks (see
+    // `GROUP_OPEN`); without them the tokens are those of the source.
+    let ungrouped = formatted.replace([GROUP_OPEN_CHAR, GROUP_CLOSE_CHAR], "");
+    if token_texts(&ungrouped) != token_texts(inner) {
         return Err("formatting would change its tokens".to_owned());
     }
-    Ok((formatted != inner).then(|| formatted.to_owned()))
+    let formatted = formatted
+        .replace(GROUP_OPEN_CHAR, "(")
+        .replace(GROUP_CLOSE_CHAR, ")");
+    Ok((formatted != inner).then_some(formatted))
 }
 
 /// The operators of more than one character. proc-macro2 gives them as single-character puncts,
