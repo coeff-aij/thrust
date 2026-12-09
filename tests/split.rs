@@ -742,3 +742,41 @@ fn a_misplaced_split_goals_is_an_error() {
         "{stderr}"
     );
 }
+
+/// With `THRUST_SPLIT_GOALS`, each part's query and the JSON report's part line say where in the
+/// source the goal it checks is: the two `proof_assert!`s of the fixture are in parts of their
+/// own, each named by its line.
+#[test]
+fn each_goal_part_names_its_source_location() {
+    let dir = std::env::temp_dir().join(format!("thrust-goal-locations-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let output = run_with(
+        "goal_locations.rs",
+        Some("2"),
+        &[
+            ("THRUST_SOLVER", "true"),
+            ("THRUST_SPLIT_GOALS", "1"),
+            ("THRUST_OUTPUT_DIR", dir.to_str().unwrap()),
+            ("THRUST_REPORT", "1"),
+            ("THRUST_REPORT_FORMAT", "json"),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let comments: Vec<String> = (1..=2)
+        .map(|i| {
+            let part = std::fs::read_to_string(dir.join(format!("thrust_output_part{i}.smt2")));
+            part.unwrap().lines().next().unwrap().to_owned()
+        })
+        .collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    for line in [3, 4] {
+        let goal = format!("goal_locations.rs:{line}:5");
+        assert!(
+            comments
+                .iter()
+                .any(|c| c.starts_with("; goal: ") && c.ends_with(&goal)),
+            "{comments:?}"
+        );
+        assert!(stdout.contains(&goal), "{stdout}");
+    }
+}
