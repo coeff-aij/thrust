@@ -1102,8 +1102,8 @@ fn weighs_always_sized_of<
     forall(|fs: thrust_models::model::Seq<<F as thrust_models::Model>::Ty>|
         !counts::selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
             &fs, *vf, *assignments, SavedLocalEligibility::Assigned(index), local_layouts)
-            || (0 <= super::sum_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
-                && super::sum_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
+            || (0 <= weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
+                && weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
                     + crate::case_study::weights::weight_at::<LocalIdx>(
                         super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), picked, c)
                     <= super::weight_total::<LocalIdx, F>(local_layouts)))
@@ -1160,7 +1160,7 @@ fn variant_fits_of_weights<
                         ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
                             || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
                             || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-                        && super::sum_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
+                        && weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
                             + pow2(q) * 2 + prefix_size.raw + pow2(qa) + pow2(qi) < b))
     );
 }
@@ -1522,7 +1522,6 @@ fn promote_locals<
     });
     thrust_macros::proof!(super::weight_seq_len::<F>((*local_layouts).len()));
     thrust_macros::proof!(super::weight_seq_nth::<F>((*local_layouts).len()));
-    thrust_macros::proof!(super::weight_first_is_sum_first((*local_layouts).len()));
     let layouts_ghost = thrust_macros::ghost!(|local_layouts: &IndexSlice<LocalIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *local_layouts });
     thrust_macros::proof!(super::weight_seq_nonneg::<F>(layouts_ghost, (*local_layouts).len()));
     let entry_ghost = thrust_macros::ghost!(|prefix_layouts: &mut IndexVec<FieldIdx, F>| -> IndexVec<FieldIdx, F> { *prefix_layouts });
@@ -1703,7 +1702,6 @@ fn promote_locals<
         );
     }
     let picked_ghost = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
-    thrust_macros::proof!(super::weight_first_is_sum_first((*local_layouts).len()));
     thrust_macros::proof!(weights::weight_at_le_distinct(picked_ghost, ts, picked.len(), (*local_layouts).len()));
     let current_ghost = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> IndexVec<FieldIdx, F> { *current });
     thrust_macros::proof!(promoted_entries_exist(current_ghost, entry_ghost, picked_ghost, local_layouts));
