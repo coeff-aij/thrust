@@ -1236,6 +1236,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         // `exists x. (exists f. facts) && body`: the variables of the facts are bound inside, so
         // `vars` stay the written binders that a `witness` and `exists_over_payload` match.
         let body = match facts {
+            Some(facts) if fact_vars.is_empty() => facts.and(body),
             Some(facts) => chc::Formula::exists(fact_vars, facts).and(body),
             None => body,
         };
