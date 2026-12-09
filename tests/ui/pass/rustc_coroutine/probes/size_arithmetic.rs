@@ -121,7 +121,7 @@ fn align_to(x: Size, a: Align) -> Size {
     Size::from_bytes((x.bytes() + mask) & !mask)
 }
 
-/// The sum of the first `k` entries of `ts`: layout.rs's `sum_first`.
+/// The sum of the first `k` entries of `ts`: weights.rs's `weight_first`.
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
 fn sum_first(ts: Seq<Int>, k: USize) -> Int {
