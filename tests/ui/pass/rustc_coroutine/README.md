@@ -81,13 +81,12 @@ the 38 parts of `univariant_biased.rs` that change against fork main 81a956bb ar
 The remaining `assume!`s of `univariant_biased.rs` each have a reachability root, `univariant_biased_reach_<name>.rs`
 (`--cfg thrust_univariant_biased_reach="<name>"`); the twins `map_or`, `iter_enumerated` and `variant_index`
 are removed with their `assume!`s. A twin's target parts are those that differ from a dump of the same file with
-a `--cfg` value no twin uses. At 300 s a part, 4 CPUs and 16 GB, one run each: `largest_niche` and
-`alignment_group_key` are refuted on fork b61282ac with fptprove a67f21d71 (an `unsat` target part each), and
-`map` on fork abc2980d with fptprove 8388e6403 (its four target parts `unsat` in 4-5 s). On abc2980d with
-8388e6403, `arbitrary`, `pair`, `scalar_pair` and `pair_condition` get no answer on their one target part each,
-in `__block_contract_5_of_univariant_biased_finish` (fptprove's thrust-benchmarks branch holds them at
-67ec2bb894), so the goals after those points are not shown to hold non-vacuously; for `arbitrary`, the
-unreachable-arm `proof_assert!` after `scalar_pair` is shown to hold but its path is not shown reachable.
+a `--cfg` value no twin uses. At 300 s a part and 4 CPUs, one run each: `largest_niche` and
+`alignment_group_key` are refuted on fork b61282ac with fptprove a67f21d71 (`unsat` target parts), and `map`
+on fork abc2980d with fptprove 8388e6403 and 16 GB (its four target parts `unsat` in 4 s). On abc2980d with
+8388e6403 and 16 GB, `arbitrary`, `pair`, `scalar_pair` and `pair_condition` get no answer on their one
+target part each, in `__block_contract_5_of_univariant_biased_finish` (fptprove's thrust-benchmarks branch
+holds them at 67ec2bb894), so the goals after those points are not shown to hold non-vacuously.
 The twins `pair`, `scalar_pair` and `pair_condition` follow goals that are `proof_assert!`s.
 The probes `probes/arbitrary_parts.rs` (`arbitrary_parts` alone) and `probes/univariant_biased_place.rs` (the body of `univariant_biased_place` and the lemma `fields_ok_of_layout_pre`, which its call of `place_fields` uses) are `//@ignore-on-host` groundwork and not counted: the root trusts the place body, whose parts 41 and 38 get no answer.
 The twins are `//@ignore-on-host` diagnostics run on demand; one runs with
