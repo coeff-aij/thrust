@@ -3383,7 +3383,9 @@ impl<'tcx> Analyzer<'tcx> {
         let goals: Vec<Vec<String>> = match kind {
             crate::report::Parts::Classes => vec![Vec::new(); clauses.len()],
             crate::report::Parts::GoalCones | crate::report::Parts::GoalsApart => {
-                let all = system.goal_clauses().unwrap_or_default();
+                let all = system
+                    .goal_clauses()
+                    .expect("the goal cones of these parts were computed from the same goals");
                 let locate = |ids: &Vec<chc::ClauseId>| {
                     crate::report::goal_locations(self.tcx, &system, &all, ids)
                 };
