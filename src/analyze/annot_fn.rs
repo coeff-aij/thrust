@@ -384,13 +384,15 @@ impl<T> PatCond<T> {
     }
 }
 
-/// The quantified variables of an `exists` / `forall` closure, the range they range over, and
-/// the body.
-type QuantifiedBody = (
-    Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
-    Option<chc::Formula<rty::FunctionParamIdx>>,
-    chc::Formula<rty::FunctionParamIdx>,
-);
+/// The quantified variables of an `exists` / `forall` closure, the facts of their types, over
+/// which they range, the variables those facts state as existentials (the payloads of enums),
+/// and the body.
+struct QuantifiedBody {
+    vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
+    facts: Option<chc::Formula<rty::FunctionParamIdx>>,
+    fact_vars: rty::QuantifiedVars,
+    body: chc::Formula<rty::FunctionParamIdx>,
+}
 
 #[derive(Clone)]
 pub struct AnnotFnTranslator<'a, 'tcx> {
@@ -1225,10 +1227,17 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let rustc_hir::ExprKind::Closure(closure) = closure.kind else {
             panic!("exists argument must be a closure");
         };
-        let (vars, range, body) =
-            self.to_formula_with_quantified_vars(self.tcx.hir_body(closure.body));
-        let body = match range {
-            Some(range) => range.and(body),
+        let QuantifiedBody {
+            vars,
+            facts,
+            fact_vars,
+            body,
+        } = self.to_formula_with_quantified_vars(self.tcx.hir_body(closure.body));
+        // `exists x. (exists f. facts) && body`: the variables of the facts are bound inside, so
+        // `vars` stay the written binders that a `witness` and `exists_over_payload` match.
+        let body = match facts {
+            Some(facts) if fact_vars.is_empty() => facts.and(body),
+            Some(facts) => chc::Formula::exists(fact_vars, facts).and(body),
             None => body,
         };
         (vars, body)
@@ -2357,14 +2366,13 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         term
     }
 
-    /// The parameters of an `exists` / `forall` closure as quantified variables, the domain of
-    /// their types (the range of an integer type in use ([`rty::int_range`]), the length of an
-    /// array: [`rty::binder_domain`]) and the code points of the `char`s they hold
-    /// ([`rty::char_domain_formula`]), over which they range, and the body.
+    /// The parameters of an `exists` / `forall` closure as quantified variables, the facts of
+    /// their types they range over ([`rty::binder_facts_formula`]), and the body.
     fn to_formula_with_quantified_vars(&self, closure: &rustc_hir::Body<'tcx>) -> QuantifiedBody {
         let mut inner_translator = self.clone();
         let mut vars = Vec::new();
-        let mut range: Option<chc::Formula<rty::FunctionParamIdx>> = None;
+        let mut facts: Option<chc::Formula<rty::FunctionParamIdx>> = None;
+        let mut fact_vars = Vec::new();
         for param in closure.params {
             let rustc_hir::PatKind::Binding(_, hir_id, ident, None) = param.pat.kind else {
                 panic!(
@@ -2383,10 +2391,13 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .analyzer
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
-            let domain = rty::binder_domain(&param_rty.ty, term.clone());
             let closed_ty = param_rty.ty.clone().strip_refinement();
-            let char_facts =
-                rty::char_domain_formula(&closed_ty, term.clone(), &self.analyzer.enum_defs)
+            let fresh = || {
+                self.analyzer
+                    .generate_user_quantified_var(format!("a payload of {ident}"))
+            };
+            let binder_facts =
+                rty::binder_facts_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
                     .unwrap_or_else(|enum_ty| {
                         self.tcx.dcx().span_fatal(
                             param.pat.span,
@@ -2398,17 +2409,25 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                             ),
                         )
                     });
-            for fact in domain.into_iter().chain(char_facts) {
-                range = Some(match range {
-                    Some(range) => range.and(fact),
+            if let Some((payloads, fact)) = binder_facts {
+                fact_vars.extend(payloads);
+                facts = Some(match facts {
+                    Some(facts) => facts.and(fact),
                     None => fact,
                 });
             }
-            inner_translator.env.insert(hir_id, term);
+            inner_translator
+                .env
+                .insert(hir_id, chc::Term::UserQuantifiedVar(sort.clone(), var));
             vars.push((var, sort));
         }
-        let body_formula = inner_translator.to_formula(closure.value);
-        (vars, range, body_formula)
+        let body = inner_translator.to_formula(closure.value);
+        QuantifiedBody {
+            vars,
+            facts,
+            fact_vars,
+            body,
+        }
     }
 
     /// The body of a one-parameter closure as a term, with the parameter bound to a fresh
@@ -3156,16 +3175,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                             };
                             let closure_body = self.tcx.hir_body(closure.body);
 
-                            let (vars, range, body_formula) =
-                                self.to_formula_with_quantified_vars(closure_body);
-                            let body_formula = match range {
-                                Some(range) => range.implies(body_formula),
-                                None => body_formula,
+                            let QuantifiedBody {
+                                mut vars,
+                                facts,
+                                fact_vars,
+                                body,
+                            } = self.to_formula_with_quantified_vars(closure_body);
+                            // `forall x. (exists f. facts) => body` is
+                            // `forall x f. facts => body`.
+                            let body = match facts {
+                                Some(facts) => facts.implies(body),
+                                None => body,
                             };
-                            return FormulaOrTerm::Formula(chc::Formula::forall(
-                                vars,
-                                body_formula,
-                            ));
+                            vars.extend(fact_vars);
+                            return FormulaOrTerm::Formula(chc::Formula::forall(vars, body));
                         }
                         if Some(def_id) == self.def_ids.array_model_from_fn() {
                             assert_eq!(args.len(), 1, "Array::from_fn takes exactly 1 argument");

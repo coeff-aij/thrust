@@ -1511,8 +1511,9 @@ fn char_seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
 /// `value` but for the elements of a sequence: through tuples, pointers (the current and final
 /// values of a `&mut`), the payloads of enums, each variant's as `is_C(v) => facts(sel_C(v))`, and
 /// the elements of sequences, as `forall k. 0 <= k < len(v) => facts(v[k])`. `Ok(None)` when it
-/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them in every
-/// mode, as every value of `ty` has them; the enums of `ty` are registered (`defs`).
+/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them, and is
+/// rejected where this is an error ([`binder_facts_formula`]); the enums of `ty` are registered
+/// (`defs`).
 ///
 /// An enum met again inside its own payload, or nested past [`ENUM_NESTING_LIMIT`], cannot be
 /// followed by a finite formula: when a `char` is in it, the error names it, as
@@ -1701,24 +1702,6 @@ fn holds_char(
         | Type::Function(_)
         | Type::Array(_) => false,
     }
-}
-
-/// The range of a value `x` of the integer type `ty` as a formula, when [`int_range`] is in use for
-/// `ty`; `None` otherwise.
-pub fn int_range_formula<T, V>(ty: &Type<T>, x: chc::Term<V>) -> Option<chc::Formula<V>>
-where
-    V: Clone,
-{
-    let (signed, width) = match ty {
-        Type::Int(width) => (true, *width),
-        Type::UInt(width) => (false, *width),
-        _ => return None,
-    };
-    int_range(signed, width)?;
-    int_range_atoms(ty, x)?
-        .into_iter()
-        .map(chc::Formula::Atom)
-        .reduce(chc::Formula::and)
 }
 
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
@@ -2074,20 +2057,36 @@ where
     }
 }
 
-/// The values a quantifier's binder of type `ty` ranges over, as a formula about `value`: the
-/// range of an integer type in use, and the length of an array, also through tuples and pointers,
-/// so that the binder's domain is the type's, as a binding's is. `None` when the type has none.
-/// The code points of a binder's `char`s are stated by [`char_domain_formula`], which also follows
-/// enums and sequences.
-pub fn binder_domain<V>(ty: &Type<Closed>, value: chc::Term<V>) -> Option<chc::Formula<V>>
+/// The values a variable an annotation's `forall` or `exists` binds at type `ty` ranges over, as
+/// a formula about `value`, with the variables it states as existentials (the payloads of enums).
+/// With [`int_range_mode`] on, they are the facts of every value of `ty`
+/// ([`int_range_type_formula`]), which values have in enum payloads too. With it off, a value's
+/// enum payloads have no facts of their integers, so a variable matched against one (`exists(|x|
+/// r == Ok(x))`, `forall(|i| r == Some(i) ==> ..)`) ranges over every integer, and only the
+/// lengths of arrays, through tuples and pointers, and the code points of `char`s
+/// ([`char_domain_formula`]) are stated. An error names an enum whose `char`s cannot be stated.
+pub fn binder_facts_formula<V>(
+    ty: &Type<Closed>,
+    value: chc::Term<V>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> Result<Option<(QuantifiedVars, chc::Formula<V>)>, Type<Closed>>
 where
-    V: Clone,
+    V: chc::Var,
 {
-    if let Some(range) = int_range_formula(ty, value.clone()) {
-        return Some(range);
+    // With the option on, the facts below state the code points too, so `chars` is computed only
+    // for its error.
+    let chars = char_domain_formula(ty, value.clone(), defs)?;
+    if int_range_mode() != IntRange::Off {
+        return Ok(int_range_type_formula(ty, value, fresh, defs));
     }
-    let guard = facts_guard(ty, value, false)?;
-    Some(chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))))
+    let lengths = facts_guard(ty, value, false)
+        .map(|guard| chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))));
+    let facts = match (lengths, chars) {
+        (Some(lengths), Some(chars)) => Some(lengths.and(chars)),
+        (lengths, chars) => lengths.or(chars),
+    };
+    Ok(facts.map(|facts| (Vec::new(), facts)))
 }
 
 /// A value of `ty` that has the facts of its type (`type_fact_checks`), for the value of a logic
