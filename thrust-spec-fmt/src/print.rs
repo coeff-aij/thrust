@@ -10,7 +10,7 @@
 //! - an operand that is a chain of a higher-precedence operator and does not fit on a line is
 //!   wrapped in parentheses, with its lines indented by four inside them, so that its grouping
 //!   shows; parentheses the source has around a chain, as an operand or under `!`, are used in the
-//!   same way;
+//!   same way and never removed, so a formula formatted once keeps the parentheses it was given;
 //! - two adjacent conjuncts that bound one operand (`0 <= x && x < n`) are one unit of a `&&`
 //!   chain and never separated;
 //! - the arguments of a call, of a region, and the parameters of a closure go one per line,

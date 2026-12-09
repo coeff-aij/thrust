@@ -1,4 +1,5 @@
 use super::{format_source, token_texts};
+use syn::Expr;
 
 fn format(src: &str) -> String {
     format_source(src).unwrap().text
@@ -390,4 +391,38 @@ fn grouping_markers_must_enclose_an_operand_of_a_looser_operator() {
     // Unbalanced markers.
     assert!(split_markers("\u{e000}a && b").is_err());
     assert!(split_markers("a && b\u{e001}").is_err());
+}
+
+#[test]
+fn the_precedence_table_agrees_with_the_parser() {
+    use super::print::binds_tighter;
+    let ops = [
+        "||", "&&", "==", "<", "|", "^", "&", "<<", "+", "-", "*", "/", "%", ">>=",
+    ];
+    for first in ops {
+        for second in ops {
+            let Ok(syn::Expr::Binary(root)) =
+                syn::parse_str::<syn::Expr>(&format!("a {first} b {second} c"))
+            else {
+                continue;
+            };
+            // The parser nests `b second c` under `first` exactly where `second` binds tighter.
+            let tighter = matches!(&*root.right, syn::Expr::Binary(_));
+            let Expr::Binary(second_op) =
+                syn::parse_str::<syn::Expr>(&format!("b {second} c")).unwrap()
+            else {
+                unreachable!()
+            };
+            let Expr::Binary(first_op) =
+                syn::parse_str::<syn::Expr>(&format!("b {first} c")).unwrap()
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                binds_tighter(&second_op.op, &first_op.op),
+                tighter,
+                "{first} then {second}"
+            );
+        }
+    }
 }
