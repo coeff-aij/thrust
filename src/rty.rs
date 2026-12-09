@@ -2074,6 +2074,8 @@ pub fn binder_facts_formula<V>(
 where
     V: chc::Var,
 {
+    // With the option on, the facts below state the code points too, so `chars` is computed only
+    // for its error.
     let chars = char_domain_formula(ty, value.clone(), defs)?;
     if int_range_mode() != IntRange::Off {
         return Ok(int_range_type_formula(ty, value, fresh, defs));
