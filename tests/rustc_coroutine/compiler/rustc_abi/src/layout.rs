@@ -1141,13 +1141,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                         requires(forall(|s: Size| !Primitive::size_in(n.value, ***dl, s) || n.offset.raw + s.raw <= *field_size)),
                                         ensures(true),
                                         |n: Niche| -> u64 {
-                                            // Rewrite: the capture and the niche's value size
-                                            // bound to locals so that a `proof_assert!` states that
-                                            // the two subtractions do not underflow, as the niche
-                                            // lies within its field (`requires` above, with
+                                            // Rewrite: the niche's value size bound to a local
+                                            // so that a `proof_assert!` states that the two
+                                            // subtractions do not underflow, as the niche lies
+                                            // within its field (`requires` above, with
                                             // `Primitive::size`'s `ensures`); the solver does not
                                             // answer them as one goal.
-                                            let field_size: u64 = field_size;
                                             let value_size = n.value.size(dl).bytes();
                                             thrust_macros::proof_assert!(|field_size: u64, value_size: u64| value_size <= field_size);
                                             thrust_macros::proof_assert!(|n: Niche, field_size: u64, value_size: u64| n.offset.raw <= field_size - value_size);
@@ -1161,18 +1160,17 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                 };
 
                                 // The `proof_assert!` below states `alignment_group_key`'s
-                                // `requires` at this call over the capture `dl`, named `key_dl`:
-                                // `f` is the field at `x`, whose niche is well formed by this
-                                // closure's `requires`.
-                                let key_dl: &TargetDataLayout = dl;
-                                thrust_macros::proof_assert!(|f: &F, key_dl: &TargetDataLayout|
+                                // `requires` at this call over the capture `dl` (captured as `*dl`,
+                                // so named at `TargetDataLayout`): `f` is the field at `x`, whose
+                                // niche is well formed by this closure's `requires`.
+                                thrust_macros::proof_assert!(|f: &F, dl: TargetDataLayout|
                                     forall(|d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
                                         !(thrust_macros::post!(<F as core::ops::Deref>::deref(f), d) && (**d).largest_niche == Some(n))
-                                            || Niche::wf_in(n, *key_dl)));
+                                            || Niche::wf_in(n, dl)));
                                 #[cfg(thrust_univariant_biased_reach = "alignment_group_key")]
                                 thrust_macros::proof_assert!(|x: FieldIdx| false);
                                 (
-                                    cmp::Reverse(alignment_group_key(f, key_dl)),
+                                    cmp::Reverse(alignment_group_key(f, dl)),
                                     niche_size_key,
                                     inner_niche_offset_key,
                                 )
