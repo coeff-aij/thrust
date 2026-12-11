@@ -2701,7 +2701,7 @@ where
     // - The others keep `completed`: their `fold` ends where `next` does. `Rev`'s runs the inner
     //   `rfold` and `&mut I`'s the inner `try_fold`, which over the impls here step by `next_back`
     //   or `next` (`ZipImpl` and `SpecTake` override neither).
-    // `count`, `sum` and `fold` read it; `extend`, `collect` and `Vec::from_iter` allow it or
+    // `count`, `sum` and `fold` read it; `extend`, `collect` and `from_iter` allow it or
     // `completed`, as std runs `for_each` over a `TrustedLen` iterator, `try_fold` in the in-place
     // `collect` (`SourceIter`), and `next` otherwise; neither trait has a spec trait yet.
     // Paths with no spec trait yet are covered by `completed` cases that also allow them: `Zip`'s
@@ -5174,18 +5174,25 @@ fn _extern_spec_from_iter<A, S, I>(iter: I) -> S
     <S as std::iter::FromIterator<A>>::from_iter(iter)
 }
 
+// `Iterator::collect`, which std runs as `FromIterator::from_iter`, is specified once for every
+// `B: FromIteratorSpec`, as Creusot does (creusot-std src/std/iter.rs, `collect`); that bound is a
+// premise of a crate override of `collect`, which cannot state it.
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(I::inv(it))]
 #[thrust_macros::ensures(
-    thrust_models::exists(|done: <I as thrust_models::Model>::Ty, fin: <I as thrust_models::Model>::Ty|
-        I::produces(it, result, done)
-            && (I::completed(thrust_models::model::Mut::new(done, fin)) || I::fold_completed(thrust_models::model::Mut::new(done, fin))))
+    thrust_models::exists(|prod: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                           done: <I as thrust_models::Model>::Ty,
+                           fin: <I as thrust_models::Model>::Ty|
+        I::produces(it, prod, done)
+            && (I::completed(thrust_models::model::Mut::new(done, fin)) || I::fold_completed(thrust_models::model::Mut::new(done, fin)))
+            && B::from_iter_post(prod, result))
 )]
-fn _extern_spec_iterator_collect_vec<I, T>(it: I) -> Vec<T>
-    where I: IteratorSpec<Item = T>,
-          T: thrust_models::Model
+fn _extern_spec_iterator_collect<I, B>(it: I) -> B
+    where I: IteratorSpec,
+          I::Item: thrust_models::Model,
+          B: FromIteratorSpec<I::Item>
 {
-    <I as std::iter::Iterator>::collect::<Vec<T>>(it)
+    <I as std::iter::Iterator>::collect::<B>(it)
 }
 
 #[thrust::extern_spec_fn]

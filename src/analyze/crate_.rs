@@ -608,7 +608,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, def_id);
                 self.ctx
                     .def_ty_with_args(def_id, identity, def_id)
-                    .expect("an impl method's own contract over the impl's generics")
+                    .unwrap_or_else(|| self.unsupported_narrower_own_contract(def_id))
             });
             tracing::info!(
                 ?def_id,
@@ -623,6 +623,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             );
             self.ctx.extend_clauses(clauses);
         }
+    }
+
+    /// Stops on an impl method whose own contract, an extern spec at fixed arguments, covers
+    /// only some instances of its type parameters while the trait's contract covers them all
+    /// (`Iterator::collect`'s at every `B: FromIteratorSpec`): Creusot checks an impl method's
+    /// contract against its trait's once, over its type parameters, which such a contract is not.
+    fn unsupported_narrower_own_contract(&self, def_id: DefId) -> ! {
+        self.tcx.dcx().fatal(format!(
+            "the contract of `{}` covers only some of its instances, while the contract of the \
+             trait method it implements covers them all; write it over the method's type \
+             parameters",
+            self.tcx.def_path_str(def_id),
+        ))
     }
 
     /// Whether `local_def_id` is an impl's definition of a `#[thrust::law]` of its trait.

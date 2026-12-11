@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The pass twin with an override that drops every item: the call in `main` takes std.rs's
-// `collect` contract at `Vec<i64>`, which the override's body does not meet.
+// The pass twin with an override that drops every item, which does not meet std.rs's `collect`
+// contract.
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Up {

@@ -141,11 +141,13 @@ fn classify_spec_bounds<'tcx>(
     use rustc_infer::infer::TyCtxtInferExt as _;
 
     let env = model_assuming_env(tcx, caller_def_id, model_ty);
-    let caller_bounds = env
-        .param_env
-        .caller_bounds()
-        .iter()
-        .chain(premises.iter().copied());
+    // A bound is decided normalized (`trait_bound`), so a premise joins the environment so too:
+    // `B: FromIteratorSpec<<Up as Iterator>::Item>` as `B: FromIteratorSpec<i64>`.
+    let premises = premises.iter().map(|&premise| {
+        tcx.try_normalize_erasing_regions(env, premise)
+            .unwrap_or(premise)
+    });
+    let caller_bounds = env.param_env.caller_bounds().iter().chain(premises);
     let typing_env = mir_ty::TypingEnv {
         param_env: mir_ty::ParamEnv::new(tcx.mk_clauses_from_iter(caller_bounds)),
         ..env
@@ -527,7 +529,7 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// Whether `def_id`, a crate impl's method that overrides a trait method with an extern spec,
     /// takes at `generic_args` a spec that does not cover its own type parameters:
-    /// `Iterator::collect`'s covers only `B = Vec<T>`. A method without a contract of its own has
+    /// `Iterator::sum`'s covers only `S = usize`. A method without a contract of its own has
     /// the trait's contract at the arguments it is analyzed at
     /// (`local_def::Analyzer::expected_ty`), so its body, verified once over its type parameters
     /// against another contract, was not checked against the one a call at `generic_args` takes.
@@ -758,8 +760,9 @@ impl<'tcx> Analyzer<'tcx> {
     /// of a trait method's extern spec in the environment of every impl of the method
     /// (`creusot/src/ctx.rs:462-476`), so that a bound on the method's own type parameters, which
     /// the impl cannot state (E0276), holds in its body. Every analyzed call of the trait method
-    /// meets them ([`Self::spec_args`]), and an entry from code Thrust does not analyze is checked
-    /// at its arguments ([`Self::check_trait_spec_premises_at_entry`]).
+    /// meets them ([`Self::spec_args`]), an analyzed call that runs the impl at an instance checks
+    /// them there ([`Self::check_reused_spec_bounds`]), and an entry from code Thrust does not
+    /// analyze is checked at its arguments ([`Self::check_trait_spec_premises_at_entry`]).
     pub(super) fn trait_spec_premises(&self, owner: DefId) -> Vec<mir_ty::Clause<'tcx>> {
         let root = self.tcx.typeck_root_def_id(owner);
         if let Some(premises) = self
@@ -775,6 +778,9 @@ impl<'tcx> Analyzer<'tcx> {
             .trait_spec_premises
             .borrow_mut()
             .insert(root, premises.clone());
+        // An analyzed call that runs the impl at an instance reuses the analysis made under them,
+        // so they are checked there as the bounds it assumed ([`Self::check_reused_spec_bounds`]).
+        self.record_assumed_spec_bounds(root, premises.clone());
         premises
     }
 
