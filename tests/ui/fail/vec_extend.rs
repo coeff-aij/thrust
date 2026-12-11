@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-fn append<I: IntoIterator<Item = i64>>(v: &mut Vec<i64>, iter: I) {
+fn append<I: IntoIterator<Item = i64> + IntoIteratorSpec>(v: &mut Vec<i64>, iter: I) where I::IntoIter: IteratorSpec {
     v.extend(iter);
 }
 

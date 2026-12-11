@@ -2,10 +2,11 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 
-// layout.rs's `univariant_biased` reduced to its closures over the fields: the two `Map`s whose
-// maxima give `max_field_align` and `largest_niche_size`, over the fields without the tail, and
-// the `Filter` of the non-ZST fields over `iter_enumerated`, whose first two items are read. The
-// adapters are copies of thrust/iter.rs's; `IterEnumerated` is rustc_index's with a `usize`
+// layout.rs's `univariant_biased` reduced to its closures over the fields: the two maps whose
+// maxima give `max_field_align` (std's `map`, as rustc writes it) and `largest_niche_size` (the
+// local `Map`), over the fields without the tail, and the `Filter` of the non-ZST fields over
+// `iter_enumerated`, whose first two items are read. The local adapters are copies of
+// thrust/iter.rs's; `IterEnumerated` is rustc_index's with a `usize`
 // index. A field is an `F` that dereferences to its layout, as in layout.rs, and the requires
 // are the conjuncts of `layout_pre` the closures and the items read rely on: the niche of every
 // field is well formed (`available` asserts its size), and so is the scalar of every scalar
@@ -530,9 +531,10 @@ where
 }
 
 // `univariant_biased`'s closures over the fields. `end` and `fields_excluding_tail` are its own;
-// `offsets` stands for the offsets it computed, one per field. The closures' contracts are
-// written: the niche closure requires what `available` needs of the niche of its field's layout,
-// and the others require nothing.
+// `offsets` stands for the offsets it computed, one per field. The contracts of the niche and
+// filter closures are written: the niche closure requires what `available` needs of the niche of
+// its field's layout, and the filter's requires nothing. `max_field_align`'s closure is rustc's,
+// passed to std's `map` with its contract inferred, in both variants.
 #[thrust_macros::requires(!maybe_unsized || (*fields).len() > 0)]
 #[thrust_macros::requires((*offsets).len() == (*fields).len())]
 // Broken: the niche of the last field is not required well formed, and a sized struct's
@@ -561,13 +563,7 @@ fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + thrust_models::
     let end = if maybe_unsized { fields.len() - 1 } else { fields.len() };
     let fields_excluding_tail = &fields[..end];
 
-    let max_field_align = Map::new(fields_excluding_tail.iter(), thrust_macros::closure!(
-        requires(true),
-        ensures(true),
-        |f: &F| -> u64 { f.align },
-    ))
-        .max()
-        .unwrap_or(1);
+    let max_field_align = fields_excluding_tail.iter().map(|f| f.align).max().unwrap_or(1);
     let largest_niche_size = Map::new(fields_excluding_tail.iter(), thrust_macros::closure!(
         captures(dl: &mut &&Dl),
         requires(forall(|d: &&LayoutData, n: Niche|
@@ -640,9 +636,7 @@ fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + thrust_models::
     let end = if maybe_unsized { fields.len() - 1 } else { fields.len() };
     let fields_excluding_tail = &fields[..end];
 
-    let max_field_align = Map::new(fields_excluding_tail.iter(), |f: &F| f.align)
-        .max()
-        .unwrap_or(1);
+    let max_field_align = fields_excluding_tail.iter().map(|f| f.align).max().unwrap_or(1);
     let largest_niche_size = Map::new(fields_excluding_tail.iter(), |f: &F| {
         f.largest_niche.map_or(0, |n| n.available(dl))
     })

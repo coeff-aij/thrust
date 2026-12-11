@@ -1952,6 +1952,7 @@ uint_div_ceil_spec!(u64, _extern_spec_u64_div_ceil);
 // A conversion to `U` that fails exactly when the value does not fit, specified through the
 // source type: `fits` says the value is one of `U`, and `converts_to` relates it to the `U` it
 // becomes.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait TryIntoSpec<U>: core::convert::TryInto<U> + thrust_models::Model
 where
@@ -2399,6 +2400,7 @@ fn _extern_spec_slice_split_off_first_mut<'a, T>(slice: &mut &'a mut [T]) -> Opt
     <[T]>::split_off_first_mut(slice)
 }
 
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait SliceIndexSpec<T>: std::slice::SliceIndex<[T]> + thrust_models::Model
 where
@@ -2677,6 +2679,7 @@ fn _extern_spec_slice_iter_mut_next<'a, T>(
 // iterator whose `next` panics outside it (one building an index) can implement the trait, and
 // `produces_refl` holds at the states that satisfy it. The laws are Creusot's; they let a loop
 // over a type parameter accumulate what `next` produced.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 #[thrust::def::iterator_spec]
 trait IteratorSpec: std::iter::Iterator + thrust_models::Model
@@ -2701,7 +2704,7 @@ where
     // - The others keep `completed`: their `fold` ends where `next` does. `Rev`'s runs the inner
     //   `rfold` and `&mut I`'s the inner `try_fold`, which over the impls here step by `next_back`
     //   or `next` (`ZipImpl` and `SpecTake` override neither).
-    // `count`, `sum` and `fold` read it; `extend`, `collect` and `Vec::from_iter` allow it or
+    // `count`, `sum` and `fold` read it; `extend`, `collect` and `from_iter` allow it or
     // `completed`, as std runs `for_each` over a `TrustedLen` iterator, `try_fold` in the in-place
     // `collect` (`SourceIter`), and `next` otherwise; neither trait has a spec trait yet.
     // Paths with no spec trait yet are covered by `completed` cases that also allow them: `Zip`'s
@@ -4043,6 +4046,7 @@ where
 // `next_back` is specified once, through `produces_back`, as `next` is through `produces`
 // (Creusot's `DoubleEndedIteratorSpec`, creusot-std src/std/iter.rs). A type gets a `next_back`
 // by implementing the trait.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait DoubleEndedIteratorSpec: std::iter::DoubleEndedIterator + IteratorSpec
 where
@@ -4942,6 +4946,7 @@ fn _extern_spec_iterator_try_fold_control_flow<I, B, C, F>(it: &mut I, init: B, 
 
 // `into_iter` is specified once, through `into_iter_is`; a type gets an `into_iter` by
 // implementing the trait. An iterator is its own `into_iter`.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait IntoIteratorSpec: std::iter::IntoIterator + thrust_models::Model
 where
@@ -5129,6 +5134,28 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
     <Vec<T> as std::iter::Extend<T>>::extend(vec, iter)
 }
 
+// `FromIterator::from_iter` is specified once for every type, as Creusot does (creusot-std
+// src/std/iter.rs, `FromIterator` and `FromIteratorSpec`): the iterator runs to completion and the
+// result is what `from_iter_post` relates to the items it produced. Its bounds on `I` are premises
+// of every crate impl of `from_iter`, which cannot state them itself (E0276).
+#[thrust::crate_types_only]
+#[thrust_macros::context]
+trait FromIteratorSpec<A>: std::iter::FromIterator<A> + thrust_models::Model
+where
+    A: thrust_models::Model,
+{
+    #[thrust_macros::predicate]
+    fn from_iter_post(prod: Vec<A>, res: Self) -> bool;
+}
+
+#[thrust_macros::context]
+impl<T: thrust_models::Model> FromIteratorSpec<T> for Vec<T> {
+    #[thrust_macros::predicate]
+    fn from_iter_post(prod: Vec<T>, res: Self) -> bool {
+        res == prod
+    }
+}
+
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(
     thrust_models::forall(|it: <I::IntoIter as thrust_models::Model>::Ty|
@@ -5136,32 +5163,42 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
 )]
 #[thrust_macros::ensures(
     thrust_models::exists(|it: <I::IntoIter as thrust_models::Model>::Ty,
+                           prod: thrust_models::model::Seq<<A as thrust_models::Model>::Ty>,
                            done: <I::IntoIter as thrust_models::Model>::Ty,
                            fin: <I::IntoIter as thrust_models::Model>::Ty|
         I::into_iter_is(iter, it)
-            && <I::IntoIter as IteratorSpec>::produces(it, result, done)
+            && <I::IntoIter as IteratorSpec>::produces(it, prod, done)
             && (<I::IntoIter as IteratorSpec>::completed(thrust_models::model::Mut::new(done, fin))
-                || <I::IntoIter as IteratorSpec>::fold_completed(thrust_models::model::Mut::new(done, fin))))
+                || <I::IntoIter as IteratorSpec>::fold_completed(thrust_models::model::Mut::new(done, fin)))
+            && S::from_iter_post(prod, result))
 )]
-fn _extern_spec_vec_from_iter<T, I>(iter: I) -> Vec<T>
-    where T: thrust_models::Model,
-          I: IntoIteratorSpec<Item = T>, I::IntoIter: IteratorSpec
+fn _extern_spec_from_iter<A, S, I>(iter: I) -> S
+    where A: thrust_models::Model,
+          S: FromIteratorSpec<A>,
+          I: IntoIteratorSpec<Item = A>, I::IntoIter: IteratorSpec
 {
-    <Vec<T> as std::iter::FromIterator<T>>::from_iter(iter)
+    <S as std::iter::FromIterator<A>>::from_iter(iter)
 }
 
+// `Iterator::collect`, which std runs as `FromIterator::from_iter`, is specified once for every
+// `B: FromIteratorSpec`, as Creusot does (creusot-std src/std/iter.rs, `collect`); that bound is a
+// premise of a crate override of `collect`, which cannot state it.
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(I::inv(it))]
 #[thrust_macros::ensures(
-    thrust_models::exists(|done: <I as thrust_models::Model>::Ty, fin: <I as thrust_models::Model>::Ty|
-        I::produces(it, result, done)
-            && (I::completed(thrust_models::model::Mut::new(done, fin)) || I::fold_completed(thrust_models::model::Mut::new(done, fin))))
+    thrust_models::exists(|prod: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                           done: <I as thrust_models::Model>::Ty,
+                           fin: <I as thrust_models::Model>::Ty|
+        I::produces(it, prod, done)
+            && (I::completed(thrust_models::model::Mut::new(done, fin)) || I::fold_completed(thrust_models::model::Mut::new(done, fin)))
+            && B::from_iter_post(prod, result))
 )]
-fn _extern_spec_iterator_collect_vec<I, T>(it: I) -> Vec<T>
-    where I: IteratorSpec<Item = T>,
-          T: thrust_models::Model
+fn _extern_spec_iterator_collect<I, B>(it: I) -> B
+    where I: IteratorSpec,
+          I::Item: thrust_models::Model,
+          B: FromIteratorSpec<I::Item>
 {
-    <I as std::iter::Iterator>::collect::<Vec<T>>(it)
+    <I as std::iter::Iterator>::collect::<B>(it)
 }
 
 #[thrust::extern_spec_fn]
@@ -5323,6 +5360,7 @@ trait Invariant: thrust_models::Model {
 // and `min` by implementing it, as Creusot's `OrdLogic` does with `cmp_log`; the relation must
 // be functional, and `Ord` types must agree with `partial_cmp`, as std requires. A type with a
 // derived `PartialOrd` and no impl has the derive's lexicographic order (`analyze::derive`).
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 #[thrust::def::partial_ord_spec]
 trait PartialOrdSpec: PartialOrd + thrust_models::Model {

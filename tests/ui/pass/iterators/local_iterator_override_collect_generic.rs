@@ -3,8 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `collect_all` is verified once over `I`, taking std.rs's `collect` contract at `Vec<i64>`;
-// at `I = Up` the call runs `Up`'s override, which is checked against that contract at that
-// instance.
+// at `I = Up` the call runs `Up`'s override, which is checked against that contract once, over
+// its type parameters.
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Up {

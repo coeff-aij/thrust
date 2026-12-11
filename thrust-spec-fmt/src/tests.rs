@@ -2,7 +2,21 @@ use super::{format_source, token_texts};
 use syn::Expr;
 
 fn format(src: &str) -> String {
-    format_source(src).unwrap().text
+    let formatted = format_source(src, true).unwrap();
+    assert_no_check_failure(&formatted);
+    formatted.text
+}
+
+fn assert_no_check_failure(formatted: &super::Formatted) {
+    for kept in &formatted.kept {
+        assert!(
+            !kept.reason.starts_with(super::CHECK_FAILED)
+                && !kept.reason.starts_with(super::PRINTER_FAILED),
+            "line {}: {}",
+            kept.line,
+            kept.reason
+        );
+    }
 }
 
 /// Formats `src`, checks that it gives `expected` and that formatting that again changes
@@ -94,7 +108,7 @@ fn leaves_other_attributes_and_macros() {
 #[test]
 fn keeps_a_region_with_a_comment_and_reports_it() {
     let src = "#[thrust_macros::requires(a  ==  b // why\n)]\nfn f() {}\n";
-    let formatted = format_source(src).unwrap();
+    let formatted = format_source(src, true).unwrap();
     assert_eq!(formatted.text, src);
     assert_eq!(formatted.kept.len(), 1);
     assert_eq!(formatted.kept[0].line, 1);
@@ -104,7 +118,7 @@ fn keeps_a_region_with_a_comment_and_reports_it() {
 fn keeps_a_form_the_printer_does_not_lay_out() {
     let src =
         "fn f() { thrust_macros::proof_assert!(|x: i64| match x { 0 => true, _ => false }); }\n";
-    let formatted = format_source(src).unwrap();
+    let formatted = format_source(src, true).unwrap();
     assert_eq!(formatted.text, src);
     assert_eq!(formatted.kept.len(), 1);
 }
@@ -119,7 +133,7 @@ fn keeps_implications_right_nested_and_parenthesized_as_written() {
 
 #[test]
 fn fails_on_a_file_that_does_not_parse() {
-    assert!(format_source("fn f( {").is_err());
+    assert!(format_source("fn f( {", true).is_err());
 }
 
 #[test]
@@ -248,11 +262,9 @@ fn parenthesises_an_operand_that_must_break() {
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    (
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    (condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
         && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-        && condition_number_three(cccccccccccccc)
-    )
+        && condition_number_three(cccccccccccccc))
     ==> conclusion_of_the_implication(x)
 )]
 fn f() {}
@@ -267,11 +279,9 @@ fn parenthesises_the_right_operand_after_its_operator() {
         &src,
         "#[thrust_macros::requires(
     conclusion_of_the_implication(x)
-    ==> (
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    ==> (condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
         || condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-        || condition_number_three(cccccccccccccc)
-    )
+        || condition_number_three(cccccccccccccc))
 )]
 fn f() {}
 ",
@@ -279,16 +289,14 @@ fn f() {}
 }
 
 #[test]
-fn parenthesises_a_sum_under_a_comparison() {
+fn parenthesises_a_sum_under_a_comparison_and_hugs_the_parentheses() {
     let src = attr("first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa) + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb) == third_value_of_the_comparison(ccccccccccccc)");
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    (
-        first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa)
-            + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb)
-    )
-    == third_value_of_the_comparison(ccccccccccccc)
+    (first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa)
+        + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb))
+        == third_value_of_the_comparison(ccccccccccccc)
 )]
 fn f() {}
 ",
@@ -301,10 +309,8 @@ fn reuses_the_parentheses_of_the_source() {
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    (
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
-        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-    )
+    (condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb))
     ==> conclusion(x)
 )]
 fn f() {}
@@ -357,15 +363,13 @@ fn pairs_bounds_as_the_lint_does_with_the_divergences_stated() {
 }
 
 #[test]
-fn lays_out_parentheses_under_a_negation_as_a_block() {
+fn hugs_the_parentheses_under_a_negation() {
     let src = attr("!(condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)) || c(x)");
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    !(
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
-        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-    )
+    !(condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb))
     || c(x)
 )]
 fn f() {}
@@ -428,5 +432,292 @@ fn the_precedence_table_agrees_with_the_parser() {
                 "{first} then {second}"
             );
         }
+    }
+}
+
+#[test]
+fn fills_a_sum_and_keeps_an_operand_that_breaks_on_its_own_lines() {
+    // Operands that fit pack onto a line; the next one starts a line where it does not fit.
+    let src = attr("value_of_a_long_name_aaaaaaaa + value_of_a_long_name_bbbbbbbb + value_of_a_long_name_cccccccc + value_of_a_long_name_dddddddd + value_of_a_long_name_eeeeeeeee + value_of_a_long_name_ffff < limit");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    (value_of_a_long_name_aaaaaaaa + value_of_a_long_name_bbbbbbbb + value_of_a_long_name_cccccccc
+        + value_of_a_long_name_dddddddd + value_of_a_long_name_eeeeeeeee
+        + value_of_a_long_name_ffff)
+        < limit
+)]
+fn f() {}
+",
+    );
+    // An operand that breaks occupies its own lines, and the next one starts a line; `+` and `-`
+    // are one chain.
+    let src = attr("short_a - weights::weight_at::<LocalIdx>(weight_sequence_of_the_layouts(local_layouts, length), picked_locals, picked_length_of_the_locals) + c + d");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    short_a
+        - weights::weight_at::<LocalIdx>(
+            weight_sequence_of_the_layouts(local_layouts, length),
+            picked_locals,
+            picked_length_of_the_locals
+        )
+        + c + d
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn overflows_the_last_operand_into_its_brackets() {
+    // The head fits and the last operand does not fit on a line of its own.
+    let src = attr("x + function_with_a_long_name(argument_number_one_aaaaaaaa, argument_number_two_bbbbbbbbbb, argument_number_three_cccc)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    x + function_with_a_long_name(
+        argument_number_one_aaaaaaaa,
+        argument_number_two_bbbbbbbbbb,
+        argument_number_three_cccc
+    )
+)]
+fn f() {}
+",
+    );
+    // No parentheses are added around such an operand of a looser operator.
+    let src = attr("2 * (first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa) + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb) + third_summand_of_the_sum(cccccccccccccc)) + d < b");
+    let out = format(&src);
+    assert!(out.contains("(2 * (\n"), "{out}");
+    assert!(!out.contains("\u{e000}"), "{out}");
+    assert_eq!(format(&out), out);
+}
+
+#[test]
+fn lays_out_the_lemma_requires_of_the_case_study_in_fewer_lines() {
+    let src = attr("exists(|b: USize, qa: USize, qi: USize| 3 * (super::weight_total::<FieldIdx, F>(new) - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len()) + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi) < b)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(exists(|b: USize, qa: USize, qi: USize|
+    (3 * (
+        super::weight_total::<FieldIdx, F>(new)
+            - weights::weight_at::<LocalIdx>(
+                super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                *picked,
+                (*picked).len()
+            )
+            + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+    )
+        + pow2(qa) + pow2(qi))
+        < b))]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn keeps_one_conjunct_or_comparison_operand_per_line() {
+    let src = attr("condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && c(x) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb) && d(y)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    && c(x)
+    && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+    && d(y)
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn stacked_openings_share_one_indent() {
+    // `((3 * (` opens three brackets on one line: their lines are indented by four from that
+    // line, and the closing bracket of the innermost goes back to its indent.
+    let src = "fn f() {\n    #[thrust_macros::requires(\n        qa == C::dl(*calc).aggregate_align.pow2\n        && ((3 * (super::weight_total::<FieldIdx, F>(new) - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len()) + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi)) < b))]\n    fn g() {}\n}\n";
+    assert_formats(
+        src,
+        "fn f() {
+    #[thrust_macros::requires(
+        qa == C::dl(*calc).aggregate_align.pow2
+        && ((3 * (
+            super::weight_total::<FieldIdx, F>(new)
+                - weights::weight_at::<LocalIdx>(
+                    super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                    *picked,
+                    (*picked).len()
+                )
+                + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+        )
+            + pow2(qa) + pow2(qi))
+            < b)
+    )]
+    fn g() {}
+}
+",
+    );
+}
+
+#[test]
+fn keeps_a_region_whose_if_has_an_attribute() {
+    let src = attr("#[cfg(x)] if a { b } else { c }");
+    for debug_check in [false, true] {
+        let formatted = format_source(&src, debug_check).unwrap();
+        assert_eq!(formatted.text, src);
+        assert_eq!(formatted.kept.len(), 1);
+    }
+}
+
+#[test]
+fn prints_operators_apart_where_the_source_has_them_apart() {
+    for src in ["x == & &y", "x == - -z", "x == ! !z", "f(| | true)"] {
+        assert_formats(&attr(src), &attr(src));
+    }
+    assert_formats(
+        &attr("x == &&y && g(||true)"),
+        &attr("x == &&y && g(|| true)"),
+    );
+    assert_formats(&attr("x == &  y && - z == 1"), &attr("x == &y && -z == 1"));
+}
+
+#[test]
+fn lays_out_a_deep_nest_of_brackets_in_linear_time() {
+    let depth = 40;
+    let mut formula = "v0".to_owned();
+    for i in 1..=depth {
+        formula = format!("v{i} + ({formula})");
+    }
+    let src = attr(&format!("x == {formula}"));
+    let start = std::time::Instant::now();
+    let formatted = format(&src);
+    assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+    assert!(formatted.contains("v40"));
+}
+
+#[test]
+fn an_overflow_inside_a_parenthesised_operand_follows_the_line_it_starts_on() {
+    let long = |name: &str| name.repeat(30);
+    let (x, y, a, b, c) = (long("x"), long("y"), long("a"), long("b"), long("c"));
+    assert_formats(
+        &attr(&format!("{x} == {y} - ({a} - {b} - {c})")),
+        &format!(
+            "#[thrust_macros::requires(
+    {x}
+        == {y} - (
+            {a} - {b}
+                - {c}
+        )
+)]
+fn f() {{}}
+"
+        ),
+    );
+}
+
+#[test]
+fn one_pass_reaches_the_layout_of_the_next() {
+    // The operand that holds the break is at a width boundary for some name length.
+    for len in 8..=40 {
+        let name = |n: &str| n.repeat(len);
+        let probe = format!(
+            "{0} == ({1} + {2} * {3}) as usize * ({1} | {2} ^ {3} & {0})",
+            name("x"),
+            name("f"),
+            name("s"),
+            name("t")
+        );
+        let once = super::format_pass(&attr(&probe), true).unwrap().0;
+        assert_eq!(
+            super::format_pass(&once, true).unwrap().0,
+            once,
+            "length {len}"
+        );
+    }
+    let name = |n: &str| n.repeat(20);
+    let src = attr(&format!(
+        "{} < {} << {} >> {} + {} * {} % {} / {}",
+        name("x"),
+        name("a"),
+        name("b"),
+        name("c"),
+        name("d"),
+        name("e"),
+        name("f"),
+        name("y")
+    ));
+    let once = super::format_pass(&src, true).unwrap().0;
+    assert_eq!(super::format_pass(&once, true).unwrap().0, once);
+}
+
+fn rust_files_of_the_corpus() -> Vec<std::path::PathBuf> {
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("tests");
+    let mut files = vec![];
+    for dir in ["ui", "rustc_coroutine"] {
+        collect(&root.join(dir), &mut files);
+    }
+    assert!(files.len() > 100, "the corpus is missing: {}", files.len());
+    files
+}
+
+/// The corpus files syn parses, with their text.
+fn corpus_sources() -> Vec<(String, String)> {
+    rust_files_of_the_corpus()
+        .into_iter()
+        .map(|file| {
+            (
+                file.display().to_string(),
+                std::fs::read_to_string(&file).unwrap(),
+            )
+        })
+        .filter(|(_, src)| syn::parse_file(src).is_ok())
+        .collect()
+}
+
+/// Every Rust file of the ui tests and of the rustc_coroutine case study that syn parses,
+/// formatted in memory with the debug check on: formatting succeeds, no region fails a check,
+/// formatting the result again changes nothing, and the checks change no output.
+#[test]
+fn formats_the_test_corpus_soundly_and_idempotently() {
+    for (name, src) in corpus_sources() {
+        let once = format_source(&src, true).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_no_check_failure(&once);
+        assert_eq!(
+            format_source(&src, false).unwrap().text,
+            once.text,
+            "{name}: the checks changed the output"
+        );
+        let twice = format_source(&once.text, true).unwrap();
+        assert!(
+            twice.text == once.text,
+            "{name}: formatting is not idempotent"
+        );
+    }
+}
+
+/// One pass of the printer reaches the layout the next pass keeps, so the passes of
+/// `MAX_PASSES` are only for regions that move one another.
+#[test]
+fn one_pass_over_the_test_corpus_is_a_fixpoint() {
+    for (name, src) in corpus_sources() {
+        let once = super::format_pass(&src, true).unwrap().0;
+        let twice = super::format_pass(&once, true).unwrap().0;
+        assert!(twice == once, "{name}: a second pass changes the layout");
     }
 }
