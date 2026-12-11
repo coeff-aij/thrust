@@ -5129,6 +5129,27 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
     <Vec<T> as std::iter::Extend<T>>::extend(vec, iter)
 }
 
+// `FromIterator::from_iter` is specified once for every type, as Creusot does (creusot-std
+// src/std/iter.rs, `FromIterator` and `FromIteratorSpec`): the iterator runs to completion and the
+// result is what `from_iter_post` relates to the items it produced. Its bounds on `I` are premises
+// of every crate impl of `from_iter`, which cannot state them itself (E0276).
+#[thrust_macros::context]
+trait FromIteratorSpec<A>: std::iter::FromIterator<A> + thrust_models::Model
+where
+    A: thrust_models::Model,
+{
+    #[thrust_macros::predicate]
+    fn from_iter_post(prod: Vec<A>, res: Self) -> bool;
+}
+
+#[thrust_macros::context]
+impl<T: thrust_models::Model> FromIteratorSpec<T> for Vec<T> {
+    #[thrust_macros::predicate]
+    fn from_iter_post(prod: Vec<T>, res: Self) -> bool {
+        res == prod
+    }
+}
+
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(
     thrust_models::forall(|it: <I::IntoIter as thrust_models::Model>::Ty|
@@ -5136,18 +5157,21 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
 )]
 #[thrust_macros::ensures(
     thrust_models::exists(|it: <I::IntoIter as thrust_models::Model>::Ty,
+                           prod: thrust_models::model::Seq<<A as thrust_models::Model>::Ty>,
                            done: <I::IntoIter as thrust_models::Model>::Ty,
                            fin: <I::IntoIter as thrust_models::Model>::Ty|
         I::into_iter_is(iter, it)
-            && <I::IntoIter as IteratorSpec>::produces(it, result, done)
+            && <I::IntoIter as IteratorSpec>::produces(it, prod, done)
             && (<I::IntoIter as IteratorSpec>::completed(thrust_models::model::Mut::new(done, fin))
-                || <I::IntoIter as IteratorSpec>::fold_completed(thrust_models::model::Mut::new(done, fin))))
+                || <I::IntoIter as IteratorSpec>::fold_completed(thrust_models::model::Mut::new(done, fin)))
+            && S::from_iter_post(prod, result))
 )]
-fn _extern_spec_vec_from_iter<T, I>(iter: I) -> Vec<T>
-    where T: thrust_models::Model,
-          I: IntoIteratorSpec<Item = T>, I::IntoIter: IteratorSpec
+fn _extern_spec_from_iter<A, S, I>(iter: I) -> S
+    where A: thrust_models::Model,
+          S: FromIteratorSpec<A>,
+          I: IntoIteratorSpec<Item = A>, I::IntoIter: IteratorSpec
 {
-    <Vec<T> as std::iter::FromIterator<T>>::from_iter(iter)
+    <S as std::iter::FromIterator<A>>::from_iter(iter)
 }
 
 #[thrust::extern_spec_fn]

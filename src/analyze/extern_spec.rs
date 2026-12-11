@@ -26,6 +26,9 @@ pub(super) struct SpecAssumptions<'tcx> {
     /// The spec bounds reported as not stated, by the item that would state them; see
     /// [`Analyzer::report_unstated_spec_bound`].
     unstated_spec_bounds: RefCell<HashSet<(DefId, mir_ty::Clause<'tcx>)>>,
+    /// The trait spec premises of each crate impl method, by its typeck root; see
+    /// [`Analyzer::trait_spec_premises`].
+    trait_spec_premises: RefCell<HashMap<DefId, Vec<mir_ty::Clause<'tcx>>>>,
     /// The trait methods without a specification a body called, or a contract named by `pre!`, at
     /// its type parameters, keyed like `assumed_spec_bounds`; see
     /// [`Analyzer::check_reused_total_methods`].
@@ -113,7 +116,9 @@ fn is_spec_bound(clause: mir_ty::Clause<'_>, model_trait: DefId) -> bool {
     })
 }
 
-/// Whether spec bounds (see [`is_spec_bound`]) hold in the environment of `caller_def_id`.
+/// Whether spec bounds (see [`is_spec_bound`]) hold in the environment of `caller_def_id`, with
+/// `premises`, the bounds it takes from the extern spec of the trait method it implements
+/// ([`Analyzer::trait_spec_premises`]).
 /// Returns those that do not follow from the caller's where-clauses at a type parameter or an
 /// unresolved projection, or the first that fails.
 ///
@@ -130,11 +135,21 @@ fn classify_spec_bounds<'tcx>(
     tcx: TyCtxt<'tcx>,
     clauses: impl IntoIterator<Item = mir_ty::Clause<'tcx>>,
     caller_def_id: DefId,
+    premises: &[mir_ty::Clause<'tcx>],
     model_ty: DefId,
 ) -> Result<Vec<mir_ty::Clause<'tcx>>, mir_ty::Clause<'tcx>> {
     use rustc_infer::infer::TyCtxtInferExt as _;
 
-    let typing_env = model_assuming_env(tcx, caller_def_id, model_ty);
+    let env = model_assuming_env(tcx, caller_def_id, model_ty);
+    let caller_bounds = env
+        .param_env
+        .caller_bounds()
+        .iter()
+        .chain(premises.iter().copied());
+    let typing_env = mir_ty::TypingEnv {
+        param_env: mir_ty::ParamEnv::new(tcx.mk_clauses_from_iter(caller_bounds)),
+        ..env
+    };
     let infcx = tcx.infer_ctxt().build(typing_env.typing_mode);
     let mut assumed = Vec::new();
     for clause in clauses {
@@ -696,6 +711,18 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
     ) -> Option<(mir_ty::GenericArgsRef<'tcx>, Vec<mir_ty::Clause<'tcx>>)> {
+        let premises = self.trait_spec_premises(caller_def_id);
+        self.covered_spec_args_under(spec, generic_args, caller_def_id, &premises)
+    }
+
+    /// [`Self::covered_spec_args`] with `premises` taken as the caller's trait spec premises.
+    fn covered_spec_args_under(
+        &self,
+        spec: &DeferredDefTy<'tcx>,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        premises: &[mir_ty::Clause<'tcx>],
+    ) -> Option<(mir_ty::GenericArgsRef<'tcx>, Vec<mir_ty::Clause<'tcx>>)> {
         let Some(target_args) = spec.target_args else {
             return Some((generic_args, Vec::new()));
         };
@@ -720,8 +747,91 @@ impl<'tcx> Analyzer<'tcx> {
                     *clause,
                 )
             });
-        let assumed = classify_spec_bounds(self.tcx, clauses, caller_def_id, model_ty).ok()?;
+        let assumed =
+            classify_spec_bounds(self.tcx, clauses, caller_def_id, premises, model_ty).ok()?;
         Some((bound, assumed))
+    }
+
+    /// The premises of the crate impl method `owner` is in (its typeck root): the spec bounds that
+    /// the extern spec of the trait method it implements leaves at its type parameters, when that
+    /// spec covers the impl and none of its bounds fails there. Creusot puts the extra predicates
+    /// of a trait method's extern spec in the environment of every impl of the method
+    /// (`creusot/src/ctx.rs:462-476`), so that a bound on the method's own type parameters, which
+    /// the impl cannot state (E0276), holds in its body. Every analyzed call of the trait method
+    /// meets them ([`Self::spec_args`]), and an entry from code Thrust does not analyze is checked
+    /// at its arguments ([`Self::check_trait_spec_premises_at_entry`]).
+    pub(super) fn trait_spec_premises(&self, owner: DefId) -> Vec<mir_ty::Clause<'tcx>> {
+        let root = self.tcx.typeck_root_def_id(owner);
+        if let Some(premises) = self
+            .spec_assumptions
+            .trait_spec_premises
+            .borrow()
+            .get(&root)
+        {
+            return premises.clone();
+        }
+        let premises = self.uncached_trait_spec_premises(root);
+        self.spec_assumptions
+            .trait_spec_premises
+            .borrow_mut()
+            .insert(root, premises.clone());
+        premises
+    }
+
+    fn uncached_trait_spec_premises(&self, root: DefId) -> Vec<mir_ty::Clause<'tcx>> {
+        if !root.is_local() {
+            return Vec::new();
+        }
+        let Some(trait_item) = self
+            .tcx
+            .opt_associated_item(root)
+            .and_then(|item| item.trait_item_def_id)
+        else {
+            return Vec::new();
+        };
+        let Some(DefTy::Deferred(specs)) = self.defs.get(&trait_item) else {
+            return Vec::new();
+        };
+        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, root);
+        let Some(trait_args) = trait_item_args(self.tcx, root, identity) else {
+            return Vec::new();
+        };
+        specs
+            .iter()
+            .find_map(|spec| {
+                let (_, unproven) = self.covered_spec_args_under(spec, trait_args, root, &[])?;
+                Some(unproven)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Checks the trait spec premises of `callee` ([`Self::trait_spec_premises`]) at its
+    /// arguments, where code Thrust does not analyze (`from`) runs it: nothing there establishes
+    /// them, so each must hold of the concrete types.
+    pub fn check_trait_spec_premises_at_entry(
+        &self,
+        callee: mir_ty::Instance<'tcx>,
+        from: mir_ty::Instance<'tcx>,
+    ) {
+        let premises = self.trait_spec_premises(callee.def_id());
+        let Some(model_ty) = self.def_ids().model_ty() else {
+            return;
+        };
+        for premise in premises {
+            let clause = mir_ty::EarlyBinder::bind(premise).instantiate(self.tcx, callee.args);
+            let holds = classify_spec_bounds(self.tcx, [clause], callee.def_id(), &[], model_ty)
+                .is_ok_and(|unproven| unproven.is_empty());
+            if !holds {
+                self.tcx.dcx().fatal(format!(
+                    "spec bound not satisfied: `{}` runs `{}`, whose body assumes `{}` from the \
+                     specification of the trait method it implements, and it does not hold there",
+                    self.tcx.def_path_str_with_args(from.def_id(), from.args),
+                    self.tcx
+                        .def_path_str_with_args(callee.def_id(), callee.args),
+                    bound_text(self.tcx, clause),
+                ));
+            }
+        }
     }
 
     /// Records spec bounds assumed while analysing a body owned by `owner_fn_id`, under its typeck
@@ -768,6 +878,7 @@ impl<'tcx> Analyzer<'tcx> {
                 this.tcx,
                 [clause],
                 caller_def_id,
+                &this.trait_spec_premises(caller_def_id),
                 model_ty,
             ) {
                 Ok(assumed) => this.record_assumed_spec_bounds(caller_def_id, assumed),

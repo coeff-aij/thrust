@@ -1397,6 +1397,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             if !fixed.insert((*callee, through_vtable)) {
                 continue;
             }
+            self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
             self.stop_unanalyzed_closure_arg(*callee, *from);
             // A call through the trait object takes the trait's contract, which states nothing
             // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted
