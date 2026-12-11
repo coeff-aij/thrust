@@ -910,17 +910,18 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     }
 
     /// Temporary (triage): a bound on `size` and `2^align` by every sum of `weighs`' body is one by
-    /// every `s` that `weighs` holds of.
+    /// every `s` that `weighs` holds of. The fields' weight is the term `weight_total`, not a bound
+    /// variable, and a struct without a prefix is `!matches!(kind, StructKind::Prefixed(..))`, so
+    /// that neither a recursive function nor a nested `forall` stays under the `requires`' quantifier.
     #[thrust_macros::lemma]
-    #[thrust_macros::requires(forall(|s: USize, w: USize, p: USize, r: USize, q: USize, qa: USize, qi: USize|
-        !(Self::weight::<FieldIdx, FieldIdx, VariantIdx, F>(fields, w)
-            && ((forall(|ps: Size, pa: Align| kind != StructKind::Prefixed(ps, pa)) && p == 0)
+    #[thrust_macros::requires(forall(|p: USize, r: USize, q: USize, qa: USize, qi: USize|
+        !(((!matches!(kind, StructKind::Prefixed(..)) && p == 0)
                 || exists(|ps: Size, pa: Align, qp: USize| kind == StructKind::Prefixed(ps, pa) && qp == pa.pow2 && p == pow2(qp) * 2 + ps.raw))
             && (((*repr).align == None && r == 0)
                 || exists(|ra: Align, qr: USize| (*repr).align == Some(ra) && qr == ra.pow2 && r == pow2(qr)))
-            && q == align.pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2
-            && s == w + p + r + pow2(qa) + pow2(qi))
-        || (size.raw < s && pow2(q) <= s)))]
+            && q == align.pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2)
+        || (size.raw < weight_total::<FieldIdx, F>(fields) + p + r + pow2(qa) + pow2(qi)
+            && pow2(q) <= weight_total::<FieldIdx, F>(fields) + p + r + pow2(qa) + pow2(qi))))]
     #[thrust_macros::ensures(forall(|s: USize, q: USize|
         !(Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl, s) && q == align.pow2)
         || (size.raw < s && pow2(q) <= s)))]
@@ -1603,6 +1604,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 || forall(|ts: Seq<Int>, q0: USize|
                     !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q0 == align0.pow2)
                     || offset0.raw + pow2(q0) + weights::weight_first(ts, (*fields).len()) <= super::obj_bound(*dl)));
+        // Temporary (triage): `match` in place of rustc's `?`, for the step at the `Err` return.
         let unsized_field = match Self::place_fields::<FieldIdx, VariantIdx, F>(
             fields,
             &in_memory_order,
@@ -1646,11 +1648,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         || exists(|ra: Align, qr: USize| (*repr).align == Some(ra) && qr == ra.pow2 && r == pow2(qr)))
                     && q == align.pow2 && qu == unadjusted_abi_align.pow2)
                 || pow2(q) <= pow2(qu) + r));
-        // Temporary (triage): `place_fields`' growth bound with the fields' weight `w` of `weight`.
+        // Temporary (triage): `place_fields`' growth bound with the fields' weight `weight_total`.
         thrust_macros::proof_assert!(|offset: Size, unadjusted_abi_align: Align, offset0: thrust_models::Ghost<Size>, align0: thrust_models::Ghost<Align>, fields: &IndexSlice<FieldIdx, F>|
-            forall(|w: USize, q: USize, q0: USize|
-                !(Self::weight::<FieldIdx, FieldIdx, VariantIdx, F>(fields, w) && q == unadjusted_abi_align.pow2 && q0 == align0.pow2)
-                || offset.raw + pow2(q) <= offset0.raw + pow2(q0) + w));
+            forall(|q: USize, q0: USize|
+                !(q == unadjusted_abi_align.pow2 && q0 == align0.pow2)
+                || offset.raw + pow2(q) <= offset0.raw + pow2(q0) + weight_total::<FieldIdx, F>(fields)));
 
         debug!("univariant min_size: {:?}", offset);
         let min_size = offset;
@@ -1660,15 +1662,14 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         thrust_macros::proof!(aligned_within(min_size, align, size));
         // Temporary (triage): the `weighs` conjunct with `weighs`' body unfolded, at the layout `data_layout` returns.
         thrust_macros::proof_assert!(|size: Size, align: Align, dl: &TargetDataLayout, fields: &IndexSlice<FieldIdx, F>, repr: &ReprOptions, kind: StructKind|
-            forall(|s: USize, w: USize, p: USize, r: USize, q: USize, qa: USize, qi: USize|
-                !(Self::weight::<FieldIdx, FieldIdx, VariantIdx, F>(fields, w)
-                    && ((forall(|ps: Size, pa: Align| kind != StructKind::Prefixed(ps, pa)) && p == 0)
+            forall(|p: USize, r: USize, q: USize, qa: USize, qi: USize|
+                !(((!matches!(kind, StructKind::Prefixed(..)) && p == 0)
                         || exists(|ps: Size, pa: Align, qp: USize| kind == StructKind::Prefixed(ps, pa) && qp == pa.pow2 && p == pow2(qp) * 2 + ps.raw))
                     && (((*repr).align == None && r == 0)
                         || exists(|ra: Align, qr: USize| (*repr).align == Some(ra) && qr == ra.pow2 && r == pow2(qr)))
-                    && q == align.pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2
-                    && s == w + p + r + pow2(qa) + pow2(qi))
-                || (size.raw < s && pow2(q) <= s)));
+                    && q == align.pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2)
+                || (size.raw < weight_total::<FieldIdx, F>(fields) + p + r + pow2(qa) + pow2(qi)
+                    && pow2(q) <= weight_total::<FieldIdx, F>(fields) + p + r + pow2(qa) + pow2(qi))));
         // Temporary (triage): the step from `weighs`' body to `weighs`, in a lemma.
         thrust_macros::proof!(Self::weighs_bound_of_unfolded::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl, size, align));
         // Temporary (triage): the postcondition's `weighs` conjunct at the layout `data_layout` returns.
@@ -2304,10 +2305,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 return Err(LayoutCalculatorError::UnexpectedUnsized(*unsized_field));
             }
 
-            // Rewrite (as R22 writes a `?`): the unsized check under a block contract, whose error the
-            // `match` after it returns, so that the loop's facts reach the call of `place_field`
-            // without the join of the check's branches; the contract states what the check does
-            // with the field's layout (`deref`'s one result, `deref_unique`).
+            // Rewrite: the unsized check under a block contract (a block cannot `return`, so it gives
+            // the check's error and `?` after it returns it), so that the loop's facts reach the
+            // call of `place_field` without the join of the check's branches; the contract states
+            // what the check does with the field's layout (`deref`'s one result, `deref_unique`)
+            // and that an unsized field placed before the last one is misplaced.
             let checked = thrust_macros::block_contract!(
                 |fields: &'b IndexSlice<FieldIdx, F>, i: FieldIdx, field: &'b F, kind: StructKind, mut unsized_field: Option<&'b F>|
                 -> Result<(), LayoutCalculatorError<F>>
@@ -2344,10 +2346,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     }
                 }
             );
-            match checked {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
+            checked?;
 
             // The lemmas `place_field`'s `requires` and the invariant's offset bound use, in a block
             // contract, so that the body reaches the call of `place_field` without the joins of their
@@ -2387,8 +2386,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 }
             );
             // Temporary (triage): the offset bound with this field's weight added at its position,
-            // before the call of `place_field`, which the solver does not derive at its
-            // `SizeOverflow` return below.
+            // before the call of `place_field`, which the solver does not derive for the
+            // postcondition's `SizeOverflow` conjunct at the call's error return.
             thrust_macros::proof_assert!(
                 |fields: &IndexSlice<FieldIdx, F>, i: FieldIdx, in_memory_order: &IndexVec<u32, FieldIdx>,
                  next_offset: &mut Size, struct_align: &mut Align, old!(offset): &mut Size, old!(align): &mut Align,
@@ -2399,11 +2398,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                             || (*next_offset).raw + pow2(q) + ts[<FieldIdx as Idx>::index_logic(i)]
                                 <= (*old!(offset)).raw + pow2(q0) + weights::weight_at::<FieldIdx>(ts, *in_memory_order, produced!('place).len()))
             );
-            // Rewrite (rewrites.md R18): the rest of the body as `place_field`. Rewrite (as R22 does
-            // for `place_fields`' call): `?` as a `match` that returns the error itself, so that the
-            // error `place_field`'s contract describes reaches the return without the
-            // `Try::branch` and `FromResidual::from_residual` calls of `?`'s desugaring.
-            match Self::place_field::<FieldIdx, VariantIdx, F>(
+            // Rewrite (rewrites.md R18): the rest of the body as `place_field`.
+            Self::place_field::<FieldIdx, VariantIdx, F>(
                 next_offset,
                 struct_align,
                 max_repr_align,
@@ -2415,21 +2411,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 pack,
                 niche_bias,
                 dl,
-            ) {
-                Ok(()) => {}
-                Err(e) => {
-                    // Temporary (triage): the postcondition's `SizeOverflow` conjunct at this return,
-                    // before the join of the returns, which the solver does not carry across it.
-                    thrust_macros::proof_assert!(
-                        |fields: &IndexSlice<FieldIdx, F>, dl: &TargetDataLayout, old!(offset): &mut Size, old!(align): &mut Align|
-                        forall(|ts: Seq<Int>, q0: USize|
-                            !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
-                                && q0 == (*old!(align)).pow2
-                                && (*old!(offset)).raw + pow2(q0) + weights::weight_first(ts, (*fields).len()) <= super::obj_bound(*dl)))
-                    );
-                    return Err(e);
-                }
-            }
+            )?;
         }
         #[cfg(thrust_place_fields_fail)]
         thrust_macros::proof_assert!(|next_offset: &mut Size, offset_before: thrust_models::Ghost<Size>|
