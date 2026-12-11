@@ -19,7 +19,7 @@ use crate::case_study::USize;
 use crate::case_study::lemmas;
 use crate::case_study::{counts, selection_weights, weights};
 use crate::case_study::tracing::{debug, trace};
-use crate::case_study::iter::{Filter, Map, collect_index_vec, iter_all};
+use crate::case_study::iter::{Filter, Map, collect_index_vec};
 #[cfg(feature = "randomize")]
 use rand::SeedableRng;
 #[cfg(feature = "randomize")]
@@ -1567,8 +1567,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 (abi, unadjusted_abi_align)
             }
         );
-        // Rewrite (rewrites.md R8): `!iter_all(it, |f| !p(f))` for `it.any(p)`.
-        let uninhabited = !crate::case_study::iter::iter_all(fields.iter(), |f| !f.is_uninhabited());
+        let uninhabited = fields.iter().any(|f| f.is_uninhabited());
 
 
         let seed = field_seed.wrapping_add(repr.field_shuffle_seed);
