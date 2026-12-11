@@ -3,7 +3,7 @@
 // std.rs's `next` contract holds of every `IteratorSpec` type, which is sound only where the
 // type's `Iterator` impl is checked against it. `RangeFrom`'s is std's, which Thrust does not
 // check, so this impl would let the assertion below verify, though `next` returns `Some(5)`.
-use thrust_models::model::Seq;
+use thrust_models::model::{Int, Seq};
 
 #[thrust_macros::context]
 impl IteratorSpec for core::ops::RangeFrom<i64> {
@@ -25,7 +25,7 @@ impl IteratorSpec for core::ops::RangeFrom<i64> {
 
     fn produces_refl(a: &Self) {}
 
-    fn produces_trans(a: &Self, ab: Seq<i64>, b: &Self, bc: Seq<i64>, c: &Self) {}
+    fn produces_trans(a: &Self, ab: Seq<Int>, b: &Self, bc: Seq<Int>, c: &Self) {}
 }
 
 fn main() {
