@@ -2230,7 +2230,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     .closure_hist_inv_definition(closure_ty, &upvars_sort, from, to)
             }
             mir_ty::TyKind::Param(param_ty) => {
-                let pred = self.closure_hist_inv_pred(*param_ty, model_ty);
+                let pred = self.closure_hist_inv_pred(*param_ty, model_ty, from_span);
                 chc::Atom::new(pred.into(), vec![from, to]).into()
             }
             _ => self.tcx.dcx().span_fatal(
@@ -2245,11 +2245,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// The relation of the closure type parameter `param_ty`, one symbol per parameter as its
-    /// contract is, with its laws.
+    /// contract is, with its laws; `span` is in the `hist_inv!` that asks for it.
     fn closure_hist_inv_pred(
         &self,
         param_ty: mir_ty::ParamTy,
         model_ty: mir_ty::Ty<'tcx>,
+        span: rustc_span::Span,
     ) -> chc::ForallPred {
         let contract = self
             .receiver_closure_fn_type(model_ty)
@@ -2269,6 +2270,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let mut system = self.analyzer.system.borrow_mut();
         if system.laws_of(&pred).is_empty() {
             for law in analyze::closure_hist_inv::laws(
+                self.tcx,
+                span,
                 &mut system,
                 &pred,
                 &contract,

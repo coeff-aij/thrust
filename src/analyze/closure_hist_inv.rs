@@ -327,8 +327,11 @@ pub fn fn_bounded_where_declared(tcx: mir_ty::TyCtxt<'_>, param_def_id: DefId) -
 
 /// The laws of the relation `pred` of a closure type parameter whose contract is `contract`;
 /// when the parameter is an `Fn` closure wherever it is in scope (`fn_bounded`, see
-/// [`fn_bounded_where_declared`]), as in Creusot, the relation is the equality of states.
+/// [`fn_bounded_where_declared`]), as in Creusot, the relation is the equality of states. An
+/// error at `span` (in the `hist_inv!`) names a type of the contract whose facts cannot be stated.
 pub fn laws(
+    tcx: mir_ty::TyCtxt<'_>,
+    span: rustc_span::Span,
     system: &mut chc::System,
     pred: &chc::ForallPred,
     contract: &rty::FunctionType,
@@ -394,7 +397,8 @@ pub fn laws(
             let ty = ty.clone().strip_refinement();
             let facts =
                 rty::binder_facts_formula(&ty, term.clone(), enum_defs).unwrap_or_else(|enum_ty| {
-                    panic!("{}", rty::binder_facts_error(ty.display(), &enum_ty))
+                    tcx.dcx()
+                        .span_fatal(span, rty::binder_facts_error(ty.display(), &enum_ty))
                 });
             if let Some(facts) = facts {
                 premise = facts.and(premise);
