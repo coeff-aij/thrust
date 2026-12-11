@@ -531,9 +531,10 @@ where
 }
 
 // `univariant_biased`'s closures over the fields. `end` and `fields_excluding_tail` are its own;
-// `offsets` stands for the offsets it computed, one per field. The closures' contracts are
-// written: the niche closure requires what `available` needs of the niche of its field's layout,
-// and the others require nothing.
+// `offsets` stands for the offsets it computed, one per field. The contracts of the niche and
+// filter closures are written: the niche closure requires what `available` needs of the niche of
+// its field's layout, and the filter's requires nothing. `max_field_align`'s closure is rustc's,
+// passed to std's `map` with its contract inferred, in both variants.
 #[thrust_macros::requires(!maybe_unsized || (*fields).len() > 0)]
 #[thrust_macros::requires((*offsets).len() == (*fields).len())]
 // Broken: the niche of the last field is not required well formed, and a sized struct's
