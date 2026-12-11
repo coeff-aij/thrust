@@ -6,7 +6,7 @@
 
 #[thrust_macros::context]
 impl FromIteratorSpec<Option<i64>> for Option<Vec<i64>> {
-//~^ ERROR: is implemented only for types of this crate
+//~^ ERROR: is implemented only where the crate implements the std trait it extends
     #[thrust_macros::predicate]
     fn from_iter_post(prod: Vec<Option<i64>>, res: Self) -> bool {
         res == None

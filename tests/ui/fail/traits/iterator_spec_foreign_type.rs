@@ -7,7 +7,7 @@ use thrust_models::model::{Int, Seq};
 
 #[thrust_macros::context]
 impl IteratorSpec for core::ops::RangeFrom<i64> {
-//~^ ERROR: is implemented only for types of this crate
+//~^ ERROR: is implemented only where the crate implements the std trait it extends
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         true

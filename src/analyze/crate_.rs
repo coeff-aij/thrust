@@ -1246,49 +1246,62 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Stops at an impl of a trait marked `#[thrust::crate_types_only]` outside the file that
-    /// defines it (`std.rs`) for a type that is not the crate's own. Such a spec trait carries
-    /// `std.rs` contracts of a std trait's methods that hold of every type implementing it
-    /// (`IteratorSpec` of `Iterator::next`, `FromIteratorSpec` of `FromIterator::from_iter`), which
-    /// is sound only where the type's impl of the std trait is checked against them: a crate
-    /// type's impl is, std's (`RangeFrom`, `Option`) is not. Creusot's spec traits, in a crate of
-    /// their own, can be implemented only for the user's types, by the orphan rule; so the types
-    /// accepted are those the orphan rule counts as local, a crate type behind references and
-    /// `#[fundamental]` wrappers (`Box`, `Pin`).
+    /// defines it (`std.rs`) unless, at the impl's type, each std trait it extends is implemented
+    /// by an impl of the crate. Such a spec trait carries `std.rs` contracts of the std trait's
+    /// methods that hold of every type implementing it (`IteratorSpec` of `Iterator::next`,
+    /// `FromIteratorSpec` of `FromIterator::from_iter`), which is sound only where the impl that
+    /// runs is checked against them: a crate's impl is, std's (`RangeFrom`'s `Iterator`, or
+    /// `Box<I>`'s for a crate iterator `I`) is not. Creusot's spec traits, in a crate of their own,
+    /// can be implemented only for the user's types by the orphan rule, which admits `Box` of a
+    /// user's type too; the impl selected is what decides here (`&IndexVec`'s `IntoIterator` is
+    /// the crate's).
     fn check_crate_types_only_impls(&self) {
         let attr = analyze::annot::crate_types_only_path();
         for (trait_did, impl_did) in self.impls_outside_trait_file(&attr) {
-            let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
-            if self.is_crate_type(self_ty) {
+            let Some(std_impl) = self.std_supertrait_not_crate_impl(impl_did) else {
                 continue;
-            }
+            };
+            let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
             self.tcx.dcx().span_fatal(
                 self.tcx.def_span(impl_did),
                 format!(
-                    "`{}` is implemented only for types of this crate: the specifications over it \
-                     hold of a type whose std trait impl Thrust checks against them, and that of \
-                     `{self_ty}` is not checked",
+                    "`{}` is implemented only where the crate implements the std trait it \
+                     extends: the specifications over it hold of a type whose impl Thrust checks \
+                     against them, and `{std_impl}` at `{self_ty}` is not the crate's",
                     self.tcx.def_path_str(trait_did)
                 ),
             );
         }
     }
 
-    /// Whether `ty` is a type of the crate as the orphan rule counts one: an ADT it defines
-    /// (outside the injected `std.rs`), possibly behind references and `#[fundamental]` wrappers.
-    fn is_crate_type(&self, mut ty: mir_ty::Ty<'_>) -> bool {
-        loop {
-            match ty.kind() {
-                mir_ty::TyKind::Ref(_, inner, _) => ty = *inner,
-                mir_ty::TyKind::Adt(adt, args) if adt.is_fundamental() => ty = args.type_at(0),
-                mir_ty::TyKind::Adt(adt, _) => {
-                    return adt
-                        .did()
+    /// The first std supertrait (one not defined in the crate) of the trait `impl_did`
+    /// implements whose impl at `impl_did`'s self type is not an impl of the crate outside the
+    /// injected `std.rs`, or `None` when every such impl is.
+    fn std_supertrait_not_crate_impl(&self, impl_did: LocalDefId) -> Option<String> {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_middle::traits::ImplSource;
+        use rustc_trait_selection::traits::{Obligation, ObligationCause, SelectionContext};
+
+        let impl_ref = self.tcx.impl_trait_ref(impl_did)?.instantiate_identity();
+        let typing_env = mir_ty::TypingEnv::non_body_analysis(self.tcx, impl_did);
+        let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
+        let mut selcx = SelectionContext::new(&infcx);
+        analyze::extern_spec::supertrait_bounds(self.tcx, impl_ref)
+            .into_iter()
+            .filter(|bound| !bound.def_id.is_local())
+            .find(|&bound| {
+                let obligation =
+                    Obligation::new(self.tcx, ObligationCause::dummy(), param_env, bound);
+                let crate_impl = match selcx.select(&obligation) {
+                    Ok(Some(ImplSource::UserDefined(data))) => data
+                        .impl_def_id
                         .as_local()
-                        .is_some_and(|local| !analyze::is_injected_std(self.tcx, local));
-                }
-                _ => return false,
-            }
-        }
+                        .filter(|local| !analyze::is_injected_std(self.tcx, *local)),
+                    _ => None,
+                };
+                crate_impl.is_none()
+            })
+            .map(|bound| self.tcx.def_path_str(bound.def_id))
     }
 
     /// Stops at specialization outside the injected `std.rs` (a `default` item, a `default impl`,
