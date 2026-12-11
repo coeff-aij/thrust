@@ -1,36 +1,50 @@
-//@error-in-other-file: spec bound not satisfied
-// Rejected, not Unsat. `W<J>::next` is verified once, generically; its call `j.enumerate()`
-// assumes the spec bound `J: IteratorSpec`. `step` reaches `W<Bad>::next` only through
-// `Iterator::next` at its type parameter `I`, so the bound is checked at the instance the call
-// resolves to, `J = Bad`, which has no `IteratorSpec` impl. Without that check it verified.
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-use thrust_models::{Model, model::{Int, Seq}};
-struct Bad;
 
-impl Model for Bad {
+// Rejected, not Unsat. `W<J>::next` calls `j.enumerate()`, whose spec needs `J: IteratorSpec`,
+// and its impl does not state it. The error is at the impl, whose where-clause takes the bound.
+use thrust_models::{Model, model::{Int, Seq}};
+#[derive(PartialEq)]
+struct Good;
+
+impl Model for Good {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
-impl Bad {
-    #[thrust_macros::requires(false)]
-    fn next_bad(&mut self) -> Option<i64> {
-        panic!()
-    }
-
-    #[thrust::extern_spec_fn]
-    #[thrust_macros::requires(false)]
-    fn _extern_spec_next(it: &mut Bad) -> Option<i64> {
-        <Bad as Iterator>::next(it)
-    }
-}
-
-impl Iterator for Bad {
+impl Iterator for Good {
     type Item = i64;
 
     fn next(&mut self) -> Option<i64> {
-        self.next_bad()
+        None
+    }
+}
+
+#[thrust_macros::context]
+impl IteratorSpec for Good {
+    #[thrust_macros::predicate]
+    fn inv(self) -> bool {
+        true
+    }
+
+    #[thrust_macros::predicate]
+    fn produces(self, visited: Vec<i64>, o: Self) -> bool {
+        visited.len() == 0
+    }
+
+    #[thrust_macros::predicate]
+    fn completed(&mut self) -> bool {
+        *self == !self
+    }
+
+    fn produces_refl(a: &Self) {}
+
+    fn produces_trans(
+        a: &Self,
+        ab: Seq<<Self::Item as Model>::Ty>,
+        b: &Self,
+        bc: Seq<<Self::Item as Model>::Ty>,
+        c: &Self,
+    ) {
     }
 }
 
@@ -40,7 +54,7 @@ impl<J: Model> Model for W<J> {
     type Ty = Option<<J as Model>::Ty>;
 }
 
-impl<J: Iterator<Item = i64> + Model> Iterator for W<J> {
+impl<J: Iterator<Item = i64> + Model> Iterator for W<J> { //~ ERROR: spec bound `J: IteratorSpec` is not stated
     type Item = i64;
 
     fn next(&mut self) -> Option<i64> {
@@ -91,6 +105,6 @@ where
 }
 
 fn main() {
-    let mut w = W(Some(Bad));
+    let mut w = W(Some(Good));
     step(&mut w);
 }

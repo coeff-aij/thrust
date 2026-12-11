@@ -20,9 +20,12 @@ use crate::rty;
 /// body is analysed.
 #[derive(Clone, Default)]
 pub(super) struct SpecAssumptions<'tcx> {
-    /// The spec bounds a body assumed at a type parameter or an unresolved projection, keyed by
-    /// the typeck root of the def it was analysed under; see [`classify_spec_bounds`].
+    /// The `ModelEq` bounds a body assumed at a type parameter or an unresolved projection, keyed
+    /// by the typeck root of the def it was analysed under; see [`classify_spec_bounds`].
     assumed_spec_bounds: RefCell<HashMap<DefId, Vec<mir_ty::Clause<'tcx>>>>,
+    /// The spec bounds reported as not stated by the typeck root that needs them; see
+    /// [`Analyzer::report_unstated_spec_bound`].
+    unstated_spec_bounds: RefCell<HashSet<(DefId, mir_ty::Clause<'tcx>)>>,
     /// The trait methods without a specification a body called, or a contract named by `pre!`, at
     /// its type parameters, keyed like `assumed_spec_bounds`; see
     /// [`Analyzer::check_reused_total_methods`].
@@ -111,13 +114,15 @@ fn is_spec_bound(clause: mir_ty::Clause<'_>, model_trait: DefId) -> bool {
 }
 
 /// Whether spec bounds (see [`is_spec_bound`]) hold in the environment of `caller_def_id`.
-/// Returns those assumed, or the first that fails.
+/// Returns those that do not follow from the caller's where-clauses at a type parameter or an
+/// unresolved projection, or the first that fails.
 ///
 /// A spec stated through a trait (`I: IteratorSpec`) says nothing about a type that does not
-/// implement it, so a call at such a type finds no specification. A bound whose self type is a
-/// type parameter or an unresolved projection is assumed: the caller's contract is then verified
-/// under it, and [`Analyzer::check_reused_spec_bounds`] checks it at each instance that reuses that
-/// contract.
+/// implement it, so a call at such a type finds no specification. At a type parameter the caller
+/// states the bound, as in Creusot, and rustc checks it at every instantiation; one it does not
+/// state is reported ([`Analyzer::report_unstated_spec_bound`]). `ModelEq`, which Thrust decides
+/// from a type's structure and no impl states, is assumed there instead, and
+/// [`Analyzer::check_reused_spec_bounds`] checks it at each instance that reuses the contract.
 ///
 /// `Model` and its `PartialEq` are assumed of every type parameter of the caller, as a spec
 /// assumes them of its own: they are what a bound like `usize: SliceIndexSpec<T>` needs of `T`.
@@ -147,6 +152,32 @@ fn classify_spec_bounds<'tcx>(
         }
     }
     Ok(assumed)
+}
+
+/// The item whose where-clause states `clause` for `root`: the parent impl or trait when every
+/// type parameter `clause` names is the parent's, and `root` otherwise.
+fn bound_owner<'tcx>(tcx: TyCtxt<'tcx>, root: DefId, clause: mir_ty::Clause<'tcx>) -> DefId {
+    let generics = tcx.generics_of(root);
+    let Some(parent) = generics.parent else {
+        return root;
+    };
+    let parent_count = generics.parent_count as u32;
+    let fixed = clause
+        .as_projection_clause()
+        .and_then(|pred| pred.skip_binder().term.as_type())
+        .map(mir_ty::GenericArg::from);
+    let own_param = clause_args(&clause).into_iter().chain(fixed).any(|arg| {
+        arg.walk().any(|arg| {
+            arg.as_type().is_some_and(
+                |ty| matches!(ty.kind(), mir_ty::TyKind::Param(p) if p.index >= parent_count),
+            )
+        })
+    });
+    if own_param {
+        root
+    } else {
+        parent
+    }
 }
 
 fn trait_bound<'tcx>(
@@ -522,15 +553,64 @@ impl<'tcx> Analyzer<'tcx> {
     pub(super) fn spec_args(
         &self,
         spec: &DeferredDefTy<'tcx>,
+        target: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
     ) -> Option<mir_ty::GenericArgsRef<'tcx>> {
-        let (bound, assumed) = self.covered_spec_args(spec, generic_args, caller_def_id)?;
-        self.record_assumed_spec_bounds(caller_def_id, assumed);
+        let (bound, unproven) = self.covered_spec_args(spec, generic_args, caller_def_id)?;
+        let (model_eq, unstated): (Vec<_>, Vec<_>) = unproven
+            .into_iter()
+            .partition(|clause| is_model_eq_clause(self.tcx, *clause));
+        self.record_assumed_spec_bounds(caller_def_id, model_eq);
+        for clause in unstated {
+            self.report_unstated_spec_bound(target, generic_args, caller_def_id, clause);
+        }
         Some(bound)
     }
 
-    /// [`Self::spec_args`] with the spec bounds the call assumes, unrecorded.
+    /// Reports, once per typeck root, a spec bound that a call of `target` needs at a type
+    /// parameter of `caller_def_id` and that its where-clauses do not state. The error is at the
+    /// item whose where-clause takes the bound: the impl or trait when every type parameter the
+    /// bound names is theirs, since a trait impl's method cannot add a bound, and the function
+    /// otherwise.
+    fn report_unstated_spec_bound(
+        &self,
+        target: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        clause: mir_ty::Clause<'tcx>,
+    ) {
+        let root = self.tcx.typeck_root_def_id(caller_def_id);
+        let clause = self.tcx.erase_regions(clause);
+        if !self
+            .spec_assumptions
+            .unstated_spec_bounds
+            .borrow_mut()
+            .insert((root, clause))
+        {
+            return;
+        }
+        let owner = bound_owner(self.tcx, root, clause);
+        self.tcx
+            .dcx()
+            .struct_span_err(
+                self.tcx.def_span(owner),
+                format!(
+                    "spec bound `{clause}` is not stated: `{}` calls `{}`, whose specification \
+                     needs it",
+                    self.tcx.def_path_str(root),
+                    self.tcx.def_path_str_with_args(target, generic_args),
+                ),
+            )
+            .with_help(format!(
+                "add `{clause}` to the where-clause of `{}`",
+                self.tcx.def_path_str(owner)
+            ))
+            .emit();
+    }
+
+    /// [`Self::spec_args`] with the spec bounds the caller's where-clauses do not give, neither
+    /// recorded nor reported.
     pub(super) fn covered_spec_args(
         &self,
         spec: &DeferredDefTy<'tcx>,
@@ -586,15 +666,14 @@ impl<'tcx> Analyzer<'tcx> {
         grew
     }
 
-    /// Checks the spec bounds each generic def's analysis assumed at its type parameters
+    /// Checks the `ModelEq` bounds each generic def's analysis assumed at its type parameters
     /// ([`classify_spec_bounds`]) at every instance that uses its contract as instantiated.
     ///
-    /// Creusot requires such a bound (`T::IntoIter: IteratorSpec` of `FromIterator::from_iter`'s
-    /// extern spec) to be provable at each call, so a generic caller must declare it and rustc
-    /// checks it at the caller's instantiations. Here the bound is assumed at the caller's type
-    /// parameters instead, so this checks it at each instance, after every body is analysed, when
-    /// all the assumptions are known. A bound still at a type parameter of the instance's caller
-    /// is assumed by that caller in turn, until nothing new is assumed. A program with an instance
+    /// Other spec bounds are stated by the caller and checked by rustc at its instantiations, as
+    /// in Creusot. `ModelEq` has no impls to state, so it is assumed at the caller's type
+    /// parameters and checked here at each instance, after every body is analysed, when all the
+    /// assumptions are known. A bound still at a type parameter of the instance's caller is
+    /// assumed by that caller in turn, until nothing new is assumed. A program with an instance
     /// at which a bound fails is rejected: the generic contract does not stand for it, and its
     /// body would call a spec that does not cover it, as a direct call there does.
     fn check_reused_spec_bounds(&mut self, seen: &mut HashSet<(mir_ty::Clause<'tcx>, DefId)>) {
@@ -648,7 +727,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// Adds to the reused instances the impl methods that a reused generic body reaches through
     /// a trait method called at its type parameters ([`Self::record_dispatched_call`]), resolved at
     /// the instance's arguments, to a fixpoint. A generic impl method verified once may assume
-    /// spec bounds or total methods at its own type parameters, and an instance reached only
+    /// `ModelEq` bounds or total methods at its own type parameters, and an instance reached only
     /// through such a call would otherwise never check them. A call still at a type parameter of
     /// the instance's caller is recorded for that caller in turn. An override taking there a spec
     /// that does not cover its own type parameters is checked at the instance instead
@@ -914,6 +993,14 @@ impl<'tcx> Analyzer<'tcx> {
     /// adds an instance or an assumption: an instance a check adds (resolving a dispatched call,
     /// or typing a total method) is checked in turn by all of them.
     pub fn check_reused_instances(&mut self) {
+        if !self
+            .spec_assumptions
+            .unstated_spec_bounds
+            .borrow()
+            .is_empty()
+        {
+            self.tcx.dcx().abort_if_errors();
+        }
         let mut dispatched = HashSet::new();
         let mut bound_impls = HashSet::new();
         let mut total_methods = HashSet::new();
