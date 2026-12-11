@@ -2,16 +2,25 @@
 //!
 //! A specification is written inside an attribute or a macro call, where rustfmt leaves the text
 //! as it is. The regions formatted are the arguments of `#[thrust_macros::requires]`, `ensures`
-//! and `variant`, of `thrust_macros::invariant!`, `proof_assert!`, `assume!`, `ghost!` and `proof!`, the
-//! `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
+//! and `variant`, of `thrust_macros::invariant!`, `proof_assert!`, `assume!`, `ghost!` and
+//! `proof!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
 //! body of a `#[thrust_macros::predicate]` or `logic` function that is one expression. A bare
 //! name counts where the file imports it from `thrust_macros`.
 //!
 //! As verusfmt does for `verus!`, a region is parsed and printed by a printer of its own
 //! ([`print`]), at the width of rustfmt's default. `==>`, which is not Rust, is parsed as `>>=`,
-//! the operator of the same width that binds as loosely and also to the right. A region whose
-//! result differs from its text in more than whitespace, or that holds a comment or a form the
-//! printer does not lay out, is kept as written and reported.
+//! the operator of the same width that binds as loosely and also to the right.
+//!
+//! A region is kept as written, silently, where the printer does not lay it out: it holds a
+//! comment, a real `>>=` (which stands for `==>` while formatting), or an attribute on an
+//! expression; it is indented by tabs or ends with a trailing comma; a leaf the printer prints as
+//! written (a path, a literal, a macro call, a struct literal, a type) spans several lines; it
+//! holds a form the printer does not lay out (`match`, a range, a closure with generic
+//! parameters); or syn does not parse it. As with Prettier's `--debug-check`, the checks that the
+//! result differs from the text only in whitespace and the parentheses it adds run on request
+//! ([`format_source`] with `debug_check`, the command's `--debug-check`), and a region failing one
+//! is kept as written; the regions kept are reported, with the reason, then only. The tests run
+//! the checks over the ui test sources.
 //!
 //! The layout of binary operators, with the parentheses the printer adds around an operand, is
 //! stated in the documentation of [`print`]. The parentheses it adds are the only tokens it adds,
@@ -33,9 +42,16 @@ pub(crate) const GROUP_CLOSE: &str = "\u{e001}";
 const GROUP_OPEN_CHAR: char = '\u{e000}';
 const GROUP_CLOSE_CHAR: char = '\u{e001}';
 
-/// Formatting a region can move another on the same line; a file is formatted again until it
-/// settles, at most this many times.
+/// A region is laid out in one pass to the layout it keeps in the next. Formatting a region can
+/// move another on the same line, though, so a file is formatted again until it settles, at most
+/// this many times.
 const MAX_PASSES: usize = 4;
+
+/// Starts the reason of every region that fails a check of `--debug-check`.
+pub const CHECK_FAILED: &str = "debug check failed: ";
+
+/// Starts the reason of a region the printer broke, in any mode.
+pub const PRINTER_FAILED: &str = "printer failure: ";
 
 const SPEC_ATTRS: &[&str] = &["requires", "ensures", "variant"];
 const SPEC_MACROS: &[&str] = &["invariant", "proof_assert", "assume", "ghost", "proof"];
@@ -57,15 +73,15 @@ pub struct Kept {
 /// Formats the specifications of the Rust source `src`. Fails where `src` does not parse. A
 /// byte order mark is kept, and a file whose every line ends in CRLF keeps its line ends; in a
 /// file with both line ends, a formatted region's own lines end in LF.
-pub fn format_source(src: &str) -> Result<Formatted, String> {
+pub fn format_source(src: &str, debug_check: bool) -> Result<Formatted, String> {
     let (bom, body) = match src.strip_prefix('\u{feff}') {
         Some(body) => ("\u{feff}", body),
         None => ("", src),
     };
     let crlf = body.contains("\r\n") && body.matches('\n').count() == body.matches("\r\n").count();
     let mut formatted = match crlf {
-        true => format_lf(&body.replace("\r\n", "\n"))?,
-        false => format_lf(body)?,
+        true => format_lf(&body.replace("\r\n", "\n"), debug_check)?,
+        false => format_lf(body, debug_check)?,
     };
     if crlf {
         formatted.text = formatted.text.replace('\n', "\r\n");
@@ -74,10 +90,10 @@ pub fn format_source(src: &str) -> Result<Formatted, String> {
     Ok(formatted)
 }
 
-fn format_lf(src: &str) -> Result<Formatted, String> {
+fn format_lf(src: &str, debug_check: bool) -> Result<Formatted, String> {
     let mut text = src.to_owned();
     for _ in 0..MAX_PASSES {
-        let (next, kept) = format_pass(&text)?;
+        let (next, kept) = format_pass(&text, debug_check)?;
         if next == text {
             return Ok(Formatted { text, kept });
         }
@@ -86,7 +102,7 @@ fn format_lf(src: &str) -> Result<Formatted, String> {
     Err(format!("the layout did not settle in {MAX_PASSES} passes"))
 }
 
-fn format_pass(src: &str) -> Result<(String, Vec<Kept>), String> {
+fn format_pass(src: &str, debug_check: bool) -> Result<(String, Vec<Kept>), String> {
     let file = syn::parse_file(src).map_err(|e| {
         let at = e.span().start();
         format!("{}:{}: {e}", at.line, at.column + 1)
@@ -103,7 +119,7 @@ fn format_pass(src: &str) -> Result<(String, Vec<Kept>), String> {
     let mut out = src.to_owned();
     let mut kept = vec![];
     for region in regions.iter().rev() {
-        match format_region(src, region) {
+        match format_region(src, region, debug_check) {
             Ok(Some(inner)) => out.replace_range(region.open + 1..region.close, &inner),
             Ok(None) => {}
             Err(reason) => kept.push(Kept {
@@ -146,7 +162,7 @@ fn outermost(mut regions: Vec<Region>) -> Vec<Region> {
     out
 }
 
-fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
+fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option<String>, String> {
     let inner = &src[region.open + 1..region.close];
     if inner.contains("//") || inner.contains("/*") {
         return Err("it holds a comment".to_owned());
@@ -181,26 +197,37 @@ fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
         Kind::Args => printer.region_args(&stand_in, suffix)?,
         Kind::Body => printer.region_body(&stand_in, suffix)?,
     };
-    let rendered = print::render(pretty::RcDoc::text(prefix).append(doc.nest(indent as isize)));
+    let rendered =
+        print::render(pretty::RcDoc::text(prefix.to_owned()).append(doc.nest(indent as isize)));
     let formatted = rendered
         .strip_prefix(prefix)
         .and_then(|r| r.strip_prefix(open))
         .and_then(|r| r.strip_suffix(suffix))
         .and_then(|r| r.strip_suffix(close))
-        .ok_or("the printer changed the text around it")?;
-    // The only tokens the printer adds are grouping parentheses, which it marks (see
-    // `GROUP_OPEN`); without them the tokens are those of the source.
-    let (ungrouped, marked) = split_markers(formatted)?;
-    if token_texts(&ungrouped) != token_texts(inner) {
-        return Err("formatting would change its tokens".to_owned());
-    }
-    if !grouping_is_sound(&ungrouped, &marked, region.kind) {
-        return Err("the parentheses it would add do not group an operand".to_owned());
+        .ok_or_else(|| format!("{PRINTER_FAILED}it changed the text around the region"))?;
+    if debug_check {
+        check_formatting(inner, formatted, region.kind)?;
     }
     let formatted = formatted
         .replace(GROUP_OPEN_CHAR, "(")
         .replace(GROUP_CLOSE_CHAR, ")");
     Ok((formatted != inner).then_some(formatted))
+}
+
+/// The checks `--debug-check` runs on a formatted region `formatted`, in which the printer marks
+/// the parentheses it adds (see `GROUP_OPEN`): its tokens are those of `inner` and every added
+/// parenthesis groups an operand.
+fn check_formatting(inner: &str, formatted: &str, kind: Kind) -> Result<(), String> {
+    let (ungrouped, marked) = split_markers(formatted)?;
+    if token_texts(&ungrouped) != token_texts(inner) {
+        return Err(format!("{CHECK_FAILED}formatting would change its tokens"));
+    }
+    if !grouping_is_sound(&ungrouped, &marked, kind) {
+        return Err(format!(
+            "{CHECK_FAILED}the parentheses it would add do not group an operand"
+        ));
+    }
+    Ok(())
 }
 
 /// `text` without the printer's grouping markers, and the byte ranges between the markers of
@@ -213,7 +240,9 @@ fn split_markers(text: &str) -> Result<(String, Vec<(usize, usize)>), String> {
         match c {
             GROUP_OPEN_CHAR => open.push(plain.len()),
             GROUP_CLOSE_CHAR => {
-                let start = open.pop().ok_or("the grouping markers are unbalanced")?;
+                let start = open
+                    .pop()
+                    .ok_or_else(|| format!("{CHECK_FAILED}the grouping markers are unbalanced"))?;
                 pairs.push((start, plain.len()));
             }
             _ => plain.push(c),
@@ -221,7 +250,7 @@ fn split_markers(text: &str) -> Result<(String, Vec<(usize, usize)>), String> {
     }
     match open.is_empty() {
         true => Ok((plain, pairs)),
-        false => Err("the grouping markers are unbalanced".to_owned()),
+        false => Err(format!("{CHECK_FAILED}the grouping markers are unbalanced")),
     }
 }
 
