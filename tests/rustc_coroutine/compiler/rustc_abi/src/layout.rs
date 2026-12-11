@@ -1310,11 +1310,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // `layout_pre` (the fallback of 9060830d assumed it), and `obj_size_bound`'s `requires`
         // before the size check below.
         // Rewrite (rewrites.md R19): the field loop as `place_fields`.
-        // Rewrite (rewrites.md R22): `?` as a `match` that returns the error itself, so that
-        // the error `place_fields`'s contract describes reaches the return without the
-        // `Try::branch` and `FromResidual::from_residual` calls of `?`'s desugaring.
         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
-        let unsized_field = match Self::place_fields::<FieldIdx, VariantIdx, F>(
+        let unsized_field = Self::place_fields::<FieldIdx, VariantIdx, F>(
             fields,
             &in_memory_order,
             kind,
@@ -1327,10 +1324,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             &mut max_repr_align,
             &mut largest_niche,
             &mut largest_niche_available,
-        ) {
-            Ok(unsized_field) => unsized_field,
-            Err(e) => return Err(e),
-        };
+        )?;
 
         let unadjusted_abi_align = align;
         if let Some(repr_align) = repr.align {
