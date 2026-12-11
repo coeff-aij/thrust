@@ -281,7 +281,7 @@ fn parenthesises_a_sum_under_a_comparison_and_hugs_the_parentheses() {
         &src,
         "#[thrust_macros::requires(
     (first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa)
-            + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb))
+        + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb))
         == third_value_of_the_comparison(ccccccccccccc)
 )]
 fn f() {}
@@ -429,8 +429,8 @@ fn fills_a_sum_and_keeps_an_operand_that_breaks_on_its_own_lines() {
         &src,
         "#[thrust_macros::requires(
     (value_of_a_long_name_aaaaaaaa + value_of_a_long_name_bbbbbbbb + value_of_a_long_name_cccccccc
-            + value_of_a_long_name_dddddddd + value_of_a_long_name_eeeeeeeee
-            + value_of_a_long_name_ffff)
+        + value_of_a_long_name_dddddddd + value_of_a_long_name_eeeeeeeee
+        + value_of_a_long_name_ffff)
         < limit
 )]
 fn f() {}
@@ -463,10 +463,10 @@ fn overflows_the_last_operand_into_its_brackets() {
         &src,
         "#[thrust_macros::requires(
     x + function_with_a_long_name(
-            argument_number_one_aaaaaaaa,
-            argument_number_two_bbbbbbbbbb,
-            argument_number_three_cccc
-        )
+        argument_number_one_aaaaaaaa,
+        argument_number_two_bbbbbbbbbb,
+        argument_number_three_cccc
+    )
 )]
 fn f() {}
 ",
@@ -486,15 +486,15 @@ fn lays_out_the_lemma_requires_of_the_case_study_in_fewer_lines() {
         &src,
         "#[thrust_macros::requires(exists(|b: USize, qa: USize, qi: USize|
     (3 * (
-                super::weight_total::<FieldIdx, F>(new)
-                    - weights::weight_at::<LocalIdx>(
-                        super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
-                        *picked,
-                        (*picked).len()
-                    )
-                    + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+        super::weight_total::<FieldIdx, F>(new)
+            - weights::weight_at::<LocalIdx>(
+                super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                *picked,
+                (*picked).len()
             )
-            + pow2(qa) + pow2(qi))
+            + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+    )
+        + pow2(qa) + pow2(qi))
         < b))]
 fn f() {}
 ",
@@ -513,6 +513,34 @@ fn keeps_one_conjunct_or_comparison_operand_per_line() {
     && d(y)
 )]
 fn f() {}
+",
+    );
+}
+
+#[test]
+fn stacked_openings_share_one_indent() {
+    // `((3 * (` opens three brackets on one line: their lines are indented by four from that
+    // line, and the closing bracket of the innermost goes back to its indent.
+    let src = "fn f() {\n    #[thrust_macros::requires(\n        qa == C::dl(*calc).aggregate_align.pow2\n        && ((3 * (super::weight_total::<FieldIdx, F>(new) - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len()) + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi)) < b))]\n    fn g() {}\n}\n";
+    assert_formats(
+        src,
+        "fn f() {
+    #[thrust_macros::requires(
+        qa == C::dl(*calc).aggregate_align.pow2
+        && ((3 * (
+            super::weight_total::<FieldIdx, F>(new)
+                - weights::weight_at::<LocalIdx>(
+                    super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                    *picked,
+                    (*picked).len()
+                )
+                + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+        )
+            + pow2(qa) + pow2(qi))
+            < b)
+    )]
+    fn g() {}
+}
 ",
     );
 }
