@@ -2,7 +2,7 @@ use super::{format_source, token_texts};
 use syn::Expr;
 
 fn format(src: &str) -> String {
-    format_source(src).unwrap().text
+    format_source(src, true).unwrap().text
 }
 
 /// Formats `src`, checks that it gives `expected` and that formatting that again changes
@@ -94,7 +94,7 @@ fn leaves_other_attributes_and_macros() {
 #[test]
 fn keeps_a_region_with_a_comment_and_reports_it() {
     let src = "#[thrust_macros::requires(a  ==  b // why\n)]\nfn f() {}\n";
-    let formatted = format_source(src).unwrap();
+    let formatted = format_source(src, true).unwrap();
     assert_eq!(formatted.text, src);
     assert_eq!(formatted.kept.len(), 1);
     assert_eq!(formatted.kept[0].line, 1);
@@ -104,7 +104,7 @@ fn keeps_a_region_with_a_comment_and_reports_it() {
 fn keeps_a_form_the_printer_does_not_lay_out() {
     let src =
         "fn f() { thrust_macros::proof_assert!(|x: i64| match x { 0 => true, _ => false }); }\n";
-    let formatted = format_source(src).unwrap();
+    let formatted = format_source(src, true).unwrap();
     assert_eq!(formatted.text, src);
     assert_eq!(formatted.kept.len(), 1);
 }
@@ -119,7 +119,7 @@ fn keeps_implications_right_nested_and_parenthesized_as_written() {
 
 #[test]
 fn fails_on_a_file_that_does_not_parse() {
-    assert!(format_source("fn f( {").is_err());
+    assert!(format_source("fn f( {", true).is_err());
 }
 
 #[test]
@@ -543,4 +543,56 @@ fn stacked_openings_share_one_indent() {
 }
 ",
     );
+}
+
+/// Every Rust file of the ui tests and of the rustc_coroutine case study, formatted in memory
+/// with the debug check on: no region fails a check, formatting the result again changes
+/// nothing, and the checks change no output.
+#[test]
+fn formats_the_test_corpus_soundly_and_idempotently() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("tests");
+    let mut files = vec![];
+    for dir in ["ui", "rustc_coroutine"] {
+        collect_rust_files(&root.join(dir), &mut files);
+    }
+    assert!(files.len() > 100, "the corpus is missing: {}", files.len());
+    for file in files {
+        let name = file.display().to_string();
+        let src = std::fs::read_to_string(&file).unwrap();
+        let Ok(once) = format_source(&src, true) else {
+            continue;
+        };
+        for kept in &once.kept {
+            let failed =
+                [super::TOKENS_CHANGED, super::GROUPING_UNSOUND].contains(&kept.reason.as_str());
+            assert!(!failed, "{name}:{}: {}", kept.line, kept.reason);
+        }
+        assert_eq!(
+            format_source(&src, false).unwrap().text,
+            once.text,
+            "{name}: the checks changed the output"
+        );
+        let twice = format_source(&once.text, true).unwrap();
+        assert!(
+            twice.text == once.text,
+            "{name}: formatting is not idempotent"
+        );
+    }
+}
+
+fn collect_rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
 }
