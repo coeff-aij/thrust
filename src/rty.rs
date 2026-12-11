@@ -2049,9 +2049,13 @@ fn invariant_facts(
     if cx.unsupported.is_some() {
         return facts;
     }
-    let Some(body) = checks_formula(facts, chc::Term::var(chc::TermVarIdx::from(0usize))) else {
+    let Some(mut body) = checks_formula(facts, chc::Term::var(chc::TermVarIdx::from(0usize)))
+    else {
         return Refinement::top();
     };
+    // Simplified as a clause is: Z3's Spacer answers `unknown` on a goal whose head is a
+    // definition left as `true && ...` (tests/ui/fail/unsigned_soundness_enum_payload.rs).
+    body.simplify();
     let sort = chc::Sort::datatype(ty.symbol.clone(), ty.arg_sorts());
     defs.define_invariant(pred.clone(), sort, body);
     invariant_atom(pred)
