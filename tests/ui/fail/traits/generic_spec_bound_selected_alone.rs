@@ -1,5 +1,5 @@
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_VERIFY_ONLY=number
+//@rustc-env: THRUST_VERIFY_ONLY=number
 
 // Rejected, not Unsat. A run that selects only `number` rejects the unstated spec bound as a
 // whole-crate run does, although the one instance it sees, `Good`, implements `IteratorSpec`.

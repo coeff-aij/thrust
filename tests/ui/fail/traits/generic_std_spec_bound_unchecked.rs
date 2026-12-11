@@ -1,5 +1,4 @@
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // Rejected, not Unsat. `number` calls `j.enumerate()`, whose std.rs spec needs `J: IteratorSpec`,
 // and does not state it. The error does not depend on an instance: `Good` implements the trait.

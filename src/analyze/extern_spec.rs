@@ -154,13 +154,17 @@ fn classify_spec_bounds<'tcx>(
     Ok(assumed)
 }
 
-/// The item whose where-clause states `clause` for `root`: the parent impl or trait when every
-/// type parameter `clause` names is the parent's, and `root` otherwise.
+/// The item whose where-clause states `clause` for `root`: the trait impl `root` is a method of
+/// when every type parameter `clause` names is the impl's, since a trait impl's method cannot add a
+/// bound (E0276), and `root` otherwise.
 fn bound_owner<'tcx>(tcx: TyCtxt<'tcx>, root: DefId, clause: mir_ty::Clause<'tcx>) -> DefId {
     let generics = tcx.generics_of(root);
     let Some(parent) = generics.parent else {
         return root;
     };
+    if tcx.def_kind(parent) != (rustc_hir::def::DefKind::Impl { of_trait: true }) {
+        return root;
+    }
     let parent_count = generics.parent_count as u32;
     let fixed = clause
         .as_projection_clause()
@@ -570,9 +574,7 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// Reports, once per typeck root, a spec bound that a call of `target` needs at a type
     /// parameter of `caller_def_id` and that its where-clauses do not state. The error is at the
-    /// item whose where-clause takes the bound: the impl or trait when every type parameter the
-    /// bound names is theirs, since a trait impl's method cannot add a bound, and the function
-    /// otherwise.
+    /// item whose where-clause takes the bound ([`bound_owner`]).
     fn report_unstated_spec_bound(
         &self,
         target: DefId,
