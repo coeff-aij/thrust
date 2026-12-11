@@ -335,7 +335,7 @@ where
         && forall(|k: Int|
             !(0 <= k && k < s.len())
             || ((!exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k)
-                    || Self::answers(s0.1, s, k, true))
+                || Self::answers(s0.1, s, k, true))
                 && (exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k)
                     || Self::answers(s0.1, s, k, false))))
     }

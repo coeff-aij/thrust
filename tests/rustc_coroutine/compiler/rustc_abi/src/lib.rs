@@ -289,13 +289,13 @@ impl TargetDataLayout {
 #[thrust_macros::lemma]
 #[thrust_macros::ensures(
     ((m + 1
-                == (BitVec::<64, false>::from_int(1)
-                        << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
         && x + m <= u64::MAX)
     ==> (x
-        <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int(
-        
-        ) && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+    <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int(
+    
+    ) && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
         <= x + m)
 )]
 fn round_up(x: u64, m: u64, q: u64) {}
@@ -435,8 +435,8 @@ impl Size {
     #[inline]
     #[thrust_macros::ensures(forall(|b: USize|
         ((b
-                    == (BitVec::<64, false>::from_int(1)
-                            << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int())
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int())
             && self.raw + b - 1 <= u64::MAX)
         ==> (self.raw <= result.raw && result.raw < self.raw + b)))]
     pub fn align_to(self, align: Align) -> Size {
@@ -524,7 +524,7 @@ impl Align {
     #[thrust_macros::ensures(
         result
             == (BitVec::<64, false>::from_int(1)
-                    << (BitVec::from_int(self.pow2) & BitVec::from_int(63))).to_int()
+                << (BitVec::from_int(self.pow2) & BitVec::from_int(63))).to_int()
     )]
     pub const fn bytes(self) -> u64 {
         1 << self.pow2
@@ -819,7 +819,7 @@ impl Scalar {
     pub(crate) fn wf_in(self, dl: TargetDataLayout) -> bool {
         forall(|p: Primitive, r: WrappingRange, a: AddressSpace|
             !((self == Scalar::Initialized { value: p, valid_range: r }
-                    || self == Scalar::Union { value: p })
+                || self == Scalar::Union { value: p })
                 && p == Primitive::Pointer(a))
             || (TargetDataLayout::pointer_space_ok(dl, a)
                 && forall(|n: Size|
@@ -829,7 +829,7 @@ impl Scalar {
     #[thrust_macros::impl_trait_names(C)]
     #[thrust_macros::requires(forall(|p: Primitive, r: WrappingRange, a: AddressSpace|
         ((self == Scalar::Initialized { value: p, valid_range: r }
-                || self == Scalar::Union { value: p })
+            || self == Scalar::Union { value: p })
             && p == Primitive::Pointer(a))
         ==> TargetDataLayout::pointer_space_ok(C::dl(*cx), a)))]
     #[thrust::callable]
@@ -840,7 +840,7 @@ impl Scalar {
     #[thrust_macros::impl_trait_names(C)]
     #[thrust_macros::requires(forall(|p: Primitive, r: WrappingRange, a: AddressSpace|
         ((self == Scalar::Initialized { value: p, valid_range: r }
-                || self == Scalar::Union { value: p })
+            || self == Scalar::Union { value: p })
             && p == Primitive::Pointer(a))
         ==> TargetDataLayout::pointer_space_ok(C::dl(*cx), a)))]
     // `Primitive::size`'s bound: an integer or a float has at most 16 bytes, a pointer the size the

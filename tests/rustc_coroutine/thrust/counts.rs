@@ -106,7 +106,7 @@ pub fn acc_distinct<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model
 #[thrust_macros::ensures(
     acc_lt::<J, L, K, T>(*fields, *a, *e, k, b + 1)
         == (acc_lt::<J, L, K, T>(*fields, *a, *e, k, b)
-                + acc_occ::<J, L, K, T>(b, *fields, *a, *e, k))
+            + acc_occ::<J, L, K, T>(b, *fields, *a, *e, k))
 )]
 pub fn acc_l3<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K: Idx + thrust_models::Model, T: thrust_models::Model>(
     fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T, k: usize, b: usize,
