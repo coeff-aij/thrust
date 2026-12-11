@@ -2,8 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A generic impl method's spec bound, reached through a trait method called at a type parameter,
-// holds at the instance: `Good` implements `IteratorSpec`.
+// A generic impl method's spec bound is stated on its impl, the item whose where-clause a trait
+// impl's method takes, so rustc checks it at every instance, also one reached only through a trait
+// method called at a type parameter (`step`'s `it.next()` at `W<Good>`).
 use thrust_models::{Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Good;
@@ -55,7 +56,7 @@ impl<J: Model> Model for W<J> {
     type Ty = Option<<J as Model>::Ty>;
 }
 
-impl<J: Iterator<Item = i64> + Model> Iterator for W<J> {
+impl<J: Iterator<Item = i64> + IteratorSpec> Iterator for W<J> {
     type Item = i64;
 
     fn next(&mut self) -> Option<i64> {
@@ -67,7 +68,7 @@ impl<J: Iterator<Item = i64> + Model> Iterator for W<J> {
 }
 
 #[thrust_macros::context]
-impl<J: Iterator<Item = i64> + Model> IteratorSpec for W<J> {
+impl<J: Iterator<Item = i64> + IteratorSpec> IteratorSpec for W<J> {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         true

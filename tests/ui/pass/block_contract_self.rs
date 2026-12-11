@@ -1,9 +1,10 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// A block in a method of a generic impl names a predicate of the impl by `Self::`. The receiver
-// keeps its model, `C`'s (the `Model` impl below), in the method: a formula relates it to the
-// receiver's field, of type `C`.
+// A block in a method of a generic impl takes the receiver as a parameter named `self` (the
+// function the block is hoisted into takes it as its receiver) and names a predicate of the
+// impl by `Self::`. The receiver keeps its model, `C`'s (the `Model` impl below), in the
+// method: a formula relates it to the receiver's field, of type `C`.
 #[derive(Clone, Copy)]
 pub struct Calc<C> {
     c: C,
@@ -24,13 +25,12 @@ impl<C: Copy + thrust_models::Model<Ty: PartialEq>> Calc<C> {
     #[thrust_macros::requires(0 <= n)]
     #[thrust_macros::ensures(0 <= result)]
     fn step(&self, n: i64) -> i64 {
-        let me = self;
         let (c, m) = thrust_macros::block_contract!(
-            |me: &Self, n: i64| -> (C, i64)
-            requires(Self::below(*me, n)),
-            ensures(Self::below(*me, result.1)),
+            |self: &Self, n: i64| -> (C, i64)
+            requires(Self::below(*self, n)),
+            ensures(Self::below(*self, result.1)),
             {
-                let c = me.c;
+                let c = self.c;
                 let m = n;
                 (c, m)
             }

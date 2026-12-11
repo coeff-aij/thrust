@@ -2577,7 +2577,10 @@ impl<'tcx> Analyzer<'tcx> {
                 ),
                 DefTy::Deferred(specs) => {
                     let (spec, generic_args) = specs.iter().find_map(|spec| {
-                        Some((spec, self.spec_args(spec, generic_args, caller_def_id)?))
+                        Some((
+                            spec,
+                            self.spec_args(spec, def_id, generic_args, caller_def_id)?,
+                        ))
                     })?;
                     (
                         spec.local_def_id,
@@ -3782,7 +3785,7 @@ impl<'tcx> Analyzer<'tcx> {
             Some(DefTy::Deferred(specs)) => specs.iter().find_map(|spec| {
                 Some((
                     spec.local_def_id,
-                    self.spec_args(spec, generic_args, caller_def_id)?,
+                    self.spec_args(spec, def_id, generic_args, caller_def_id)?,
                 ))
             }),
             Some(DefTy::Concrete(..)) | None => {
