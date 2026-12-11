@@ -1000,14 +1000,13 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         ))
                     },
                 );
-                let me = self;
                 thrust_macros::block_contract!(
                     <P: FnMut(&F) -> u128>
-                    |me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, kind: StructKind, dl: &TargetDataLayout,
+                    |self: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, kind: StructKind, dl: &TargetDataLayout,
                      field_iter: core::slice::Iter<'_, F>, niche_available: P| -> ()
                     requires(
-                        Self::layout_pre::<FieldIdx, VariantIdx, F>(*me, fields, kind)
-                            && *dl == Cx::dl(*me)
+                        Self::layout_pre::<FieldIdx, VariantIdx, F>(*self, fields, kind)
+                            && *dl == Cx::dl(*self)
                             && <core::slice::Iter<'_, F> as crate::IteratorSpec>::inv(field_iter)
                             && forall(|s: Seq<<&F as thrust_models::Model>::Ty>, e: <&F as thrust_models::Model>::Ty, i: <core::slice::Iter<'_, F> as thrust_models::Model>::Ty|
                                 !<core::slice::Iter<'_, F> as crate::IteratorSpec>::produces(field_iter, s.push(e), i)
@@ -1025,7 +1024,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                             && Map::<core::slice::Iter<'_, F>, P>::next_precondition(field_iter, niche_available)
                     ),
                     {
-                        Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(me, fields, kind, dl);
+                        Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
                         thrust_macros::proof!(Map::preservation_inv_of_stable_closure(&field_iter, &niche_available));
                         // Temporary (triage): toward `next_precondition`, the first produced element is a
                         // field, and its niche is well formed.
@@ -1399,12 +1398,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // unadjusted alignment, so that what the postcondition reads reaches the return without
         // the joins of that code. Its `ensures` says nothing of them, which the postcondition
         // does not read.
-        let me = self;
         let (abi, unadjusted_abi_align) = thrust_macros::block_contract!(
-            |me: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, kind: StructKind, offsets: IndexVec<FieldIdx, Size>,
+            |self: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, kind: StructKind, offsets: IndexVec<FieldIdx, Size>,
              repr: &ReprOptions, sized: bool, size: Size, align: Align, unadjusted_abi_align: Align| -> (BackendRepr, Align)
             requires(
-                Self::layout_pre::<FieldIdx, VariantIdx, F>(*me, fields, kind)
+                Self::layout_pre::<FieldIdx, VariantIdx, F>(*self, fields, kind)
                 && offsets.len() == (*fields).len()
                 && Self::deref_functional::<FieldIdx, VariantIdx, F>()
             ),
@@ -1486,10 +1484,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     // A step of `scalar_pair`'s `requires`, before the order of the pair is
                                     // chosen.
                                     // Temporary steps (triage): each scalar on its own.
-                                    thrust_macros::proof_assert!(|a: Scalar, me: &LayoutCalculator<Cx>| Scalar::wf_in(a, Cx::dl(*me)));
-                                    thrust_macros::proof_assert!(|b: Scalar, me: &LayoutCalculator<Cx>| Scalar::wf_in(b, Cx::dl(*me)));
-                                    thrust_macros::proof_assert!(|a: Scalar, b: Scalar, me: &LayoutCalculator<Cx>|
-                                        Scalar::wf_in(a, Cx::dl(*me)) && Scalar::wf_in(b, Cx::dl(*me)));
+                                    thrust_macros::proof_assert!(|a: Scalar, self: &LayoutCalculator<Cx>| Scalar::wf_in(a, Cx::dl(*self)));
+                                    thrust_macros::proof_assert!(|b: Scalar, self: &LayoutCalculator<Cx>| Scalar::wf_in(b, Cx::dl(*self)));
+                                    thrust_macros::proof_assert!(|a: Scalar, b: Scalar, self: &LayoutCalculator<Cx>|
+                                        Scalar::wf_in(a, Cx::dl(*self)) && Scalar::wf_in(b, Cx::dl(*self)));
                                     // The indexes `offsets[i]` and `offsets[j]`'s requires. They hold: `i` and `j` are
                                     // positions of `iter_enumerated(fields)`, and `offsets` has as many entries as
                                     // `fields` (the `requires`).
@@ -1501,11 +1499,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     // so that the facts about `i` and `j` do not cross the join of the two arms.
                                     let ((i, a), (j, b)) = order_pair(i, a, j, b, &offsets);
                                     // `scalar_pair`'s requires, on the pair as ordered.
-                                    thrust_macros::proof_assert!(|a: Scalar, b: Scalar, me: &LayoutCalculator<Cx>|
-                                        Scalar::wf_in(a, Cx::dl(*me)) && Scalar::wf_in(b, Cx::dl(*me))
+                                    thrust_macros::proof_assert!(|a: Scalar, b: Scalar, self: &LayoutCalculator<Cx>|
+                                        Scalar::wf_in(a, Cx::dl(*self)) && Scalar::wf_in(b, Cx::dl(*self))
                                             && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
                                             && forall(|k: USize| k == 0usize || k == 1usize ==> <FieldIdx as Idx>::can_new(k)));
-                                    let pair = LayoutData::<FieldIdx, VariantIdx>::scalar_pair(&me.cx, a, b);
+                                    let pair = LayoutData::<FieldIdx, VariantIdx>::scalar_pair(&self.cx, a, b);
                                     // Checked: the match's panicking arm is unreachable, because `scalar_pair`'s
                                     // `ensures` makes the fields `Arbitrary`; this is `arbitrary_parts`'s `requires`.
                                     thrust_macros::proof_assert!(|pair: LayoutData<FieldIdx, VariantIdx>| matches!(pair.fields, FieldsShape::Arbitrary { .. }));
