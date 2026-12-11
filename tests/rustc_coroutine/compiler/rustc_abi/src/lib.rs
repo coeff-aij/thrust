@@ -679,12 +679,13 @@ fn first_entry(dl: &TargetDataLayout, c: AddressSpace, k: usize) {
 
 /// Every primitive has a size under a layout that has an entry for its address space: an
 /// integer and a float by their kind, a pointer by the first entry for its address space. `n` is
-/// the number of entries of `address_space_info`.
+/// the number of entries of `address_space_info`. The size is stated non-negative, which the
+/// `exists` does not give its binder.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(forall(|a: AddressSpace| p == Primitive::Pointer(a)
     ==> TargetDataLayout::pointer_space_ok(*dl, a)))]
 #[thrust_macros::requires(forall(|s: Seq<(AddressSpace, PointerSpec)>| s == (*dl).address_space_info ==> s.len() == n))]
-#[thrust_macros::ensures(exists(|s: Size| Primitive::size_in(p, *dl, s)))]
+#[thrust_macros::ensures(exists(|s: Size| Primitive::size_in(p, *dl, s) && s.raw >= 0))]
 #[thrust::reveal(
     Primitive::size_in,
     TargetDataLayout::pointer_space_ok,
