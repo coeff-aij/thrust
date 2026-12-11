@@ -10,6 +10,7 @@
 //! where Creusot says nothing of a capture taken by value, the relation of those captures is an
 //! unknown inferred under the same laws ([`by_value_relation_laws`]).
 
+use crate::pretty::PrettyDisplayExt as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -390,12 +391,13 @@ pub fn laws(
             .zip(&args)
             .map(|(param, arg)| (&param.ty, arg));
         for (ty, term) in typed.chain([(&contract.ret.ty, &result)]) {
-            let payload = || fresh(system, "hist_inv_payload");
-            if let Some((vars, range)) =
-                rty::int_range_type_formula(ty, term.clone(), payload, enum_defs)
-            {
-                params.extend(vars);
-                premise = range.and(premise);
+            let ty = ty.clone().strip_refinement();
+            let facts =
+                rty::binder_facts_formula(&ty, term.clone(), enum_defs).unwrap_or_else(|enum_ty| {
+                    panic!("{}", rty::binder_facts_error(ty.display(), &enum_ty))
+                });
+            if let Some(facts) = facts {
+                premise = facts.and(premise);
             }
         }
         let states = related(args[0].clone().mut_current(), args[0].clone().mut_final());

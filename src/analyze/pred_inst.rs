@@ -18,6 +18,7 @@
 //! substitution is handed to the emitter, which is the first place the datatype
 //! naming is settled.
 
+use crate::pretty::PrettyDisplayExt as _;
 use std::collections::{HashMap, HashSet};
 
 use rustc_middle::ty as mir_ty;
@@ -145,7 +146,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let Some(fn_ty) = def_ty.ty.as_function() else {
                 continue;
             };
-            let mut vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = fn_ty
+            let vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = fn_ty
                 .params
                 .iter_enumerated()
                 .map(|(idx, param)| {
@@ -169,15 +170,16 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             };
             let mut pre = fn_ty.precondition_formula(&args, &mut parts);
             for (param, arg) in fn_ty.params.iter().zip(&args) {
-                let payload = || {
-                    let name = format!("law payload of {:?}", law_def_id);
-                    self.system.borrow_mut().new_named_user_quantified_var(name)
-                };
-                if let Some((payloads, range)) =
-                    rty::int_range_type_formula(&param.ty, arg.clone(), payload, &self.enum_defs)
-                {
-                    vars.extend(payloads);
-                    pre = range.and(pre);
+                let ty = param.ty.clone().strip_refinement();
+                let facts = rty::binder_facts_formula(&ty, arg.clone(), &self.enum_defs)
+                    .unwrap_or_else(|enum_ty| {
+                        self.tcx.dcx().span_fatal(
+                            self.tcx.def_span(law_def_id),
+                            rty::binder_facts_error(ty.display(), &enum_ty),
+                        )
+                    });
+                if let Some(facts) = facts {
+                    pre = facts.and(pre);
                 }
             }
             let post = fn_ty.postcondition_formula(&args, chc::Term::tuple(vec![]));

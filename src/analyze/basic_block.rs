@@ -3130,7 +3130,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         for value in ghost_consts {
             args.push(chc::Term::var(self.env.immut_bind_tmp(value)));
         }
-        let mut vars: Vec<_> = binders.into_iter().flatten().collect();
+        let vars: Vec<_> = binders.into_iter().flatten().collect();
         let mut fresh = || {
             self.ctx.generate_user_quantified_var(format!(
                 "a part of an argument of proof!(forall(..)) at {span:?}"
@@ -3146,18 +3146,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             }
             let idx = rty::FunctionParamIdx::from(idx);
-            let payload = || {
-                self.ctx.generate_user_quantified_var(format!(
-                    "a payload of a value proof!(forall(..)) binds at {span:?}"
-                ))
-            };
-            if let Some((payloads, facts)) = rty::int_range_type_formula(
-                &fn_ty.params[idx].ty,
-                args[idx].clone(),
-                payload,
-                &self.ctx.enum_defs,
-            ) {
-                vars.extend(payloads);
+            let ty = fn_ty.params[idx].ty.clone().strip_refinement();
+            let facts = rty::binder_facts_formula(&ty, args[idx].clone(), &self.ctx.enum_defs)
+                .unwrap_or_else(|enum_ty| {
+                    self.tcx
+                        .dcx()
+                        .span_fatal(span, rty::binder_facts_error(ty.display(), &enum_ty))
+                });
+            if let Some(facts) = facts {
                 pre = facts.and(pre);
             }
         }

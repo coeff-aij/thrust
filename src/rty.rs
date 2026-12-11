@@ -1505,30 +1505,6 @@ where
 /// Variables a quantifier binds, with their sorts.
 pub type QuantifiedVars = Vec<(chc::UserQuantifiedVarId, chc::Sort)>;
 
-/// The facts [`RefinedType::formula_with`] states of every value of `ty`, as a formula about
-/// `value`, through tuples, pointers, sequences and enum payloads: `0 <=` of its unsigned integers,
-/// the code points of its `char`s and the lengths of its arrays in every mode, and the bit widths
-/// of its integers when [`int_range_mode`] is on. `None` when there are none.
-///
-/// A binding is assumed to have these facts, so a variable that stands for a binding of a proof,
-/// such as a law's, ranges over them: the law's quantifier gets them as a premise. Their
-/// existentials (an enum's payloads) are variables `fresh` makes, returned with their sorts to be
-/// quantified with the law's own, since `forall x. (exists f. p) => q` is
-/// `forall x f. p => q`.
-pub fn int_range_type_formula<FV, W>(
-    ty: &Type<FV>,
-    value: chc::Term<W>,
-    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
-    defs: &dyn EnumDefProvider,
-) -> Option<(QuantifiedVars, chc::Formula<W>)>
-where
-    FV: chc::Var,
-    W: chc::Var,
-{
-    let facts = RefinedType::unrefined(ty.clone()).formula_with(Some(defs));
-    facts_formula(facts, value, fresh)
-}
-
 /// The facts of a logic function's value of result type `ty` ([`logic_fn_value_facts`]) as a
 /// formula about `value`, in their checked form ([`logic_fn_value_fact_checks`]), an enum's payload
 /// as `is_C(v) => facts(sel_C(v))`, which needs no existential, so that it is stated as a law over
@@ -1542,40 +1518,24 @@ pub fn logic_fn_value_formula<W>(
 where
     W: chc::Var,
 {
-    let checks = logic_fn_value_fact_checks(ty, defs).ok()?;
-    let (_, formula) = facts_formula(checks, value, || {
-        unreachable!("a check states no existential")
-    })?;
-    Some(formula)
+    checks_formula(logic_fn_value_fact_checks(ty, defs).ok()?, value)
 }
 
-/// `facts` about `value`, with a variable `fresh` makes for each existential; `None` when `facts`
-/// is top.
-fn facts_formula<FV, W>(
-    facts: Refinement<FV>,
-    value: chc::Term<W>,
-    mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
-) -> Option<(QuantifiedVars, chc::Formula<W>)>
+/// `checks`, which state no existential, about `value`; `None` when they are top.
+fn checks_formula<W>(checks: Refinement<Closed>, value: chc::Term<W>) -> Option<chc::Formula<W>>
 where
-    FV: chc::Var,
     W: chc::Var,
 {
-    if facts.is_top() {
+    if checks.is_top() {
         return None;
     }
-    let vars: Vec<_> = facts
-        .existentials()
-        .map(|(_, sort)| (fresh(), sort.clone()))
-        .collect();
-    let formula = facts.body.subst_var(|v| match v {
+    assert!(!checks.has_existentials(), "a check states no existential");
+    let formula = checks.body.subst_var(|v| match v {
         RefinedTypeVar::Value => value.clone(),
-        RefinedTypeVar::Existential(ev) => {
-            let (var, sort) = &vars[ev.index()];
-            chc::Term::UserQuantifiedVar(sort.clone(), *var)
-        }
-        RefinedTypeVar::Free(_) => unreachable!("the facts of a type have no free variable"),
+        RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
+        RefinedTypeVar::Free(v) => match v {},
     });
-    Some((vars, formula.into_formula()))
+    Some(formula.into_formula())
 }
 
 /// The variable of the element facts of a sequence at nesting `depth` ([`seq_elem_facts`]).
@@ -1819,24 +1779,35 @@ where
     }
 }
 
-/// The values a variable an annotation's `forall` or `exists` binds at type `ty` ranges over, as
-/// a formula about `value`, with the variables it states as existentials (the payloads of enums):
-/// the facts of every value of `ty` ([`int_range_type_formula`]), which a value has in an enum's
-/// payload too, so a variable matched against one (`exists(|x| r == Ok(x))`,
-/// `forall(|i| r == Some(i) ==> ..)`) has what the payload has. An error names an enum whose
-/// payloads' facts no finite formula states ([`type_fact_checks`]): they are left out of the facts,
-/// so a variable over its type would range over values the type does not have.
+/// The values a variable bound at type `ty` ranges over, as a formula about `value`: the facts of
+/// every value of `ty` ([`RefinedType::formula_with`]), which a value has in an enum's payload too,
+/// so a variable matched against one (`exists(|x| r == Ok(x))`, `forall(|i| r == Some(i) ==> ..)`)
+/// has what the payload has. They are stated in their checked form ([`type_fact_checks`]), an
+/// enum's payload as `is_C(v) => facts(sel_C(v))`, which binds no variable. Every variable a
+/// specification quantifies over ranges over them: one of an annotation's `forall` or `exists`,
+/// of a law, of `proof!(forall(..))` and of a closure's history-invariant law. An error names an
+/// enum whose payloads' facts no finite formula states: a variable over its type would range over
+/// values the type does not have ([`binder_facts_error`]).
 pub fn binder_facts_formula<V>(
     ty: &Type<Closed>,
     value: chc::Term<V>,
-    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
     defs: &dyn EnumDefProvider,
-) -> Result<Option<(QuantifiedVars, chc::Formula<V>)>, Type<Closed>>
+) -> Result<Option<chc::Formula<V>>, Type<Closed>>
 where
     V: chc::Var,
 {
-    type_fact_checks(ty, defs)?;
-    Ok(int_range_type_formula(ty, value, fresh, defs))
+    Ok(checks_formula(type_fact_checks(ty, defs)?, value))
+}
+
+/// The error of a variable of type `var_ty` whose facts [`binder_facts_formula`] cannot state,
+/// because of `enum_ty`.
+pub fn binder_facts_error(var_ty: impl std::fmt::Display, enum_ty: &Type<Closed>) -> String {
+    use crate::pretty::PrettyDisplayExt as _;
+    format!(
+        "thrust: the facts of a variable of type `{var_ty}` cannot all be stated: `{}` recurs in \
+         its own payload or is nested too deep",
+        enum_ty.display()
+    )
 }
 
 /// A value of `ty` that has the facts of its type (`type_fact_checks`), for the value of a logic
