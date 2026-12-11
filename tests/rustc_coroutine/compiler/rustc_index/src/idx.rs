@@ -175,12 +175,10 @@ impl<I: Idx + thrust_models::Model> Iterator for IdxRange<I>
         s == (*self).start && s < (*self).end ==> <I as Idx>::can_new(s)))]
     #[thrust_macros::ensures(forall(|s: USize|
         s == (*self).start && s < (*self).end
-        ==> (
-            exists(|x: <I as thrust_models::Model>::Ty|
+        ==> (exists(|x: <I as thrust_models::Model>::Ty|
                 result == Some(x) && <I as Idx>::index_is(x, s))
             && s + 1 == (!self).start
-            && (!self).end == (*self).end
-        )))]
+            && (!self).end == (*self).end)))]
     #[thrust_macros::ensures(
         !((*self).start < (*self).end)
         ==> result == None && (!self).start == (*self).start && (!self).end == (*self).end
@@ -211,13 +209,11 @@ impl<I: Idx + thrust_models::Model> IteratorSpec for IdxRange<I>
         self.end == o.end
         && forall(|a: USize, b: USize, e: USize|
             !(a == self.start && b == o.start && e == o.end)
-            || (
-                a <= b
+            || (a <= b
                 && (visited.len() == 0 || b <= e)
                 && visited.len() == b - a
                 && forall(|i: USize|
-                    !(0 <= i && i < visited.len()) || <I as Idx>::index_is(visited[i], a + i))
-            ))
+                    !(0 <= i && i < visited.len()) || <I as Idx>::index_is(visited[i], a + i))))
     }
 
     #[thrust_macros::predicate]

@@ -59,10 +59,8 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IteratorSpec fo
         && visited.len() == o.1 - self.1
         && forall(|i: USize|
             !(0 <= i && i < visited.len())
-            || (
-                <I as Idx>::index_is(visited[i].0, self.1 + i)
-                && visited[i].1 == &self.0[self.1 + i]
-            ))
+            || (<I as Idx>::index_is(visited[i].0, self.1 + i)
+                && visited[i].1 == &self.0[self.1 + i]))
     }
 
     #[thrust_macros::predicate]
@@ -93,11 +91,9 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IterEnumerated<
         o: <Self as thrust_models::Model>::Ty
     |
         !<Self as IteratorSpec>::produces(*it, s.push(e), o)
-        || (
-            (*it).1 + s.len() < (*it).0.len()
+        || ((*it).1 + s.len() < (*it).0.len()
             && <I as Idx>::index_is(e.0, (*it).1 + s.len())
-            && e.1 == &(*it).0[(*it).1 + s.len()]
-        )))]
+            && e.1 == &(*it).0[(*it).1 + s.len()])))]
     #[thrust_macros::lemma]
     pub fn yields_last(it: &Self) {}
 }

@@ -62,12 +62,10 @@ where
                         forall(|f1: Closure<F>|
                             forall(|f2: Closure<F>|
                                 forall(|b: <B as thrust_models::Model>::Ty|
-                                    !(
-                                        thrust_macros::hist_inv!(func, f1)
+                                    !(thrust_macros::hist_inv!(func, f1)
                                         && I::produces(iter, s.push(e1).push(e2), i)
                                         && thrust_macros::pre!(f1(e1))
-                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b)
-                                    )
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
                                     || thrust_macros::pre!(f2(e2)))))))))
     }
 
@@ -90,10 +88,8 @@ where
         && fs[visited.len()] == o.1
         && forall(|k: USize|
             !(0 <= k && k < visited.len())
-            || (
-                thrust_macros::hist_inv!(s0.1, fs[k])
-                && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])
-            ))
+            || (thrust_macros::hist_inv!(s0.1, fs[k])
+                && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])))
     }
 
     // What the map yields is what its closure returned from a state its `hist_inv!` reaches, so a
@@ -338,16 +334,10 @@ where
         && forall(|i: Int, j: Int| !(0 <= i && i < j && j < visited.len()) || f[i] < f[j])
         && forall(|k: Int|
             !(0 <= k && k < s.len())
-            || (
-                (
-                    !exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k)
-                    || Self::answers(s0.1, s, k, true)
-                )
-                && (
-                    exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k)
-                    || Self::answers(s0.1, s, k, false)
-                )
-            ))
+            || ((!exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k)
+                    || Self::answers(s0.1, s, k, true))
+                && (exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k)
+                    || Self::answers(s0.1, s, k, false))))
     }
 
     // `next`'s step, with the witnesses of `produces` named: the inner items are those the closure
@@ -387,10 +377,8 @@ where
         forall(|sbc: Seq<<I::Item as thrust_models::Model>::Ty>|
             forall(|fab: Array<Int, Int>|
                 forall(|fbc: Array<Int, Int>|
-                    !(
-                        Self::produces_at(a, ab, b, sab, fab)
-                        && Self::produces_at(b, bc, c, sbc, fbc)
-                    )
+                    !(Self::produces_at(a, ab, b, sab, fab)
+                        && Self::produces_at(b, bc, c, sbc, fbc))
                     || Self::produces_at(
                         a,
                         ab.concat(bc),
@@ -426,11 +414,9 @@ where
         && (result == None ==> <Self as IteratorSpec>::completed(self))
         && forall(|x: <I::Item as thrust_models::Model>::Ty|
             result == Some(x)
-            ==> (
-                <Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self)
+            ==> (<Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self)
                 && exists(|s: Seq<<I::Item as thrust_models::Model>::Ty>|
-                    I::produces((*self).0, s.push(x), (!self).0))
-            ))
+                    I::produces((*self).0, s.push(x), (!self).0))))
     )]
     fn next(&mut self) -> Option<I::Item> {
         // `skipped` records the items the closure rejected, for the loop invariant: the inner
@@ -584,23 +570,15 @@ where
     mid: <I as thrust_models::Model>::Ty
 |
     I::produces(iter, visited, mid)
-    && (
-        result == true
-        ==> (
-            exists(|fin: <I as thrust_models::Model>::Ty| I::completed(Mut::new(mid, fin)))
+    && (result == true
+        ==> (exists(|fin: <I as thrust_models::Model>::Ty| I::completed(Mut::new(mid, fin)))
             && forall(|k: USize|
-                0 <= k && k < visited.len() ==> thrust_macros::post!(f(visited[k]), true))
-        )
-    )
-    && (
-        result == false
-        ==> (
-            0 < visited.len()
+                0 <= k && k < visited.len() ==> thrust_macros::post!(f(visited[k]), true))))
+    && (result == false
+        ==> (0 < visited.len()
             && thrust_macros::post!(f(visited[visited.len() - 1]), false)
             && forall(|k: USize|
-                0 <= k && k < visited.len() - 1 ==> thrust_macros::post!(f(visited[k]), true))
-        )
-    )))]
+                0 <= k && k < visited.len() - 1 ==> thrust_macros::post!(f(visited[k]), true))))))]
 pub fn iter_all<I, F>(iter: I, f: F) -> bool
 where
     I: IteratorSpec,
