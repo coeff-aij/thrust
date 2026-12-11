@@ -2,8 +2,8 @@
 //!
 //! A specification is written inside an attribute or a macro call, where rustfmt leaves the text
 //! as it is. The regions formatted are the arguments of `#[thrust_macros::requires]`, `ensures`
-//! and `variant`, of `thrust_macros::invariant!`, `proof_assert!`, `assume!`, `ghost!` and `proof!`, the
-//! `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
+//! and `variant`, of `thrust_macros::invariant!`, `proof_assert!`, `assume!`, `ghost!` and
+//! `proof!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
 //! body of a `#[thrust_macros::predicate]` or `logic` function that is one expression. A bare
 //! name counts where the file imports it from `thrust_macros`.
 //!
@@ -49,6 +49,9 @@ const MAX_PASSES: usize = 4;
 
 /// Starts the reason of every region that fails a check of `--debug-check`.
 pub const CHECK_FAILED: &str = "debug check failed: ";
+
+/// Starts the reason of a region the printer broke, in any mode.
+pub const PRINTER_FAILED: &str = "printer failure: ";
 
 const SPEC_ATTRS: &[&str] = &["requires", "ensures", "variant"];
 const SPEC_MACROS: &[&str] = &["invariant", "proof_assert", "assume", "ghost", "proof"];
@@ -201,7 +204,7 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
         .and_then(|r| r.strip_prefix(open))
         .and_then(|r| r.strip_suffix(suffix))
         .and_then(|r| r.strip_suffix(close))
-        .ok_or("the printer changed the text around it")?;
+        .ok_or_else(|| format!("{PRINTER_FAILED}it changed the text around the region"))?;
     if debug_check {
         check_formatting(inner, formatted, region.kind)?;
     }
@@ -237,7 +240,9 @@ fn split_markers(text: &str) -> Result<(String, Vec<(usize, usize)>), String> {
         match c {
             GROUP_OPEN_CHAR => open.push(plain.len()),
             GROUP_CLOSE_CHAR => {
-                let start = open.pop().ok_or("the grouping markers are unbalanced")?;
+                let start = open
+                    .pop()
+                    .ok_or_else(|| format!("{CHECK_FAILED}the grouping markers are unbalanced"))?;
                 pairs.push((start, plain.len()));
             }
             _ => plain.push(c),
@@ -245,7 +250,7 @@ fn split_markers(text: &str) -> Result<(String, Vec<(usize, usize)>), String> {
     }
     match open.is_empty() {
         true => Ok((plain, pairs)),
-        false => Err("the grouping markers are unbalanced".to_owned()),
+        false => Err(format!("{CHECK_FAILED}the grouping markers are unbalanced")),
     }
 }
 

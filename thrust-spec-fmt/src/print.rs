@@ -2,8 +2,8 @@
 //! out Verus syntax. A group is printed on one line where it fits in [`crate::WIDTH`] and is
 //! broken otherwise:
 //!
-//! - a chain of the connectives (`&&`, `||`, `==>`) or of comparisons puts each operator at the head
-//!   of a line, one operand per line (each conjunct is one fact). The operators of `&&`, `||` and
+//! - a chain of the connectives (`&&`, `||`, `==>`) or of comparisons puts each operator at the
+//!   head of a line, one operand per line (each conjunct is one fact). The operators of `&&`, `||` and
 //!   `==>` stand flush with the first operand; those of the comparisons are indented by four;
 //! - a chain of arithmetic, bit or shift operators (`+ -`, `* / %`, `&`, `|`, `^`, `<< >>`; `+`
 //!   and `-` are one chain, as are `* / %`) is filled: where it breaks, consecutive operands
@@ -24,7 +24,8 @@
 //!   overflow where the last operand fits on its own line, which broke the brackets of a call
 //!   that fits (`a + f(` and a lone argument);
 //! - an operand that is a chain of an operator binding tighter than its parent's and does not fit
-//!   on a line is wrapped in parentheses so that its grouping shows; parentheses the source has around a chain, as an operand or under `!`, are used in the
+//!   on a line is wrapped in parentheses so that its grouping shows; parentheses the source has
+//!   around a chain, as an operand or under `!`, are used in the
 //!   same way and never removed, so a formula formatted once keeps the parentheses it was given.
 //!   The parentheses hug their content: `(` stands on the line of the first token of the chain
 //!   and `)` after its last token, and the lines between are indented by four. Rejected:
@@ -82,17 +83,16 @@ pub(crate) fn render(doc: Doc) -> String {
     out
 }
 
-/// Results by the node they are for and `indent_set_by_head`.
-type Memo<Node, Layout> = RefCell<HashMap<(*const Node, bool), Result<Layout, Unsupported>>>;
+type ChainMemo = HashMap<(*const syn::ExprBinary, bool), Result<Chain, Unsupported>>;
 
 pub(crate) struct Printer<'a> {
     lines: LineIndex<'a>,
-    /// The layout of each expression and each chain, by node and `indent_set_by_head`: a chain
-    /// asks for the layout of its last operand again to try the overflow, and without this the
-    /// layouts of a nest of brackets would be computed once per way to reach them, which is
-    /// exponential in the depth. The nodes stay where they are while a region is printed.
-    exprs: Memo<Expr, Doc>,
-    chains: Memo<syn::ExprBinary, Chain>,
+    /// The layout of each chain, by its node's address and `indent_set_by_head`: a chain asks
+    /// for the layout of its last operand again to try the overflow, and without this the layouts
+    /// of a nest of brackets would be computed once per way to reach them, which is exponential
+    /// in the depth. A printer serves one region, whose syntax tree stays where it is meanwhile,
+    /// so the addresses are valid keys.
+    chains: RefCell<ChainMemo>,
 }
 
 impl<'a> Printer<'a> {
@@ -100,7 +100,6 @@ impl<'a> Printer<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
         Printer {
             lines: LineIndex::new(text),
-            exprs: RefCell::default(),
             chains: RefCell::default(),
         }
     }
@@ -177,16 +176,6 @@ impl<'a> Printer<'a> {
     /// `expr`, which starts on the head line of a block whose continuation indent is already
     /// set (`indent_set_by_head`, see [`Self::layout`]) or not.
     fn expr_at(&self, expr: &Expr, indent_set_by_head: bool) -> Result<Doc, Unsupported> {
-        let key = (expr as *const Expr, indent_set_by_head);
-        if let Some(done) = self.exprs.borrow().get(&key) {
-            return done.clone();
-        }
-        let doc = self.lay_out_expr(expr, indent_set_by_head);
-        self.exprs.borrow_mut().insert(key, doc.clone());
-        doc
-    }
-
-    fn lay_out_expr(&self, expr: &Expr, indent_set_by_head: bool) -> Result<Doc, Unsupported> {
         if has_attrs(expr) {
             return Err("an expression has an attribute".to_owned());
         }
@@ -326,8 +315,8 @@ impl<'a> Printer<'a> {
     /// that bound one operand.
     ///
     /// The lines after the first are indented by four from the line the chain starts on. The
-    /// brackets that open on that line (`((3 * (`) share that one indent: where `indent_set_by_head`, the
-    /// chain starts on the head line of a block that has set it, and indents its lines by
+    /// brackets that open on that line (`((3 * (`) share that one indent: where `indent_set_by_head` is
+    /// set, the chain starts on the head line of a block that has set it, and indents its lines by
     /// nothing more. Only the first operand starts on the head line; the others start lines of
     /// their own.
     fn layout(
@@ -412,7 +401,12 @@ impl<'a> Printer<'a> {
         last: &Expr,
         indent_set_by_head: bool,
     ) -> Result<Option<Overflow>, Unsupported> {
-        let Some((tail, open_width)) = self.bracketed(parent, last, indent_set_by_head)? else {
+        let Some(Bracketed {
+            doc: tail,
+            open_width,
+            added_width,
+        }) = self.bracketed(parent, last, indent_set_by_head)?
+        else {
             return Ok(None);
         };
         let (head, before_last) = units.split_first().expect("a chain has an operand");
@@ -432,7 +426,7 @@ impl<'a> Printer<'a> {
             .clone()
             .expect("an operator before the last");
         width += op.len() + 2;
-        let last_width = op.len() + 1 + flat_width(&tail);
+        let last_width = op.len() + 1 + flat_width(&tail) + added_width;
         rest = rest.append(format!(" {op} ")).append(tail);
         Ok(Some(Overflow {
             head_width: width,
@@ -449,15 +443,16 @@ impl<'a> Printer<'a> {
         parent: &BinOp,
         expr: &Expr,
         indent_set_by_head: bool,
-    ) -> Result<Option<(Doc, usize)>, Unsupported> {
+    ) -> Result<Option<Bracketed>, Unsupported> {
         match expr {
             // A chain that binds tighter than `parent` is bracketed by the parentheses the
             // printer adds where it breaks, as formatting the result again will find it.
             Expr::Paren(_) | Expr::Binary(_) => match as_group(parent, expr) {
-                Some((binary, written)) => Ok(Some((
-                    self.block_in_parentheses(binary, written, indent_set_by_head)?,
-                    1,
-                ))),
+                Some((binary, written)) => Ok(Some(Bracketed {
+                    doc: self.block_in_parentheses(binary, written, indent_set_by_head)?,
+                    open_width: 1,
+                    added_width: if written { 0 } else { 2 },
+                })),
                 None => Ok(None),
             },
             Expr::Call(call) => {
@@ -465,10 +460,11 @@ impl<'a> Printer<'a> {
                 let Some(closure) = self.closure_head_width(&call.args)? else {
                     return Ok(None);
                 };
-                Ok(Some((
-                    self.overflow_call(self.expr(expr)?, indent_set_by_head),
-                    before + closure,
-                )))
+                Ok(Some(Bracketed {
+                    doc: self.overflow_call(self.expr(expr)?, indent_set_by_head),
+                    open_width: before + closure,
+                    added_width: 0,
+                }))
             }
             Expr::MethodCall(call) => {
                 let mut before = flat_width(&self.expr(&call.receiver)?) + 1;
@@ -479,17 +475,19 @@ impl<'a> Printer<'a> {
                 let Some(closure) = self.closure_head_width(&call.args)? else {
                     return Ok(None);
                 };
-                Ok(Some((
-                    self.overflow_call(self.expr(expr)?, indent_set_by_head),
-                    before + closure,
-                )))
+                Ok(Some(Bracketed {
+                    doc: self.overflow_call(self.expr(expr)?, indent_set_by_head),
+                    open_width: before + closure,
+                    added_width: 0,
+                }))
             }
             _ => Ok(None),
         }
     }
 
     /// A call that holds the break of a chain, whose brackets open on the head line: where the
-    /// indent is indent_set_by_head its arguments stay at it and the closing bracket goes back by four.
+    /// indent is set by the head (`indent_set_by_head`) its arguments stay at it and the closing
+    /// bracket goes back by four.
     fn overflow_call(&self, call: Doc, indent_set_by_head: bool) -> Doc {
         match indent_set_by_head {
             true => call.nest(-4),
@@ -599,7 +597,8 @@ impl<'a> Printer<'a> {
     ) -> Result<Doc, Unsupported> {
         let chain = self.layout(binary, false)?;
         let lines = chain.choose(chain.lines.clone(), Setting::bare(), 4);
-        // Where the indent is indent_set_by_head the lines stay at it and `)` goes back to the line's.
+        // Where the head has set the indent (`indent_set_by_head`) the lines stay at it and `)`
+        // goes back to the line's.
         let (inside, closing) = match indent_set_by_head {
             true => (0, -4),
             false => (4, 0),
@@ -896,6 +895,15 @@ fn is_fill(op: &BinOp) -> bool {
     matches!(precedence(op), Some(level) if level >= 4)
 }
 
+/// The last operand of a chain as the break of its overflow layout.
+struct Bracketed {
+    doc: Doc,
+    /// The width of what stands before the break.
+    open_width: usize,
+    /// The width of the parentheses the printer adds, which the flat layout does not show.
+    added_width: usize,
+}
+
 /// An operand of a chain, the operator before it (the first has none) and its width on one
 /// line.
 struct Unit {
@@ -1115,7 +1123,7 @@ fn has_attrs(expr: &Expr) -> bool {
         // Tokens syn did not parse have no attributes to speak of.
         Expr::Verbatim(_) => false,
         // syn's `Expr` is `non_exhaustive`: a form a later syn adds is taken to have none, and
-        // is not laid out either (see `lay_out_expr`).
+        // is not laid out either (see `expr_at`).
         _ => false,
     }
 }

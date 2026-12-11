@@ -10,7 +10,8 @@ fn format(src: &str) -> String {
 fn assert_no_check_failure(formatted: &super::Formatted) {
     for kept in &formatted.kept {
         assert!(
-            !kept.reason.starts_with(super::CHECK_FAILED),
+            !kept.reason.starts_with(super::CHECK_FAILED)
+                && !kept.reason.starts_with(super::PRINTER_FAILED),
             "line {}: {}",
             kept.line,
             kept.reason
@@ -616,6 +617,23 @@ fn f() {{}}
 
 #[test]
 fn one_pass_reaches_the_layout_of_the_next() {
+    // The operand that holds the break is at a width boundary for some name length.
+    for len in 8..=40 {
+        let name = |n: &str| n.repeat(len);
+        let probe = format!(
+            "{0} == ({1} + {2} * {3}) as usize * ({1} | {2} ^ {3} & {0})",
+            name("x"),
+            name("f"),
+            name("s"),
+            name("t")
+        );
+        let once = super::format_pass(&attr(&probe), true).unwrap().0;
+        assert_eq!(
+            super::format_pass(&once, true).unwrap().0,
+            once,
+            "length {len}"
+        );
+    }
     let name = |n: &str| n.repeat(20);
     let src = attr(&format!(
         "{} < {} << {} >> {} + {} * {} % {} / {}",
