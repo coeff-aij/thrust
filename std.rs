@@ -1952,6 +1952,7 @@ uint_div_ceil_spec!(u64, _extern_spec_u64_div_ceil);
 // A conversion to `U` that fails exactly when the value does not fit, specified through the
 // source type: `fits` says the value is one of `U`, and `converts_to` relates it to the `U` it
 // becomes.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait TryIntoSpec<U>: core::convert::TryInto<U> + thrust_models::Model
 where
@@ -2399,6 +2400,7 @@ fn _extern_spec_slice_split_off_first_mut<'a, T>(slice: &mut &'a mut [T]) -> Opt
     <[T]>::split_off_first_mut(slice)
 }
 
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait SliceIndexSpec<T>: std::slice::SliceIndex<[T]> + thrust_models::Model
 where
@@ -2677,6 +2679,7 @@ fn _extern_spec_slice_iter_mut_next<'a, T>(
 // iterator whose `next` panics outside it (one building an index) can implement the trait, and
 // `produces_refl` holds at the states that satisfy it. The laws are Creusot's; they let a loop
 // over a type parameter accumulate what `next` produced.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 #[thrust::def::iterator_spec]
 trait IteratorSpec: std::iter::Iterator + thrust_models::Model
@@ -4043,6 +4046,7 @@ where
 // `next_back` is specified once, through `produces_back`, as `next` is through `produces`
 // (Creusot's `DoubleEndedIteratorSpec`, creusot-std src/std/iter.rs). A type gets a `next_back`
 // by implementing the trait.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait DoubleEndedIteratorSpec: std::iter::DoubleEndedIterator + IteratorSpec
 where
@@ -4942,6 +4946,7 @@ fn _extern_spec_iterator_try_fold_control_flow<I, B, C, F>(it: &mut I, init: B, 
 
 // `into_iter` is specified once, through `into_iter_is`; a type gets an `into_iter` by
 // implementing the trait. An iterator is its own `into_iter`.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait IntoIteratorSpec: std::iter::IntoIterator + thrust_models::Model
 where
@@ -5132,11 +5137,7 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
 // `FromIterator::from_iter` is specified once for every type, as Creusot does (creusot-std
 // src/std/iter.rs, `FromIterator` and `FromIteratorSpec`): the iterator runs to completion and the
 // result is what `from_iter_post` relates to the items it produced. Its bounds on `I` are premises
-// of every crate impl of `from_iter`, which cannot state them itself (E0276). The specs hold of a
-// type only if its `FromIterator` impl is checked against them, so outside this file the trait is
-// implemented only for the crate's own types (`#[thrust::crate_types_only]`), as Creusot's, in a
-// foreign crate, can be by the orphan rule: std's `FromIterator` impls (`Option`, `String`, `()`)
-// are not checked.
+// of every crate impl of `from_iter`, which cannot state them itself (E0276).
 #[thrust::crate_types_only]
 #[thrust_macros::context]
 trait FromIteratorSpec<A>: std::iter::FromIterator<A> + thrust_models::Model
@@ -5359,6 +5360,7 @@ trait Invariant: thrust_models::Model {
 // and `min` by implementing it, as Creusot's `OrdLogic` does with `cmp_log`; the relation must
 // be functional, and `Ord` types must agree with `partial_cmp`, as std requires. A type with a
 // derived `PartialOrd` and no impl has the derive's lexicographic order (`analyze::derive`).
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 #[thrust::def::partial_ord_spec]
 trait PartialOrdSpec: PartialOrd + thrust_models::Model {

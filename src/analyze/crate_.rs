@@ -1204,76 +1204,89 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// Stops at an impl of a trait marked `#[thrust::sealed]` in a file other than the one that
-    /// defines the trait: `std.rs`, injected or compiled as a source file. Such a trait stands for
-    /// a std marker trait, which std's impls specialize on, and `std.rs` implements it for the
-    /// types std implements the marker for; another impl would make a spec impl specialized on it
-    /// claim std's specialized behaviour for a type std runs the general impl on.
-    fn check_sealed_impls(&self) {
+    /// The impls of the local traits marked with `attr` that lie outside the file defining the
+    /// trait, with the trait: `std.rs` defines them, injected or compiled as a source file (a test
+    /// of `std.rs`'s own impls includes it), so the file and not the injection marks its impls.
+    fn impls_outside_trait_file(&self, attr: &[rustc_span::Symbol]) -> Vec<(DefId, LocalDefId)> {
+        let source_map = self.tcx.sess.source_map();
+        let file_of =
+            |span: rustc_span::Span| source_map.lookup_source_file(span.lo()).name.clone();
+        let mut outside = Vec::new();
         for (trait_did, impls) in self.tcx.all_local_trait_impls(()) {
-            if !analyze::annot::has_thrust_attr(
-                self.tcx,
-                *trait_did,
-                &analyze::annot::sealed_path(),
-            ) {
+            if !analyze::annot::has_thrust_attr(self.tcx, *trait_did, attr) {
                 continue;
             }
-            let source_map = self.tcx.sess.source_map();
-            let file_of =
-                |span: rustc_span::Span| source_map.lookup_source_file(span.lo()).name.clone();
             let trait_file = file_of(self.tcx.def_span(*trait_did));
             for &impl_did in impls {
-                if file_of(self.tcx.def_span(impl_did)) == trait_file {
-                    continue;
+                if file_of(self.tcx.def_span(impl_did)) != trait_file {
+                    outside.push((*trait_did, impl_did));
                 }
-                self.tcx.dcx().span_fatal(
-                    self.tcx.def_span(impl_did),
-                    format!(
-                        "`{}` stands for a std marker trait and is implemented only in Thrust's \
-                         std.rs",
-                        self.tcx.def_path_str(*trait_did)
-                    ),
-                );
             }
+        }
+        outside
+    }
+
+    /// Stops at an impl of a trait marked `#[thrust::sealed]` outside the file that defines the
+    /// trait (`std.rs`). Such a trait stands for a std marker trait, which std's impls specialize
+    /// on, and `std.rs` implements it for the types std implements the marker for; another impl
+    /// would make a spec impl specialized on it claim std's specialized behaviour for a type std
+    /// runs the general impl on.
+    fn check_sealed_impls(&self) {
+        let outside = self.impls_outside_trait_file(&analyze::annot::sealed_path());
+        if let Some(&(trait_did, impl_did)) = outside.first() {
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(impl_did),
+                format!(
+                    "`{}` stands for a std marker trait and is implemented only in Thrust's \
+                     std.rs",
+                    self.tcx.def_path_str(trait_did)
+                ),
+            );
         }
     }
 
-    /// Stops at an impl of a trait marked `#[thrust::crate_types_only]`, outside the file that
-    /// defines it, for a type not defined in the crate. Such a trait carries `std.rs` specs that
-    /// hold of every type implementing it (`FromIteratorSpec` of `FromIterator::from_iter`), which
-    /// is sound only where the type's std trait impl is checked against them: a crate type's impl
-    /// is, std's (`Option`, `String`) is not. Creusot's spec trait, in a foreign crate, is
-    /// implemented only for the user's types by the orphan rule.
+    /// Stops at an impl of a trait marked `#[thrust::crate_types_only]` outside the file that
+    /// defines it (`std.rs`) for a type that is not the crate's own. Such a spec trait carries
+    /// `std.rs` contracts of a std trait's methods that hold of every type implementing it
+    /// (`IteratorSpec` of `Iterator::next`, `FromIteratorSpec` of `FromIterator::from_iter`), which
+    /// is sound only where the type's impl of the std trait is checked against them: a crate
+    /// type's impl is, std's (`RangeFrom`, `Option`) is not. Creusot's spec traits, in a crate of
+    /// their own, can be implemented only for the user's types, by the orphan rule; so the types
+    /// accepted are those the orphan rule counts as local, a crate type behind references and
+    /// `#[fundamental]` wrappers (`Box`, `Pin`).
     fn check_crate_types_only_impls(&self) {
-        for (trait_did, impls) in self.tcx.all_local_trait_impls(()) {
-            if !analyze::annot::has_thrust_attr(
-                self.tcx,
-                *trait_did,
-                &analyze::annot::crate_types_only_path(),
-            ) {
+        let attr = analyze::annot::crate_types_only_path();
+        for (trait_did, impl_did) in self.impls_outside_trait_file(&attr) {
+            let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
+            if self.is_crate_type(self_ty) {
                 continue;
             }
-            let source_map = self.tcx.sess.source_map();
-            let file_of =
-                |span: rustc_span::Span| source_map.lookup_source_file(span.lo()).name.clone();
-            let trait_file = file_of(self.tcx.def_span(*trait_did));
-            for &impl_did in impls {
-                if file_of(self.tcx.def_span(impl_did)) == trait_file {
-                    continue;
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(impl_did),
+                format!(
+                    "`{}` is implemented only for types of this crate: the specifications over it \
+                     hold of a type whose std trait impl Thrust checks against them, and that of \
+                     `{self_ty}` is not checked",
+                    self.tcx.def_path_str(trait_did)
+                ),
+            );
+        }
+    }
+
+    /// Whether `ty` is a type of the crate as the orphan rule counts one: an ADT it defines
+    /// (outside the injected `std.rs`), possibly behind references and `#[fundamental]` wrappers.
+    fn is_crate_type(&self, mut ty: mir_ty::Ty<'_>) -> bool {
+        loop {
+            match ty.kind() {
+                mir_ty::TyKind::Ref(_, inner, _) => ty = *inner,
+                mir_ty::TyKind::Adt(adt, args) if adt.is_fundamental() => ty = args.type_at(0),
+                mir_ty::TyKind::Adt(adt, _) => {
+                    return adt
+                        .did()
+                        .as_local()
+                        .is_some_and(|local| !analyze::is_injected_std(self.tcx, local));
                 }
-                let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
-                if self_ty.ty_adt_def().is_some_and(|adt| adt.did().is_local()) {
-                    continue;
-                }
-                self.tcx.dcx().span_fatal(
-                    self.tcx.def_span(impl_did),
-                    format!(
-                        "`{}` is implemented only for types of this crate: the specifications \
-                         over it hold of a type whose std trait impl Thrust checks against them, \
-                         and that of `{self_ty}` is not checked",
-                        self.tcx.def_path_str(*trait_did)
-                    ),
-                );
+                _ => return false,
             }
         }
     }
