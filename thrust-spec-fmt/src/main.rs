@@ -68,13 +68,15 @@ fn format_file(file: &Path, check: bool, debug_check: bool) -> bool {
             return false;
         }
     };
-    for kept in formatted.kept.iter().filter(|_| debug_check) {
-        eprintln!(
-            "{}:{}: left as written: {}",
-            file.display(),
-            kept.line,
-            kept.reason
-        );
+    if debug_check {
+        for kept in &formatted.kept {
+            eprintln!(
+                "{}:{}: left as written: {}",
+                file.display(),
+                kept.line,
+                kept.reason
+            );
+        }
     }
     if formatted.text == src {
         return true;

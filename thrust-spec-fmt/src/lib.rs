@@ -11,7 +11,7 @@
 //! ([`print`]), at the width of rustfmt's default. `==>`, which is not Rust, is parsed as `>>=`,
 //! the operator of the same width that binds as loosely and also to the right. A region that
 //! holds a comment or a form the printer does not lay out is kept as written. As with
-//! rustfmt's and Prettier's `--debug-check`, the checks that the result differs from the text only
+//! Prettier's `--debug-check`, the checks that the result differs from the text only
 //! in whitespace and the parentheses it adds run on request ([`format_source`] with `debug_check`,
 //! the command's `--debug-check`), and a region failing one is kept as written; the regions kept
 //! are reported then only. The tests run them over the ui test sources.
