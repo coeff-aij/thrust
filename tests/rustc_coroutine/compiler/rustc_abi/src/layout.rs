@@ -968,14 +968,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     optimizing.shuffle(&mut rng);
                 }
             } else {
-                // Rewrite (rewrites.md R8): `Map::new(it, f)` for `it.map(f)`.
-                let max_field_align = Map::new(fields_excluding_tail.iter(), thrust_macros::closure!(
-                    requires(true),
-                    ensures(true),
-                    |f: &F| -> u64 { f.align.bytes() },
-                ))
-                .max()
-                .unwrap_or(1);
+                let max_field_align =
+                    fields_excluding_tail.iter().map(|f| f.align.bytes()).max().unwrap_or(1);
                 // Rewrite (rewrites.md R8): `Map::new` of the niche's `available`, 0 without one,
                 // for `filter_map` of the niche and `map` of `available`: the two maxima agree,
                 // as `available` is never negative.
