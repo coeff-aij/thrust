@@ -23,7 +23,7 @@ pub(super) struct SpecAssumptions<'tcx> {
     /// The `ModelEq` bounds a body assumed at a type parameter or an unresolved projection, keyed
     /// by the typeck root of the def it was analysed under; see [`classify_spec_bounds`].
     assumed_spec_bounds: RefCell<HashMap<DefId, Vec<mir_ty::Clause<'tcx>>>>,
-    /// The spec bounds reported as not stated by the typeck root that needs them; see
+    /// The spec bounds reported as not stated, by the item that would state them; see
     /// [`Analyzer::report_unstated_spec_bound`].
     unstated_spec_bounds: RefCell<HashSet<(DefId, mir_ty::Clause<'tcx>)>>,
     /// The trait methods without a specification a body called, or a contract named by `pre!`, at
@@ -154,16 +154,28 @@ fn classify_spec_bounds<'tcx>(
     Ok(assumed)
 }
 
-/// The item whose where-clause states `clause` for `root`: the trait impl `root` is a method of
-/// when every type parameter `clause` names is the impl's, since a trait impl's method cannot add a
-/// bound (E0276), and `root` otherwise.
-fn bound_owner<'tcx>(tcx: TyCtxt<'tcx>, root: DefId, clause: mir_ty::Clause<'tcx>) -> DefId {
+/// Where a spec bound that `root` needs is stated.
+enum BoundSite {
+    /// In the where-clause of this item: a function, or the trait impl it is a method of.
+    Item(DefId),
+    /// In the declaration of the method of a crate trait that `root`, a trait impl's method,
+    /// implements, and then in `root`'s own: the bound names the method's own type parameters,
+    /// which a trait impl's method cannot bound beyond its trait's declaration (E0276).
+    TraitMethod(DefId),
+    /// Nowhere: as `TraitMethod`, for a method of a trait of another crate.
+    Unstatable,
+}
+
+/// Where `root` states `clause`: the trait impl `root` is a method of when every type parameter
+/// `clause` names is the impl's, the trait's declaration of the method when it names the method's
+/// own, and `root` itself otherwise.
+fn bound_site<'tcx>(tcx: TyCtxt<'tcx>, root: DefId, clause: mir_ty::Clause<'tcx>) -> BoundSite {
     let generics = tcx.generics_of(root);
     let Some(parent) = generics.parent else {
-        return root;
+        return BoundSite::Item(root);
     };
     if tcx.def_kind(parent) != (rustc_hir::def::DefKind::Impl { of_trait: true }) {
-        return root;
+        return BoundSite::Item(root);
     }
     let parent_count = generics.parent_count as u32;
     let fixed = clause
@@ -177,11 +189,40 @@ fn bound_owner<'tcx>(tcx: TyCtxt<'tcx>, root: DefId, clause: mir_ty::Clause<'tcx
             )
         })
     });
-    if own_param {
-        root
-    } else {
-        parent
+    if !own_param {
+        return BoundSite::Item(parent);
     }
+    match tcx.associated_item(root).trait_item_def_id {
+        Some(method) if method.is_local() => BoundSite::TraitMethod(method),
+        _ => BoundSite::Unstatable,
+    }
+}
+
+/// `clause` as a user writes it in a where-clause: a fixed associated type as
+/// `I: Iterator<Item = usize>` rather than `<I as Iterator>::Item == usize`.
+fn bound_text<'tcx>(tcx: TyCtxt<'tcx>, clause: mir_ty::Clause<'tcx>) -> String {
+    let Some(projection) = clause.as_projection_clause() else {
+        return clause.to_string();
+    };
+    let projection = projection.skip_binder();
+    let trait_ref = projection.projection_term.trait_ref(tcx);
+    let args: Vec<String> = trait_ref
+        .args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string())
+        .chain([format!(
+            "{} = {}",
+            tcx.item_name(projection.projection_term.def_id),
+            projection.term
+        )])
+        .collect();
+    format!(
+        "{}: {}<{}>",
+        trait_ref.self_ty(),
+        tcx.def_path_str(trait_ref.def_id),
+        args.join(", ")
+    )
 }
 
 fn trait_bound<'tcx>(
@@ -573,8 +614,8 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Reports, once per typeck root, a spec bound that a call of `target` needs at a type
-    /// parameter of `caller_def_id` and that its where-clauses do not state. The error is at the
-    /// item whose where-clause takes the bound ([`bound_owner`]).
+    /// parameter of `caller_def_id` and that its where-clauses do not state, once per item that
+    /// would state it ([`bound_site`]), at that item.
     fn report_unstated_spec_bound(
         &self,
         target: DefId,
@@ -582,32 +623,68 @@ impl<'tcx> Analyzer<'tcx> {
         caller_def_id: DefId,
         clause: mir_ty::Clause<'tcx>,
     ) {
-        let root = self.tcx.typeck_root_def_id(caller_def_id);
-        let clause = self.tcx.erase_regions(clause);
+        let tcx = self.tcx;
+        let root = tcx.typeck_root_def_id(caller_def_id);
+        let clause = tcx.erase_regions(clause);
+        let site = bound_site(tcx, root, clause);
+        let key = match site {
+            BoundSite::Item(item) | BoundSite::TraitMethod(item) => item,
+            BoundSite::Unstatable => root,
+        };
         if !self
             .spec_assumptions
             .unstated_spec_bounds
             .borrow_mut()
-            .insert((root, clause))
+            .insert((key, clause))
         {
             return;
         }
-        let owner = bound_owner(self.tcx, root, clause);
-        self.tcx
-            .dcx()
-            .struct_span_err(
-                self.tcx.def_span(owner),
+        let bound = bound_text(tcx, clause);
+        let needs = format!(
+            "the specification of `{}`, which `{}` reaches, needs it",
+            tcx.def_path_str_with_args(target, generic_args),
+            tcx.def_path_str(root),
+        );
+        let (span, message, help) = match site {
+            BoundSite::Item(item) => (
+                tcx.def_span(item),
                 format!(
-                    "spec bound `{clause}` is not stated: `{}` calls `{}`, whose specification \
-                     needs it",
-                    self.tcx.def_path_str(root),
-                    self.tcx.def_path_str_with_args(target, generic_args),
+                    "spec bound `{bound}` is not stated by `{}`: {needs}",
+                    tcx.def_path_str(item)
                 ),
-            )
-            .with_help(format!(
-                "add `{clause}` to the where-clause of `{}`",
-                self.tcx.def_path_str(owner)
-            ))
+                format!(
+                    "add `{bound}` to the where-clause of `{}`",
+                    tcx.def_path_str(item)
+                ),
+            ),
+            BoundSite::TraitMethod(method) => (
+                tcx.def_span(root),
+                format!(
+                    "spec bound `{bound}` is not stated by `{}`: {needs}",
+                    tcx.def_path_str(root)
+                ),
+                format!(
+                    "add `{bound}` to the where-clause of `{}`, the trait's declaration of this \
+                     method, and then to this method's",
+                    tcx.def_path_str(method)
+                ),
+            ),
+            BoundSite::Unstatable => (
+                tcx.def_span(root),
+                format!(
+                    "spec bound `{bound}` cannot be stated by `{}`: {needs}",
+                    tcx.def_path_str(root)
+                ),
+                format!(
+                    "the bound names the method's own type parameters, which only the declaration \
+                     of `{}`, a trait method of another crate, could bound",
+                    tcx.def_path_str(tcx.associated_item(root).trait_item_def_id.unwrap_or(root))
+                ),
+            ),
+        };
+        tcx.dcx()
+            .struct_span_err(span, message)
+            .with_help(help)
             .emit();
     }
 
