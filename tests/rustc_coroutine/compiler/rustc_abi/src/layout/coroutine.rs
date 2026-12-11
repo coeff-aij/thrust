@@ -14,7 +14,7 @@ use crate::rustc_index::{Idx, IdxRange, IndexSlice, IndexVec, IterEnumerated};
 use crate::case_study::USize;
 use crate::case_study::tracing::{debug, trace};
 use crate::case_study::{counts, lemmas, weights};
-use crate::case_study::iter::{Filter, Map, collect_index_vec, collect_index_vec_result, iter_all};
+use crate::case_study::iter::{Filter, Map, collect_index_vec, collect_index_vec_result};
 use SavedLocalEligibility::*;
 use std::iter::{self, Enumerate};
 use std::slice::IterMut;
@@ -2980,14 +2980,14 @@ pub fn layout<
     let variants = collect_index_vec_result::<VariantIdx, _, _, _>(Map::new(variant_iter, variant_layout_of))?;
     size = size.align_to(align.abi);
 
-    // Rewrite (rewrites.md R8): `iter_all(it, f)` for `it.all(f)`.
-    // The closure's contract is written, so `iter_all`'s `pre_all` reads `true` rather than an
-    // inferred precondition.
+    // The closure's contract is written, so the precondition std.rs's `all` requires of it at
+    // the states it reaches reads `true` rather than an inferred precondition.
     let uninhabited = prefix.uninhabited
-        || iter_all(
-            variants.iter(),
-            thrust_macros::closure!(requires(true), ensures(true), |v: &VariantLayout<FieldIdx>| -> bool { v.is_uninhabited() }),
-        );
+        || variants.iter().all(thrust_macros::closure!(
+            requires(true),
+            ensures(true),
+            |v: &VariantLayout<FieldIdx>| -> bool { v.is_uninhabited() },
+        ));
     let abi = BackendRepr::Memory { sized: true };
 
     Ok(LayoutData {
