@@ -181,7 +181,8 @@ fn format_region(src: &str, region: &Region) -> Result<Option<String>, String> {
         Kind::Args => printer.region_args(&stand_in, suffix)?,
         Kind::Body => printer.region_body(&stand_in, suffix)?,
     };
-    let rendered = print::render(pretty::RcDoc::text(prefix).append(doc.nest(indent as isize)));
+    let rendered =
+        print::render(pretty::RcDoc::text(prefix.to_owned()).append(doc.nest(indent as isize)));
     let formatted = rendered
         .strip_prefix(prefix)
         .and_then(|r| r.strip_prefix(open))

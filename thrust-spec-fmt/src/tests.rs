@@ -248,11 +248,9 @@ fn parenthesises_an_operand_that_must_break() {
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    (
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    (condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
         && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-        && condition_number_three(cccccccccccccc)
-    )
+        && condition_number_three(cccccccccccccc))
     ==> conclusion_of_the_implication(x)
 )]
 fn f() {}
@@ -267,11 +265,9 @@ fn parenthesises_the_right_operand_after_its_operator() {
         &src,
         "#[thrust_macros::requires(
     conclusion_of_the_implication(x)
-    ==> (
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    ==> (condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
         || condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-        || condition_number_three(cccccccccccccc)
-    )
+        || condition_number_three(cccccccccccccc))
 )]
 fn f() {}
 ",
@@ -279,16 +275,14 @@ fn f() {}
 }
 
 #[test]
-fn parenthesises_a_sum_under_a_comparison() {
+fn parenthesises_a_sum_under_a_comparison_and_hugs_the_parentheses() {
     let src = attr("first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa) + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb) == third_value_of_the_comparison(ccccccccccccc)");
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    (
-        first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa)
-            + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb)
-    )
-    == third_value_of_the_comparison(ccccccccccccc)
+    (first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa)
+            + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb))
+        == third_value_of_the_comparison(ccccccccccccc)
 )]
 fn f() {}
 ",
@@ -301,10 +295,8 @@ fn reuses_the_parentheses_of_the_source() {
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    (
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
-        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-    )
+    (condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb))
     ==> conclusion(x)
 )]
 fn f() {}
@@ -357,15 +349,13 @@ fn pairs_bounds_as_the_lint_does_with_the_divergences_stated() {
 }
 
 #[test]
-fn lays_out_parentheses_under_a_negation_as_a_block() {
+fn hugs_the_parentheses_under_a_negation() {
     let src = attr("!(condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)) || c(x)");
     assert_formats(
         &src,
         "#[thrust_macros::requires(
-    !(
-        condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
-        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
-    )
+    !(condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+        && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb))
     || c(x)
 )]
 fn f() {}
@@ -429,4 +419,100 @@ fn the_precedence_table_agrees_with_the_parser() {
             );
         }
     }
+}
+
+#[test]
+fn fills_a_sum_and_keeps_an_operand_that_breaks_on_its_own_lines() {
+    // Operands that fit pack onto a line; the next one starts a line where it does not fit.
+    let src = attr("value_of_a_long_name_aaaaaaaa + value_of_a_long_name_bbbbbbbb + value_of_a_long_name_cccccccc + value_of_a_long_name_dddddddd + value_of_a_long_name_eeeeeeeee + value_of_a_long_name_ffff < limit");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    (value_of_a_long_name_aaaaaaaa + value_of_a_long_name_bbbbbbbb + value_of_a_long_name_cccccccc
+            + value_of_a_long_name_dddddddd + value_of_a_long_name_eeeeeeeee
+            + value_of_a_long_name_ffff)
+        < limit
+)]
+fn f() {}
+",
+    );
+    // An operand that breaks occupies its own lines, and the next one starts a line; `+` and `-`
+    // are one chain.
+    let src = attr("short_a - weights::weight_at::<LocalIdx>(weight_sequence_of_the_layouts(local_layouts, length), picked_locals, picked_length_of_the_locals) + c + d");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    short_a
+        - weights::weight_at::<LocalIdx>(
+            weight_sequence_of_the_layouts(local_layouts, length),
+            picked_locals,
+            picked_length_of_the_locals
+        )
+        + c + d
+)]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn overflows_the_last_operand_into_its_brackets() {
+    // The head fits and the last operand does not fit on a line of its own.
+    let src = attr("x + function_with_a_long_name(argument_number_one_aaaaaaaa, argument_number_two_bbbbbbbbbb, argument_number_three_cccc)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    x + function_with_a_long_name(
+            argument_number_one_aaaaaaaa,
+            argument_number_two_bbbbbbbbbb,
+            argument_number_three_cccc
+        )
+)]
+fn f() {}
+",
+    );
+    // No parentheses are added around such an operand of a looser operator.
+    let src = attr("2 * (first_summand_of_the_sum(aaaaaaaaaaaaaaaaaaaaaa) + second_summand_of_the_sum(bbbbbbbbbbbbbbbbbbbbbb) + third_summand_of_the_sum(cccccccccccccc)) + d < b");
+    let out = format(&src);
+    assert!(out.contains("(2 * (\n"), "{out}");
+    assert!(!out.contains("\u{e000}"), "{out}");
+    assert_eq!(format(&out), out);
+}
+
+#[test]
+fn lays_out_the_lemma_requires_of_the_case_study_in_fewer_lines() {
+    let src = attr("exists(|b: USize, qa: USize, qi: USize| 3 * (super::weight_total::<FieldIdx, F>(new) - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len()) + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi) < b)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(exists(|b: USize, qa: USize, qi: USize|
+    (3 * (
+                super::weight_total::<FieldIdx, F>(new)
+                    - weights::weight_at::<LocalIdx>(
+                        super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                        *picked,
+                        (*picked).len()
+                    )
+                    + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+            )
+            + pow2(qa) + pow2(qi))
+        < b))]
+fn f() {}
+",
+    );
+}
+
+#[test]
+fn keeps_one_conjunct_or_comparison_operand_per_line() {
+    let src = attr("condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa) && c(x) && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb) && d(y)");
+    assert_formats(
+        &src,
+        "#[thrust_macros::requires(
+    condition_number_one_of_the_spec(aaaaaaaaaaaaaaaaa)
+    && c(x)
+    && condition_number_two_of_the_spec(bbbbbbbbbbbbbbbb)
+    && d(y)
+)]
+fn f() {}
+",
+    );
 }
