@@ -1030,18 +1030,11 @@ impl EnumDatatypeDef {
 /// [`type_fact_checks`]) are read from a provider.
 pub trait EnumDefProvider {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> EnumDatatypeDef;
-
-    /// Whether the definition of the enum `name` is registered, so that [`Self::enum_def`] has it.
-    fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool;
 }
 
 impl<T: EnumDefProvider> EnumDefProvider for &T {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> EnumDatatypeDef {
         <T as EnumDefProvider>::enum_def(self, name)
-    }
-
-    fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool {
-        <T as EnumDefProvider>::has_enum_def(self, name)
     }
 }
 
@@ -1502,11 +1495,11 @@ where
 
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
 /// every value of `ty`, as [`enum_payload_facts`] states them.
-pub fn int_range_type_facts<FV>(ty: &Type<FV>, defs: &dyn EnumDefProvider) -> Option<Refinement<FV>>
+pub fn int_range_type_facts<FV>(ty: &Type<FV>, defs: &dyn EnumDefProvider) -> Refinement<FV>
 where
     FV: chc::Var,
 {
-    Some(RefinedType::unrefined(ty.clone()).formula_with(Some(defs)))
+    RefinedType::unrefined(ty.clone()).formula_with(Some(defs))
 }
 
 /// Variables a quantifier binds, with their sorts.
@@ -1537,17 +1530,23 @@ where
 }
 
 /// The facts of a logic function's value of result type `ty` ([`logic_fn_value_facts`]) as a
-/// formula about `value`, as [`int_range_type_formula`] states those of every value.
+/// formula about `value`, in their checked form ([`logic_fn_value_fact_checks`]), an enum's payload
+/// as `is_C(v) => facts(sel_C(v))`, which needs no existential, so that it is stated as a law over
+/// the function's parameters. `None` when there are none, and when a recursive enum's cannot be
+/// stated, of which the definition's check is an error.
 pub fn logic_fn_value_formula<W>(
     ty: &Type<Closed>,
     value: chc::Term<W>,
-    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
     defs: &dyn EnumDefProvider,
-) -> Option<(QuantifiedVars, chc::Formula<W>)>
+) -> Option<chc::Formula<W>>
 where
     W: chc::Var,
 {
-    facts_formula(logic_fn_value_facts(ty, defs), value, fresh)
+    let checks = logic_fn_value_fact_checks(ty, defs).ok()?;
+    let (_, formula) = facts_formula(checks, value, || {
+        unreachable!("a check states no existential")
+    })?;
+    Some(formula)
 }
 
 /// `facts` about `value`, with a variable `fresh` makes for each existential; `None` when `facts`
@@ -1677,7 +1676,7 @@ impl<'a> FactsCx<'a> {
 
 /// The facts of every value of `ty` ([`RefinedType::formula_with`]) as an obligation on a value,
 /// for a value made from a logical term, whose arithmetic is unbounded: the same traversal, with
-/// each enum payload checked as `forall f. v = C(f) => checks(f)` for each variant. A recursive
+/// each enum payload checked as `is_C(v) => checks(sel_C(v))` for each variant. A recursive
 /// enum whose payloads hold integers with facts cannot be checked by a finite formula: the error
 /// names it.
 pub fn type_fact_checks(
@@ -1720,7 +1719,7 @@ pub fn logic_fn_value_fact_checks(
 
 /// The facts of the elements of the sequences a value of `ty` holds, the part of its facts
 /// ([`RefinedType::formula_with`]) that [`logic_fn_value_facts`] leaves out, in their checked form
-/// (an enum's payload as `forall f. v = C(f) => facts(f)`), which needs no existential, so that it
+/// (an enum's payload as `is_C(v) => facts(sel_C(v))`), which needs no existential, so that it
 /// is stated alike as an obligation, as an assumption and as a premise. A logic function's value
 /// has those of its result type where its arguments have those of their parameters' types, as a
 /// Creusot logic function's `ensures` holds where its `requires` does
@@ -1961,7 +1960,7 @@ fn enum_value<V: Clone>(
 /// mode, an integer's range when [`int_range_mode`] is on). Assumed:
 /// `exists f. discr(v) = d => v = C(f) && facts(f)`, quantifier-free in a clause body; where the
 /// variant is the value's, `f` is its payload, and elsewhere the implication holds for any `f`.
-/// Checked: `forall f. v = C(f) => facts(f)`. Both say of the value's payload what the facts of
+/// Checked: `is_C(v) => facts(sel_C(v))`. Both say of the value's payload what the facts of
 /// its type say, and nothing of the other variants.
 ///
 /// An enum type inside its own payload (the same type, as a recursive definition makes it) gets no
@@ -2027,9 +2026,7 @@ fn assumed_variant_facts(
     facts.guarded(discr.into())
 }
 
-/// `is_C(v) => checks(sel_C(v))` of `variant` of `ty`, the selector form of
-/// `forall f. v = C(f) => checks(f)`, quantifier-free; top when
-/// its fields have no facts.
+/// `is_C(v) => checks(sel_C(v))` of `variant` of `ty`; top when its fields have no facts.
 fn checked_variant_facts(
     ty: &EnumType<Closed>,
     variant: EnumVariant,
@@ -3221,7 +3218,7 @@ impl<FV> RefinedType<FV> {
                     return formula;
                 }
                 // Those of an element are those of a value of its type. Its enums' payloads are
-                // stated in their checked form, `forall f. v = C(f) => facts(f)`, which needs no
+                // stated in their checked form, `is_C(v) => facts(sel_C(v))`, which needs no
                 // existential under the element's quantifier.
                 let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
                 cx.seq_depth += 1;

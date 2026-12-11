@@ -604,10 +604,6 @@ impl refine::EnumDefProvider for Rc<RefCell<EnumDefs>> {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> rty::EnumDatatypeDef {
         self.borrow().find_by_name(name).unwrap().clone()
     }
-
-    fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool {
-        self.borrow().find_by_name(name).is_some()
-    }
 }
 
 pub type Env = refine::Env<Rc<RefCell<EnumDefs>>>;
@@ -2045,8 +2041,8 @@ impl<'tcx> Analyzer<'tcx> {
                         system.push_clause(clause);
                     }
                 });
+                let facts = self.logic_fn_result_facts(&pred, &arg_sorts, &ret);
                 let mut system = self.system.borrow_mut();
-                let facts = self.logic_fn_result_facts(&mut system, &pred, &arg_sorts, &ret);
                 let facts = match (facts, elem_law) {
                     (Some(facts), Some(law)) => Some(facts.and(law)),
                     (facts, law) => facts.or(law),
@@ -2073,26 +2069,17 @@ impl<'tcx> Analyzer<'tcx> {
     /// ([`Self::logic_fn_elem_law`]) and join them in an opaque declaration's `:law`. Its
     /// definition has them at every argument ([`Self::checked_logic_fn_body`]), so they hold of
     /// every interpretation an opaque declaration stands for, as the value of an opaque function in
-    /// Dafny or Verus keeps the constraint of its result type. `None` when the type states none,
-    /// and when stating them needs an existential (the payload of an enum):
-    /// a law of the form `forall params. exists payload. ..` has no test with PCSat, so that
-    /// declaration keeps no law.
+    /// Dafny or Verus keeps the constraint of its result type; an enum's payloads are stated by
+    /// selectors, with no existential. `None` when the type states none.
     fn logic_fn_result_facts(
         &self,
-        system: &mut chc::System,
         pred: &chc::UserDefinedPred,
         arg_sorts: &IndexVec<chc::TermVarIdx, chc::Sort>,
         ret: &rty::Type<rty::Closed>,
     ) -> Option<chc::Formula> {
         let args = arg_sorts.indices().map(chc::Term::var).collect();
         let value = chc::Term::user_defined_fn(pred.clone(), ret.to_sort(), args);
-        let (payloads, facts) = rty::logic_fn_value_formula(
-            ret,
-            value,
-            || system.new_user_quantified_var(),
-            &self.enum_defs,
-        )?;
-        payloads.is_empty().then_some(facts)
+        rty::logic_fn_value_formula(ret, value, &self.enum_defs)
     }
 
     /// The definition of the logic function `pred` from its `body`, and the clauses checking that

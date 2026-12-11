@@ -151,10 +151,6 @@ impl EnumDefProvider for NoEnums {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> crate::rty::EnumDatatypeDef {
         panic!("no enum {name:?} is registered")
     }
-
-    fn has_enum_def(&self, _name: &chc::DatatypeSymbol) -> bool {
-        false
-    }
 }
 
 fn seq(elem: Type<Closed>) -> Type<Closed> {
