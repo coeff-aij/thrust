@@ -2402,9 +2402,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                         self.tcx.dcx().span_fatal(
                             param.pat.span,
                             format!(
-                                "thrust: the `char`s of a variable of type `{param_ty}` cannot \
-                                 all be given their code points: `{}` recurs in its own \
-                                 payload or is nested too deep",
+                                "thrust: the facts of a variable of type `{param_ty}` cannot \
+                                 all be stated: `{}` recurs in its own payload or is nested too \
+                                 deep",
                                 enum_ty.display()
                             ),
                         )

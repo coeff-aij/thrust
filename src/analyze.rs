@@ -2210,8 +2210,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// have those of their parameters' types `params`, as a formula over its parameters; `None`
     /// when `ret` states none. The premise is that of a Creusot logic function whose `requires` is
     /// the premise and whose `ensures` is the conclusion: its axiom states the `ensures` where the
-    /// `requires` holds. An argument whose elements lack the facts, such as a value a quantifier
-    /// binds without `THRUST_INT_RANGE`, may give a value whose elements lack them (an identity
+    /// `requires` holds. An argument whose elements lack the facts, such as one inside the payload
+    /// of an enum that recurs in its own payload, may give a value whose elements lack them (an identity
     /// function), so the facts are not stated of every value, unlike those outside sequences
     /// (`rty::logic_fn_value_facts`). Where `guard`, the domain of the definition, does not make
     /// it total ([`Self::checked_logic_fn_body`]), the premise includes it, since the body is

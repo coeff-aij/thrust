@@ -1500,210 +1500,6 @@ where
     )
 }
 
-/// The index variable of the formula over the elements of a sequence at nesting `depth`
-/// ([`char_domain_formula`]). The identifiers are reserved, as [`seq_elem_var`]'s is.
-fn char_seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
-    assert!(depth < 0x1_0000, "sequence nested too deep");
-    chc::UserQuantifiedVarId::from_usize(0xFFFC_0000 + depth)
-}
-
-/// The code points of the `char`s a value of `ty` holds, as a quantifier-free formula about
-/// `value` but for the elements of a sequence: through tuples, pointers (the current and final
-/// values of a `&mut`), the payloads of enums, each variant's as `is_C(v) => facts(sel_C(v))`, and
-/// the elements of sequences, as `forall k. 0 <= k < len(v) => facts(v[k])`. `Ok(None)` when it
-/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them, and is
-/// rejected where this is an error ([`binder_facts_formula`]); the enums of `ty` are registered
-/// (`defs`).
-///
-/// An enum met again inside its own payload, or nested past [`ENUM_NESTING_LIMIT`], cannot be
-/// followed by a finite formula: when a `char` is in it, the error names it, as
-/// [`type_fact_checks`] names a recursive enum it cannot check.
-pub fn char_domain_formula<V>(
-    ty: &Type<Closed>,
-    value: chc::Term<V>,
-    defs: &dyn EnumDefProvider,
-) -> Result<Option<chc::Formula<V>>, Type<Closed>>
-where
-    V: Clone,
-{
-    char_domain_within(ty, value, defs, &mut Vec::new(), 0)
-}
-
-fn char_domain_within<V>(
-    ty: &Type<Closed>,
-    value: chc::Term<V>,
-    defs: &dyn EnumDefProvider,
-    enclosing: &mut Vec<EnumType<Closed>>,
-    seq_depth: usize,
-) -> Result<Option<chc::Formula<V>>, Type<Closed>>
-where
-    V: Clone,
-{
-    let conj = |a: Option<chc::Formula<V>>, b: Option<chc::Formula<V>>| match (a, b) {
-        (Some(a), Some(b)) => Some(a.and(b)),
-        (a, b) => a.or(b),
-    };
-    match ty {
-        Type::Char => Ok(Some(char_code_point_formula(value))),
-        Type::Tuple(tuple) => {
-            let mut facts = None;
-            for (index, elem) in tuple.elems.iter().enumerate() {
-                let part = value.clone().tuple_proj(index);
-                facts = conj(
-                    facts,
-                    char_domain_within(&elem.ty, part, defs, enclosing, seq_depth)?,
-                );
-            }
-            Ok(facts)
-        }
-        Type::Pointer(pointer) => {
-            let current = pointer.kind.deref_term(value.clone());
-            let current =
-                char_domain_within(&pointer.elem.ty, current, defs, enclosing, seq_depth)?;
-            if !pointer.is_mut() {
-                return Ok(current);
-            }
-            let final_ = value.mut_final();
-            let final_ = char_domain_within(&pointer.elem.ty, final_, defs, enclosing, seq_depth)?;
-            Ok(conj(current, final_))
-        }
-        Type::Seq { elem, .. } => {
-            let var = char_seq_elem_var(seq_depth);
-            let k = chc::Term::UserQuantifiedVar(chc::Sort::int(), var);
-            let nth = value.clone().seq_nth(k.clone());
-            let Some(elem) = char_domain_within(&elem.ty, nth, defs, enclosing, seq_depth + 1)?
-            else {
-                return Ok(None);
-            };
-            let in_bounds = chc::Formula::Atom(chc::Atom::new(
-                chc::KnownPred::GREATER_THAN_OR_EQUAL.into(),
-                vec![k.clone(), chc::Term::int(0)],
-            ))
-            .and(chc::Formula::Atom(chc::Atom::new(
-                chc::KnownPred::LESS_THAN.into(),
-                vec![k, value.seq_len()],
-            )));
-            Ok(Some(chc::Formula::forall(
-                vec![(var, chc::Sort::int())],
-                in_bounds.implies(elem),
-            )))
-        }
-        Type::Enum(enum_ty) => enum_char_domain(enum_ty, value, defs, enclosing, seq_depth),
-        Type::Int(_)
-        | Type::UInt(_)
-        | Type::BitVec(_)
-        | Type::Bool
-        | Type::String
-        | Type::Opaque
-        | Type::Never
-        | Type::Param(_)
-        | Type::Alias(_)
-        | Type::Function(_)
-        | Type::Array(_) => Ok(None),
-    }
-}
-
-/// [`char_domain_formula`] of a value of the enum type `enum_ty`: `is_C(v) => facts(sel_C(v))` of
-/// each variant whose fields hold `char`s.
-fn enum_char_domain<V>(
-    enum_ty: &EnumType<Closed>,
-    value: chc::Term<V>,
-    defs: &dyn EnumDefProvider,
-    enclosing: &mut Vec<EnumType<Closed>>,
-    seq_depth: usize,
-) -> Result<Option<chc::Formula<V>>, Type<Closed>>
-where
-    V: Clone,
-{
-    if enclosing.contains(enum_ty) || enclosing.len() >= ENUM_NESTING_LIMIT {
-        let ty = Type::Enum(enum_ty.clone());
-        return if holds_char(&ty, defs, &mut Vec::new()) {
-            Err(ty)
-        } else {
-            Ok(None)
-        };
-    }
-    enclosing.push(enum_ty.clone());
-    let sort = chc::DatatypeSort::new(enum_ty.symbol.clone(), enum_ty.arg_sorts());
-    let mut facts = None;
-    for variant in enum_ty.variants(defs) {
-        let mut fields = None;
-        for (index, field_ty) in variant.field_tys.iter().enumerate() {
-            let field = chc::Term::datatype_selector(
-                sort.clone(),
-                variant.ctor.clone(),
-                index,
-                field_ty.to_sort(),
-                value.clone(),
-            );
-            let field = char_domain_within(field_ty, field, defs, enclosing, seq_depth)?;
-            fields = match (fields, field) {
-                (Some(a), Some(b)) => Some(chc::Formula::and(a, b)),
-                (a, b) => a.or(b),
-            };
-        }
-        let Some(fields) = fields else {
-            continue;
-        };
-        let is_variant = chc::Formula::Atom(chc::Atom::new(
-            chc::Pred::Tester(variant.ctor.clone()),
-            vec![value.clone()],
-        ));
-        let variant_facts = is_variant.implies(fields);
-        facts = Some(match facts {
-            Some(facts) => chc::Formula::and(facts, variant_facts),
-            None => variant_facts,
-        });
-    }
-    enclosing.pop();
-    Ok(facts)
-}
-
-/// Whether a value of `ty` holds a `char`, through tuples, pointers, sequences and the payloads of
-/// enums whose definitions are registered.
-fn holds_char(
-    ty: &Type<Closed>,
-    defs: &dyn EnumDefProvider,
-    visited: &mut Vec<chc::DatatypeSymbol>,
-) -> bool {
-    match ty {
-        Type::Char => true,
-        Type::Tuple(tuple) => tuple
-            .elems
-            .iter()
-            .any(|elem| holds_char(&elem.ty, defs, visited)),
-        Type::Pointer(pointer) => holds_char(&pointer.elem.ty, defs, visited),
-        Type::Seq { elem, .. } => holds_char(&elem.ty, defs, visited),
-        Type::Enum(enum_ty) if visited.contains(&enum_ty.symbol) => enum_ty
-            .args
-            .iter()
-            .any(|arg| holds_char(&arg.ty, defs, visited)),
-        Type::Enum(enum_ty) if !defs.has_enum_def(&enum_ty.symbol) => false,
-        Type::Enum(enum_ty) => {
-            visited.push(enum_ty.symbol.clone());
-            let found = enum_ty.variants(defs).iter().any(|variant| {
-                variant
-                    .field_tys
-                    .iter()
-                    .any(|field_ty| holds_char(field_ty, defs, visited))
-            });
-            visited.pop();
-            found
-        }
-        Type::Int(_)
-        | Type::UInt(_)
-        | Type::BitVec(_)
-        | Type::Bool
-        | Type::String
-        | Type::Opaque
-        | Type::Never
-        | Type::Param(_)
-        | Type::Alias(_)
-        | Type::Function(_)
-        | Type::Array(_) => false,
-    }
-}
-
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
 /// every value of `ty`, as [`enum_payload_facts`] states them.
 pub fn int_range_type_facts<FV>(ty: &Type<FV>, defs: &dyn EnumDefProvider) -> Option<Refinement<FV>>
@@ -1717,10 +1513,9 @@ where
 pub type QuantifiedVars = Vec<(chc::UserQuantifiedVarId, chc::Sort)>;
 
 /// The facts [`RefinedType::formula_with`] states of every value of `ty`, as a formula about
-/// `value`: the ranges of its integers through tuples, pointers, sequences and enum payloads when
-/// [`int_range_mode`] is on, and `0 <=` of the unsigned integers `ty` holds through tuples,
-/// pointers and sequences when it is off; and in every mode the code points of its `char`s. `None`
-/// when there are none.
+/// `value`, through tuples, pointers, sequences and enum payloads: `0 <=` of its unsigned integers,
+/// the code points of its `char`s and the lengths of its arrays in every mode, and the bit widths
+/// of its integers when [`int_range_mode`] is on. `None` when there are none.
 ///
 /// A binding is assumed to have these facts, so a variable that stands for a binding of a proof,
 /// such as a law's, ranges over them: the law's quantifier gets them as a premise. Their
@@ -1984,20 +1779,11 @@ pub fn domain_guard<V>(ty: &Type<Closed>, value: chc::Term<V>) -> Option<chc::Te
 where
     V: Clone,
 {
-    facts_guard(ty, value, true)
-}
-
-/// [`domain_guard`] with the ranges of the integers only when `ranges` is set.
-fn facts_guard<V>(ty: &Type<Closed>, value: chc::Term<V>, ranges: bool) -> Option<chc::Term<V>>
-where
-    V: Clone,
-{
     let conj = |a: Option<chc::Term<V>>, b: Option<chc::Term<V>>| match (a, b) {
         (Some(a), Some(b)) => Some(a.and(b)),
         (a, b) => a.or(b),
     };
     match ty {
-        Type::Int(_) | Type::UInt(_) if !ranges => None,
         Type::Int(_) | Type::UInt(_) => {
             let bounds = int_range_bounds(ty, value)?;
             // `lower` is `x >= min` and `upper` is `x < end`.
@@ -2011,23 +1797,18 @@ where
             });
             conj(lower.flatten(), upper.flatten())
         }
-        Type::Char if !ranges => None,
         Type::Char => Some(char_code_point_term(value)),
         Type::Tuple(tuple) => tuple
             .elems
             .iter()
             .enumerate()
-            .map(|(index, elem)| facts_guard(&elem.ty, value.clone().tuple_proj(index), ranges))
+            .map(|(index, elem)| domain_guard(&elem.ty, value.clone().tuple_proj(index)))
             .fold(None, conj),
         Type::Pointer(pointer) => {
-            let current = facts_guard(
-                &pointer.elem.ty,
-                pointer.kind.deref_term(value.clone()),
-                ranges,
-            );
+            let current = domain_guard(&pointer.elem.ty, pointer.kind.deref_term(value.clone()));
             let final_ = pointer
                 .is_mut()
-                .then(|| facts_guard(&pointer.elem.ty, value.mut_final(), ranges))
+                .then(|| domain_guard(&pointer.elem.ty, value.mut_final()))
                 .flatten();
             conj(current, final_)
         }
@@ -2040,13 +1821,12 @@ where
 }
 
 /// The values a variable an annotation's `forall` or `exists` binds at type `ty` ranges over, as
-/// a formula about `value`, with the variables it states as existentials (the payloads of enums).
-/// With [`int_range_mode`] on, they are the facts of every value of `ty`
-/// ([`int_range_type_formula`]), which values have in enum payloads too. With it off, a value's
-/// enum payloads have no facts of their integers, so a variable matched against one (`exists(|x|
-/// r == Ok(x))`, `forall(|i| r == Some(i) ==> ..)`) ranges over every integer, and only the
-/// lengths of arrays, through tuples and pointers, and the code points of `char`s
-/// ([`char_domain_formula`]) are stated. An error names an enum whose `char`s cannot be stated.
+/// a formula about `value`, with the variables it states as existentials (the payloads of enums):
+/// the facts of every value of `ty` ([`int_range_type_formula`]), which a value has in an enum's
+/// payload too, so a variable matched against one (`exists(|x| r == Ok(x))`,
+/// `forall(|i| r == Some(i) ==> ..)`) has what the payload has. An error names an enum whose
+/// payloads' facts no finite formula states ([`type_fact_checks`]): they are left out of the facts,
+/// so a variable over its type would range over values the type does not have.
 pub fn binder_facts_formula<V>(
     ty: &Type<Closed>,
     value: chc::Term<V>,
@@ -2056,19 +1836,8 @@ pub fn binder_facts_formula<V>(
 where
     V: chc::Var,
 {
-    // With the option on, the facts below state the code points too, so `chars` is computed only
-    // for its error.
-    let chars = char_domain_formula(ty, value.clone(), defs)?;
-    if int_range_mode() != IntRange::Off {
-        return Ok(int_range_type_formula(ty, value, fresh, defs));
-    }
-    let lengths = facts_guard(ty, value, false)
-        .map(|guard| chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))));
-    let facts = match (lengths, chars) {
-        (Some(lengths), Some(chars)) => Some(lengths.and(chars)),
-        (lengths, chars) => lengths.or(chars),
-    };
-    Ok(facts.map(|facts| (Vec::new(), facts)))
+    type_fact_checks(ty, defs)?;
+    Ok(int_range_type_formula(ty, value, fresh, defs))
 }
 
 /// A value of `ty` that has the facts of its type (`type_fact_checks`), for the value of a logic
@@ -2259,7 +2028,7 @@ fn assumed_variant_facts(
 }
 
 /// `is_C(v) => checks(sel_C(v))` of `variant` of `ty`, the selector form of
-/// `forall f. v = C(f) => checks(f)`, quantifier-free as [`char_domain_formula`]'s is; top when
+/// `forall f. v = C(f) => checks(f)`, quantifier-free; top when
 /// its fields have no facts.
 fn checked_variant_facts(
     ty: &EnumType<Closed>,
