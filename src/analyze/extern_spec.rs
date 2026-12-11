@@ -778,10 +778,24 @@ impl<'tcx> Analyzer<'tcx> {
             .trait_spec_premises
             .borrow_mut()
             .insert(root, premises.clone());
-        // An analyzed call that runs the impl at an instance reuses the analysis made under them,
-        // so they are checked there as the bounds it assumed ([`Self::check_reused_spec_bounds`]).
-        self.record_assumed_spec_bounds(root, premises.clone());
         premises
+    }
+
+    /// Records the trait spec premises of every crate impl method as bounds its analysis assumes,
+    /// before any body is analyzed: an analyzed call that runs the impl at an instance reuses the
+    /// analysis made under them, so they are checked there ([`Self::check_reused_spec_bounds`]).
+    pub fn record_trait_spec_premises(&self) {
+        for (_, impls) in self.tcx.all_local_trait_impls(()) {
+            for &impl_did in impls {
+                for &item in self.tcx.associated_item_def_ids(impl_did.to_def_id()) {
+                    if !matches!(self.tcx.def_kind(item), rustc_hir::def::DefKind::AssocFn) {
+                        continue;
+                    }
+                    let premises = self.trait_spec_premises(item);
+                    self.record_assumed_spec_bounds(item, premises);
+                }
+            }
+        }
     }
 
     fn uncached_trait_spec_premises(&self, root: DefId) -> Vec<mir_ty::Clause<'tcx>> {

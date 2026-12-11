@@ -5132,7 +5132,12 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
 // `FromIterator::from_iter` is specified once for every type, as Creusot does (creusot-std
 // src/std/iter.rs, `FromIterator` and `FromIteratorSpec`): the iterator runs to completion and the
 // result is what `from_iter_post` relates to the items it produced. Its bounds on `I` are premises
-// of every crate impl of `from_iter`, which cannot state them itself (E0276).
+// of every crate impl of `from_iter`, which cannot state them itself (E0276). The specs hold of a
+// type only if its `FromIterator` impl is checked against them, so outside this file the trait is
+// implemented only for the crate's own types (`#[thrust::crate_types_only]`), as Creusot's, in a
+// foreign crate, can be by the orphan rule: std's `FromIterator` impls (`Option`, `String`, `()`)
+// are not checked.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait FromIteratorSpec<A>: std::iter::FromIterator<A> + thrust_models::Model
 where
