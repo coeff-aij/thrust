@@ -1,9 +1,9 @@
-//@error-in-other-file: Unsat
+//@error-in-other-file: covers only some of its instances
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `local_iterator_override_collect_own_spec` (pass) with an own spec whose precondition std.rs's
-// `collect` contract does not imply.
+// `Up`'s `collect` has a spec of its own at `B = Vec<i64>`, an extern spec, while std.rs's
+// `collect` contract covers every `B: FromIteratorSpec<i64>`: the impl's contract is checked
+// against the trait's once, over its type parameters, which this one does not cover.
 use thrust_models::{exists, forall, Model, model::{Int, Mut, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -66,7 +66,7 @@ impl IteratorSpec for Up {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(it.n == 0)]
+#[thrust_macros::requires(0 <= it.n && it.n <= 3)]
 #[thrust_macros::ensures(
     exists(|done: Up, fin: Up|
         <Up as IteratorSpec>::produces(it, result, done)

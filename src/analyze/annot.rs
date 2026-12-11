@@ -32,6 +32,7 @@ thrust_paths! {
     attr;
     trusted_path = "trusted";
     sealed_path = "sealed";
+    crate_types_only_path = "crate_types_only";
     opaque_path = "opaque";
     split_goals_path = "split_goals";
     reveal_path = "reveal";
