@@ -1680,8 +1680,8 @@ pub fn type_fact_checks(
 /// every value of `ty` ([`RefinedType::formula_with`]) but for those of the elements of sequences.
 /// Its definition is made total only by the quantifier-free facts of its parameters' types
 /// ([`domain_guard`]), which do not state the elements' either, so an argument whose elements lack
-/// them, such as a value a quantifier binds, may give a value whose elements lack them too (an
-/// identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
+/// them, such as one inside the payload of an enum that recurs in its own payload, may give a
+/// value whose elements lack them too (an identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
 pub fn logic_fn_value_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
     cx.seq_elems = SeqElems::Without;
