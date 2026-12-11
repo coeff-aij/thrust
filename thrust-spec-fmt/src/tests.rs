@@ -2,7 +2,20 @@ use super::{format_source, token_texts};
 use syn::Expr;
 
 fn format(src: &str) -> String {
-    format_source(src, true).unwrap().text
+    let formatted = format_source(src, true).unwrap();
+    assert_no_check_failure(&formatted);
+    formatted.text
+}
+
+fn assert_no_check_failure(formatted: &super::Formatted) {
+    for kept in &formatted.kept {
+        assert!(
+            !kept.reason.starts_with(super::CHECK_FAILED),
+            "line {}: {}",
+            kept.line,
+            kept.reason
+        );
+    }
 }
 
 /// Formats `src`, checks that it gives `expected` and that formatting that again changes
@@ -545,30 +558,128 @@ fn stacked_openings_share_one_indent() {
     );
 }
 
-/// Every Rust file of the ui tests and of the rustc_coroutine case study, formatted in memory
-/// with the debug check on: no region fails a check, formatting the result again changes
-/// nothing, and the checks change no output.
 #[test]
-fn formats_the_test_corpus_soundly_and_idempotently() {
+fn keeps_a_region_whose_if_has_an_attribute() {
+    let src = attr("#[cfg(x)] if a { b } else { c }");
+    for debug_check in [false, true] {
+        let formatted = format_source(&src, debug_check).unwrap();
+        assert_eq!(formatted.text, src);
+        assert_eq!(formatted.kept.len(), 1);
+    }
+}
+
+#[test]
+fn prints_operators_apart_where_the_source_has_them_apart() {
+    for src in ["x == & &y", "x == - -z", "x == ! !z", "f(| | true)"] {
+        assert_formats(&attr(src), &attr(src));
+    }
+    assert_formats(
+        &attr("x == &&y && g(||true)"),
+        &attr("x == &&y && g(|| true)"),
+    );
+    assert_formats(&attr("x == &  y && - z == 1"), &attr("x == &y && -z == 1"));
+}
+
+#[test]
+fn lays_out_a_deep_nest_of_brackets_in_linear_time() {
+    let depth = 40;
+    let mut formula = "v0".to_owned();
+    for i in 1..=depth {
+        formula = format!("v{i} + ({formula})");
+    }
+    let src = attr(&format!("x == {formula}"));
+    let start = std::time::Instant::now();
+    let formatted = format(&src);
+    assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+    assert!(formatted.contains("v40"));
+}
+
+#[test]
+fn an_overflow_inside_a_parenthesised_operand_follows_the_line_it_starts_on() {
+    let long = |name: &str| name.repeat(30);
+    let (x, y, a, b, c) = (long("x"), long("y"), long("a"), long("b"), long("c"));
+    assert_formats(
+        &attr(&format!("{x} == {y} - ({a} - {b} - {c})")),
+        &format!(
+            "#[thrust_macros::requires(
+    {x}
+        == {y} - (
+            {a} - {b}
+                - {c}
+        )
+)]
+fn f() {{}}
+"
+        ),
+    );
+}
+
+#[test]
+fn one_pass_reaches_the_layout_of_the_next() {
+    let name = |n: &str| n.repeat(20);
+    let src = attr(&format!(
+        "{} < {} << {} >> {} + {} * {} % {} / {}",
+        name("x"),
+        name("a"),
+        name("b"),
+        name("c"),
+        name("d"),
+        name("e"),
+        name("f"),
+        name("y")
+    ));
+    let once = super::format_pass(&src, true).unwrap().0;
+    assert_eq!(super::format_pass(&once, true).unwrap().0, once);
+}
+
+fn rust_files_of_the_corpus() -> Vec<std::path::PathBuf> {
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("tests");
     let mut files = vec![];
     for dir in ["ui", "rustc_coroutine"] {
-        collect_rust_files(&root.join(dir), &mut files);
+        collect(&root.join(dir), &mut files);
     }
     assert!(files.len() > 100, "the corpus is missing: {}", files.len());
-    for file in files {
-        let name = file.display().to_string();
-        let src = std::fs::read_to_string(&file).unwrap();
-        let Ok(once) = format_source(&src, true) else {
-            continue;
-        };
-        for kept in &once.kept {
-            let failed =
-                [super::TOKENS_CHANGED, super::GROUPING_UNSOUND].contains(&kept.reason.as_str());
-            assert!(!failed, "{name}:{}: {}", kept.line, kept.reason);
-        }
+    files
+}
+
+/// The corpus files syn parses, with their text.
+fn corpus_sources() -> Vec<(String, String)> {
+    rust_files_of_the_corpus()
+        .into_iter()
+        .map(|file| {
+            (
+                file.display().to_string(),
+                std::fs::read_to_string(&file).unwrap(),
+            )
+        })
+        .filter(|(_, src)| syn::parse_file(src).is_ok())
+        .collect()
+}
+
+/// Every Rust file of the ui tests and of the rustc_coroutine case study that syn parses,
+/// formatted in memory with the debug check on: formatting succeeds, no region fails a check,
+/// formatting the result again changes nothing, and the checks change no output.
+#[test]
+fn formats_the_test_corpus_soundly_and_idempotently() {
+    for (name, src) in corpus_sources() {
+        let once = format_source(&src, true).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_no_check_failure(&once);
         assert_eq!(
             format_source(&src, false).unwrap().text,
             once.text,
@@ -582,17 +693,13 @@ fn formats_the_test_corpus_soundly_and_idempotently() {
     }
 }
 
-fn collect_rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            collect_rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
+/// One pass of the printer reaches the layout the next pass keeps, so the passes of
+/// `MAX_PASSES` are only for regions that move one another.
+#[test]
+fn one_pass_over_the_test_corpus_is_a_fixpoint() {
+    for (name, src) in corpus_sources() {
+        let once = super::format_pass(&src, true).unwrap().0;
+        let twice = super::format_pass(&once, true).unwrap().0;
+        assert!(twice == once, "{name}: a second pass changes the layout");
     }
 }

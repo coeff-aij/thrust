@@ -9,12 +9,18 @@
 //!
 //! As verusfmt does for `verus!`, a region is parsed and printed by a printer of its own
 //! ([`print`]), at the width of rustfmt's default. `==>`, which is not Rust, is parsed as `>>=`,
-//! the operator of the same width that binds as loosely and also to the right. A region that
-//! holds a comment or a form the printer does not lay out is kept as written. As with
-//! Prettier's `--debug-check`, the checks that the result differs from the text only
-//! in whitespace and the parentheses it adds run on request ([`format_source`] with `debug_check`,
-//! the command's `--debug-check`), and a region failing one is kept as written; the regions kept
-//! are reported then only. The tests run them over the ui test sources.
+//! the operator of the same width that binds as loosely and also to the right.
+//!
+//! A region is kept as written, silently, where the printer does not lay it out: it holds a
+//! comment, a real `>>=` (which stands for `==>` while formatting), or an attribute on an
+//! expression; it is indented by tabs or ends with a trailing comma; a leaf the printer prints as
+//! written (a path, a literal, a macro call, a struct literal, a type) spans several lines; it
+//! holds a form the printer does not lay out (`match`, a range, a closure with generic
+//! parameters); or syn does not parse it. As with Prettier's `--debug-check`, the checks that the
+//! result differs from the text only in whitespace and the parentheses it adds run on request
+//! ([`format_source`] with `debug_check`, the command's `--debug-check`), and a region failing one
+//! is kept as written; the regions kept are reported, with the reason, then only. The tests run
+//! the checks over the ui test sources.
 //!
 //! The layout of binary operators, with the parentheses the printer adds around an operand, is
 //! stated in the documentation of [`print`]. The parentheses it adds are the only tokens it adds,
@@ -36,13 +42,13 @@ pub(crate) const GROUP_CLOSE: &str = "\u{e001}";
 const GROUP_OPEN_CHAR: char = '\u{e000}';
 const GROUP_CLOSE_CHAR: char = '\u{e001}';
 
-/// Formatting a region can move another on the same line; a file is formatted again until it
-/// settles, at most this many times.
+/// A region is laid out in one pass to the layout it keeps in the next. Formatting a region can
+/// move another on the same line, though, so a file is formatted again until it settles, at most
+/// this many times.
 const MAX_PASSES: usize = 4;
 
-/// The reasons a region fails the checks of `--debug-check`.
-pub const TOKENS_CHANGED: &str = "formatting would change its tokens";
-pub const GROUPING_UNSOUND: &str = "the parentheses it would add do not group an operand";
+/// Starts the reason of every region that fails a check of `--debug-check`.
+pub const CHECK_FAILED: &str = "debug check failed: ";
 
 const SPEC_ATTRS: &[&str] = &["requires", "ensures", "variant"];
 const SPEC_MACROS: &[&str] = &["invariant", "proof_assert", "assume", "ghost", "proof"];
@@ -211,10 +217,12 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
 fn check_formatting(inner: &str, formatted: &str, kind: Kind) -> Result<(), String> {
     let (ungrouped, marked) = split_markers(formatted)?;
     if token_texts(&ungrouped) != token_texts(inner) {
-        return Err(TOKENS_CHANGED.to_owned());
+        return Err(format!("{CHECK_FAILED}formatting would change its tokens"));
     }
     if !grouping_is_sound(&ungrouped, &marked, kind) {
-        return Err(GROUPING_UNSOUND.to_owned());
+        return Err(format!(
+            "{CHECK_FAILED}the parentheses it would add do not group an operand"
+        ));
     }
     Ok(())
 }

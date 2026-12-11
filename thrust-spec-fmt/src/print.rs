@@ -16,8 +16,10 @@
 //!   parenthesised chain, a call or a method call) and whose other operands, with the opening
 //!   bracket, fit on the line it starts on keeps them there and breaks inside the brackets,
 //!   as rustfmt overflows a last argument (`3 * (` and the operands inside the parentheses on
-//!   the lines after it), unless the last operand fits on a line of its own. Such a chain is not
-//!   a broken chain for the next rule, so it gets no added parentheses. Rejected: the overflow
+//!   the lines after it), unless the last operand fits on a line of its own. An operand that
+//!   binds tighter counts as parenthesised here, as formatting the result again reads the
+//!   parentheses it adds. Such a chain is not a broken chain for the next rule, so it gets no
+//!   added parentheses. Rejected: the overflow
 //!   for the connectives and the comparisons, whose operands stay one per line; and the
 //!   overflow where the last operand fits on its own line, which broke the brackets of a call
 //!   that fits (`a + f(` and a lone argument);
@@ -43,11 +45,22 @@
 //!   indented by four, with the closing delimiter on a line of its own;
 //! - a call whose only argument is a closure (`forall(|x: Int| ..)`) keeps the closure's header
 //!   on its line and breaks before the body;
-//! - paths, literals, types, patterns and macro calls (`old!(x)`) are printed as written.
+//! - a block of one expression and an `if` with its `else if` and `else` branches go on one line
+//!   where they fit, and otherwise each branch goes on lines of its own, indented by four (an
+//!   `else if` chain breaks as a whole);
+//! - a region whose only argument is a closure, or a call whose only argument is a closure, is
+//!   hugged by the region's parentheses: `ensures(forall(|x: Int|` stays on one line and the
+//!   body breaks below it;
+//! - a call with a closure that has a return type, as its only argument, does not overflow: it
+//!   is laid out as any other operand;
+//! - paths, literals, types, patterns, struct literals and macro calls (`old!(x)`) are printed as
+//!   written, and must be on one line.
 //!
 //! The printer reads a formula parsed from the region's text with `==>` replaced by `>>=`, and
 //! prints every token from the original text, so `==>` comes back as written.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use pretty::RcDoc;
@@ -69,8 +82,17 @@ pub(crate) fn render(doc: Doc) -> String {
     out
 }
 
+/// Results by the node they are for and `indent_set_by_head`.
+type Memo<Node, Layout> = RefCell<HashMap<(*const Node, bool), Result<Layout, Unsupported>>>;
+
 pub(crate) struct Printer<'a> {
     lines: LineIndex<'a>,
+    /// The layout of each expression and each chain, by node and `indent_set_by_head`: a chain
+    /// asks for the layout of its last operand again to try the overflow, and without this the
+    /// layouts of a nest of brackets would be computed once per way to reach them, which is
+    /// exponential in the depth. The nodes stay where they are while a region is printed.
+    exprs: Memo<Expr, Doc>,
+    chains: Memo<syn::ExprBinary, Chain>,
 }
 
 impl<'a> Printer<'a> {
@@ -78,6 +100,8 @@ impl<'a> Printer<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
         Printer {
             lines: LineIndex::new(text),
+            exprs: RefCell::default(),
+            chains: RefCell::default(),
         }
     }
 
@@ -151,27 +175,40 @@ impl<'a> Printer<'a> {
     }
 
     /// `expr`, which starts on the head line of a block whose continuation indent is already
-    /// set (`shared`, see [`Self::layout`]) or not.
-    fn expr_at(&self, expr: &Expr, shared: bool) -> Result<Doc, Unsupported> {
+    /// set (`indent_set_by_head`, see [`Self::layout`]) or not.
+    fn expr_at(&self, expr: &Expr, indent_set_by_head: bool) -> Result<Doc, Unsupported> {
+        let key = (expr as *const Expr, indent_set_by_head);
+        if let Some(done) = self.exprs.borrow().get(&key) {
+            return done.clone();
+        }
+        let doc = self.lay_out_expr(expr, indent_set_by_head);
+        self.exprs.borrow_mut().insert(key, doc.clone());
+        doc
+    }
+
+    fn lay_out_expr(&self, expr: &Expr, indent_set_by_head: bool) -> Result<Doc, Unsupported> {
         if has_attrs(expr) {
             return Err("an expression has an attribute".to_owned());
         }
         match expr {
-            Expr::Binary(binary) => self.chain(binary, shared),
+            Expr::Binary(binary) => self.chain(binary, indent_set_by_head),
             Expr::Unary(unary) => Ok(self
                 .leaf(&unary.op)?
-                .append(self.expr_at(&unary.expr, shared)?)),
+                .append(self.gap(&unary.op, &unary.expr))
+                .append(self.expr_at(&unary.expr, indent_set_by_head)?)),
             Expr::Paren(paren) => match &*paren.expr {
                 Expr::Binary(binary) if binary.attrs.is_empty() => {
-                    self.grouped(binary, true, shared)
+                    self.grouped(binary, true, indent_set_by_head)
                 }
                 inner => Ok(RcDoc::text("(").append(self.expr(inner)?).append(")")),
             },
-            Expr::Group(group) => self.expr(&group.expr),
-            Expr::Call(call) => Ok(self.expr(&call.func)?.append(self.args(&call.args)?)),
+            Expr::Group(group) => self.expr_at(&group.expr, indent_set_by_head),
+            Expr::Call(call) => Ok(self
+                .expr_at(&call.func, indent_set_by_head)?
+                .append(self.args(&call.args)?)),
             Expr::MethodCall(call) => {
                 let mut doc = self
-                    .expr(&call.receiver)?
+                    .expr_at(&call.receiver, indent_set_by_head)?
                     .append(".")
                     .append(self.leaf(&call.method)?);
                 if let Some(turbofish) = &call.turbofish {
@@ -180,24 +217,25 @@ impl<'a> Printer<'a> {
                 Ok(doc.append(self.args(&call.args)?))
             }
             Expr::Field(field) => Ok(self
-                .expr(&field.base)?
+                .expr_at(&field.base, indent_set_by_head)?
                 .append(self.between(&field.base, &field.member)?)
                 .append(self.leaf(&field.member)?)),
             Expr::Index(index) => Ok(self
-                .expr(&index.expr)?
+                .expr_at(&index.expr, indent_set_by_head)?
                 .append("[")
                 .append(self.expr(&index.index)?)
                 .append("]")),
             Expr::Reference(reference) => {
-                let mutability = if reference.mutability.is_some() {
-                    "&mut "
-                } else {
-                    "&"
+                let (mutability, gap) = match reference.mutability {
+                    Some(_) => ("&mut ", ""),
+                    None => ("&", self.gap(&reference.and_token, &reference.expr)),
                 };
-                Ok(RcDoc::text(mutability).append(self.expr(&reference.expr)?))
+                Ok(RcDoc::text(mutability)
+                    .append(gap)
+                    .append(self.expr_at(&reference.expr, indent_set_by_head)?))
             }
             Expr::Cast(cast) => Ok(self
-                .expr(&cast.expr)?
+                .expr_at(&cast.expr, indent_set_by_head)?
                 .append(" as ")
                 .append(self.leaf(&cast.ty)?)),
             Expr::Closure(closure) => self.closure(closure),
@@ -215,6 +253,32 @@ impl<'a> Printer<'a> {
             Expr::Block(block) => self.block(block),
             Expr::If(expr_if) => self.expr_if(expr_if),
             Expr::Lit(_) | Expr::Path(_) | Expr::Macro(_) | Expr::Struct(_) => self.leaf(expr),
+            Expr::Array(_)
+            | Expr::Assign(_)
+            | Expr::Async(_)
+            | Expr::Await(_)
+            | Expr::Break(_)
+            | Expr::Const(_)
+            | Expr::Continue(_)
+            | Expr::ForLoop(_)
+            | Expr::Infer(_)
+            | Expr::Let(_)
+            | Expr::Loop(_)
+            | Expr::Match(_)
+            | Expr::Range(_)
+            | Expr::RawAddr(_)
+            | Expr::Repeat(_)
+            | Expr::Return(_)
+            | Expr::Try(_)
+            | Expr::TryBlock(_)
+            | Expr::Unsafe(_)
+            | Expr::Verbatim(_)
+            | Expr::While(_)
+            | Expr::Yield(_) => Err(format!(
+                "the printer does not lay out `{}`",
+                self.head(expr)
+            )),
+            // syn's `Expr` is `non_exhaustive`: a form a later syn adds is kept as written too.
             _ => Err(format!(
                 "the printer does not lay out `{}`",
                 self.head(expr)
@@ -222,17 +286,38 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// The space between the prefix operator `op` and its `operand` where the source has
+    /// whitespace there and both sides are operator characters (`& &y`, `- -z`): written together
+    /// they would be other tokens (`&&`) or a different spelling; nothing otherwise.
+    fn gap(&self, op: &impl Spanned, operand: &impl Spanned) -> &'static str {
+        let start = self.lines.offset(op.span().end());
+        let end = self.lines.offset(operand.span().start());
+        let text = self.lines.text;
+        let apart = text
+            .get(start..end)
+            .is_some_and(|between| !between.is_empty());
+        let is_operator = |c: char| c.is_ascii_punctuation() && !"()[]{}_".contains(c);
+        let adjacent = text[..start].chars().next_back().is_some_and(is_operator)
+            && text[end..].chars().next().is_some_and(is_operator);
+        match apart && adjacent {
+            true => " ",
+            false => "",
+        }
+    }
+
     /// A chain of one operator level: `==>` (stood in by `>>=`) nests to the right, every other
     /// operator to the left.
-    fn chain(&self, binary: &syn::ExprBinary, shared: bool) -> Result<Doc, Unsupported> {
-        let chain = self.layout(binary, shared)?;
+    fn chain(
+        &self,
+        binary: &syn::ExprBinary,
+        indent_set_by_head: bool,
+    ) -> Result<Doc, Unsupported> {
+        let chain = self.layout(binary, indent_set_by_head)?;
         Ok(chain
             .choose(
                 chain.lines.clone(),
-                RcDoc::nil(),
-                RcDoc::nil(),
-                0,
-                continuation(shared),
+                Setting::bare(),
+                continuation(indent_set_by_head),
             )
             .group())
     }
@@ -241,11 +326,29 @@ impl<'a> Printer<'a> {
     /// that bound one operand.
     ///
     /// The lines after the first are indented by four from the line the chain starts on. The
-    /// brackets that open on that line (`((3 * (`) share that one indent: where `shared`, the
+    /// brackets that open on that line (`((3 * (`) share that one indent: where `indent_set_by_head`, the
     /// chain starts on the head line of a block that has set it, and indents its lines by
     /// nothing more. Only the first operand starts on the head line; the others start lines of
     /// their own.
-    fn layout(&self, binary: &syn::ExprBinary, shared: bool) -> Result<Chain, Unsupported> {
+    fn layout(
+        &self,
+        binary: &syn::ExprBinary,
+        indent_set_by_head: bool,
+    ) -> Result<Chain, Unsupported> {
+        let key = (binary as *const syn::ExprBinary, indent_set_by_head);
+        if let Some(done) = self.chains.borrow().get(&key) {
+            return done.clone();
+        }
+        let chain = self.lay_out_chain(binary, indent_set_by_head);
+        self.chains.borrow_mut().insert(key, chain.clone());
+        chain
+    }
+
+    fn lay_out_chain(
+        &self,
+        binary: &syn::ExprBinary,
+        indent_set_by_head: bool,
+    ) -> Result<Chain, Unsupported> {
         if precedence(&binary.op).is_none() {
             return Err("the printer does not know an operator".to_owned());
         }
@@ -261,14 +364,18 @@ impl<'a> Printer<'a> {
                 && self.bound_pair(operands[i], operands[i + 1]);
             let doc = if pair {
                 i += 2;
-                self.expr_at(operands[start], shared && start == 0)?
+                self.expr_at(operands[start], indent_set_by_head && start == 0)?
                     .append(" ")
                     .append(self.leaf(ops[start])?)
                     .append(" ")
                     .append(self.expr(operands[start + 1])?)
             } else {
                 i += 1;
-                self.operand(&binary.op, operands[start], shared && start == 0)?
+                self.operand(
+                    &binary.op,
+                    operands[start],
+                    indent_set_by_head && start == 0,
+                )?
             };
             // The operator before a unit is the one before its first operand.
             let op = match start {
@@ -281,14 +388,15 @@ impl<'a> Printer<'a> {
         let count = units.len();
         if !is_fill(&binary.op) {
             return Ok(Chain {
-                lines: one_per_line(units, is_logical(&binary.op), shared),
+                lines: one_per_line(units, is_logical(&binary.op), indent_set_by_head),
                 units: count,
                 overflow: None,
             });
         }
-        let overflow = self.overflow(&units, operands[operands.len() - 1], shared)?;
+        let last = operands[operands.len() - 1];
+        let overflow = self.overflow(&binary.op, &units, last, indent_set_by_head)?;
         Ok(Chain {
-            lines: fill(units, shared),
+            lines: fill(units, indent_set_by_head),
             units: count,
             overflow,
         })
@@ -299,11 +407,12 @@ impl<'a> Printer<'a> {
     /// `last` is not bracketed.
     fn overflow(
         &self,
+        parent: &BinOp,
         units: &[Unit],
         last: &Expr,
-        shared: bool,
+        indent_set_by_head: bool,
     ) -> Result<Option<Overflow>, Unsupported> {
-        let Some((tail, open_width)) = self.bracketed(last, shared)? else {
+        let Some((tail, open_width)) = self.bracketed(parent, last, indent_set_by_head)? else {
             return Ok(None);
         };
         let (head, before_last) = units.split_first().expect("a chain has an operand");
@@ -335,13 +444,21 @@ impl<'a> Printer<'a> {
     /// `expr` as the last operand that holds the break of a chain: a parenthesised chain, a
     /// call or a method call, as a document that breaks inside its brackets, and the width of
     /// what stands before that break (up to the opening bracket, and a closure's parameters).
-    fn bracketed(&self, expr: &Expr, shared: bool) -> Result<Option<(Doc, usize)>, Unsupported> {
+    fn bracketed(
+        &self,
+        parent: &BinOp,
+        expr: &Expr,
+        indent_set_by_head: bool,
+    ) -> Result<Option<(Doc, usize)>, Unsupported> {
         match expr {
-            Expr::Paren(paren) => match &*paren.expr {
-                Expr::Binary(binary) if binary.attrs.is_empty() => {
-                    Ok(Some((self.block_in_parentheses(binary, shared)?, 1)))
-                }
-                _ => Ok(None),
+            // A chain that binds tighter than `parent` is bracketed by the parentheses the
+            // printer adds where it breaks, as formatting the result again will find it.
+            Expr::Paren(_) | Expr::Binary(_) => match as_group(parent, expr) {
+                Some((binary, written)) => Ok(Some((
+                    self.block_in_parentheses(binary, written, indent_set_by_head)?,
+                    1,
+                ))),
+                None => Ok(None),
             },
             Expr::Call(call) => {
                 let before = flat_width(&self.expr(&call.func)?) + 1;
@@ -349,7 +466,7 @@ impl<'a> Printer<'a> {
                     return Ok(None);
                 };
                 Ok(Some((
-                    self.hung(self.expr(expr)?, shared),
+                    self.overflow_call(self.expr(expr)?, indent_set_by_head),
                     before + closure,
                 )))
             }
@@ -363,7 +480,7 @@ impl<'a> Printer<'a> {
                     return Ok(None);
                 };
                 Ok(Some((
-                    self.hung(self.expr(expr)?, shared),
+                    self.overflow_call(self.expr(expr)?, indent_set_by_head),
                     before + closure,
                 )))
             }
@@ -372,9 +489,9 @@ impl<'a> Printer<'a> {
     }
 
     /// A call that holds the break of a chain, whose brackets open on the head line: where the
-    /// indent is shared its arguments stay at it and the closing bracket goes back by four.
-    fn hung(&self, call: Doc, shared: bool) -> Doc {
-        match shared {
+    /// indent is indent_set_by_head its arguments stay at it and the closing bracket goes back by four.
+    fn overflow_call(&self, call: Doc, indent_set_by_head: bool) -> Doc {
+        match indent_set_by_head {
             true => call.nest(-4),
             false => call,
         }
@@ -405,10 +522,15 @@ impl<'a> Printer<'a> {
 
     /// An operand of the operator `parent`: one that is a chain of an operator binding tighter
     /// lays out as a block of its own where it does not fit (see [`Self::grouped`]).
-    fn operand(&self, parent: &BinOp, expr: &Expr, shared: bool) -> Result<Doc, Unsupported> {
+    fn operand(
+        &self,
+        parent: &BinOp,
+        expr: &Expr,
+        indent_set_by_head: bool,
+    ) -> Result<Doc, Unsupported> {
         match as_group(parent, expr) {
-            Some((binary, false)) => self.grouped(binary, false, shared),
-            Some((_, true)) | None => self.expr_at(expr, shared),
+            Some((binary, false)) => self.grouped(binary, false, indent_set_by_head),
+            Some((_, true)) | None => self.expr_at(expr, indent_set_by_head),
         }
     }
 
@@ -421,7 +543,7 @@ impl<'a> Printer<'a> {
         &self,
         binary: &syn::ExprBinary,
         written: bool,
-        shared: bool,
+        indent_set_by_head: bool,
     ) -> Result<Doc, Unsupported> {
         let chain = self.layout(binary, true)?;
         let (open, close) = match written {
@@ -439,20 +561,31 @@ impl<'a> Printer<'a> {
             });
         }
         let block = open
-            .append(chain.lines.clone().nest(continuation(shared) as isize))
+            .append(
+                chain
+                    .lines
+                    .clone()
+                    .nest(continuation(indent_set_by_head) as isize),
+            )
             .append(close);
-        let (overflow_open, overflow_close, before) = match written {
-            true => (RcDoc::text("("), RcDoc::text(")"), 1),
-            false => (RcDoc::nil(), RcDoc::nil(), 0),
+        // The overflow layout is chosen as it will be where the printer's parentheses are written
+        // ones, so that formatting the result again keeps it: the head counts the `(`.
+        let overflow = Setting {
+            open: if written {
+                RcDoc::text("(")
+            } else {
+                RcDoc::nil()
+            },
+            close: if written {
+                RcDoc::text(")")
+            } else {
+                RcDoc::nil()
+            },
+            before: 1,
+            nest: continuation(indent_set_by_head),
         };
         Ok(chain
-            .choose(
-                block,
-                overflow_open,
-                overflow_close,
-                before,
-                continuation(shared),
-            )
+            .choose(block, overflow, continuation(indent_set_by_head))
             .group())
     }
 
@@ -461,18 +594,26 @@ impl<'a> Printer<'a> {
     fn block_in_parentheses(
         &self,
         binary: &syn::ExprBinary,
-        shared: bool,
+        written: bool,
+        indent_set_by_head: bool,
     ) -> Result<Doc, Unsupported> {
         let chain = self.layout(binary, false)?;
-        let lines = chain.choose(chain.lines.clone(), RcDoc::nil(), RcDoc::nil(), 0, 4);
-        // Where the indent is shared the lines stay at it and `)` goes back to the line's.
-        let (inside, closing) = match shared {
+        let lines = chain.choose(chain.lines.clone(), Setting::bare(), 4);
+        // Where the indent is indent_set_by_head the lines stay at it and `)` goes back to the line's.
+        let (inside, closing) = match indent_set_by_head {
             true => (0, -4),
             false => (4, 0),
         };
-        Ok(RcDoc::text("(")
+        let (open, close) = match written {
+            true => (RcDoc::text("("), RcDoc::text(")")),
+            false => (
+                RcDoc::text(GROUP_OPEN).flat_alt(RcDoc::nil()),
+                RcDoc::text(GROUP_CLOSE).flat_alt(RcDoc::nil()),
+            ),
+        };
+        Ok(open
             .append(RcDoc::line_().append(lines).nest(inside))
-            .append(RcDoc::line_().append(")").nest(closing))
+            .append(RcDoc::line_().append(close).nest(closing))
             .group())
     }
 
@@ -586,7 +727,12 @@ impl<'a> Printer<'a> {
             .map(|p| self.leaf(p))
             .collect::<Result<Vec<_>, _>>()?;
         let header = if params.is_empty() {
-            RcDoc::text("||")
+            // `| |` and `||` are different tokens.
+            let start = self.lines.offset(closure.or1_token.span().start());
+            RcDoc::text(match self.lines.text[start..].starts_with("||") {
+                true => "||",
+                false => "| |",
+            })
         } else {
             list("|", params, "|").group()
         };
@@ -759,6 +905,7 @@ struct Unit {
 }
 
 /// The layouts of a chain.
+#[derive(Clone)]
 struct Chain {
     /// The operands, each after the operator before it.
     lines: Doc,
@@ -767,6 +914,7 @@ struct Chain {
 }
 
 /// The layout of a chain whose head stays on one line and whose last operand holds the break.
+#[derive(Clone)]
 struct Overflow {
     /// The width of the head, up to the opening bracket of the last operand.
     head_width: usize,
@@ -775,18 +923,46 @@ struct Overflow {
     doc: Doc,
 }
 
+/// How the overflow layout of a chain stands in its place.
+struct Setting {
+    /// What stands around the layout: the parentheses of a parenthesised chain.
+    open: Doc,
+    close: Doc,
+    /// The columns that stand before the head, and that the head counts.
+    before: usize,
+    /// The indent of the layout from the line it starts on: its brackets are laid out for a line
+    /// whose indent is the layout's own, which a chain on a continuation line is not.
+    nest: usize,
+}
+
+impl Setting {
+    /// For a chain that starts its own line, with nothing around it.
+    fn bare() -> Self {
+        Setting {
+            open: RcDoc::nil(),
+            close: RcDoc::nil(),
+            before: 0,
+            nest: 0,
+        }
+    }
+}
+
 impl Chain {
     /// `block` where the chain has no overflow layout, its head does not fit on the line where
     /// it starts (after `before` more columns), or its last operand fits on a line of its own
     /// (indented by `continuation` from the line the chain is laid out at); the overflow layout
-    /// with `open` and `close` around it otherwise.
-    fn choose(&self, block: Doc, open: Doc, close: Doc, before: usize, continuation: usize) -> Doc {
+    /// as `setting` sets it otherwise.
+    fn choose(&self, block: Doc, setting: Setting, continuation: usize) -> Doc {
         let Some(overflow) = &self.overflow else {
             return block;
         };
-        let head_width = overflow.head_width + before;
+        let head_width = overflow.head_width + setting.before;
         let last_width = overflow.last_width;
-        let layout = open.append(overflow.doc.clone()).append(close);
+        let layout = setting
+            .open
+            .append(overflow.doc.clone())
+            .append(setting.close)
+            .nest(setting.nest as isize);
         RcDoc::nesting(move |indent| {
             let (layout, block) = (layout.clone(), block.clone());
             RcDoc::column(move |column| {
@@ -810,9 +986,9 @@ fn flat_width(doc: &Doc) -> usize {
 }
 
 /// The indent of the lines after the first of a block, from the indent where its head line is
-/// set: four, or nothing where the head line's block has set it (`shared`).
-fn continuation(shared: bool) -> usize {
-    match shared {
+/// set: four, or nothing where the head line's block has set it (`indent_set_by_head`).
+fn continuation(indent_set_by_head: bool) -> usize {
+    match indent_set_by_head {
         true => 0,
         false => 4,
     }
@@ -820,8 +996,8 @@ fn continuation(shared: bool) -> usize {
 
 /// The operands one per line, each operator at the head of its line. The operators of the
 /// connectives stand flush with the first operand, the others are indented by four (or by
-/// nothing more where `shared`).
-fn one_per_line(units: Vec<Unit>, flush: bool, shared: bool) -> Doc {
+/// nothing more where `indent_set_by_head`).
+fn one_per_line(units: Vec<Unit>, flush: bool, indent_set_by_head: bool) -> Doc {
     let mut units = units.into_iter();
     let first = units.next().expect("a chain has an operand").doc;
     let mut rest = RcDoc::nil();
@@ -829,21 +1005,25 @@ fn one_per_line(units: Vec<Unit>, flush: bool, shared: bool) -> Doc {
         let op = unit.op.expect("a unit after the first has an operator");
         rest = rest.append(RcDoc::line().append(op).append(" ").append(unit.doc));
     }
-    first.append(rest.nest(if flush { 0 } else { continuation(shared) } as isize))
+    first.append(rest.nest(if flush {
+        0
+    } else {
+        continuation(indent_set_by_head)
+    } as isize))
 }
 
 /// The operands packed onto lines: each operand follows the one before on its line where it
 /// fits there, and otherwise starts a line, as does the operand after one that does not fit
 /// on a line and so breaks inside. The operators stand at the head of their operands.
-fn fill(units: Vec<Unit>, shared: bool) -> Doc {
+fn fill(units: Vec<Unit>, indent_set_by_head: bool) -> Doc {
     let first = units[0].doc.clone();
     let first_width = units[0].width;
     let rest = Rc::new(units.into_iter().skip(1).collect::<Vec<_>>());
     RcDoc::column(move |column| {
         let broken = column + first_width > crate::WIDTH;
-        first
-            .clone()
-            .append(fill_rest(rest.clone(), 0, broken).nest(continuation(shared) as isize))
+        first.clone().append(
+            fill_rest(rest.clone(), 0, broken).nest(continuation(indent_set_by_head) as isize),
+        )
     })
 }
 
@@ -889,23 +1069,53 @@ fn fill_rest(rest: Rc<Vec<Unit>>, next: usize, broken: bool) -> Doc {
     })
 }
 
+/// Whether `expr` has an attribute, which the printer would lose: every variant is listed, so
+/// that none is forgotten.
 fn has_attrs(expr: &Expr) -> bool {
     match expr {
+        Expr::Array(e) => !e.attrs.is_empty(),
+        Expr::Assign(e) => !e.attrs.is_empty(),
+        Expr::Async(e) => !e.attrs.is_empty(),
+        Expr::Await(e) => !e.attrs.is_empty(),
         Expr::Binary(e) => !e.attrs.is_empty(),
-        Expr::Unary(e) => !e.attrs.is_empty(),
-        Expr::Paren(e) => !e.attrs.is_empty(),
+        Expr::Block(e) => !e.attrs.is_empty(),
+        Expr::Break(e) => !e.attrs.is_empty(),
         Expr::Call(e) => !e.attrs.is_empty(),
-        Expr::MethodCall(e) => !e.attrs.is_empty(),
-        Expr::Field(e) => !e.attrs.is_empty(),
-        Expr::Index(e) => !e.attrs.is_empty(),
-        Expr::Reference(e) => !e.attrs.is_empty(),
         Expr::Cast(e) => !e.attrs.is_empty(),
         Expr::Closure(e) => !e.attrs.is_empty(),
-        Expr::Tuple(e) => !e.attrs.is_empty(),
-        Expr::Lit(e) => !e.attrs.is_empty(),
-        Expr::Path(e) => !e.attrs.is_empty(),
-        Expr::Macro(e) => !e.attrs.is_empty(),
+        Expr::Const(e) => !e.attrs.is_empty(),
+        Expr::Continue(e) => !e.attrs.is_empty(),
+        Expr::Field(e) => !e.attrs.is_empty(),
+        Expr::ForLoop(e) => !e.attrs.is_empty(),
         Expr::Group(e) => !e.attrs.is_empty(),
+        Expr::If(e) => !e.attrs.is_empty(),
+        Expr::Index(e) => !e.attrs.is_empty(),
+        Expr::Let(e) => !e.attrs.is_empty(),
+        Expr::Lit(e) => !e.attrs.is_empty(),
+        Expr::Loop(e) => !e.attrs.is_empty(),
+        Expr::Macro(e) => !e.attrs.is_empty(),
+        Expr::Match(e) => !e.attrs.is_empty(),
+        Expr::MethodCall(e) => !e.attrs.is_empty(),
+        Expr::Paren(e) => !e.attrs.is_empty(),
+        Expr::Path(e) => !e.attrs.is_empty(),
+        Expr::Range(e) => !e.attrs.is_empty(),
+        Expr::RawAddr(e) => !e.attrs.is_empty(),
+        Expr::Reference(e) => !e.attrs.is_empty(),
+        Expr::Repeat(e) => !e.attrs.is_empty(),
+        Expr::Return(e) => !e.attrs.is_empty(),
+        Expr::Struct(e) => !e.attrs.is_empty(),
+        Expr::Try(e) => !e.attrs.is_empty(),
+        Expr::TryBlock(e) => !e.attrs.is_empty(),
+        Expr::Tuple(e) => !e.attrs.is_empty(),
+        Expr::Unary(e) => !e.attrs.is_empty(),
+        Expr::Unsafe(e) => !e.attrs.is_empty(),
+        Expr::While(e) => !e.attrs.is_empty(),
+        Expr::Yield(e) => !e.attrs.is_empty(),
+        Expr::Infer(e) => !e.attrs.is_empty(),
+        // Tokens syn did not parse have no attributes to speak of.
+        Expr::Verbatim(_) => false,
+        // syn's `Expr` is `non_exhaustive`: a form a later syn adds is taken to have none, and
+        // is not laid out either (see `lay_out_expr`).
         _ => false,
     }
 }
