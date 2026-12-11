@@ -318,7 +318,7 @@ impl Sort {
         }
     }
 
-    fn walk<'a>(&'a self, f: impl FnMut(&'a Sort)) {
+    pub fn walk<'a>(&'a self, f: impl FnMut(&'a Sort)) {
         self.walk_impl(Box::new(f))
     }
 
@@ -3429,6 +3429,8 @@ pub struct System {
     opaque_preds: HashSet<UserDefinedPred>,
     /// The defined copies [`System::reveal_in`] made, which are not copied again.
     defined_copies: HashSet<UserDefinedPred>,
+    /// The invariant predicates of enum types ([`System::push_type_invariant`]).
+    type_invariants: HashSet<UserDefinedPred>,
 }
 
 impl System {
@@ -3701,6 +3703,19 @@ impl System {
             decreases: None,
             result_facts: None,
         })
+    }
+
+    /// Defines `symbol`, the invariant predicate of an enum type, by `formula` of a value of
+    /// `sort`, variable 0. Its definition applies no unknown and no forall predicate and calls
+    /// only other invariant predicates, so the query defines it ahead of the forall predicates
+    /// and the opaque functions, whose laws may call it.
+    pub fn push_type_invariant(&mut self, symbol: UserDefinedPred, sort: Sort, formula: Formula) {
+        self.type_invariants.insert(symbol.clone());
+        self.push_pred_define_formula(symbol, IndexVec::from_raw(vec![sort]), formula);
+    }
+
+    pub fn is_type_invariant(&self, pred: &UserDefinedPred) -> bool {
+        self.type_invariants.contains(pred)
     }
 
     pub fn push_fn_define_term(
@@ -4751,6 +4766,38 @@ mod tests {
             body: Vec::new(),
             head: debug::origin::Entry::parameter(var, sort),
         }
+    }
+
+    #[test]
+    fn a_part_defines_a_type_invariant_an_opaque_law_calls_before_the_law() {
+        let mut system = System::default();
+        let value = || Term::var(0usize.into());
+        let inv = UserDefinedPred::new("inv".into());
+        let nonneg = Atom::new(
+            KnownPred::GREATER_THAN_OR_EQUAL.into(),
+            vec![value(), Term::int(0)],
+        );
+        system.push_type_invariant(inv.clone(), Sort::int(), Formula::Atom(nonneg));
+        let f = UserDefinedPred::new("f".into());
+        let params = [Sort::int()].into_iter().collect();
+        system.push_pred_define_formula(f.clone(), params, Formula::top());
+        let law = Atom::new(Pred::UserDefined(inv), vec![value()]);
+        system.set_result_facts(&f, Formula::Atom(law));
+        system.make_opaque(f.clone());
+        let id = system
+            .push_clause(Clause {
+                origin: test_origin(0usize.into(), &Sort::int()),
+                vars: IndexVec::new(),
+                head: Atom::bottom(),
+                body: Atom::new(Pred::UserDefined(f), vec![Term::int(1)]).into(),
+                debug_info: DebugInfo::default(),
+            })
+            .unwrap();
+
+        let smt = system.part(&[id]).smtlib2(PCSAT).to_string();
+        let defined = smt.find("(define-fun inv ").expect("the part defines inv");
+        let declared = smt.find("(declare-forall-fun f ").expect("f is opaque");
+        assert!(defined < declared, "{smt}");
     }
 
     #[test]

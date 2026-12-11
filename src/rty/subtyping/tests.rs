@@ -151,6 +151,19 @@ impl EnumDefProvider for NoEnums {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> crate::rty::EnumDatatypeDef {
         panic!("no enum {name:?} is registered")
     }
+
+    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool {
+        panic!("no enum has an invariant {pred}")
+    }
+
+    fn define_invariant(
+        &self,
+        pred: chc::UserDefinedPred,
+        _sort: chc::Sort,
+        _body: chc::Formula<chc::TermVarIdx>,
+    ) {
+        panic!("no enum has an invariant {pred}")
+    }
 }
 
 fn seq(elem: Type<Closed>) -> Type<Closed> {

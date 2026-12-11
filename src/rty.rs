@@ -1030,11 +1030,36 @@ impl EnumDatatypeDef {
 /// [`type_fact_checks`]) are read from a provider.
 pub trait EnumDefProvider {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> EnumDatatypeDef;
+
+    /// Whether the invariant predicate `pred` ([`enum_payload_facts`]) is defined.
+    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool;
+
+    /// Defines the invariant predicate `pred` of a value of `sort` by `body`, of the value as
+    /// variable 0.
+    fn define_invariant(
+        &self,
+        pred: chc::UserDefinedPred,
+        sort: chc::Sort,
+        body: chc::Formula<chc::TermVarIdx>,
+    );
 }
 
 impl<T: EnumDefProvider> EnumDefProvider for &T {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> EnumDatatypeDef {
         <T as EnumDefProvider>::enum_def(self, name)
+    }
+
+    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool {
+        <T as EnumDefProvider>::has_invariant(self, pred)
+    }
+
+    fn define_invariant(
+        &self,
+        pred: chc::UserDefinedPred,
+        sort: chc::Sort,
+        body: chc::Formula<chc::TermVarIdx>,
+    ) {
+        <T as EnumDefProvider>::define_invariant(self, pred, sort, body)
     }
 }
 
@@ -1931,8 +1956,9 @@ fn enum_value<V: Clone>(
 /// mode, an integer's range when [`int_range_mode`] is on). Assumed:
 /// `exists f. discr(v) = d => v = C(f) && facts(f)`, quantifier-free in a clause body; where the
 /// variant is the value's, `f` is its payload, and elsewhere the implication holds for any `f`.
-/// Checked: `is_C(v) => facts(sel_C(v))`. Both say of the value's payload what the facts of
-/// its type say, and nothing of the other variants.
+/// Checked: `inv(v)`, the type's invariant predicate ([`invariant_facts`]), defined by
+/// `is_C(v) => facts(sel_C(v))` for each variant. Both say of the value's payload what the facts
+/// of its type say, and nothing of the other variants.
 ///
 /// An enum type inside its own payload (the same type, as a recursive definition makes it) gets no
 /// facts, since a finite formula cannot follow it; nor does one nested past
@@ -1949,6 +1975,12 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         }
         return Refinement::top();
     }
+    let invariant = invariant_pred(ty, cx);
+    if let Some(pred) = &invariant {
+        if defs.has_invariant(pred) {
+            return invariant_atom(pred.clone());
+        }
+    }
     cx.enclosing.push(ty.clone());
     let mut facts = Refinement::top();
     for variant in ty.variants(defs) {
@@ -1959,7 +1991,70 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         facts.push_conj(variant_facts);
     }
     cx.enclosing.pop();
+    match invariant {
+        Some(pred) => invariant_facts(pred, ty, facts, cx),
+        None => facts,
+    }
+}
+
+/// The invariant predicate of the enum type `ty` where `cx` checks its payloads: `inv_<ty>`, one
+/// for each instance of the enum and each of the scopes a sequence gives ([`SeqElems`], and inside
+/// an element, where an array's length is left out), as Verus states a datatype's invariant by
+/// its `has_type` (`vir/src/datatype_to_air.rs`) and Creusot a type's by its `inv`
+/// (`creusot/src/backend/ty_inv.rs`). `None` where the facts are assumed or the instance has a
+/// type parameter or a sort a forall predicate binds, whose facts are stated where they are used.
+fn invariant_pred(ty: &EnumType<Closed>, cx: &FactsCx) -> Option<chc::UserDefinedPred> {
+    if cx.use_ != FactsUse::Checked {
+        return None;
+    }
+    let arg_sorts = ty.arg_sorts();
+    let mut generic = false;
+    for sort in &arg_sorts {
+        sort.walk(|s| generic |= matches!(s, chc::Sort::Param(_) | chc::Sort::Forall(_)));
+    }
+    if generic {
+        return None;
+    }
+    let scope = match cx.seq_elems {
+        _ if cx.seq_depth > 0 => "_in_elem",
+        SeqElems::With => "",
+        SeqElems::Without => "_without_elems",
+        SeqElems::Only => "_elems_only",
+    };
+    let inner = format!("inv_{}{}", ty.symbol, scope);
+    Some(chc::UserDefinedPred::at_instance(inner, arg_sorts))
+}
+
+/// `pred(v)`, of the value.
+fn invariant_atom(pred: chc::UserDefinedPred) -> Refinement<Closed> {
+    let value = chc::Term::var(RefinedTypeVar::Value);
+    let mut facts = Refinement::top();
+    facts.push_conj(chc::Atom::new(chc::Pred::UserDefined(pred), vec![value]).into());
     facts
+}
+
+/// The checks `facts` of the payloads of a value of `ty` stated by its invariant predicate `pred`,
+/// defined by them. Left as they are when they are none, or when an enum met on the way cannot be
+/// checked ([`FactsCx::unsupported`]): they leave its part out, and no predicate is defined by
+/// a part.
+fn invariant_facts(
+    pred: chc::UserDefinedPred,
+    ty: &EnumType<Closed>,
+    facts: Refinement<Closed>,
+    cx: &FactsCx,
+) -> Refinement<Closed> {
+    let Some(defs) = cx.defs else {
+        return facts;
+    };
+    if cx.unsupported.is_some() {
+        return facts;
+    }
+    let Some(body) = checks_formula(facts, chc::Term::var(chc::TermVarIdx::from(0usize))) else {
+        return Refinement::top();
+    };
+    let sort = chc::Sort::datatype(ty.symbol.clone(), ty.arg_sorts());
+    defs.define_invariant(pred.clone(), sort, body);
+    invariant_atom(pred)
 }
 
 /// `exists f. discr(v) = d => v = C(f) && facts(f)` of `variant` of `ty`; top when its fields have

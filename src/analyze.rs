@@ -572,6 +572,14 @@ pub struct EnumDefs {
     declared: HashSet<DefId>,
     /// The enums whose definitions are being built: a field of a recursive enum names it again.
     building: HashSet<DefId>,
+    /// The invariant predicates of enum types defined so far, by their symbols.
+    invariants: HashSet<chc::UserDefinedPred>,
+    /// Their definitions the system does not hold yet ([`Analyzer::define_invariants`]).
+    pending_invariants: Vec<(
+        chc::UserDefinedPred,
+        chc::Sort,
+        chc::Formula<chc::TermVarIdx>,
+    )>,
 }
 
 impl EnumDefs {
@@ -603,6 +611,22 @@ impl EnumDefs {
 impl refine::EnumDefProvider for Rc<RefCell<EnumDefs>> {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> rty::EnumDatatypeDef {
         self.borrow().find_by_name(name).unwrap().clone()
+    }
+
+    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool {
+        self.borrow().invariants.contains(pred)
+    }
+
+    fn define_invariant(
+        &self,
+        pred: chc::UserDefinedPred,
+        sort: chc::Sort,
+        body: chc::Formula<chc::TermVarIdx>,
+    ) {
+        let mut defs = self.borrow_mut();
+        if defs.invariants.insert(pred.clone()) {
+            defs.pending_invariants.push((pred, sort, body));
+        }
     }
 }
 
@@ -2957,6 +2981,16 @@ impl<'tcx> Analyzer<'tcx> {
         )
     }
 
+    /// Gives the system the definitions of the invariant predicates of enum types the facts
+    /// stated so far call ([`rty::EnumDefProvider::define_invariant`]).
+    fn define_invariants(&self) {
+        let pending = std::mem::take(&mut self.enum_defs.borrow_mut().pending_invariants);
+        let mut system = self.system.borrow_mut();
+        for (pred, sort, body) in pending {
+            system.push_type_invariant(pred, sort, body);
+        }
+    }
+
     pub fn solve(&mut self) {
         let mut reverse = HashMap::new();
         for (tp, &idx) in self.type_params.borrow().iter() {
@@ -2967,6 +3001,7 @@ impl<'tcx> Analyzer<'tcx> {
         self.system.borrow_mut().type_params_reverse = reverse;
         self.mark_opaque_predicates();
         self.check_split_goals_attributes();
+        self.define_invariants();
         let config = crate::report::Config::from_env(self.tcx);
         match split_jobs() {
             Ok(None) => {}
