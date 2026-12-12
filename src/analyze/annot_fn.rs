@@ -2930,6 +2930,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             ExprKind::Lit(lit) => match lit.node {
                 rustc_ast::LitKind::Int(i, _) => FormulaOrTerm::Term(chc::Term::int(i.get())),
                 rustc_ast::LitKind::Bool(b) => FormulaOrTerm::Literal(b),
+                // A `char` is its code point and a byte literal its `u8` value, as for constants
+                // in `scalar_const_term`.
+                rustc_ast::LitKind::Char(c) => FormulaOrTerm::Term(chc::Term::int(u32::from(c))),
+                rustc_ast::LitKind::Byte(b) => FormulaOrTerm::Term(chc::Term::int(b)),
                 _ => unimplemented!("unsupported literal in formula: {:?}", lit),
             },
             ExprKind::Path(qpath) => match self.typeck.qpath_res(&qpath, hir.hir_id) {

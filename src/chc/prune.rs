@@ -30,24 +30,6 @@ use std::collections::HashSet;
 
 use super::*;
 
-/// The position of an occurrence of a predicate variable in a clause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Position {
-    /// A body position: a solution of the clause stays one when the variable is lowered.
-    Body,
-    /// A head position: a solution of the clause stays one when the variable is raised.
-    Head,
-}
-
-impl Position {
-    pub(super) fn flip(self) -> Self {
-        match self {
-            Position::Body => Position::Head,
-            Position::Head => Position::Body,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Occurrence {
     pub(super) pred: PredVarId,
@@ -64,28 +46,21 @@ fn formula_occurrences(
     top_level: bool,
     out: &mut Vec<Occurrence>,
 ) {
-    match formula {
-        Formula::Atom(atom) => atom_occurrences(atom, position, top_level, out),
-        Formula::Not(f) => formula_occurrences(f, position.flip(), top_level, out),
-        Formula::And(fs) => fs.iter().for_each(|f| {
-            formula_occurrences(f, position, top_level && position == Position::Body, out)
-        }),
-        Formula::Or(fs) => fs.iter().for_each(|f| {
-            formula_occurrences(f, position, top_level && position == Position::Head, out)
-        }),
-        Formula::Implies(lhs, rhs) => {
-            formula_occurrences(lhs, position.flip(), false, out);
-            formula_occurrences(rhs, position, false, out);
-        }
-        Formula::Exists(_, f) | Formula::Forall(_, f) => {
-            formula_occurrences(f, position, false, out)
-        }
+    let children_top_level = match formula {
+        Formula::Atom(atom) => return atom_occurrences(atom, position, top_level, out),
+        Formula::Not(_) => top_level,
+        Formula::And(_) => top_level && position == Position::Body,
+        Formula::Or(_) => top_level && position == Position::Head,
+        Formula::Implies(..) | Formula::Exists(..) | Formula::Forall(..) => false,
+    };
+    for (f, position) in formula.subformulas_with_polarity(position) {
+        formula_occurrences(f, position, children_top_level, out);
     }
 }
 
 fn atom_occurrences(atom: &Atom, position: Position, top_level: bool, out: &mut Vec<Occurrence>) {
-    if let Some(guard) = &atom.guard {
-        formula_occurrences(guard, position.flip(), false, out);
+    if let Some((guard, guard_position)) = atom.guard_with_polarity(position) {
+        formula_occurrences(guard, guard_position, false, out);
     }
     if let Pred::Var(pred) = atom.pred {
         out.push(Occurrence {

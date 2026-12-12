@@ -721,3 +721,111 @@ fn one_pass_over_the_test_corpus_is_a_fixpoint() {
         assert!(twice == once, "{name}: a second pass changes the layout");
     }
 }
+
+#[test]
+fn keeps_own_line_comments_before_the_operator_they_stand_before() {
+    let expected = "#[thrust_macros::requires(
+    first_operand_is_positive > 0
+    // Why the second operand is positive.
+    // A second line.
+    && second_operand_is_positive > 0
+)]
+fn f() {}
+";
+    assert_formats(expected, expected);
+    assert_formats(
+        "#[thrust_macros::requires(first_operand_is_positive > 0
+            // Why the second operand is positive.
+   // A second line.
+        &&   second_operand_is_positive > 0)]
+fn f() {}
+",
+        expected,
+    );
+}
+
+#[test]
+fn keeps_own_line_comments_before_an_argument_and_a_closure_body() {
+    let args = "#[thrust_macros::requires(
+    // The first.
+    a == b,
+    // The second.
+    c == d
+)]
+fn f() {}
+";
+    assert_formats(args, args);
+    assert_formats(
+        "#[thrust_macros::ensures(forall(|i: Int|
+        // Why.
+        i >= 0))]
+fn f() {}
+",
+        "#[thrust_macros::ensures(forall(|i: Int|
+    // Why.
+    i >= 0))]
+fn f() {}
+",
+    );
+    let body = "#[thrust_macros::predicate]
+fn p(x: i64) -> bool {
+    // Why.
+    x > 0
+}
+";
+    assert_formats(body, body);
+    let branch = "#[thrust_macros::logic]
+fn p(x: i64) -> i64 {
+    if x > 0 {
+        // Why.
+        x
+    } else {
+        0
+    }
+}
+";
+    assert_formats(branch, branch);
+    let bounds = "#[thrust_macros::requires(
+    0 <= x
+    // Why the upper bound.
+    && x < 10
+)]
+fn f() {}
+";
+    assert_formats(bounds, bounds);
+}
+
+#[test]
+fn keeps_a_region_with_a_comment_the_printer_does_not_place() {
+    let kept = |src: &str| {
+        let formatted = format_source(src, true).unwrap();
+        assert_no_check_failure(&formatted);
+        assert_eq!(formatted.text, src);
+        assert_eq!(formatted.kept.len(), 1, "{src}");
+    };
+    // After code on its line, a block comment, a ui annotation, after the last token, inside a
+    // filled arithmetic chain, before an operand rather than its operator, and a doc comment.
+    kept("#[thrust_macros::requires(a  ==  b // why\n)]\nfn f() {}\n");
+    kept("#[thrust_macros::requires(a  ==  b /* why */)]\nfn f() {}\n");
+    kept("#[thrust_macros::requires(a  ==  b\n    //~^ ERROR: why\n    && c)]\nfn f() {}\n");
+    kept("#[thrust_macros::requires(a  ==  b\n    // why\n)]\nfn f() {}\n");
+    kept("#[thrust_macros::requires(a  ==  b\n    // why\n    + c)]\nfn f() {}\n");
+    kept("#[thrust_macros::requires(a  ==  b &&\n    // why\n    c)]\nfn f() {}\n");
+    kept("#[thrust_macros::requires(a  ==  b\n    /// why\n    && c)]\nfn f() {}\n");
+}
+
+#[test]
+fn formats_a_partial_invariant() {
+    assert_formats(
+        "fn f() {\n    thrust_macros::partial_invariant!(|x: i64|   x  >=  0);\n}\n",
+        "fn f() {\n    thrust_macros::partial_invariant!(|x: i64| x >= 0);\n}\n",
+    );
+}
+
+#[test]
+fn comment_check_tells_a_comment_moved_to_another_token() {
+    use super::comments::by_token_index;
+    let before = "a\n// c\n&& b";
+    assert_eq!(by_token_index(before), by_token_index("a\n\n// c\n&&   b"));
+    assert_ne!(by_token_index(before), by_token_index("a\n&&\n// c\nb"));
+}
