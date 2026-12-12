@@ -15,7 +15,8 @@ use rustc_hir::{BinOpKind, Expr, ExprKind, HirId, Node, UnOp};
 use rustc_lint::{LateContext, LateLintPass, LintContext, LintStore};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{LocalDefId, LocalModDefId};
-use rustc_span::{FileName, Span};
+use rustc_span::hygiene::{ExpnId, ExpnKind, MacroKind};
+use rustc_span::{FileName, InnerSpan, Span};
 
 use crate::analyze::annot;
 
@@ -42,16 +43,17 @@ rustc_session::declare_tool_lint! {
 }
 
 rustc_session::declare_tool_lint! {
-    /// A module-qualified path written at least [`QUALIFIED_MIN_USES`] times in one module's
-    /// specifications, which a `use` could shorten.
+    /// A module-qualified path, in a formula or naming an annotation macro, written in one
+    /// module's specifications at least as many times as `THRUST_QUALIFIED_PATH_MIN_USES` says
+    /// (default [`QUALIFIED_MIN_USES`]), which a `use` could shorten.
     pub thrust::QUALIFIED_PATH,
     Allow,
-    "a module-qualified path written often in a module's specifications"
+    "a module-qualified path written in a module's specifications"
 }
 
 pub const REPEATED_MIN_TOKENS: usize = 20;
 pub const REPEATED_MIN_SITES: usize = 3;
-pub const QUALIFIED_MIN_USES: usize = 3;
+pub const QUALIFIED_MIN_USES: usize = 1;
 
 /// Registers the lints and their pass with the driver's lint store.
 pub fn register(store: &mut LintStore) {
@@ -61,11 +63,26 @@ pub fn register(store: &mut LintStore) {
         REPEATED_FORMULA,
         QUALIFIED_PATH,
     ]);
-    store.register_late_pass(|_| Box::new(SpecStyle::default()));
+    store.register_late_pass(|_| {
+        Box::new(SpecStyle {
+            qualified_min_uses: qualified_path_min_uses(),
+            ..SpecStyle::default()
+        })
+    });
+}
+
+/// The number of times a module-qualified path is written in a module's specifications from
+/// which `thrust::qualified_path` reports it.
+fn qualified_path_min_uses() -> usize {
+    std::env::var("THRUST_QUALIFIED_PATH_MIN_USES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(QUALIFIED_MIN_USES)
 }
 
 #[derive(Default)]
 struct SpecStyle {
+    qualified_min_uses: usize,
     /// The sites of each sub-formula, by its tokens, with the module each is written in.
     formulas: HashMap<String, Vec<(Span, LocalModDefId)>>,
     /// The sites of each module-qualified path, by module and path.
@@ -98,6 +115,7 @@ impl<'tcx> LateLintPass<'tcx> for SpecStyle {
             module: cx.tcx.parent_module_from_def_id(def_id),
             style: self,
         };
+        visitor.record_macro_paths(def_id);
         if let Some(generics) = cx.tcx.hir_get_generics(def_id) {
             visitor.visit_generics(generics);
         }
@@ -158,16 +176,19 @@ impl SpecStyle {
         let mut paths: Vec<_> = std::mem::take(&mut self.paths)
             .into_iter()
             .map(|((module, path), sites)| (distinct_sites(sites), module, path))
-            .filter(|(sites, _, _)| sites.len() >= QUALIFIED_MIN_USES)
+            .filter(|(sites, _, _)| sites.len() >= self.qualified_min_uses)
             .collect();
         paths.sort_by_key(|(sites, _, _)| sites[0]);
         for (sites, module, path) in paths {
             let hir_id = cx.tcx.local_def_id_to_hir_id(module.to_local_def_id());
             cx.tcx
                 .node_span_lint(QUALIFIED_PATH, hir_id, sites[0], |diag| {
+                    let times = match sites.len() {
+                        1 => "once".to_owned(),
+                        n => format!("{n} times"),
+                    };
                     diag.primary_message(format!(
-                        "`{path}` is written {} times in this module's specifications",
-                        sites.len()
+                        "`{path}` is written {times} in this module's specifications"
                     ));
                     diag.help(format!("import it with `use {path};`"));
                 });
@@ -559,6 +580,61 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             .entry(tokens.join(" "))
             .or_default()
             .push((span, self.module));
+    }
+
+    /// Records the module-qualified paths of the annotation macros that generated the
+    /// specification `def_id`, such as `thrust_macros::requires`. They are gone from HIR; the
+    /// marker attribute the macro put on the item names its expansion, and the macros it was
+    /// expanded inside (the other attributes on the same item, a `context` around it, the
+    /// function an `invariant!` is written in) are the expansion's ancestors.
+    fn record_macro_paths(&mut self, def_id: LocalDefId) {
+        let tcx = self.cx.tcx;
+        let markers = [
+            annot::formula_fn_path(),
+            annot::predicate_path(),
+            annot::logic_path(),
+        ];
+        let spans: Vec<Span> = markers
+            .iter()
+            .flat_map(|path| tcx.get_attrs_by_path(def_id.to_def_id(), path))
+            .map(|attr| attr.span())
+            .collect();
+        for span in spans {
+            let mut expn = span.ctxt().outer_expn();
+            while expn != ExpnId::root() {
+                let data = expn.expn_data();
+                if let ExpnKind::Macro(MacroKind::Attr | MacroKind::Bang, _) = data.kind {
+                    self.record_macro_path(data.call_site);
+                }
+                expn = data.parent;
+            }
+        }
+    }
+
+    /// Records the path of the macro invoked at `call_site` (`#[a::b(..)]`, `a::b!(..)`) where
+    /// it is written in the source and qualified.
+    fn record_macro_path(&mut self, call_site: Span) {
+        let Some(text) = self.snippet(call_site) else {
+            return;
+        };
+        let start = match text.strip_prefix("#![").or_else(|| text.strip_prefix("#[")) {
+            Some(rest) => text.len() - rest.len(),
+            None => 0,
+        };
+        let len = text[start..]
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':' || c.is_whitespace()))
+            .unwrap_or(text.len() - start);
+        let path = squash(&text[start..start + len]);
+        if !path.contains("::") || path.starts_with("::") {
+            return;
+        }
+        let written = text[start..start + len].trim_end();
+        let span = call_site.from_inner(InnerSpan::new(start, start + written.len()));
+        self.style
+            .paths
+            .entry((self.module, path))
+            .or_default()
+            .push(span);
     }
 
     fn record_path(&mut self, path: &rustc_hir::Path<'_>) {
