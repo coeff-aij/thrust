@@ -1961,24 +1961,21 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let instance =
             mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
         let Some(instance) = instance else {
-            let known = self
-                .analyzer
-                .trait_method_contract_written(def_id)
-                .then(|| {
+            if self.analyzer.trait_method_contract_written(def_id) {
+                if let Some(fn_ty) =
                     self.analyzer
                         .known_function_ty_with_args(def_id, generic_args, owner_fn_id)
-                })
-                .flatten();
-            if let Some(fn_ty) = known {
-                return fn_ty;
-            }
-            if self.analyzer.has_def_ty(def_id) {
-                // A trait method with a contract (written or a std.rs spec) is promised it here; a miss would silently
-                // leave the call unconstrained.
-                self.tcx.dcx().span_fatal(
-                    span,
-                    format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
-                );
+                {
+                    return fn_ty;
+                }
+                if self.analyzer.has_def_ty(def_id) {
+                    // A trait method with a contract (written or a std.rs spec) is promised it here; a miss would silently
+                    // leave the call unconstrained.
+                    self.tcx.dcx().span_fatal(
+                        span,
+                        format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
+                    );
+                }
             }
             if names_precondition {
                 self.analyzer
