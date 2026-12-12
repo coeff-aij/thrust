@@ -97,21 +97,40 @@ fn kept_pred_vars(system: &System) -> HashSet<PredVarId> {
 pub fn emitted_clauses(system: &System) -> Vec<ClauseId> {
     // A clause whose head is `true` or whose body is `false` says nothing, as `push_clause` knows;
     // `System::part` leaves the clauses out of a part as such.
-    let clauses = system
-        .clauses
-        .iter_enumerated()
-        .filter(|(_, clause)| !clause.is_nop());
     if all_clauses_emitted() {
-        return clauses.map(|(id, _)| id).collect();
+        return meaningful_clauses(system).map(|(id, _)| id).collect();
     }
     let kept = kept_pred_vars(system);
-    let occurrences: Vec<(ClauseId, Vec<Occurrence>)> = clauses
-        .map(|(id, clause)| (id, clause_occurrences(clause)))
-        .collect();
+    let occurrences = occurrences_of(system);
     let derivable = derivable_clauses(&occurrences, &kept);
     used_clauses(&derivable, &kept)
         .into_iter()
         .map(|(id, _)| *id)
+        .collect()
+}
+
+/// The clauses the unknowns applied in their bodies are derived for: those left after removing
+/// the underivable, before the unused ones are removed. A goal in such a clause is in the query,
+/// whether or not another goal depends on the unknown it derives.
+pub fn derivable_clause_ids(system: &System) -> Vec<ClauseId> {
+    let kept = kept_pred_vars(system);
+    let occurrences = occurrences_of(system);
+    derivable_clauses(&occurrences, &kept)
+        .into_iter()
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+fn meaningful_clauses(system: &System) -> impl Iterator<Item = (ClauseId, &Clause)> {
+    system
+        .clauses
+        .iter_enumerated()
+        .filter(|(_, clause)| !clause.is_nop())
+}
+
+fn occurrences_of(system: &System) -> Vec<(ClauseId, Vec<Occurrence>)> {
+    meaningful_clauses(system)
+        .map(|(id, clause)| (id, clause_occurrences(clause)))
         .collect()
 }
 

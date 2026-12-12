@@ -92,7 +92,7 @@ fn json_report_shows_the_failure_alone() {
         "{stdout}"
     );
     let root = env!("CARGO_MANIFEST_DIR");
-    let header = format!(r#"{{"kind":"report","version":3,"root":"{root}","#);
+    let header = format!(r#"{{"kind":"report","version":4,"root":"{root}","#);
     assert!(stdout.starts_with(&header), "{stdout}");
     let step = r#""via":"c0","obligation":"loop entry","span":{"file":"tests/report/loop_fail.rs","line":9,"column":5,"end_line":14,"end_column":6}"#;
     assert!(stdout.contains(step), "{stdout}");
@@ -703,17 +703,15 @@ fn each_function_says_what_was_done_with_its_body() {
         ],
         "{lines:?}"
     );
-    let checked = r#""body":"checked","reason":null,"parts":null,"verdict":"sat"}"#;
+    let checked = r#""body":"checked","reason":null,"parts":null,"verdict":"sat","entered":true}"#;
     for name in ["double", "twice", "twice::{closure#0}", "main"] {
         assert!(function_line(&lines, name).ends_with(checked), "{lines:?}");
     }
     let main = r#"{"kind":"function","fn":"main","span":{"file":"tests/report/function_bodies.rs","line":29,"column":1,"end_line":33,"end_column":2},"#;
     assert!(function_line(&lines, "main").starts_with(main), "{lines:?}");
-    let trusted =
-        r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null}"##;
+    let trusted = r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null,"entered":null}"##;
     assert!(function_line(&lines, "inc").ends_with(trusted), "{lines:?}");
-    let ignored =
-        r##""body":"ignored","reason":"#[thrust::ignored]","parts":null,"verdict":null}"##;
+    let ignored = r##""body":"ignored","reason":"#[thrust::ignored]","parts":null,"verdict":null,"entered":null}"##;
     assert!(function_line(&lines, "log").ends_with(ignored), "{lines:?}");
 }
 
@@ -736,7 +734,10 @@ fn a_function_line_says_why_a_body_is_not_checked() {
     let lines = function_lines("function_bodies.rs", &[("THRUST_SPLIT", "2")]);
     let double = function_line(&lines, "double");
     assert!(double.contains(r#""parts":["#), "{lines:?}");
-    assert!(double.ends_with(r#""verdict":"sat"}"#), "{lines:?}");
+    assert!(
+        double.ends_with(r#""verdict":"sat","entered":true}"#),
+        "{lines:?}"
+    );
 
     let lines = function_lines(
         "uncalled_generic.rs",
@@ -744,6 +745,43 @@ fn a_function_line_says_why_a_body_is_not_checked() {
     );
     let id = r#""body":"not_analyzed","reason":"generic, analyzed at each instance a call reaches, and none does","#;
     assert!(function_line(&lines, "id").contains(id), "{lines:?}");
+}
+
+/// A checked body is `entered` when a clause made at it is derivable, so that a goal in it would
+/// be in the query: a function with no contract that nothing analyzed calls is not, one that is
+/// called is, also when no goal depends on its result.
+#[test]
+fn a_function_line_says_whether_the_body_is_entered() {
+    let lines = function_lines("entered.rs", &[]);
+    let checked = |entered: bool| {
+        format!(
+            r#""body":"checked","reason":null,"parts":null,"verdict":"sat","entered":{entered}}}"#
+        )
+    };
+    let never = checked(false);
+    let entered = checked(true);
+    assert!(
+        function_line(&lines, "uncalled").ends_with(&never),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "called").ends_with(&entered),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "unused_result").ends_with(&entered),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "main").ends_with(&entered),
+        "{lines:?}"
+    );
+    let output = report("entered.rs", "functions");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`uncalled`: checked, never entered (sat)"),
+        "{stderr}"
+    );
 }
 
 /// The human report says the same in one note, a line at each function's signature.
@@ -788,12 +826,18 @@ fn the_functions_report_lists_the_assumptions() {
             r#"{{"file":"tests/report/assume.rs","line":{line},"column":{column},"end_line":{line},"end_column":{end_column}}}"#
         )
     };
-    let fixed = format!(r#""verdict":"sat","assumes":[{}]}}"#, at(3, 5, 44));
+    let fixed = format!(
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
+        at(3, 5, 44)
+    );
     assert!(
         function_line(&lines, "fixed").ends_with(&fixed),
         "{lines:?}"
     );
-    let closure = format!(r#""verdict":"sat","assumes":[{}]}}"#, at(9, 9, 47));
+    let closure = format!(
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
+        at(9, 9, 47)
+    );
     assert!(
         function_line(&lines, "with_closure").ends_with(&closure),
         "{lines:?}"
@@ -804,11 +848,14 @@ fn the_functions_report_lists_the_assumptions() {
     );
     for name in ["outer", "main"] {
         assert!(
-            function_line(&lines, name).ends_with(r#""verdict":"sat"}"#),
+            function_line(&lines, name).ends_with(r#""verdict":"sat","entered":true}"#),
             "{lines:?}"
         );
     }
-    let inner = format!(r#""verdict":"sat","assumes":[{}]}}"#, at(19, 9, 48));
+    let inner = format!(
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
+        at(19, 9, 48)
+    );
     assert!(
         function_line(&lines, "outer::inner").ends_with(&inner),
         "{lines:?}"
