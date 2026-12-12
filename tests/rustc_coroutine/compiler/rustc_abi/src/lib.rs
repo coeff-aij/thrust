@@ -428,7 +428,7 @@ impl Size {
         ==> (self.raw <= result.raw && result.raw < self.raw + b)))]
     pub fn align_to(self, align: Align) -> Size {
         let mask = align.bytes() - 1;
-        thrust_macros::proof!(round_up(self.bytes(), mask, align.pow2 as u64));
+        thrust_macros::use_lemma!(round_up(self.bytes(), mask, align.pow2 as u64));
         Size::from_bytes((self.bytes() + mask) & !mask)
     }
 

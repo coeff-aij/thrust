@@ -768,7 +768,7 @@ enum ResolvedCallable<'tcx> {
     Unresolved,
 }
 
-/// The value of the condition of a `proof!` branch: `true`.
+/// The value of the condition of a `use_lemma!` branch: `true`.
 fn proof_branch_value() -> rty::RefinedType<Var> {
     rty::RefinedType::refined_with_term(rty::Type::bool(), chc::Term::bool(true))
 }
@@ -778,7 +778,7 @@ enum BuiltinCall {
     BoxNew,
     Forget,
     ManuallyDropNew,
-    /// The condition of a `proof!` branch, `true` in the analysis.
+    /// The condition of a `use_lemma!` branch, `true` in the analysis.
     ProofBranch,
 }
 
@@ -3046,7 +3046,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.env.assume(formula.map_var(PlaceTypeVar::Var));
     }
 
-    /// `proof!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the binders
+    /// `use_lemma!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the binders
     /// `xs`, `forall xs. facts(xs) /\ pre(args) ==> post(args)`, assumed from here on. The lemma
     /// is verified for every argument with the facts of its parameter's type and its
     /// precondition, so the formula holds and nothing is checked here. A binder ranges over the
@@ -3075,7 +3075,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             _ => self.tcx.dcx().span_fatal(
                 span,
                 format!(
-                    "`proof!(forall(..))` needs the contract of `{}` written: a part of it is left \
+                    "`use_lemma!(forall(..))` needs the contract of `{}` written: a part of it is left \
                      to the solver to infer, which a quantified use cannot assume under its \
                      quantifier (give the lemma `requires` and `ensures`)",
                     self.tcx.def_path_str(def_id)
@@ -3102,7 +3102,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     let (var, sort) = binders[binder].get_or_insert_with(|| {
                         let sort = fn_ty.params[rty::FunctionParamIdx::from(idx)].ty.to_sort();
                         let var = self.ctx.generate_user_quantified_var(format!(
-                            "a value proof!(forall(..)) binds at {span:?}"
+                            "a value use_lemma!(forall(..)) binds at {span:?}"
                         ));
                         (var, sort)
                     });
@@ -3133,7 +3133,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut vars: Vec<_> = binders.into_iter().flatten().collect();
         let mut fresh = || {
             self.ctx.generate_user_quantified_var(format!(
-                "a part of an argument of proof!(forall(..)) at {span:?}"
+                "a part of an argument of use_lemma!(forall(..)) at {span:?}"
             ))
         };
         let mut parts = rty::PartVars {
@@ -3148,7 +3148,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let idx = rty::FunctionParamIdx::from(idx);
             let payload = || {
                 self.ctx.generate_user_quantified_var(format!(
-                    "a payload of a value proof!(forall(..)) binds at {span:?}"
+                    "a payload of a value use_lemma!(forall(..)) binds at {span:?}"
                 ))
             };
             if let Some((payloads, facts)) = rty::int_range_type_formula(

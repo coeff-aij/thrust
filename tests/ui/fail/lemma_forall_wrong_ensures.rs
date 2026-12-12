@@ -21,7 +21,7 @@ fn dbl_lt(n: usize) {}
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> dbl(k) < k))]
 fn uses_wrong() {
-    thrust_macros::proof!(forall(|m: usize| dbl_lt(m)));
+    thrust_macros::use_lemma!(forall(|m: usize| dbl_lt(m)));
 }
 
 fn main() {

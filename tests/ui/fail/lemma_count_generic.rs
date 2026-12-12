@@ -250,7 +250,7 @@ where
         }
         t += 1;
     }
-    thrust_macros::proof!(below_count(s, n, b));
+    thrust_macros::use_lemma!(below_count(s, n, b));
     high[n - b]
 }
 

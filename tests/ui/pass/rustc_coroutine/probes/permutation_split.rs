@@ -270,7 +270,7 @@ where
     let order = thrust_macros::ghost!(|in_memory_order: Vec<FieldIdx>| -> Vec<FieldIdx> {
         in_memory_order
     });
-    thrust_macros::proof!(distinct_of_injective(order, n));
+    thrust_macros::use_lemma!(distinct_of_injective(order, n));
     let mut in_memory_order_a = Vec::<FieldIdx>::new();
     let mut in_memory_order_b = Vec::<FieldIdx>::new();
     for i in in_memory_order {
@@ -304,7 +304,7 @@ where
             in_memory_order_a.push(i);
         }
     }
-    thrust_macros::proof!(permutation_split(order, n, b_start));
+    thrust_macros::use_lemma!(permutation_split(order, n, b_start));
     in_memory_order_b
 }
 

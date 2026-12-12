@@ -16,5 +16,5 @@ fn down(mut n: i64) {
 }
 
 fn main() {
-    thrust_macros::proof!(down(3));
+    thrust_macros::use_lemma!(down(3));
 }

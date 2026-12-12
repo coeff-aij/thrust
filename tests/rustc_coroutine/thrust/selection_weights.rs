@@ -2,7 +2,7 @@
 //! `selection_of` gives the entries of a variant that are Assigned to it), as an index list of their
 //! own, so that `weights::weight_at_le` bounds their weight with that of another list. A selection
 //! is not a program value: its users take these lemmas at every selection, by a quantified use
-//! (`proof!(forall(|f, m| ...))`).
+//! (`use_lemma!(forall(|f, m| ...))`).
 
 use crate::thrust_models;
 use thrust_models::model::{Array, Int, Seq};

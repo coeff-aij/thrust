@@ -93,7 +93,7 @@ fn shl_is_pow2(q: u64) {
 #[thrust_macros::ensures(result
     == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(a.pow2) & BitVec::from_int(63))).to_int())]
 fn align_bytes(a: Align) -> u64 {
-    thrust_macros::proof!(shl_is_pow2(a.pow2 as u64));
+    thrust_macros::use_lemma!(shl_is_pow2(a.pow2 as u64));
     1 << a.pow2
 }
 
@@ -115,9 +115,9 @@ fn round_up(x: u64, m: u64, q: u64) {}
     ==> (x.raw <= result.raw && result.raw < x.raw + pow2(q))))]
 #[thrust_macros::ensures(forall(|q: USize| q == a.pow2 && q <= 29 ==> pow2(q) <= 536870912))]
 fn align_to(x: Size, a: Align) -> Size {
-    thrust_macros::proof!(pow2_max(a.pow2 as u64));
+    thrust_macros::use_lemma!(pow2_max(a.pow2 as u64));
     let mask = align_bytes(a) - 1;
-    thrust_macros::proof!(round_up(x.bytes(), mask, a.pow2 as u64));
+    thrust_macros::use_lemma!(round_up(x.bytes(), mask, a.pow2 as u64));
     Size::from_bytes((x.bytes() + mask) & !mask)
 }
 
@@ -384,7 +384,7 @@ fn field_niche_placed(f: &FieldLayout, n: Niche, dl: &TargetDataLayout, offset: 
 fn packed_align(field_align: &AbiAlign, pack: Option<Align>) -> AbiAlign {
     if let Some(pack) = pack {
         let packed = field_align.min(AbiAlign::new(pack));
-        thrust_macros::proof!(pow2_mono(packed.abi.pow2 as u64, field_align.abi.pow2 as u64));
+        thrust_macros::use_lemma!(pow2_mono(packed.abi.pow2 as u64, field_align.abi.pow2 as u64));
         packed
     } else {
         *field_align
@@ -404,10 +404,10 @@ fn offer_niche(
     niche_bias: NicheBias,
     dl: &TargetDataLayout,
 ) {
-    thrust_macros::proof!(niche_ends_past(&*largest_niche, dl, offset, field.size));
+    thrust_macros::use_lemma!(niche_ends_past(&*largest_niche, dl, offset, field.size));
     if let Some(mut niche) = field.largest_niche {
-        thrust_macros::proof!(field_niche_placed(field, niche, dl, offset));
-        thrust_macros::proof!(niche_wf_unfold(niche.value, dl));
+        thrust_macros::use_lemma!(field_niche_placed(field, niche, dl, offset));
+        thrust_macros::use_lemma!(niche_wf_unfold(niche.value, dl));
         let available = niche.available(dl);
 
         let prefer_new_niche = match niche_bias {
@@ -448,7 +448,7 @@ fn place_field(
 ) -> Result<(), LayoutError> {
     let field_align = packed_align(&field.align, pack);
     let aligned = align_to(*offset, field_align.abi);
-    thrust_macros::proof!(niche_ends_later(&*largest_niche, dl, *offset, aligned));
+    thrust_macros::use_lemma!(niche_ends_later(&*largest_niche, dl, *offset, aligned));
     *offset = aligned;
     *align = (*align).max(field_align.abi);
 
@@ -479,7 +479,7 @@ fn place_prefix(
     if let StructKind::Prefixed(prefix_size, prefix_align) = kind {
         let prefix_align = if let Some(pack) = pack {
             let packed = prefix_align.min(pack);
-            thrust_macros::proof!(pow2_mono(packed.pow2 as u64, prefix_align.pow2 as u64));
+            thrust_macros::use_lemma!(pow2_mono(packed.pow2 as u64, prefix_align.pow2 as u64));
             packed
         } else {
             prefix_align
@@ -515,7 +515,7 @@ fn finish(
 
     let min_size = offset;
     let size = align_to(min_size, align);
-    thrust_macros::proof!(niche_ends_later(&largest_niche, dl, min_size, size));
+    thrust_macros::use_lemma!(niche_ends_later(&largest_niche, dl, min_size, size));
 
     if size.bytes() >= obj_size_bound(dl) {
         return Err(LayoutError::SizeOverflow);
@@ -559,7 +559,7 @@ fn univariant_size(
     let mut largest_niche = None;
     let mut largest_niche_available = 0;
     let mut offset = place_prefix(kind, pack, &mut align, dl, p);
-    thrust_macros::proof!(no_niche_ends(dl, offset));
+    thrust_macros::use_lemma!(no_niche_ends(dl, offset));
     let mut k = 0;
     while k < fields.len() {
         thrust_macros::invariant!(|k: usize, offset: Size, align: Align, largest_niche: Option<Niche>,
@@ -575,8 +575,8 @@ fn univariant_size(
                     && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2)
                     || offset.raw + pow2(q) <= p.at_entry() + pow2(qa) + pow2(qi) + sum_first(ts.at_entry(), k))
                 && niche_ends_by(largest_niche, *dl, offset));
-        thrust_macros::proof!(weight_step(fields, ts, k));
-        thrust_macros::proof!(field_at(fields, dl, k));
+        thrust_macros::use_lemma!(weight_step(fields, ts, k));
+        thrust_macros::use_lemma!(field_at(fields, dl, k));
         place_field(
             &mut offset,
             &mut align,

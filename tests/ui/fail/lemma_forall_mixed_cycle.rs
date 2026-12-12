@@ -7,7 +7,7 @@
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(false)]
 fn ping(_n: usize) {
-    thrust_macros::proof!(forall(|m: usize| pong(m)));
+    thrust_macros::use_lemma!(forall(|m: usize| pong(m)));
 }
 
 #[thrust_macros::lemma]
