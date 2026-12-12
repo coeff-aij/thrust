@@ -6,7 +6,8 @@
 //@rustc-env: THRUST_SPLIT=4 THRUST_SPLIT_GOALS=1 THRUST_CALL_RESULT_DIRECT=1
 // `univariant_biased` from the field placement on, `univariant_biased_place` (rewrites.md R24: the
 // `place_fields` call, the size check and the `Ok` of the layout), against the contract the
-// `univariant_biased.rs` root takes it on, with the lemmas it uses that no other root checks;
+// `univariant_biased.rs` root takes it on, with the lemmas it uses (`fields_ok_of_layout_pre`,
+// which the univariant_biased root also checks, and the lemmas no other root checks);
 // `place_fields`, `univariant_biased_finish` and the other lemmas are trusted on their contracts,
 // which the place_fields, univariant_biased, place_field and weights roots verify.
 // The code is the module tree under tests/rustc_coroutine/; this file selects the stage.

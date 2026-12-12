@@ -6,7 +6,8 @@
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // `univariant_biased`'s field loop, `place_fields` (rewrites.md R19), with its invariant over the
 // loop's history, against the contract `univariant_biased` reads it by, and the lemmas it uses
-// that no other root checks; `place_field` and the lemmas of thrust/weights.rs and
+// (`niche_sized` and `no_niche_ends_by`, which the place_field root also checks, and the lemmas no
+// other root checks); `place_field`, `pow2_pos`, the lemmas of thrust/weights.rs and
 // `weight_seq_nth` are trusted on their contracts, which the place_field, weights and layout roots
 // verify.
 // The code is the module tree under tests/rustc_coroutine/; this file selects the stage.
