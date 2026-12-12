@@ -370,9 +370,29 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         });
     }
 
+    /// Whether `expr` is a disjunction written in parentheses inside a disjunction that is
+    /// itself reported, whose suggestion covers it.
+    fn inside_reported_disjunction(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        let mut outer = expr;
+        while let Some(parent) = self
+            .parent_expr(outer)
+            .filter(|p| is_binary(p, BinOpKind::Or))
+        {
+            let is_top = !self.inside_chain(parent, BinOpKind::Or);
+            if is_top && self.implication_rewrite(parent).is_some() {
+                return true;
+            }
+            outer = parent;
+        }
+        false
+    }
+
     /// The implication that `expr` is written as a disjunction of, if it is one.
     fn implication_rewrite(&self, expr: &'tcx Expr<'tcx>) -> Option<Rewrite> {
-        if !is_binary(expr, BinOpKind::Or) || self.inside_chain(expr, BinOpKind::Or) {
+        if !is_binary(expr, BinOpKind::Or)
+            || self.inside_chain(expr, BinOpKind::Or)
+            || self.inside_reported_disjunction(expr)
+        {
             return None;
         }
         let disjuncts = self.flatten(expr, BinOpKind::Or);
@@ -443,6 +463,11 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             Node::Expr(parent) if parent.span.from_expansion() => match parent.kind {
                 ExprKind::Binary(op, l, r) if op.node == BinOpKind::And => {
                     self.chain_span(&[l, r], "&&").is_some()
+                }
+                // A call the author wrote keeps its callee's span, though the macro gives the
+                // call another; `implies` of a `==>` has no written callee.
+                ExprKind::Call(callee, args) if self.written(callee.span) => {
+                    !args.iter().any(|a| a.hir_id == expr.hir_id)
                 }
                 _ => true,
             },

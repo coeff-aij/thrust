@@ -33,4 +33,18 @@ fn contract(x: i64, y: i64) -> i64 {
     0
 }
 
+#[thrust_macros::logic]
+fn g(a: bool, b: bool) -> bool {
+    a && b
+}
+
+#[thrust_macros::requires(g(!(x > 0) || x >= 1, true))] //~ WARN: negated disjunct
+//~^ HELP: write `x > 0 ==> x >= 1`
+#[thrust_macros::requires(!(x > 0) || (!(y > 0) || x >= 1))] //~ WARN: negated disjunct
+//~^ HELP: write `x > 0 ==> (!(y > 0) || x >= 1)`
+#[thrust_macros::ensures(result == 1)]
+fn call_argument_and_nested(x: i64, y: i64) -> i64 {
+    0
+}
+
 fn main() {}
