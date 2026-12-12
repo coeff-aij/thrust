@@ -73,6 +73,49 @@ pub(crate) fn has_last_segment(attr: &syn::Attribute, name: &str) -> bool {
 }
 
 /// Removes the `#[thrust_macros::variant(e)]` attribute from `attrs`, returning `e`.
+/// The lint levels of `attrs` that reach the generated companions of the item they are written
+/// on, which stand next to it rather than inside it: each `allow`, `warn`, `deny`, `forbid` or
+/// `expect` of a `thrust::` lint, an `expect` as `allow` (one `expect` copied to every companion
+/// would go unfulfilled in all but one). The levels of rustc's own lints stay on the item: the
+/// companions set some of those themselves (`unused_variables`), which a copied `forbid` would
+/// contradict.
+pub(crate) fn companion_lint_levels(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attrs.iter().filter_map(companion_lint_level).collect()
+}
+
+fn companion_lint_level(attr: &syn::Attribute) -> Option<syn::Attribute> {
+    let level = attr.path().get_ident()?.to_string();
+    let level = match level.as_str() {
+        "allow" | "expect" => format_ident!("allow"),
+        "warn" | "deny" | "forbid" => format_ident!("{}", level),
+        _ => return None,
+    };
+    let metas = attr
+        .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .ok()?;
+    let lints: Vec<&syn::Meta> = metas
+        .iter()
+        .filter(|meta| {
+            matches!(meta, syn::Meta::Path(path)
+                if path.segments.len() == 2 && path.segments[0].ident == "thrust")
+        })
+        .collect();
+    if lints.is_empty() {
+        return None;
+    }
+    Some(syn::parse_quote!(#[#level(#(#lints),*)]))
+}
+
+/// Whether `attr` sets a lint level, which an item generated in place of the one it is written
+/// on keeps.
+fn is_lint_level(attr: &syn::Attribute) -> bool {
+    attr.path().get_ident().is_some_and(|ident| {
+        ["allow", "expect", "warn", "deny", "forbid"]
+            .iter()
+            .any(|level| ident == level)
+    })
+}
+
 pub(crate) fn take_variant(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Option<TokenStream2>> {
     let mut variants = attrs.iter().filter(|a| has_last_segment(a, "variant"));
     let variant = variants.next().map(|a| a.parse_args()).transpose()?;
@@ -136,6 +179,13 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
         .filter(|a| is_thrust_opaque(a))
         .cloned()
         .collect();
+    let lint_levels: Vec<syn::Attribute> = func
+        .attrs()
+        .iter()
+        .filter(|a| is_lint_level(a))
+        .cloned()
+        .collect();
+    let companion_lint_levels = companion_lint_levels(func.attrs());
     let outer_context = match extract_outer_context(&func) {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -178,6 +228,7 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
         FnItemWithSignature::TraitItemFn(_) => None,
     };
     let sig = quote! {
+        #(#lint_levels)*
         #[allow(dead_code)]
         #formula_fn_attr
         #marker
@@ -220,6 +271,7 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
             #block
         }
 
+        #(#companion_lint_levels)*
         #[allow(dead_code, unused_variables, non_snake_case)]
         #[thrust::formula_fn]
         #[thrust::logic]
@@ -775,8 +827,10 @@ impl ExpandedTokens {
         let model_ty_params = self.type_lowering().lower_params(&self.sig.inputs);
         let extended_where = self.extended_where_clause();
         let req_expr = &self.req_expr;
+        let lint_levels = companion_lint_levels(self.func.attrs());
 
         quote! {
+            #(#lint_levels)*
             #[allow(unused_variables)]
             #[allow(non_snake_case)]
             #[thrust::formula_fn]
@@ -793,8 +847,10 @@ impl ExpandedTokens {
         let extended_where = self.extended_where_clause();
         let ret_model_ty = &self.type_lowering().lower_return_type(&self.sig.output);
         let ens_expr = &self.ens_expr;
+        let lint_levels = companion_lint_levels(self.func.attrs());
 
         quote! {
+            #(#lint_levels)*
             #[allow(unused_variables)]
             #[allow(non_snake_case)]
             #[thrust::formula_fn]

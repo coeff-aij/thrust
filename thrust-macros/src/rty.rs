@@ -465,8 +465,10 @@ fn build_formula_fn(
     let binder = &ann.refined_type.binder;
     let binder_ty = &ann.refined_type.binder_ty;
     let formula = crate::formula::wrap_expr(ann.refined_type.formula.clone());
+    let lint_levels = crate::spec::companion_lint_levels(func.attrs());
 
     quote! {
+        #(#lint_levels)*
         #[allow(unused_variables)]
         #[allow(non_snake_case)]
         #[thrust::formula_fn]
