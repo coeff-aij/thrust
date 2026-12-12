@@ -32,4 +32,18 @@ fn pick(x: i64, y: i64) -> i64 {
     if !(x > 0) || y > 0 { x } else { y }
 }
 
-fn main() {}
+// A `forbid` of one of rustc's lints stays on the function it is written on: the generated
+// items set some of those lints themselves, and do not copy the level.
+#[forbid(dead_code)]
+#[thrust_macros::requires(x >= 1)]
+fn forbidden(x: i64) {}
+
+#[forbid(dead_code)]
+#[thrust_macros::predicate]
+fn forbidden_pred(x: i64) -> bool {
+    x > 0
+}
+
+fn main() {
+    forbidden(1);
+}

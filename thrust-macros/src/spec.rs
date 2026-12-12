@@ -72,7 +72,6 @@ pub(crate) fn has_last_segment(attr: &syn::Attribute, name: &str) -> bool {
         .is_some_and(|segment| segment.ident == name)
 }
 
-/// Removes the `#[thrust_macros::variant(e)]` attribute from `attrs`, returning `e`.
 /// The lint levels of `attrs` that reach the generated companions of the item they are written
 /// on, which stand next to it rather than inside it: each `allow`, `warn`, `deny`, `forbid` or
 /// `expect` of a `thrust::` lint, an `expect` as `allow` (one `expect` copied to every companion
@@ -80,14 +79,30 @@ pub(crate) fn has_last_segment(attr: &syn::Attribute, name: &str) -> bool {
 /// companions set some of those themselves (`unused_variables`), which a copied `forbid` would
 /// contradict.
 pub(crate) fn companion_lint_levels(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
-    attrs.iter().filter_map(companion_lint_level).collect()
+    attrs
+        .iter()
+        .filter_map(|attr| thrust_lint_level(attr, true))
+        .collect()
 }
 
-fn companion_lint_level(attr: &syn::Attribute) -> Option<syn::Attribute> {
+/// The lint levels of `attrs` that a predicate or logic function, which the item it is written
+/// on is replaced by, keeps: those of `thrust::` lints, as written. The levels of rustc's lints
+/// are not kept, since the generated item sets some of those itself (`dead_code`), which a
+/// `forbid` would contradict.
+fn item_lint_levels(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attrs
+        .iter()
+        .filter_map(|attr| thrust_lint_level(attr, false))
+        .collect()
+}
+
+/// `attr` cut to its `thrust::` lints, if it is a lint level that names one; with
+/// `expect_as_allow`, an `expect` becomes an `allow`.
+fn thrust_lint_level(attr: &syn::Attribute, expect_as_allow: bool) -> Option<syn::Attribute> {
     let level = attr.path().get_ident()?.to_string();
     let level = match level.as_str() {
-        "allow" | "expect" => format_ident!("allow"),
-        "warn" | "deny" | "forbid" => format_ident!("{}", level),
+        "expect" if expect_as_allow => format_ident!("allow"),
+        "allow" | "expect" | "warn" | "deny" | "forbid" => format_ident!("{}", level),
         _ => return None,
     };
     let metas = attr
@@ -106,16 +121,7 @@ fn companion_lint_level(attr: &syn::Attribute) -> Option<syn::Attribute> {
     Some(syn::parse_quote!(#[#level(#(#lints),*)]))
 }
 
-/// Whether `attr` sets a lint level, which an item generated in place of the one it is written
-/// on keeps.
-fn is_lint_level(attr: &syn::Attribute) -> bool {
-    attr.path().get_ident().is_some_and(|ident| {
-        ["allow", "expect", "warn", "deny", "forbid"]
-            .iter()
-            .any(|level| ident == level)
-    })
-}
-
+/// Removes the `#[thrust_macros::variant(e)]` attribute from `attrs`, returning `e`.
 pub(crate) fn take_variant(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Option<TokenStream2>> {
     let mut variants = attrs.iter().filter(|a| has_last_segment(a, "variant"));
     let variant = variants.next().map(|a| a.parse_args()).transpose()?;
@@ -179,12 +185,7 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
         .filter(|a| is_thrust_opaque(a))
         .cloned()
         .collect();
-    let lint_levels: Vec<syn::Attribute> = func
-        .attrs()
-        .iter()
-        .filter(|a| is_lint_level(a))
-        .cloned()
-        .collect();
+    let lint_levels = item_lint_levels(func.attrs());
     let companion_lint_levels = companion_lint_levels(func.attrs());
     let outer_context = match extract_outer_context(&func) {
         Ok(ctx) => ctx,
