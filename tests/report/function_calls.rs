@@ -28,7 +28,7 @@ fn through_closure(x: i64) -> i64 {
 }
 
 fn through_lemma() {
-    thrust_macros::proof!(trivial());
+    thrust_macros::use_lemma!(trivial());
 }
 
 fn uncalled() -> i64 {

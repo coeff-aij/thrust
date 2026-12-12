@@ -9,7 +9,7 @@
 fn takes_slice(_s: &[i64]) {}
 
 fn uses() {
-    thrust_macros::proof!(forall(|a: &[i64; 2]| takes_slice(a))); //~ ERROR: `proof!(forall(..))` passes this argument at
+    thrust_macros::use_lemma!(forall(|a: &[i64; 2]| takes_slice(a))); //~ ERROR: `use_lemma!(forall(..))` passes this argument at
 }
 
 fn main() {}

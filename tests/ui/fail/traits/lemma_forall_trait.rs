@@ -51,7 +51,7 @@ fn at_param<T: Ident>()
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,
 {
-    thrust_macros::proof!(forall(|m: usize| <T as Ident>::id_is_n(m)));
+    thrust_macros::use_lemma!(forall(|m: usize| <T as Ident>::id_is_n(m)));
 }
 fn main() {
     at_concrete();

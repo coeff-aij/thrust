@@ -1,6 +1,6 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 
-// What would let a lemma fail to terminate, or `proof!` assume a contract nothing proves.
+// What would let a lemma fail to terminate, or `use_lemma!` assume a contract nothing proves.
 
 #[thrust_macros::lemma]
 #[thrust_macros::ensures(false)]
@@ -79,7 +79,7 @@ fn diverges_at(_x: i64) -> i64 {
 fn fact() {}
 
 fn more_than_a_lemma_call(mut x: i64) -> i64 {
-    if thrust_models::__proof_branch() { //~ ERROR: `__proof_branch()` is only the condition of a `proof!`, which makes one lemma call
+    if thrust_models::__proof_branch() { //~ ERROR: `__proof_branch()` is only the condition of a `use_lemma!`, which makes one lemma call
         fact();
         x = 1;
     }
@@ -87,7 +87,7 @@ fn more_than_a_lemma_call(mut x: i64) -> i64 {
 }
 
 fn kept_condition() -> bool {
-    let taken = thrust_models::__proof_branch(); //~ ERROR: `__proof_branch()` is only the condition of a `proof!`, which makes one lemma call
+    let taken = thrust_models::__proof_branch(); //~ ERROR: `__proof_branch()` is only the condition of a `use_lemma!`, which makes one lemma call
     if taken {
         fact();
     }
@@ -95,5 +95,5 @@ fn kept_condition() -> bool {
 }
 
 fn main() {
-    thrust_macros::proof!(diverges()); //~ ERROR: `__proof_branch()` is only the condition of a `proof!`, which makes one lemma call
+    thrust_macros::use_lemma!(diverges()); //~ ERROR: `__proof_branch()` is only the condition of a `use_lemma!`, which makes one lemma call
 }

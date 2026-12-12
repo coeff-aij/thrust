@@ -9,7 +9,7 @@ fn nonneg(_n: usize) {}
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(true)]
 fn uses() {
-    thrust_macros::proof!(forall(|m: usize| nonneg(m))); //~ ERROR: `proof!(forall(..))` needs the contract of `nonneg` written
+    thrust_macros::use_lemma!(forall(|m: usize| nonneg(m))); //~ ERROR: `use_lemma!(forall(..))` needs the contract of `nonneg` written
 }
 
 fn main() {}

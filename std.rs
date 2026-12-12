@@ -1325,7 +1325,7 @@ mod thrust_models {
             && <I as crate::IteratorSpec>::produces(__thrust_for_iter_old, __thrust_for_produced, __thrust_for_iter)
     }
 
-    /// Taken in the analysis and not at run time: the branch in which `proof!` calls a lemma.
+    /// Taken in the analysis and not at run time: the branch in which `use_lemma!` calls a lemma.
     /// Thrust types a call as `true`, as it types `Box::new` by a rule of its own.
     #[doc(hidden)]
     #[thrust::def::proof_branch]
@@ -1334,7 +1334,7 @@ mod thrust_models {
         false
     }
 
-    /// Taken in the analysis and not at run time: `proof!(forall(|xs| lemma(args)))`, the
+    /// Taken in the analysis and not at run time: `use_lemma!(forall(|xs| lemma(args)))`, the
     /// contract of the lemma `_f` calls, at every value of its parameters `A`. The bound on `A`
     /// keeps the quantified values to types with a model.
     #[doc(hidden)]
@@ -4401,7 +4401,7 @@ where
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
         let gab = thrust_macros::ghost!(|ab: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty> { ab });
         let gbc = thrust_macros::ghost!(|bc: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty> { bc });
-        thrust_macros::proof!(_iter_spec_filter_trans_at::<I, P>(ga, gab, gb, gbc, gc));
+        thrust_macros::use_lemma!(_iter_spec_filter_trans_at::<I, P>(ga, gab, gb, gbc, gc));
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
     }
@@ -4595,7 +4595,7 @@ where
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
         let gab = thrust_macros::ghost!(|ab: thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty> { ab });
         let gbc = thrust_macros::ghost!(|bc: thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty> { bc });
-        thrust_macros::proof!(_iter_spec_chain_trans_cases::<A, B>(ga, gab, gb, gbc, gc));
+        thrust_macros::use_lemma!(_iter_spec_chain_trans_cases::<A, B>(ga, gab, gb, gbc, gc));
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
     }

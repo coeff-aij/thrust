@@ -2,7 +2,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // An impl's definition of a trait's lemma that is not a lemma is not checked to terminate or to
-// change nothing, and `proof!(<X as Helper>::h(x))` runs it nowhere: with `loop {}` as its body,
+// change nothing, and `use_lemma!(<X as Helper>::h(x))` runs it nowhere: with `loop {}` as its body,
 // any contract it states would hold.
 
 #[thrust_macros::context]
@@ -24,6 +24,6 @@ impl Helper for X {
 
 fn main() {
     let x = 0;
-    thrust_macros::proof!(<X as Helper>::h(x));
+    thrust_macros::use_lemma!(<X as Helper>::h(x));
     assert!(x == 0);
 }

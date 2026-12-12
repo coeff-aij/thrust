@@ -3,7 +3,7 @@
 //! A specification is written inside an attribute or a macro call, where rustfmt leaves the text
 //! as it is. The regions formatted are the arguments of `#[thrust_macros::requires]`, `ensures`
 //! and `variant`, of `thrust_macros::invariant!`, `proof_assert!`, `assume!`, `ghost!` and
-//! `proof!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
+//! `use_lemma!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
 //! body of a `#[thrust_macros::predicate]` or `logic` function that is one expression. A bare
 //! name counts where the file imports it from `thrust_macros`.
 //!
@@ -54,7 +54,7 @@ pub const CHECK_FAILED: &str = "debug check failed: ";
 pub const PRINTER_FAILED: &str = "printer failure: ";
 
 const SPEC_ATTRS: &[&str] = &["requires", "ensures", "variant"];
-const SPEC_MACROS: &[&str] = &["invariant", "proof_assert", "assume", "ghost", "proof"];
+const SPEC_MACROS: &[&str] = &["invariant", "proof_assert", "assume", "ghost", "use_lemma"];
 const SPEC_FNS: &[&str] = &["predicate", "logic"];
 const BLOCK_CONTRACT: &str = "block_contract";
 
