@@ -2,8 +2,8 @@
 //!
 //! A specification is written inside an attribute or a macro call, where rustfmt leaves the text
 //! as it is. The regions formatted are the arguments of `#[thrust_macros::requires]`, `ensures`
-//! and `variant`, of `thrust_macros::invariant!`, `proof_assert!`, `assume!`, `ghost!` and
-//! `use_lemma!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
+//! and `variant`, of `thrust_macros::invariant!`, `partial_invariant!`, `proof_assert!`,
+//! `assume!`, `ghost!` and `use_lemma!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
 //! body of a `#[thrust_macros::predicate]` or `logic` function that is one expression. A bare
 //! name counts where the file imports it from `thrust_macros`.
 //!
@@ -11,21 +11,23 @@
 //! ([`print`]), at the width of rustfmt's default. `==>`, which is not Rust, is parsed as `>>=`,
 //! the operator of the same width that binds as loosely and also to the right.
 //!
-//! A region is kept as written, silently, where the printer does not lay it out: it holds a
-//! comment, a real `>>=` (which stands for `==>` while formatting), or an attribute on an
-//! expression; it is indented by tabs or ends with a trailing comma; a leaf the printer prints as
+//! A run of `//` comments on lines of their own stays before the token it stands before, on
+//! lines of its own ([`comments`]). A region is kept as written, silently, where the printer does
+//! not lay it out: it holds another comment or one where no line starts, a real `>>=` (which
+//! stands for `==>` while formatting), or an attribute on an expression; it is indented by tabs or ends with a trailing comma; a leaf the printer prints as
 //! written (a path, a literal, a macro call, a struct literal, a type) spans several lines; it
 //! holds a form the printer does not lay out (`match`, a range, a closure with generic
 //! parameters); or syn does not parse it. As with Prettier's `--debug-check`, the checks that the
 //! result differs from the text only in whitespace and the parentheses it adds run on request
 //! ([`format_source`] with `debug_check`, the command's `--debug-check`), and a region failing one
-//! is kept as written; the regions kept are reported, with the reason, then only. The tests run
+//! is kept as written (that its comments stay, in order, is checked on every run); the regions kept are reported, with the reason, then only. The tests run
 //! the checks over the ui test sources.
 //!
 //! The layout of binary operators, with the parentheses the printer adds around an operand, is
 //! stated in the documentation of [`print`]. The parentheses it adds are the only tokens it adds,
 //! and the token check accepts exactly those, in the places it allows.
 
+mod comments;
 mod print;
 
 use proc_macro2::{LineColumn, Spacing, TokenStream, TokenTree};
@@ -54,7 +56,14 @@ pub const CHECK_FAILED: &str = "debug check failed: ";
 pub const PRINTER_FAILED: &str = "printer failure: ";
 
 const SPEC_ATTRS: &[&str] = &["requires", "ensures", "variant"];
-const SPEC_MACROS: &[&str] = &["invariant", "proof_assert", "assume", "ghost", "use_lemma"];
+const SPEC_MACROS: &[&str] = &[
+    "invariant",
+    "partial_invariant",
+    "proof_assert",
+    "assume",
+    "ghost",
+    "use_lemma",
+];
 const SPEC_FNS: &[&str] = &["predicate", "logic"];
 const BLOCK_CONTRACT: &str = "block_contract";
 
@@ -164,9 +173,6 @@ fn outermost(mut regions: Vec<Region>) -> Vec<Region> {
 
 fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option<String>, String> {
     let inner = &src[region.open + 1..region.close];
-    if inner.contains("//") || inner.contains("/*") {
-        return Err("it holds a comment".to_owned());
-    }
     if inner.contains([GROUP_OPEN_CHAR, GROUP_CLOSE_CHAR]) {
         return Err("it holds a character the printer marks its parentheses with".to_owned());
     }
@@ -187,7 +193,7 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
         return Err("it is indented by tabs".to_owned());
     }
 
-    let printer = print::Printer::new(inner);
+    let printer = print::Printer::new(inner, comments::of(inner)?);
     let stand_in = inner.replace("==>", ">>=");
     let (open, close) = match region.kind {
         Kind::Args => ("(", ")"),
@@ -197,6 +203,9 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
         Kind::Args => printer.region_args(&stand_in, suffix)?,
         Kind::Body => printer.region_body(&stand_in, suffix)?,
     };
+    if !printer.placed_every_comment() {
+        return Err("a comment stands where no line starts".to_owned());
+    }
     let rendered =
         print::render(pretty::RcDoc::text(prefix.to_owned()).append(doc.nest(indent as isize)));
     let formatted = rendered
@@ -211,6 +220,9 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
     let formatted = formatted
         .replace(GROUP_OPEN_CHAR, "(")
         .replace(GROUP_CLOSE_CHAR, ")");
+    if comments::texts(&formatted) != comments::texts(inner) {
+        return Err(format!("{PRINTER_FAILED}it moved a comment"));
+    }
     Ok((formatted != inner).then_some(formatted))
 }
 
