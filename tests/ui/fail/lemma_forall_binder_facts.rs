@@ -20,7 +20,7 @@ fn nat_bound(n: usize, x: i64) {}
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(nonneg(x))]
 fn any_sign(x: i64) {
-    thrust_macros::proof!(forall(|m: usize| nat_bound(m, x)));
+    thrust_macros::use_lemma!(forall(|m: usize| nat_bound(m, x)));
 }
 
 fn main() {

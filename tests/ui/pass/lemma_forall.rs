@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// `proof!(forall(|xs| lemma(args)))` assumes the lemma's contract at every value of the binders:
+// `use_lemma!(forall(|xs| lemma(args)))` assumes the lemma's contract at every value of the binders:
 // `dbl` is opaque, so its facts come only from the lemmas, which reveal it. An argument that
 // names no binder is evaluated before the use; a binder's facts (`>= 0` of a `usize`) and the
 // lemma's precondition are premises of the fact.
@@ -57,7 +57,7 @@ use arith::{dbl, dbl_at, dbl_ge, dbl_mono, nat_bound, nonneg};
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> k <= dbl(k)))]
 fn every_value() {
-    thrust_macros::proof!(forall(|m: usize| dbl_ge(m)));
+    thrust_macros::use_lemma!(forall(|m: usize| dbl_ge(m)));
 }
 
 // The precondition is a premise: the fact is `a < m ==> dbl(a) < dbl(m)`, with `a` evaluated
@@ -65,14 +65,14 @@ fn every_value() {
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k && a < k ==> dbl(a) < dbl(k)))]
 fn with_requires(a: usize) {
-    thrust_macros::proof!(forall(|m: usize| dbl_mono(a, m)));
+    thrust_macros::use_lemma!(forall(|m: usize| dbl_mono(a, m)));
 }
 
 // A generic lemma at the caller's type parameter, its other argument evaluated before the use.
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> dbl(k) == k + k))]
 fn generic<T: thrust_models::Model + Copy>(x: T) {
-    thrust_macros::proof!(forall(|m: usize| dbl_at::<T>(x, m)));
+    thrust_macros::use_lemma!(forall(|m: usize| dbl_at::<T>(x, m)));
 }
 
 // A `usize` binder ranges over the values `>= 0`: here `x`, which is one of them
@@ -80,7 +80,7 @@ fn generic<T: thrust_models::Model + Copy>(x: T) {
 #[thrust_macros::requires(x >= 0)]
 #[thrust_macros::ensures(nonneg(x))]
 fn binder_facts(x: i64) {
-    thrust_macros::proof!(forall(|m: usize| nat_bound(m, x)));
+    thrust_macros::use_lemma!(forall(|m: usize| nat_bound(m, x)));
 }
 
 // In a closure, over a captured value.
@@ -88,7 +88,7 @@ fn binder_facts(x: i64) {
 #[thrust_macros::ensures(result)]
 fn in_closure(a: usize) -> bool {
     let check = |b: usize| {
-        thrust_macros::proof!(forall(|m: usize| dbl_mono(b, m)));
+        thrust_macros::use_lemma!(forall(|m: usize| dbl_mono(b, m)));
         thrust_macros::proof_assert!(|b: usize| forall(|k: UInt| 0 <= k && b < k ==> dbl(b) < dbl(k)));
         true
     };
@@ -99,7 +99,7 @@ fn in_closure(a: usize) -> bool {
 #[thrust_macros::requires(m == 3)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> k <= dbl(k)))]
 fn shadowing(m: usize) {
-    thrust_macros::proof!(forall(|m: usize| dbl_ge(m)));
+    thrust_macros::use_lemma!(forall(|m: usize| dbl_ge(m)));
     thrust_macros::proof_assert!(|m: usize| m == 3);
     let _read = m;
 }
@@ -108,7 +108,7 @@ fn shadowing(m: usize) {
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> k <= dbl(k)))]
 fn unused_binder() {
-    thrust_macros::proof!(forall(|_u: i64, m: usize| dbl_ge(m)));
+    thrust_macros::use_lemma!(forall(|_u: i64, m: usize| dbl_ge(m)));
 }
 
 fn main() {

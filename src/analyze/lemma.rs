@@ -1,5 +1,5 @@
-//! Checks that let a lemma's contract be assumed where `proof!` does not run it: a lemma
-//! terminates and changes nothing, and `proof!` calls only lemmas.
+//! Checks that let a lemma's contract be assumed where `use_lemma!` does not run it: a lemma
+//! terminates and changes nothing, and `use_lemma!` calls only lemmas.
 //!
 //! As in Verus's proof mode and Creusot's ghost code, a lemma calls only what is known to
 //! terminate without effects: other lemmas without a cycle, itself through the companion
@@ -85,7 +85,7 @@ pub fn is_own_companion(tcx: TyCtxt<'_>, caller: LocalDefId, callee: DefId) -> b
         .is_some_and(|local| checker.is_lemma_rec(callee) && checker.rec_target(local) == caller)
 }
 
-/// Checks the `proof!` branches of the functions whose bodies the analysis reads
+/// Checks the `use_lemma!` branches of the functions whose bodies the analysis reads
 /// (`analyzes_body`), where a branch it takes and the program does not must change nothing.
 pub fn check_proof_branches(
     tcx: TyCtxt<'_>,
@@ -115,7 +115,7 @@ struct Checker<'tcx> {
     proof_branch: Option<DefId>,
     /// The `ghost!` and `choose!` markers, as the crate's definition cache resolves them.
     markers: [Option<DefId>; 2],
-    /// The marker of `proof!(forall(..))` ([`QuantifiedUse`]).
+    /// The marker of `use_lemma!(forall(..))` ([`QuantifiedUse`]).
     forall_marker: Option<DefId>,
 }
 
@@ -341,7 +341,7 @@ impl<'tcx> Checker<'tcx> {
         let injected_std = def_id
             .as_local()
             .is_some_and(|local| analyze::is_injected_std(self.tcx, local));
-        // The branch `proof!` takes and the markers `ghost!` and `choose!` expand to are model
+        // The branch `use_lemma!` takes and the markers `ghost!` and `choose!` expand to are model
         // operations wherever they are defined: `std.rs` compiled as a source file
         // (THRUST_NO_INJECT_STD) defines its own, which its laws' proofs use.
         let model_operation = (injected_std && analyze::is_ignored(self.tcx, def_id))
@@ -455,7 +455,7 @@ impl<'tcx> Checker<'tcx> {
         }
     }
 
-    /// Adds the lemma a quantified use in `lemma` makes (`proof!(forall(..))`) to `calls`, as a
+    /// Adds the lemma a quantified use in `lemma` makes (`use_lemma!(forall(..))`) to `calls`, as a
     /// call of it: the lemma's proof rests on it at every value of the binders. The lemma itself
     /// is not one, since no variant is checked at the values a quantified use takes.
     fn add_quantified_use(
@@ -486,7 +486,7 @@ impl<'tcx> Checker<'tcx> {
         if local == lemma {
             self.tcx.dcx().span_err(
                 span,
-                "a lemma cannot use itself in `proof!(forall(..))`: no variant is checked at the \
+                "a lemma cannot use itself in `use_lemma!(forall(..))`: no variant is checked at the \
                  values it quantifies over",
             );
             return;
@@ -494,7 +494,7 @@ impl<'tcx> Checker<'tcx> {
         calls.lemmas.push(Call { def_id, args, span });
     }
 
-    /// Whether `func` is the marker of a quantified use (`proof!(forall(..))`), after reporting
+    /// Whether `func` is the marker of a quantified use (`use_lemma!(forall(..))`), after reporting
     /// what makes the use wrong. A wrong one still stands for the branch's lemma call, so that
     /// the branch is not reported too.
     fn is_checked_quantified_use(&self, func: &mir::Operand<'tcx>) -> bool {
@@ -774,7 +774,7 @@ impl<'tcx> Checker<'tcx> {
         }
     }
 
-    /// Each use of `__proof_branch` in `def_id` is the condition of a `proof!` branch: the
+    /// Each use of `__proof_branch` in `def_id` is the condition of a `use_lemma!` branch: the
     /// branch taken on it makes one lemma call and nothing else the program after it can see,
     /// so that not running it leaves the program as the analysis describes it.
     fn check_proof_branches(&self, def_id: LocalDefId, proof_branch: DefId) {
@@ -804,14 +804,15 @@ impl<'tcx> Checker<'tcx> {
             if !self.is_proof_branch(body, &uses, block, *destination, *target) {
                 self.tcx.dcx().span_err(
                     *fn_span,
-                    "`__proof_branch()` is only the condition of a `proof!`, which makes one lemma call",
+                    "`__proof_branch()` is only the condition of a `use_lemma!`, which makes one lemma call",
                 );
             }
         }
         if uses.proof_branch_constants != calls {
-            self.tcx
-                .dcx()
-                .span_err(body.span, "`__proof_branch` is only called, by `proof!`");
+            self.tcx.dcx().span_err(
+                body.span,
+                "`__proof_branch` is only called, by `use_lemma!`",
+            );
         }
     }
 
@@ -902,7 +903,7 @@ impl<'tcx> Checker<'tcx> {
     }
 }
 
-/// A quantified use of a lemma, `proof!(forall(|xs| lemma(args)))`: the closure
+/// A quantified use of a lemma, `use_lemma!(forall(|xs| lemma(args)))`: the closure
 /// `thrust_macros` passes to the marker `__lemma_forall_marker`, as its HIR reads.
 ///
 /// The closure takes the binders as one tuple of plain bindings, and its body calls the lemma by
@@ -999,14 +1000,14 @@ pub fn quantified_use<'tcx>(
     let mir_ty::TyKind::FnDef(lemma, generic_args) = *func_ty.kind() else {
         return Err((
             func.span,
-            "`proof!(forall(..))` calls a lemma named by its path".to_owned(),
+            "`use_lemma!(forall(..))` calls a lemma named by its path".to_owned(),
         ));
     };
     if !analyze::annot::has_thrust_attr(tcx, lemma, &analyze::annot::lemma_path()) {
         return Err((
             func.span,
             format!(
-                "`proof!(forall(..))` uses a lemma, and `{}` is not one: declare it with \
+                "`use_lemma!(forall(..))` uses a lemma, and `{}` is not one: declare it with \
                  `#[thrust_macros::lemma]`",
                 tcx.def_path_str(lemma)
             ),
@@ -1026,7 +1027,7 @@ pub fn quantified_use<'tcx>(
 }
 
 const FORALL_FORM_ERROR: &str =
-    "`__lemma_forall_marker` takes the closure `proof!(forall(|xs| lemma(args)))` makes";
+    "`__lemma_forall_marker` takes the closure `use_lemma!(forall(|xs| lemma(args)))` makes";
 
 /// The bindings of the binders, from the closure's one tuple parameter.
 fn quantified_binders(
@@ -1083,7 +1084,7 @@ fn quantified_arg<'tcx>(
         return Err((
             arg.span,
             format!(
-                "`proof!(forall(..))` passes this argument at `{}`, another type than its own \
+                "`use_lemma!(forall(..))` passes this argument at `{}`, another type than its own \
                  (`{}`): convert it before the use",
                 typeck.expr_ty_adjusted(arg),
                 typeck.expr_ty(arg)
@@ -1093,7 +1094,7 @@ fn quantified_arg<'tcx>(
     let arg_error = || {
         (
             arg.span,
-            "an argument of the lemma in `proof!(forall(..))` is a quantified value or a value \
+            "an argument of the lemma in `use_lemma!(forall(..))` is a quantified value or a value \
              evaluated before the use"
                 .to_owned(),
         )

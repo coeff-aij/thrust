@@ -850,7 +850,7 @@ fn the_functions_report_lists_a_macro_written_function_with_an_assumption() {
 /// A `function` line lists the functions its body calls: a direct call, a trait method called
 /// through a type parameter (the trait's method, and the impl's where the body is analyzed at an
 /// instance), a closure called through `Fn` (the closure; the calls in its body are its own), a
-/// lemma applied in `proof!`, and none for a function nothing calls.
+/// lemma applied in `use_lemma!`, and none for a function nothing calls.
 #[test]
 fn a_function_line_lists_the_functions_its_body_calls() {
     // The solver cannot read the query over the type parameter, which does not matter here: the

@@ -12,7 +12,7 @@ fn r(n: usize) {
     if n > 0 {
         r(n - 1);
     }
-    thrust_macros::proof!(forall(|m: usize| r(m))); //~ ERROR: a lemma cannot use itself in `proof!(forall(..))`
+    thrust_macros::use_lemma!(forall(|m: usize| r(m))); //~ ERROR: a lemma cannot use itself in `use_lemma!(forall(..))`
 }
 
 #[thrust_macros::lemma]
@@ -23,7 +23,7 @@ fn s(n: usize) {
     if n > 0 {
         s(n - 1);
     }
-    thrust_macros::proof!(forall(|m: usize| _thrust_lemma_rec_s(m))); //~ ERROR: `proof!(forall(..))` uses a lemma, and `_thrust_lemma_rec_s` is not one
+    thrust_macros::use_lemma!(forall(|m: usize| _thrust_lemma_rec_s(m))); //~ ERROR: `use_lemma!(forall(..))` uses a lemma, and `_thrust_lemma_rec_s` is not one
 }
 
 fn main() {}

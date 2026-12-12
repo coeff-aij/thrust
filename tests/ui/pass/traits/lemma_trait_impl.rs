@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/traits/lemma_trait_impl.rs`: an impl's definition of a trait's lemma is a
-// lemma, which `proof!` calls through the trait.
+// lemma, which `use_lemma!` calls through the trait.
 
 #[thrust_macros::context]
 trait Helper {
@@ -25,6 +25,6 @@ impl Helper for X {
 
 fn main() {
     let x = 0;
-    thrust_macros::proof!(<X as Helper>::h(x));
+    thrust_macros::use_lemma!(<X as Helper>::h(x));
     assert!(x == 0);
 }

@@ -254,21 +254,21 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
 ) {
     let l = thrust_macros::ghost!(|local_layouts: &IndexSlice<L, F>| -> Seq<<F as thrust_models::Model>::Ty> { *local_layouts });
     let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<L, F>, n: usize| -> Seq<Int> { weight_seq::<F>(*local_layouts, n) });
-    thrust_macros::proof!(weight_seq_nonneg::<F>(l, n));
-    thrust_macros::proof!(lemmas::l4_all(p, c));
-    thrust_macros::proof!(forall(|x: usize| lemmas::occurs(x, p, c)));
+    thrust_macros::use_lemma!(weight_seq_nonneg::<F>(l, n));
+    thrust_macros::use_lemma!(lemmas::l4_all(p, c));
+    thrust_macros::use_lemma!(forall(|x: usize| lemmas::occurs(x, p, c)));
     // Each lemma at every selection `f` of `m` positions, and at every list `s`.
     let vf_g = thrust_macros::ghost!(|vf: &IndexVec<J, L>| -> IndexVec<J, L> { *vf });
     let a_g = thrust_macros::ghost!(|a: &IndexVec<K, T>| -> IndexVec<K, T> { *a });
     let e_g = thrust_macros::ghost!(|e: &T| -> T { *e });
-    thrust_macros::proof!(forall(|f: Ghost<Array<Int, Int>>, m: usize, mi: Ghost<Int>|
+    thrust_macros::use_lemma!(forall(|f: Ghost<Array<Int, Int>>, m: usize, mi: Ghost<Int>|
         selection_weights::sel_list_distinct(vf_g, f, a_g, e_g, m, mi)));
-    thrust_macros::proof!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::l4_all(s, k)));
-    thrust_macros::proof!(forall(|x: usize, s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::occurs(x, s, k)));
-    thrust_macros::proof!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, s: Ghost<IndexVec<u32, L>>, k: usize|
+    thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::l4_all(s, k)));
+    thrust_macros::use_lemma!(forall(|x: usize, s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::occurs(x, s, k)));
+    thrust_macros::use_lemma!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, s: Ghost<IndexVec<u32, L>>, k: usize|
         weight_total_of_list::<F, L>(l, n, fs, s, k)));
-    thrust_macros::proof!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, k: usize| weight_seq_sum_nonneg::<F>(fs, k)));
-    thrust_macros::proof!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| weights::weight_at_le(ts, p, c, s, k, n)));
+    thrust_macros::use_lemma!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, k: usize| weight_seq_sum_nonneg::<F>(fs, k)));
+    thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| weights::weight_at_le(ts, p, c, s, k, n)));
     // The goal in steps, each a goal of its own: the locals at the positions `f` of a selection of
     // `fs` (`sel_list`) are distinct, below `n` and of class `e`, so none is in the list; they
     // weigh what `fs` weighs; with the list, at most the first `n` weights.
@@ -1025,7 +1025,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     ),
                     {
                         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
-                        thrust_macros::proof!(Map::preservation_inv_of_stable_closure(&field_iter, &niche_available));
+                        thrust_macros::use_lemma!(Map::preservation_inv_of_stable_closure(&field_iter, &niche_available));
                         // Temporary (triage): toward `next_precondition`, the first produced element is a
                         // field, and its niche is well formed.
                         thrust_macros::proof_assert!(|field_iter: core::slice::Iter<'_, F>, fields: &IndexSlice<FieldIdx, F>|
@@ -1237,7 +1237,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let order = thrust_macros::ghost!(|in_memory_order: IndexVec<u32, FieldIdx>| -> IndexVec<u32, FieldIdx> {
             in_memory_order
         });
-        thrust_macros::proof!(lemmas::every_index_occurs(order, fields.len(), fields.len()));
+        thrust_macros::use_lemma!(lemmas::every_index_occurs(order, fields.len(), fields.len()));
 
         // `univariant_biased_place`'s `requires` `order_ok` is the conjunction of the facts asserted
         // above and of `every_index_occurs`' `ensures`.
@@ -1721,7 +1721,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             field.align
         };
         // `pack` only lowers the alignment, so its bytes stay within the field's.
-        thrust_macros::proof!(pow2_mono(field_align.abi.pow2 as u64, field.align.abi.pow2 as u64));
+        thrust_macros::use_lemma!(pow2_mono(field_align.abi.pow2 as u64, field.align.abi.pow2 as u64));
         let before = *offset;
         // Rewrite (rewrites.md R18): a block contract on rustc's padding to the field's alignment
         // and the struct alignment's maximum, which the rest of the body reads in place of the
@@ -1738,14 +1738,14 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             ),
             {
                 let aligned = (*offset).align_to(field_align.abi);
-                thrust_macros::proof!(aligned_within(*offset, field_align.abi, aligned));
-                thrust_macros::proof!(pow2_pos((*align).pow2 as u64));
-                thrust_macros::proof!(pow2_pos(field_align.abi.pow2 as u64));
+                thrust_macros::use_lemma!(aligned_within(*offset, field_align.abi, aligned));
+                thrust_macros::use_lemma!(pow2_pos((*align).pow2 as u64));
+                thrust_macros::use_lemma!(pow2_pos(field_align.abi.pow2 as u64));
                 *offset = aligned;
                 *align = (*align).max(field_align.abi);
             }
         );
-        thrust_macros::proof!(niche_ends_later(&*largest_niche, dl, before, *offset));
+        thrust_macros::use_lemma!(niche_ends_later(&*largest_niche, dl, before, *offset));
         *max_repr_align = (*max_repr_align).max(field.max_repr_align);
 
         debug!("univariant offset: {:?} field: {:#?}", offset, field);
@@ -1845,8 +1845,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let order = thrust_macros::ghost!(|in_memory_order: &IndexVec<u32, FieldIdx>| -> IndexVec<u32, FieldIdx> {
             *in_memory_order
         });
-        thrust_macros::proof!(forall(|ts: Ghost<Seq<Int>>, k: usize| weights::weight_at_le_distinct(order, ts, k, fields.len())));
-        thrust_macros::proof!(no_niche_ends_by(dl, *offset));
+        thrust_macros::use_lemma!(forall(|ts: Ghost<Seq<Int>>, k: usize| weights::weight_at_le_distinct(order, ts, k, fields.len())));
+        thrust_macros::use_lemma!(no_niche_ends_by(dl, *offset));
         // The fail twin of the place_fields root sets this cfg: the invariant lets the loop move
         // the offset, so an assertion that it ends where it started is refuted.
         #[cfg(thrust_place_fields_fail)]
@@ -1925,8 +1925,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 }
             }
 
-            thrust_macros::proof!(niche_sized(field.largest_niche, dl, dl.address_space_info.len()));
-            thrust_macros::proof!(pow2_pos((*struct_align).pow2 as u64));
+            thrust_macros::use_lemma!(niche_sized(field.largest_niche, dl, dl.address_space_info.len()));
+            thrust_macros::use_lemma!(pow2_pos((*struct_align).pow2 as u64));
             // Rewrite (rewrites.md R18): the rest of the body as `place_field`.
             Self::place_field::<FieldIdx, VariantIdx, F>(
                 next_offset,
