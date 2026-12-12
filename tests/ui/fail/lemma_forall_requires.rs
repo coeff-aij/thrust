@@ -22,7 +22,7 @@ fn dbl_mono(a: usize, b: usize) {}
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> dbl(a) < dbl(k)))]
 fn without_requires(a: usize) {
-    thrust_macros::proof!(forall(|m: usize| dbl_mono(a, m)));
+    thrust_macros::use_lemma!(forall(|m: usize| dbl_mono(a, m)));
 }
 
 fn main() {

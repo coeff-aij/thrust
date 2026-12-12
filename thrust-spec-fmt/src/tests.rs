@@ -139,8 +139,8 @@ fn fails_on_a_file_that_does_not_parse() {
 #[test]
 fn formats_a_quantified_lemma_use() {
     assert_formats(
-        "fn f() {\n    thrust_macros::proof!(forall(|m: usize|  lemma(a,  m)));\n}\n",
-        "fn f() {\n    thrust_macros::proof!(forall(|m: usize| lemma(a, m)));\n}\n",
+        "fn f() {\n    thrust_macros::use_lemma!(forall(|m: usize|  lemma(a,  m)));\n}\n",
+        "fn f() {\n    thrust_macros::use_lemma!(forall(|m: usize| lemma(a, m)));\n}\n",
     );
 }
 

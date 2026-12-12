@@ -43,7 +43,7 @@ fn sum_first_push(ts: Ghost<Seq<Int>>, x: i64, k: usize) {
 #[thrust_macros::ensures(weight::<F>((*s).push(*x), w + wx))]
 fn weight_push<F: core::ops::Deref<Target = u64> + Copy + Model>(s: &Vec<F>, x: &F, wx: i64, w: u64) {
     let ts = thrust_macros::choose!(|s: &Vec<F>, w: u64| -> Seq<Int> { weight::<F>(*s, w) });
-    thrust_macros::proof!(sum_first_push(ts, wx, s.len()));
+    thrust_macros::use_lemma!(sum_first_push(ts, wx, s.len()));
     thrust_macros::proof_assert!(|s: &Vec<F>, x: &F, ts: Ghost<Seq<Int>>, wx: i64, w: u64|
         witness(weight::<F>((*s).push(*x), w + wx), ts));
 }

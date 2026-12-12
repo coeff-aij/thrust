@@ -44,7 +44,7 @@ impl Ident for X {
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> X::id(k) == k))]
 fn at_concrete() {
-    thrust_macros::proof!(forall(|m: usize| <X as Ident>::id_is_n(m)));
+    thrust_macros::use_lemma!(forall(|m: usize| <X as Ident>::id_is_n(m)));
 }
 
 #[thrust_macros::requires(true)]
@@ -53,7 +53,7 @@ fn at_param<T: Ident>()
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,
 {
-    thrust_macros::proof!(forall(|m: usize| <T as Ident>::id_is_n(m)));
+    thrust_macros::use_lemma!(forall(|m: usize| <T as Ident>::id_is_n(m)));
 }
 fn main() {
     at_concrete();

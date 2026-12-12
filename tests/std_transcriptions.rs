@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 /// The `thrust_macros` macros whose calls only the analysis reads: they evaluate nothing of the
-/// program (`proof!` evaluates its arguments and is not one of them).
+/// program (`use_lemma!` evaluates its arguments and is not one of them).
 const GHOST_MACROS: &[&str] = &[
     "invariant!",
     "partial_invariant!",
@@ -504,12 +504,12 @@ fn erase_ghost_keeps_executable_code() {
 #[test]
 fn erase_ghost_keeps_calls_inside_expressions() {
     let body = "let g = (it.next(), thrust_macros::ghost!(|| -> Int { 0 })); \
-        thrust_macros::proof!(lem(it.next())); \
+        thrust_macros::use_lemma!(lem(it.next())); \
         let s: Ghost<Int> = thrust_macros::ghost!(|| -> Int { \"(\" }); true";
     assert_eq!(
         collapsed(&erase_ghost(body)),
         "let g = (it.next(), thrust_macros::ghost!(|| -> Int { 0 })); \
-         thrust_macros::proof!(lem(it.next())); true"
+         thrust_macros::use_lemma!(lem(it.next())); true"
     );
 }
 
