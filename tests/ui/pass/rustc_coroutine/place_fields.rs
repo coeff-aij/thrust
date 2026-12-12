@@ -1,16 +1,12 @@
-//@ignore-on-host: draft, six goals of the loop's invariant get no answer (see README.md)
+//@ignore-on-host: parked, the loop invariant's goals at the entry and on two body paths get no answer or exceed 8 GB (see README.md)
 //@check-pass
 //@edition: 2024
 //@compile-flags: -Adead_code -C debug-assertions=off
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=rustc_abi::layout::LayoutCalculator::place_fields,rustc_abi::layout::niche_sized,rustc_abi::layout::no_niche_ends_by
-//@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
-// `univariant_biased`'s field loop, `place_fields` (rewrites.md R19), with its invariant over the
-// loop's history, against the contract `univariant_biased` reads it by; `place_field` and the
-// lemmas it uses are trusted on their contracts, which the place_field and weights roots
-// verify.
-// The code is the module tree under tests/rustc_coroutine/; this file selects the stage.
-// Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+//@rustc-env: THRUST_VERIFY_ONLY=rustc_abi::layout::LayoutCalculator::place_fields,rustc_index::vec::{impl}::into_iter,rustc_index::slice::IndexSlice::index,case_study::weights::weight_at_le_distinct,rustc_abi::LayoutData::is_unsized,rustc_abi::layout::LayoutCalculator::place_field,rustc_index::slice::IndexSlice::len,rustc_index::vec::IndexVec::deref,rustc_index::slice::IndexSlice::index_mut,rustc_index::vec::IndexVec::deref_mut,rustc_abi::Size::checked_add,rustc_abi::layout::LayoutCalculator::offer_niche,rustc_abi::Niche::available,rustc_abi::Primitive::size,rustc_abi::Size::from_bytes,case_study::lemmas::l4_all,case_study::weights::weight_at_le,case_study::weights::weight_all_below,case_study::weights::weight_l5,case_study::weights::weight_l0,case_study::weights::weight_l3,case_study::weights::weight_of_le,case_study::lemmas::absent
+//@rustc-env: THRUST_TRY_SPECS=1 THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
+// Generated root: the call graph of `layout()` reaches `rustc_abi::layout::LayoutCalculator::place_fields`; see README.md.
+// Parked: its goals are not all answered yet, so the ui suite does not run this root.
 #![feature(new_range_api)]
 
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]

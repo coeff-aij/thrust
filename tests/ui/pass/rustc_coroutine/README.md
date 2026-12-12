@@ -11,26 +11,66 @@ needs in order to compile is dropped, also where `target.rs` still has it.
 
 `cargo test --test ui` skips these roots and their twins in `tests/ui/fail/rustc_coroutine/` and the probes under `probes/` unless `THRUST_UI_CASE_STUDY=1`; the evaluation's scripts run them by path.
 
-Each file below is a crate root that includes the whole tree and selects one part of rustc's code
-with a `//@rustc-env: THRUST_VERIFY_ONLY=..` header: a module (`rustc_hashes`, the functions of
-`rustc_abi`'s lib.rs, all of `rustc_index`), or one large function with the helpers a rewrite added
-for it. Each rustc function is in the part one root selects; functions outside the selection that
-have a contract are trusted. A root also selects the functions through which code outside its
-selection enters a function whose contract is inferred (`Size::unsigned_int_max`, entered through
-`Niche::available`): at such an entry Thrust would fix the precondition to `true`, and the function
-panics on overflow. Such a function is checked again in each root that selects it; `available` is
-selected so in `scalar_pair.rs`, `place_field.rs` and `probes/size_arithmetic.rs`. A function
-without a contract is checked only where a caller the analysis reaches calls it; the roots that select a part of rustc's code and are not drafts split by goal
-(`indexvec_int_range.rs`, a check of an option, splits only into the classes of clauses that
-share no unknown, `THRUST_SPLIT`), so
-`THRUST_REPORT=functions` lists one that no such caller reaches as checked in no part.
-The root also holds its driver (`main` and the stubs of rewrites.md S5); the root's own test
-functions with a contract are selected with `crate`.
-`tests/ui/fail/rustc_coroutine/<file>.rs` is its fail twin where one exists; it is the pass root
-with the driver broken, regenerated and checked by `tests/rustc_coroutine/fail/check.sh`.
-`hashes.rs` and `eligibility.rs` have no driver, and `eligibility.rs`'s function is private to
-its module; `hashes.rs` has no fail twin. Its twin sets `--cfg thrust_eligibility_fail`, under
-which the block contract of the last loop's write to `assignments` says what the write refutes.
+Each root is a crate root that includes the whole tree and selects part of it with a
+`//@rustc-env: THRUST_VERIFY_ONLY=..` header; functions outside the selection that have a contract
+are trusted. Most roots are generated from the call graph of `layout()` by the rules below (the
+comment after their `//@` headers starts with `// Generated root:`). The generator and its inputs
+(the earlier roots' settings, the parked functions, the companions) are kept with the case study's
+evaluation; it rewrites these roots, so a change to one by hand does not last. Every function that
+`layout()` can run is in scope: the functions its calls reach, every impl of a reached trait method,
+and the law proofs, lemmas and specifications that go with a reached type, impl or module (a law of
+a reached impl is assumed by reached code, so it is proved). A reached rustc function of at least 40
+lines of code has a root of its own, named after it (`layout.rs`, `univariant_biased.rs`,
+`univariant.rs`, `coroutine_saved_local_eligibility.rs`); every other reached function is in the
+root of its Table row and module, `<row>_<module>_helpers.rs` (`standins` for the case study's own
+code, which counts in no row), split by the settings (edition, flags, split options, memory) the
+earlier hand-written roots gave its functions. A function whose contract Thrust infers is checked
+where a selected caller calls it, in each such root. A root also selects the functions through which
+code outside its selection enters a function whose contract is inferred (`Size::unsigned_int_max`,
+entered through `Niche::available`): at such an entry Thrust would fix the precondition to `true`,
+and the function panics on overflow; and a lemma whose closure argument Thrust follows only when it
+is analyzed with its caller is selected with that caller too. A function with type parameters, a
+body and a written contract is checked at an instance only in a root that analyzes it with the
+function that makes the instance (outside the selection it is trusted unread, see the README's
+`THRUST_VERIFY_ONLY`), so a root also selects those its functions run at their instances, directly
+or through a call of a trait method at a type parameter (every impl of that method), and through
+such functions in turn, and a function can be selected by several roots. A function with a root
+of its own is not added to its callers' roots. Six calls are left out so: `layout()` calling
+`coroutine_saved_local_eligibility` and `univariant`, `variant_layout` calling `univariant`,
+`univariant` calling `univariant_biased`, `univariant_biased` calling `univariant_biased_place`
+(parked), and `drive` in `univariant_caller.rs` calling `univariant`. Each passes the caller's own
+type parameters through unchanged (`FieldIdx`, `VariantIdx`, `LocalIdx`, `F`, and `C` as the
+calculator's `Cx`), so what the callee assumes at its type parameters becomes an assumption of the
+caller at the same parameters, and the chain ends at `layout()` and `drive`, which no function of
+the case study instantiates; the trait methods these callees call at a type parameter are
+`HasDataLayout::data_layout` and `Idx::new`, whose impls in the tree are not generic, and
+`Deref::deref`, whose impls in the tree are `AbiAlign`'s and `IndexVec`'s (which
+`univariant_biased.rs` selects). Selecting them would add no check, only the analysis of the largest
+functions again in their callers' roots. A root whose functions another root with the same settings
+selects too is not written. A reached function whose goals are not all answered is parked: its root
+of its own is `//@ignore-on-host` (`place_fields.rs`, `univariant_biased_place.rs`). One defined
+function is not reached and no root selects it:
+`IndexVec::extend_from` (thrust/iter.rs).
+The roots written by hand drive the code with their own functions (`crate`, `main`), which take the
+case study's functions on their contracts, and select besides the functions with type parameters
+they run at their instances: `index.rs`, `values.rs`, `lemmas.rs`, `scalar_pair.rs`, `simple.rs`,
+`univariant_caller.rs`; `repr_options_default.rs` checks the derived
+`ReprOptions::default`, which no source line holds; `indexvec_int_range.rs` checks an option.
+A root that splits splits by goal (`THRUST_SPLIT_GOALS`, or `THRUST_SPLIT` with
+`#[thrust::split_goals]`; `indexvec_int_range.rs` splits only into the classes of clauses that
+share no unknown), so `THRUST_REPORT=functions` lists a function without a contract that no
+selected caller reaches as checked in no part.
+`tests/ui/fail/rustc_coroutine/<file>.rs` is a fail twin; it is a pass root with its driver or a
+`--cfg` broken, regenerated and checked by `tests/rustc_coroutine/fail/check.sh` from the patch
+that names its pass root.
+`rustc_hashes_helpers.rs` has no fail twin. `coroutine_saved_local_eligibility`'s twin
+(`eligibility.rs`) sets `--cfg thrust_eligibility_fail`, under which the block contract of the last
+loop's write to `assignments` says what the write refutes. The patch of each twin names the root
+that now selects its functions (`counts` on `layout_case_study_counts_helpers.rs`, `filter` on
+`standins_case_study_iter_helpers_filter.rs`, `place_field` on
+`univariant_biased_rustc_abi_layout_helpers_place_field.rs`, `selection_weights` and `weights` on
+`layout_case_study_selection_weights_helpers.rs` and `layout_case_study_weights_helpers.rs`,
+`univariant` on `univariant_caller.rs`); a twin keeps the selection it was refuted with.
 The hand-written `Debug::fmt` impls (`Hash64`, `IndexVec`, `Endian`, `Size`, `Align`,
 `WrappingRange`) are `#[thrust::ignored]` and no root checks their bodies: nothing in the case study
 formats a value of one of these six types. Thrust checks that no verified function can run an
@@ -97,7 +137,52 @@ The twins are `//@ignore-on-host` diagnostics run on demand; one runs with
 Their `--cfg` value is single-quoted in the `//@compile-flags` header (`--cfg 'thrust_univariant_biased_reach="<name>"'`),
 because the harness splits the header like a shell and drops unquoted double quotes.
 
-| file | selection | state |
+| root | Table row | kind | selection |
+| --- | --- | --- | --- |
+| `coroutine_saved_local_eligibility.rs` | coroutine_saved_local_eligibility | own | `rustc_abi::layout::coroutine::coroutine_saved_local_eligibility` and 20 functions it runs at its instances or with it |
+| `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 123 functions it runs at its instances or with it |
+| `layout_case_study_counts_helpers.rs` | layout | group | 23 functions |
+| `layout_case_study_lemmas_helpers.rs` | layout | group | 15 functions |
+| `layout_case_study_selection_weights_helpers.rs` | layout | group | 2 functions |
+| `layout_case_study_weights_helpers.rs` | layout | group | 11 functions |
+| `layout_rustc_abi_layout_coroutine_helpers_counts.rs` | layout | group | 3 functions |
+| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 110 functions |
+| `place_fields.rs` | univariant_biased | parked | `rustc_abi::layout::LayoutCalculator::place_fields` and 22 functions it runs at its instances or with it |
+| `rustc_abi_helpers_repr_options_default.rs` | rustc_abi | group | 4 functions |
+| `rustc_abi_helpers_values.rs` | rustc_abi | group | 47 functions |
+| `rustc_hashes_helpers.rs` | rustc_hashes | group | 2 functions |
+| `rustc_index_bit_set_helpers.rs` | rustc_index | group | 62 functions |
+| `rustc_index_idx_helpers.rs` | rustc_index | group | 15 functions |
+| `rustc_index_slice_helpers.rs` | rustc_index | group | 14 functions |
+| `rustc_index_vec_helpers.rs` | rustc_index | group | 16 functions |
+| `standins_case_study_iter_helpers_filter.rs` | standins | group | 11 functions |
+| `standins_case_study_iter_helpers_layout.rs` | standins | group | 21 functions |
+| `standins_rustc_index_bit_set_helpers.rs` | standins | group | 4 functions |
+| `standins_rustc_index_idx_helpers.rs` | standins | group | 5 functions |
+| `standins_rustc_index_slice_helpers.rs` | standins | group | 4 functions |
+| `univariant.rs` | univariant | own | `rustc_abi::layout::LayoutCalculator::univariant` and 2 functions it runs at its instances or with it |
+| `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` and 29 functions it runs at its instances or with it |
+| `univariant_biased_case_study_iter_helpers.rs` | univariant_biased | group | 2 functions |
+| `univariant_biased_place.rs` | univariant_biased | parked | `rustc_abi::layout::LayoutCalculator::univariant_biased_place` and 31 functions it runs at its instances or with it |
+| `univariant_biased_rustc_abi_layout_helpers_layout.rs` | univariant_biased | group | 22 functions |
+| `univariant_biased_rustc_abi_layout_helpers_place_field.rs` | univariant_biased | group | 17 functions |
+| `univariant_biased_rustc_abi_layout_helpers_univariant_biased.rs` | univariant_biased | group | 29 functions |
+| `univariant_biased_rustc_abi_layout_simple_helpers.rs` | univariant_biased | group | 7 functions |
+| `univariant_rustc_abi_layout_helpers.rs` | univariant | group | `rustc_abi::layout::LayoutCalculator::fields_ok_of_layout_pre` |
+| `index.rs` | rustc_index | by hand | `crate`: `filled`, `two_members`, `column_bound` and their drivers, over rustc_index |
+| `values.rs` | rustc_abi | by hand | `main`, over the value types of rustc_abi's lib.rs |
+| `lemmas.rs` | layout | by hand | `split`, the permutation split as `layout()` uses it |
+| `scalar_pair.rs` | univariant_biased | by hand | `drive_max_by_key`, a call of `Iterator::max_by_key` as `scalar_pair` makes it |
+| `simple.rs` | univariant_biased | by hand | `crate`: `drive`, which reads `scalar_pair`'s result as `univariant_biased` does |
+| `univariant_caller.rs` | univariant | by hand | `crate`: `drive`, a caller of `univariant` that establishes its precondition |
+| `repr_options_default.rs` | rustc_abi | by hand | `ReprOptions` with its derived `default`, and `main` |
+| `indexvec_int_range.rs` | - | by hand | a check of `THRUST_INT_RANGE=conversions` over rustc_index's vec and slice |
+
+The states below were measured on the earlier hand-written roots, which selected the functions named
+in the second column together; the generated roots regroup them (root by root above). The generated
+roots have not been run end to end yet.
+
+| earlier root | selection | state |
 | --- | --- | --- |
 | `hashes.rs` | `rustc_hashes` | verified, each goal on its own (`THRUST_SPLIT_GOALS`); `Hash64::new` is checked where `scalar_pair` calls it, in the `scalar_pair.rs` root |
 | `values.rs` | `rustc_abi` (lib.rs) | verified, each goal on its own; `main` reveals `TargetDataLayout::pointer_space_ok` and `pointer_size_is`, which it reads (#132) |

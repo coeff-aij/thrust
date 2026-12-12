@@ -1,10 +1,11 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=case_study::lemmas,split
-// The counting lemmas of thrust/lemmas.rs, which `layout()` (stage 7) and `univariant_biased` use
-// and the `layout.rs` root assumes. The code is the module tree under tests/rustc_coroutine/; this
-// file selects the lemmas and uses the permutation split as `layout()` does.
+//@rustc-env: THRUST_VERIFY_ONLY=split,case_study::lemmas::permutation_split,case_study::lemmas::absent,case_study::lemmas::l0,case_study::lemmas::l3,case_study::lemmas::l4_all,case_study::lemmas::l5,case_study::lemmas::l6
+// The permutation split as `layout()` uses it (`split`), over the counting lemmas of
+// thrust/lemmas.rs (`permutation_split` and the lemmas it calls), which `split` runs at its
+// instances and the root therefore checks too. The code is the module tree under
+// tests/rustc_coroutine/.
 #![feature(new_range_api)]
 
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]

@@ -1,14 +1,17 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=rustc_index::**,crate
+//@rustc-env: THRUST_VERIFY_ONLY=crate,rustc_index::vec::IndexVec,rustc_index::slice::IndexSlice::index,rustc_index::slice::IndexSlice::len,rustc_index::slice::IndexSlice::next_index,rustc_index::bit_set::DenseBitSet::insert,rustc_index::bit_set::DenseBitSet::new_empty,rustc_index::bit_set::BitIter::next,rustc_index::bit_set::BitMatrix::iter,rustc_index::bit_set::BitMatrix::range,rustc_index::bit_set::row_cols_below,rustc_index::idx::IdxRange::next,rustc_index::bit_set::DenseBitSet::contains,rustc_index::bit_set::DenseBitSet::iter
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
-// Stages 2 to 4 of the rustc-coroutine verification target: rustc_index (`Idx`, `IndexVec` and
-// `IndexSlice`, the bit sets, and the own iterators of rewrites.md R2 to R4), and the test code of
-// this file (`crate`): `filled`, `two_members` and `column_bound`, the callers the trusted
-// contracts are checked against (rewrites.md S5).
-// The code is the module tree under tests/rustc_coroutine/; this file selects the stages and
-// drives them.
+// The test code of this file (`crate`): `filled`, `two_members` and `column_bound`, the callers
+// the contracts of rustc_index (`Idx`, `IndexVec` and `IndexSlice`, the bit sets, and the own
+// iterators of rewrites.md R2 to R4) are checked against (rewrites.md S5); rustc_index's bodies
+// are the generated rustc_index_*_helpers.rs roots', but for `IndexVec` and `IndexSlice::index`,
+// which are analyzed here too (the drivers hand `deref` a function pointer and read through
+// `read_entry`, which Thrust follows only into analyzed code), and for the slice, bit-set and
+// range functions the drivers run at their instances, which Thrust checks there only when they
+// are selected.
+// The code is the module tree under tests/rustc_coroutine/; this file drives it.
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]
 
@@ -77,14 +80,6 @@ fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> {
         i += 1;
     }
     v
-}
-
-// `<[T]>::fill`, at the word type, for `insert_all`.
-#[thrust::extern_spec_fn]
-#[thrust_macros::ensures((!slice).len() == (*slice).len())]
-#[thrust_macros::ensures(forall(|k: USize| 0 <= k && k < (*slice).len() ==> (!slice)[k] == value))]
-fn _extern_spec_slice_fill_word(slice: &mut [u64], value: u64) {
-    <[u64]>::fill(slice, value)
 }
 
 // The count of members, through `insert`'s contract: inserting 1 twice counts once.

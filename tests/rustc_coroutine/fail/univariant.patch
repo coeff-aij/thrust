@@ -1,25 +1,32 @@
---- pass/univariant.rs
+--- pass/univariant_caller.rs
 +++ fail/univariant.rs
-@@ -1,14 +1,15 @@
+@@ -1,14 +1,19 @@
 -//@check-pass
  //@edition: 2024
  //@compile-flags: -Adead_code -C debug-assertions=off
 +//@no-rustfix
  //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
--//@rustc-env: THRUST_VERIFY_ONLY=rustc_abi::layout::LayoutCalculator::univariant,crate
-+//@rustc-env: THRUST_VERIFY_ONLY=crate
+ //@rustc-env: THRUST_VERIFY_ONLY=crate
  //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
- // Stage 6 of the rustc-coroutine verification target: `LayoutCalculator::univariant` of rustc_abi's
- // layout.rs, with `univariant_biased` trusted on its contract (its body is the univariant_biased
- // root's).
- // The code is the module tree under tests/rustc_coroutine/; this file selects the stage and
--// drives it.
+-// The caller of `LayoutCalculator::univariant` (`drive`, this file's own code, `crate`), which
+-// establishes its precondition; `univariant` is taken on its contract here (its body is the
+-// generated root univariant.rs's).
+-// The code is the module tree under tests/rustc_coroutine/; this file drives it.
+-// Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
++// Stage 6 of the rustc-coroutine verification target: `LayoutCalculator::univariant` of rustc_abi's
++// layout.rs, with `univariant_biased` trusted on its contract (its body is the univariant_biased
++// root's).
++// The code is the module tree under tests/rustc_coroutine/; this file selects the stage and
 +// drives it. This twin verifies only `drive`, against `univariant`'s contract, which the pass twin
 +// verifies.
- // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`). The predicates the
- // contracts pass on unchanged are `#[thrust::opaque]`, so the solver reads them through the
- // contracts instead of unfolding them; so is `layout_pre`, which `univariant`'s body reveals, and
-@@ -27,16 +28,16 @@
++// Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`). The predicates the
++// contracts pass on unchanged are `#[thrust::opaque]`, so the solver reads them through the
++// contracts instead of unfolding them; so is `layout_pre`, which `univariant`'s body reveals, and
++// `HasDataLayout::dl` keeps its definition.
+ #![feature(new_range_api)]
+ 
+ #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
+@@ -23,16 +28,16 @@
  use rustc_abi::{HasDataLayout, LayoutCalculator, LayoutData, ReprOptions, StructKind};
  use rustc_index::{Idx, IndexSlice};
  

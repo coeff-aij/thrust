@@ -75,3 +75,11 @@ where
 {
     <Vec<T> as PartialEq<[T; N]>>::eq(x, y)
 }
+
+// `<[T]>::fill`, at the word type, for `DenseBitSet::insert_all`.
+#[thrust::extern_spec_fn]
+#[thrust_macros::ensures((!slice).len() == (*slice).len())]
+#[thrust_macros::ensures(thrust_models::forall(|k: crate::case_study::USize| 0 <= k && k < (*slice).len() ==> (!slice)[k] == value))]
+fn _extern_spec_slice_fill_word(slice: &mut [u64], value: u64) {
+    <[u64]>::fill(slice, value)
+}
