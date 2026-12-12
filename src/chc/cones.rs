@@ -58,7 +58,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use super::prune::Position;
 use super::*;
 
 /// `THRUST_SPLIT_GOALS=1`: the parts are the cones of the goals rather than the classes of clauses
@@ -226,8 +225,8 @@ struct Occurrences<'a, 'd> {
 
 impl<'a> Occurrences<'a, '_> {
     fn atom(&mut self, atom: &'a Atom, position: Position) {
-        if let Some(guard) = &atom.guard {
-            self.formula(guard, position.flip());
+        if let Some((guard, guard_position)) = atom.guard_with_polarity(position) {
+            self.formula(guard, guard_position);
         }
         if let Pred::Var(p) = atom.pred {
             self.found.push((p, position));
@@ -241,15 +240,8 @@ impl<'a> Occurrences<'a, '_> {
     }
 
     fn formula(&mut self, formula: &'a Formula, position: Position) {
-        match formula {
-            Formula::Atom(atom) => self.atom(atom, position),
-            Formula::Not(f) => self.formula(f, position.flip()),
-            Formula::And(fs) | Formula::Or(fs) => fs.iter().for_each(|f| self.formula(f, position)),
-            Formula::Implies(lhs, rhs) => {
-                self.formula(lhs, position.flip());
-                self.formula(rhs, position);
-            }
-            Formula::Exists(_, f) | Formula::Forall(_, f) => self.formula(f, position),
+        for (atom, position) in formula.atoms_with_polarity(position) {
+            self.atom(atom, position);
         }
     }
 }
