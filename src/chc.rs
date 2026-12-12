@@ -21,6 +21,7 @@ mod flatten;
 pub(crate) mod format_context;
 mod hoice;
 mod prune;
+pub use prune::emitted_clauses;
 pub mod sexp;
 mod smtlib2;
 mod solver;
