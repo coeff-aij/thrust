@@ -377,6 +377,10 @@ The suggestions of the first two lints are machine-applicable in the JSON diagno
 
 A CI job could run `cargo run -p thrust-spec-fmt -- --check` over the directories whose specifications are kept formatted, and deny a lint in the ui tests by passing `-D thrust::<lint>` to every test from `tests/ui.rs` (`config.program.args`) or by `#![deny(thrust::<lint>)]` in a crate such as the case study's roots.
 
+### Using the report in VS Code
+
+[`editors/vscode`](editors/vscode) is a VS Code extension that runs Thrust on the open file or cargo workspace and shows the JSON report (`THRUST_REPORT_FORMAT=json`) in the editor: a refuted obligation as an error at its clause's span, each function as passed or failed in the Testing view, the inferred contracts and loop invariants as inlay hints, and the verdict in the status bar. Build it with `npm install && npm run compile && npm run package` in that directory and install the `.vsix`; its README gives the settings.
+
 ## Configuration
 
 Several environment variables are used by Thrust to configure its behavior:
