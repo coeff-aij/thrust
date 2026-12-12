@@ -203,6 +203,9 @@ fn reached_definitions(system: &System, ids: &[ClauseId]) -> HashSet<UserDefined
             continue;
         };
         pending.extend(def.callees().into_iter().cloned());
+        if let Some(facts) = &def.result_facts {
+            pending.extend(user_defined_in(facts.iter_atoms()).into_iter().cloned());
+        }
         if let UserDefinedPredBody::Raw(text) = &def.body {
             pending.extend(named_in(text));
         }

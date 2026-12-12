@@ -563,10 +563,8 @@ struct BasicBlockDef {
 }
 
 /// The definitions of the enums the crate's types name: those whose datatypes the query declares
-/// ([`Analyzer::get_or_register_enum_def`]) and, under `THRUST_INT_RANGE`, every enum a type built
-/// so far names, whose definition the facts of its payloads read
-/// ([`refine::TypeBuilder::register_enum_def`]). Without the option the facts of a payload, those of
-/// its `char`s, are read only of the enums registered ([`rty::EnumDefProvider::has_enum_def`]).
+/// ([`Analyzer::get_or_register_enum_def`]) and every enum a type built so far names, whose
+/// definition the facts of its payloads read ([`refine::TypeBuilder::register_enum_def`]).
 #[derive(Debug, Clone, Default)]
 pub struct EnumDefs {
     defs: HashMap<DefId, rty::EnumDatatypeDef>,
@@ -574,6 +572,14 @@ pub struct EnumDefs {
     declared: HashSet<DefId>,
     /// The enums whose definitions are being built: a field of a recursive enum names it again.
     building: HashSet<DefId>,
+    /// The invariant predicates of enum types defined so far, by their symbols.
+    invariants: HashSet<chc::UserDefinedPred>,
+    /// Their definitions the system does not hold yet ([`Analyzer::define_invariants`]).
+    pending_invariants: Vec<(
+        chc::UserDefinedPred,
+        chc::Sort,
+        chc::Formula<chc::TermVarIdx>,
+    )>,
 }
 
 impl EnumDefs {
@@ -607,8 +613,20 @@ impl refine::EnumDefProvider for Rc<RefCell<EnumDefs>> {
         self.borrow().find_by_name(name).unwrap().clone()
     }
 
-    fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool {
-        self.borrow().find_by_name(name).is_some()
+    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool {
+        self.borrow().invariants.contains(pred)
+    }
+
+    fn define_invariant(
+        &self,
+        pred: chc::UserDefinedPred,
+        sort: chc::Sort,
+        body: chc::Formula<chc::TermVarIdx>,
+    ) {
+        let mut defs = self.borrow_mut();
+        if defs.invariants.insert(pred.clone()) {
+            defs.pending_invariants.push((pred, sort, body));
+        }
     }
 }
 
@@ -1669,6 +1687,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// Whether a predicate the refinements of `rty` apply is derived, directly or through a
     /// definition, or not defined yet.
     pub fn may_apply_derived<FV>(&self, rty: &rty::RefinedType<FV>) -> bool {
+        self.define_invariants();
         let system = self.system.borrow();
         let mut found = false;
         rty.any_pred(&mut |pred| {
@@ -2047,8 +2066,8 @@ impl<'tcx> Analyzer<'tcx> {
                         system.push_clause(clause);
                     }
                 });
+                let facts = self.logic_fn_result_facts(&pred, &arg_sorts, &ret);
                 let mut system = self.system.borrow_mut();
-                let facts = self.logic_fn_result_facts(&mut system, &pred, &arg_sorts, &ret);
                 let facts = match (facts, elem_law) {
                     (Some(facts), Some(law)) => Some(facts.and(law)),
                     (facts, law) => facts.or(law),
@@ -2075,26 +2094,17 @@ impl<'tcx> Analyzer<'tcx> {
     /// ([`Self::logic_fn_elem_law`]) and join them in an opaque declaration's `:law`. Its
     /// definition has them at every argument ([`Self::checked_logic_fn_body`]), so they hold of
     /// every interpretation an opaque declaration stands for, as the value of an opaque function in
-    /// Dafny or Verus keeps the constraint of its result type. `None` when the type states none,
-    /// and when stating them needs an existential (the payload of an enum with `THRUST_INT_RANGE`):
-    /// a law of the form `forall params. exists payload. ..` has no test with PCSat, so that
-    /// declaration keeps no law.
+    /// Dafny or Verus keeps the constraint of its result type; an enum's payloads are stated by
+    /// selectors, with no existential. `None` when the type states none.
     fn logic_fn_result_facts(
         &self,
-        system: &mut chc::System,
         pred: &chc::UserDefinedPred,
         arg_sorts: &IndexVec<chc::TermVarIdx, chc::Sort>,
         ret: &rty::Type<rty::Closed>,
     ) -> Option<chc::Formula> {
         let args = arg_sorts.indices().map(chc::Term::var).collect();
         let value = chc::Term::user_defined_fn(pred.clone(), ret.to_sort(), args);
-        let (payloads, facts) = rty::logic_fn_value_formula(
-            ret,
-            value,
-            || system.new_user_quantified_var(),
-            &self.enum_defs,
-        )?;
-        payloads.is_empty().then_some(facts)
+        rty::logic_fn_value_formula(ret, value, &self.enum_defs)
     }
 
     /// The definition of the logic function `pred` from its `body`, and the clauses checking that
@@ -2212,8 +2222,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// have those of their parameters' types `params`, as a formula over its parameters; `None`
     /// when `ret` states none. The premise is that of a Creusot logic function whose `requires` is
     /// the premise and whose `ensures` is the conclusion: its axiom states the `ensures` where the
-    /// `requires` holds. An argument whose elements lack the facts, such as a value a quantifier
-    /// binds without `THRUST_INT_RANGE`, may give a value whose elements lack them (an identity
+    /// `requires` holds. An argument whose elements lack the facts, such as one inside the payload
+    /// of an enum that recurs in its own payload, may give a value whose elements lack them (an identity
     /// function), so the facts are not stated of every value, unlike those outside sequences
     /// (`rty::logic_fn_value_facts`). Where `guard`, the domain of the definition, does not make
     /// it total ([`Self::checked_logic_fn_body`]), the premise includes it, since the body is
@@ -2795,6 +2805,7 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     fn pred_var_reach<FV>(&self, rty: &rty::RefinedType<FV>) -> chc::PredVarReach {
+        self.define_invariants();
         let system = self.system.borrow();
         let mut reach = chc::PredVarReach::default();
         rty.any_pred(&mut |pred| {
@@ -2975,6 +2986,18 @@ impl<'tcx> Analyzer<'tcx> {
         )
     }
 
+    /// Gives the system the definitions of the invariant predicates of enum types the facts
+    /// stated so far call ([`rty::EnumDefProvider::define_invariant`]), before the query is
+    /// written and before a question about the definitions a refinement reaches, which takes a
+    /// symbol the system does not define for one that may name an unknown or a derived predicate.
+    fn define_invariants(&self) {
+        let pending = std::mem::take(&mut self.enum_defs.borrow_mut().pending_invariants);
+        let mut system = self.system.borrow_mut();
+        for (pred, sort, body) in pending {
+            system.push_type_invariant(pred, sort, body);
+        }
+    }
+
     pub fn solve(&mut self) {
         let mut reverse = HashMap::new();
         for (tp, &idx) in self.type_params.borrow().iter() {
@@ -2985,6 +3008,7 @@ impl<'tcx> Analyzer<'tcx> {
         self.system.borrow_mut().type_params_reverse = reverse;
         self.mark_opaque_predicates();
         self.check_split_goals_attributes();
+        self.define_invariants();
         let config = crate::report::Config::from_env(self.tcx);
         match split_jobs() {
             Ok(None) => {}

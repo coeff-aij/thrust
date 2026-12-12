@@ -10,6 +10,7 @@
 //! where Creusot says nothing of a capture taken by value, the relation of those captures is an
 //! unknown inferred under the same laws ([`by_value_relation_laws`]).
 
+use crate::pretty::PrettyDisplayExt as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -326,8 +327,11 @@ pub fn fn_bounded_where_declared(tcx: mir_ty::TyCtxt<'_>, param_def_id: DefId) -
 
 /// The laws of the relation `pred` of a closure type parameter whose contract is `contract`;
 /// when the parameter is an `Fn` closure wherever it is in scope (`fn_bounded`, see
-/// [`fn_bounded_where_declared`]), as in Creusot, the relation is the equality of states.
+/// [`fn_bounded_where_declared`]), as in Creusot, the relation is the equality of states. An
+/// error at `span` (in the `hist_inv!`) names a type of the contract whose facts cannot be stated.
 pub fn laws(
+    tcx: mir_ty::TyCtxt<'_>,
+    span: rustc_span::Span,
     system: &mut chc::System,
     pred: &chc::ForallPred,
     contract: &rty::FunctionType,
@@ -390,12 +394,14 @@ pub fn laws(
             .zip(&args)
             .map(|(param, arg)| (&param.ty, arg));
         for (ty, term) in typed.chain([(&contract.ret.ty, &result)]) {
-            let payload = || fresh(system, "hist_inv_payload");
-            if let Some((vars, range)) =
-                rty::int_range_type_formula(ty, term.clone(), payload, enum_defs)
-            {
-                params.extend(vars);
-                premise = range.and(premise);
+            let ty = ty.clone().strip_refinement();
+            let facts =
+                rty::binder_facts_formula(&ty, term.clone(), enum_defs).unwrap_or_else(|enum_ty| {
+                    tcx.dcx()
+                        .span_fatal(span, rty::binder_facts_error(ty.display(), &enum_ty))
+                });
+            if let Some(facts) = facts {
+                premise = facts.and(premise);
             }
         }
         let states = related(args[0].clone().mut_current(), args[0].clone().mut_final());

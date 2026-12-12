@@ -1,9 +1,9 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A variable a quantifier binds at a struct ranges over the values of the struct, so its
-// unsigned fields, also those of a nested struct, are in range with `THRUST_INT_RANGE`, as a
+// unsigned fields, also those of a nested struct, are `>= 0` without `THRUST_INT_RANGE`, as a
 // parameter's are: a checked `forall` may use them, and a checked `exists` needs a witness
 // that has them.
 use thrust_models::{exists, forall};
