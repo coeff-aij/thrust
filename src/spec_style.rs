@@ -67,7 +67,7 @@ pub fn register(store: &mut LintStore) {
 #[derive(Default)]
 struct SpecStyle {
     /// The sites of each sub-formula, by its tokens, with the module each is written in.
-    formulas: HashMap<String, Vec<(Span, LocalModDefId)>>,
+    formulas: HashMap<Vec<String>, Vec<(Span, LocalModDefId)>>,
     /// The sites of each module-qualified path, by module and path.
     paths: HashMap<(LocalModDefId, String), Vec<Span>>,
 }
@@ -119,7 +119,7 @@ impl SpecStyle {
                 .filter_map(|(key, mut sites)| {
                     sites.sort_by_key(|(span, _)| *span);
                     sites.dedup_by_key(|(span, _)| *span);
-                    (sites.len() >= REPEATED_MIN_SITES).then(|| (key.split(' ').count(), sites))
+                    (sites.len() >= REPEATED_MIN_SITES).then_some((key.len(), sites))
                 })
                 .collect();
         // Longest first; a group all of whose sites lie inside reported ones is a part of them.
@@ -250,15 +250,30 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
 
     /// Where `expr` is written. A formula macro puts its own parentheses around a formula
     /// (`(#requires) && (#expr)`), whose span then stands for the formula's in HIR; a binary
-    /// formula is found again from its operands.
+    /// formula is found again from its operands. An `a == b`, which a formula macro rewrites into
+    /// a call written at the `==` (`log_eq_args(&(a), &(b)).log_eq()`), spans its operands.
     fn source_span(&self, expr: &Expr<'_>) -> Option<Span> {
-        if self.written(expr.span) {
-            return Some(expr.span);
+        if let Some((l, r)) = rewritten_equality(expr) {
+            let (l, r) = (self.source_span(l)?, self.source_span(r)?);
+            // The rewritten call stands at the `==` it replaces, between the operands.
+            if l.hi() <= expr.span.lo() && expr.span.hi() <= r.lo() {
+                return Some(l.to(r));
+            }
         }
-        match expr.kind {
-            ExprKind::Binary(_, l, r) => Some(self.source_span(l)?.to(self.source_span(r)?)),
+        let operands = match expr.kind {
+            ExprKind::Binary(_, l, r) => self
+                .source_span(l)
+                .zip(self.source_span(r))
+                .map(|(l, r)| l.to(r)),
             // Only the macros' `&&` join is rebuilt; other generated expressions are not linted.
             _ => None,
+        };
+        let own = self.written(expr.span).then_some(expr.span);
+        match (own, operands) {
+            // An operand rewritten at its `==` cuts an operator's own span short there.
+            (Some(own), Some(operands)) if !own.contains(operands) => Some(operands),
+            (Some(own), _) => Some(own),
+            (None, operands) => operands,
         }
     }
 
@@ -279,6 +294,47 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             }
         }
         Some(spans[0].to(spans[spans.len() - 1]))
+    }
+
+    /// The operands of a left-nested chain of `kind`, in order. An operand written in
+    /// parentheses of its own, `a || (b || c)`, is one operand.
+    fn flatten<'e>(&self, expr: &'e Expr<'tcx>, kind: BinOpKind) -> Vec<&'e Expr<'tcx>> {
+        let mut operands = vec![];
+        self.collect_operands(expr, kind, &mut operands);
+        operands
+    }
+
+    fn collect_operands<'e>(
+        &self,
+        expr: &'e Expr<'tcx>,
+        kind: BinOpKind,
+        operands: &mut Vec<&'e Expr<'tcx>>,
+    ) {
+        let ExprKind::Binary(op, l, r) = expr.kind else {
+            operands.push(expr);
+            return;
+        };
+        if op.node != kind {
+            operands.push(expr);
+            return;
+        }
+        for operand in [l, r] {
+            match self.parenthesized(operand) {
+                true => operands.push(operand),
+                false => self.collect_operands(operand, kind, operands),
+            }
+        }
+    }
+
+    /// Whether `expr` is written in parentheses of its own, which HIR keeps only in its span.
+    fn parenthesized(&self, expr: &Expr<'_>) -> bool {
+        self.snippet(expr.span)
+            .is_some_and(|text| is_parenthesized(&text))
+    }
+
+    /// Whether `expr` is an operand of a chain of `kind` that [`Self::flatten`] goes into.
+    fn inside_chain(&self, expr: &Expr<'_>, kind: BinOpKind) -> bool {
+        !self.parenthesized(expr) && self.parent_expr(expr).is_some_and(|p| is_binary(p, kind))
     }
 
     fn parent_expr(&self, expr: &Expr<'_>) -> Option<&'tcx Expr<'tcx>> {
@@ -314,16 +370,32 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         });
     }
 
+    /// Whether `expr` is a disjunction written in parentheses inside a disjunction that is
+    /// itself reported, whose suggestion covers it.
+    fn inside_reported_disjunction(&self, expr: &'tcx Expr<'tcx>) -> bool {
+        let mut outer = expr;
+        while let Some(parent) = self
+            .parent_expr(outer)
+            .filter(|p| is_binary(p, BinOpKind::Or))
+        {
+            let is_top = !self.inside_chain(parent, BinOpKind::Or);
+            if is_top && self.implication_rewrite(parent).is_some() {
+                return true;
+            }
+            outer = parent;
+        }
+        false
+    }
+
     /// The implication that `expr` is written as a disjunction of, if it is one.
     fn implication_rewrite(&self, expr: &'tcx Expr<'tcx>) -> Option<Rewrite> {
         if !is_binary(expr, BinOpKind::Or)
-            || self
-                .parent_expr(expr)
-                .is_some_and(|p| is_binary(p, BinOpKind::Or))
+            || self.inside_chain(expr, BinOpKind::Or)
+            || self.inside_reported_disjunction(expr)
         {
             return None;
         }
-        let disjuncts = flatten(expr, BinOpKind::Or);
+        let disjuncts = self.flatten(expr, BinOpKind::Or);
         let negated: Vec<&Expr<'_>> = disjuncts
             .iter()
             .map_while(|d| match d.kind {
@@ -344,11 +416,10 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         let rhs = self.snippet(self.chain_span(rest, "||")?)?;
         // Where the formula macro's parentheses stand for the chain's, the chain is written
         // without parentheses of its own and is a whole formula.
-        let own_span = self.written(expr.span);
-        let span = if own_span { expr.span } else { chain };
+        let span = self.source_span(expr)?;
         let whole = self.snippet(span)?;
         let chain_text = self.snippet(chain)?;
-        let parenthesized = own_span && is_parenthesized(&whole);
+        let parenthesized = is_parenthesized(&whole);
         let inside = if parenthesized {
             &whole[1..whole.len() - 1]
         } else {
@@ -357,16 +428,20 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         if inside.trim() != chain_text {
             return None;
         }
-        let lhs = lhs.join(" && ");
         let (suggestion, applicability) = match self.item {
             SpecItem::Formula => {
-                let implication = format!("{lhs} ==> {rhs}");
-                let wrap = parenthesized || self.implication_needs_parens(expr);
+                let implication = format!("{} ==> {rhs}", lhs.join(" && "));
+                let wrap = self.implication_needs_parens(expr);
                 (wrap_if(wrap, implication), Applicability::MachineApplicable)
             }
+            // A call needs no parentheses around it, nor around an argument.
             SpecItem::ItemBody => {
-                let call = format!("implies({lhs}, {rhs})");
-                (wrap_if(parenthesized, call), Applicability::MaybeIncorrect)
+                let premise = match &lhs[..] {
+                    [one] => unparenthesized(one),
+                    _ => lhs.join(" && "),
+                };
+                let call = format!("implies({premise}, {})", unparenthesized(&rhs));
+                (call, Applicability::MaybeIncorrect)
             }
         };
         Some(Rewrite {
@@ -382,9 +457,20 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     /// own. The calls a formula macro writes (`implies` for a `==>`) take operators' operands.
     fn implication_needs_parens(&self, expr: &Expr<'_>) -> bool {
         match self.cx.tcx.parent_hir_node(expr.hir_id) {
-            Node::Expr(parent) if parent.span.from_expansion() => {
-                !is_binary(parent, BinOpKind::And)
-            }
+            // The `&&` that joins the formulas of a contract has the span of the macro's
+            // parentheses, and so does a `&&` written as the whole formula; only the written one
+            // has `&&` written between its operands.
+            Node::Expr(parent) if parent.span.from_expansion() => match parent.kind {
+                ExprKind::Binary(op, l, r) if op.node == BinOpKind::And => {
+                    self.chain_span(&[l, r], "&&").is_some()
+                }
+                // A call the author wrote keeps its callee's span, though the macro gives the
+                // call another; `implies` of a `==>` has no written callee.
+                ExprKind::Call(callee, args) if self.written(callee.span) => {
+                    !args.iter().any(|a| a.hir_id == expr.hir_id)
+                }
+                _ => true,
+            },
             Node::Expr(parent) => match parent.kind {
                 ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
                     !args.iter().any(|a| a.hir_id == expr.hir_id)
@@ -427,14 +513,10 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     /// In a maximal `&&` chain, two adjacent comparisons that bound one operand, `lo <= x` and
     /// `x < hi` in either order and direction, are written `lo <= x && x < hi`.
     fn check_bounds(&mut self, expr: &'tcx Expr<'tcx>) {
-        if !is_binary(expr, BinOpKind::And)
-            || self
-                .parent_expr(expr)
-                .is_some_and(|p| is_binary(p, BinOpKind::And))
-        {
+        if !is_binary(expr, BinOpKind::And) || self.inside_chain(expr, BinOpKind::And) {
             return;
         }
-        let conjuncts = flatten(expr, BinOpKind::And);
+        let conjuncts = self.flatten(expr, BinOpKind::And);
         let mut i = 0;
         while i + 1 < conjuncts.len() {
             let (first, second) = (conjuncts[i], conjuncts[i + 1]);
@@ -556,7 +638,7 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         }
         self.style
             .formulas
-            .entry(tokens.join(" "))
+            .entry(tokens.into_iter().map(str::to_owned).collect())
             .or_default()
             .push((span, self.module));
     }
@@ -616,15 +698,27 @@ fn is_binary(expr: &Expr<'_>, kind: BinOpKind) -> bool {
     matches!(expr.kind, ExprKind::Binary(op, _, _) if op.node == kind)
 }
 
-/// The operands of a left-nested chain of `kind`, in order.
-fn flatten<'a, 'tcx>(expr: &'a Expr<'tcx>, kind: BinOpKind) -> Vec<&'a Expr<'tcx>> {
-    match expr.kind {
-        ExprKind::Binary(op, l, r) if op.node == kind => {
-            let mut operands = flatten(l, kind);
-            operands.extend(flatten(r, kind));
-            operands
-        }
-        _ => vec![expr],
+/// The operands of the `a == b` a formula macro rewrites into
+/// `log_eq_args(&(a), &(b)).log_eq()` (or `.log_ne()` for `!=`).
+fn rewritten_equality<'a, 'tcx>(expr: &'a Expr<'tcx>) -> Option<(&'a Expr<'tcx>, &'a Expr<'tcx>)> {
+    let ExprKind::MethodCall(method, receiver, [], _) = expr.kind else {
+        return None;
+    };
+    if !matches!(method.ident.as_str(), "log_eq" | "log_ne") {
+        return None;
+    }
+    let ExprKind::Call(callee, [l, r]) = receiver.kind else {
+        return None;
+    };
+    let ExprKind::Path(rustc_hir::QPath::Resolved(_, path)) = callee.kind else {
+        return None;
+    };
+    if path.segments.last()?.ident.as_str() != "log_eq_args" {
+        return None;
+    }
+    match (l.kind, r.kind) {
+        (ExprKind::AddrOf(_, _, l), ExprKind::AddrOf(_, _, r)) => Some((l, r)),
+        _ => None,
     }
 }
 
@@ -647,6 +741,14 @@ fn is_parenthesized(text: &str) -> bool {
         }
     }
     false
+}
+
+/// `text` without the parentheses around it, if it is one parenthesized expression.
+fn unparenthesized(text: &str) -> String {
+    match is_parenthesized(text) {
+        true => text[1..text.len() - 1].trim().to_owned(),
+        false => text.to_owned(),
+    }
 }
 
 fn wrap_if(wrap: bool, text: String) -> String {
