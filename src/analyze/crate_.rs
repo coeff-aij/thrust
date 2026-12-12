@@ -608,7 +608,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, def_id);
                 self.ctx
                     .def_ty_with_args(def_id, identity, def_id)
-                    .expect("an impl method's own contract over the impl's generics")
+                    .unwrap_or_else(|| self.unsupported_narrower_own_contract(def_id))
             });
             tracing::info!(
                 ?def_id,
@@ -623,6 +623,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             );
             self.ctx.extend_clauses(clauses);
         }
+    }
+
+    /// Stops on an impl method whose own contract, an extern spec at fixed arguments, covers
+    /// only some instances of its type parameters while the trait's contract covers them all
+    /// (`Iterator::collect`'s at every `B: FromIteratorSpec`): Creusot checks an impl method's
+    /// contract against its trait's once, over its type parameters, which such a contract is not.
+    fn unsupported_narrower_own_contract(&self, def_id: DefId) -> ! {
+        self.tcx.dcx().fatal(format!(
+            "the contract of `{}` covers only some of its instances, while the contract of the \
+             trait method it implements covers them all; write it over the method's type \
+             parameters",
+            self.tcx.def_path_str(def_id),
+        ))
     }
 
     /// Whether `local_def_id` is an impl's definition of a `#[thrust::law]` of its trait.
@@ -1129,12 +1142,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.check_model_impls();
         self.check_invariant_impls();
         self.check_sealed_impls();
+        self.check_crate_types_only_impls();
         self.check_specialization_in_std_only();
         self.analyze_raw_command_annot();
         self.register_trait_laws();
         self.check_restated_laws();
         self.report_unmatched_selection();
         self.refine_local_defs();
+        self.ctx.record_trait_spec_premises();
         self.check_impl_refinements();
         analyze::lemma::check_proof_branches(self.tcx, proof_branch, forall_marker, |def_id| {
             !self.skip_analysis.contains(&def_id)
@@ -1189,38 +1204,104 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// Stops at an impl of a trait marked `#[thrust::sealed]` in a file other than the one that
-    /// defines the trait: `std.rs`, injected or compiled as a source file. Such a trait stands for
-    /// a std marker trait, which std's impls specialize on, and `std.rs` implements it for the
-    /// types std implements the marker for; another impl would make a spec impl specialized on it
-    /// claim std's specialized behaviour for a type std runs the general impl on.
-    fn check_sealed_impls(&self) {
+    /// The impls of the local traits marked with `attr` that lie outside the file defining the
+    /// trait, with the trait: `std.rs` defines them, injected or compiled as a source file (a test
+    /// of `std.rs`'s own impls includes it), so the file and not the injection marks its impls.
+    fn impls_outside_trait_file(&self, attr: &[rustc_span::Symbol]) -> Vec<(DefId, LocalDefId)> {
+        let source_map = self.tcx.sess.source_map();
+        let file_of =
+            |span: rustc_span::Span| source_map.lookup_source_file(span.lo()).name.clone();
+        let mut outside = Vec::new();
         for (trait_did, impls) in self.tcx.all_local_trait_impls(()) {
-            if !analyze::annot::has_thrust_attr(
-                self.tcx,
-                *trait_did,
-                &analyze::annot::sealed_path(),
-            ) {
+            if !analyze::annot::has_thrust_attr(self.tcx, *trait_did, attr) {
                 continue;
             }
-            let source_map = self.tcx.sess.source_map();
-            let file_of =
-                |span: rustc_span::Span| source_map.lookup_source_file(span.lo()).name.clone();
             let trait_file = file_of(self.tcx.def_span(*trait_did));
             for &impl_did in impls {
-                if file_of(self.tcx.def_span(impl_did)) == trait_file {
-                    continue;
+                if file_of(self.tcx.def_span(impl_did)) != trait_file {
+                    outside.push((*trait_did, impl_did));
                 }
-                self.tcx.dcx().span_fatal(
-                    self.tcx.def_span(impl_did),
-                    format!(
-                        "`{}` stands for a std marker trait and is implemented only in Thrust's \
-                         std.rs",
-                        self.tcx.def_path_str(*trait_did)
-                    ),
-                );
             }
         }
+        outside
+    }
+
+    /// Stops at an impl of a trait marked `#[thrust::sealed]` outside the file that defines the
+    /// trait (`std.rs`). Such a trait stands for a std marker trait, which std's impls specialize
+    /// on, and `std.rs` implements it for the types std implements the marker for; another impl
+    /// would make a spec impl specialized on it claim std's specialized behaviour for a type std
+    /// runs the general impl on.
+    fn check_sealed_impls(&self) {
+        let outside = self.impls_outside_trait_file(&analyze::annot::sealed_path());
+        if let Some(&(trait_did, impl_did)) = outside.first() {
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(impl_did),
+                format!(
+                    "`{}` stands for a std marker trait and is implemented only in Thrust's \
+                     std.rs",
+                    self.tcx.def_path_str(trait_did)
+                ),
+            );
+        }
+    }
+
+    /// Stops at an impl of a trait marked `#[thrust::crate_types_only]` outside the file that
+    /// defines it (`std.rs`) unless, at the impl's type, each std trait it extends is implemented
+    /// by an impl of the crate. Such a spec trait carries `std.rs` contracts of the std trait's
+    /// methods that hold of every type implementing it (`IteratorSpec` of `Iterator::next`,
+    /// `FromIteratorSpec` of `FromIterator::from_iter`), which is sound only where the impl that
+    /// runs is checked against them: a crate's impl is, std's (`RangeFrom`'s `Iterator`, or
+    /// `Box<I>`'s for a crate iterator `I`) is not. Creusot's spec traits, in a crate of their own,
+    /// can be implemented only for the user's types by the orphan rule, which admits `Box` of a
+    /// user's type too; the impl selected is what decides here (`&IndexVec`'s `IntoIterator` is
+    /// the crate's).
+    fn check_crate_types_only_impls(&self) {
+        let attr = analyze::annot::crate_types_only_path();
+        for (trait_did, impl_did) in self.impls_outside_trait_file(&attr) {
+            let Some(std_impl) = self.std_supertrait_not_crate_impl(impl_did) else {
+                continue;
+            };
+            let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(impl_did),
+                format!(
+                    "`{}` is implemented only where the crate implements the std trait it \
+                     extends: the specifications over it hold of a type whose impl Thrust checks \
+                     against them, and `{std_impl}` at `{self_ty}` is not the crate's",
+                    self.tcx.def_path_str(trait_did)
+                ),
+            );
+        }
+    }
+
+    /// The first std supertrait (one not defined in the crate) of the trait `impl_did`
+    /// implements whose impl at `impl_did`'s self type is not an impl of the crate outside the
+    /// injected `std.rs`, or `None` when every such impl is.
+    fn std_supertrait_not_crate_impl(&self, impl_did: LocalDefId) -> Option<String> {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_middle::traits::ImplSource;
+        use rustc_trait_selection::traits::{Obligation, ObligationCause, SelectionContext};
+
+        let impl_ref = self.tcx.impl_trait_ref(impl_did)?.instantiate_identity();
+        let typing_env = mir_ty::TypingEnv::non_body_analysis(self.tcx, impl_did);
+        let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
+        let mut selcx = SelectionContext::new(&infcx);
+        analyze::extern_spec::supertrait_bounds(self.tcx, impl_ref)
+            .into_iter()
+            .filter(|bound| !bound.def_id.is_local())
+            .find(|&bound| {
+                let obligation =
+                    Obligation::new(self.tcx, ObligationCause::dummy(), param_env, bound);
+                let crate_impl = match selcx.select(&obligation) {
+                    Ok(Some(ImplSource::UserDefined(data))) => data
+                        .impl_def_id
+                        .as_local()
+                        .filter(|local| !analyze::is_injected_std(self.tcx, *local)),
+                    _ => None,
+                };
+                crate_impl.is_none()
+            })
+            .map(|bound| self.tcx.def_path_str(bound.def_id))
     }
 
     /// Stops at specialization outside the injected `std.rs` (a `default` item, a `default impl`,
@@ -1397,6 +1478,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             if !fixed.insert((*callee, through_vtable)) {
                 continue;
             }
+            self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
             self.stop_unanalyzed_closure_arg(*callee, *from);
             // A call through the trait object takes the trait's contract, which states nothing
             // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted

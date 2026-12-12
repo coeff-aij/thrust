@@ -2625,7 +2625,7 @@ impl<'tcx> Analyzer<'tcx> {
         // arguments, whose by-value receiver the instantiated `pre!` reads at a final state equal
         // to the current one; and when the contract at the instance is a trait method's spec that
         // does not cover the def's own type parameters, which the generic check did not use
-        // (`Iterator::collect`'s at `B = Vec<T>`). An `FnMut`-bounded def whose contract does not
+        // (`Iterator::sum`'s at `S = usize`). An `FnMut`-bounded def whose contract does not
         // relate the closure's states by `hist_inv!` is analyzed at every instance, whatever its
         // type arguments (a function item, an `Fn` closure, a type parameter of the caller): its
         // generic analysis is emitted only while no concrete instance has analyzed its body
