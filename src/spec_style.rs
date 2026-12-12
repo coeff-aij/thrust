@@ -15,7 +15,7 @@ use rustc_hir::{BinOpKind, Expr, ExprKind, HirId, Node, UnOp};
 use rustc_lint::{LateContext, LateLintPass, LintContext, LintStore};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{LocalDefId, LocalModDefId};
-use rustc_span::hygiene::{ExpnId, ExpnKind, MacroKind};
+use rustc_span::hygiene::{ExpnData, ExpnId, ExpnKind, MacroKind};
 use rustc_span::{FileName, InnerSpan, Span};
 
 use crate::analyze::annot;
@@ -603,12 +603,22 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             let mut expn = span.ctxt().outer_expn();
             while expn != ExpnId::root() {
                 let data = expn.expn_data();
-                if let ExpnKind::Macro(MacroKind::Attr | MacroKind::Bang, _) = data.kind {
+                if self.is_thrust_annotation_macro(&data) {
                     self.record_macro_path(data.call_site);
                 }
                 expn = data.parent;
             }
         }
+    }
+
+    /// Whether `data` is the expansion of an attribute or function-like macro of `thrust_macros`,
+    /// not of a macro the specification happens to be written inside (`#[tracing::instrument]`).
+    fn is_thrust_annotation_macro(&self, data: &ExpnData) -> bool {
+        let ExpnKind::Macro(MacroKind::Attr | MacroKind::Bang, _) = data.kind else {
+            return false;
+        };
+        data.macro_def_id
+            .is_some_and(|def_id| self.cx.tcx.crate_name(def_id.krate).as_str() == "thrust_macros")
     }
 
     /// Records the path of the macro invoked at `call_site` (`#[a::b(..)]`, `a::b!(..)`) where
