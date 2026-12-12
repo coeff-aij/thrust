@@ -61,9 +61,9 @@ enum Line<'a> {
         parts: Option<&'a [usize]>,
         /// Of a checked body, the verdict of the query or of the parts its clauses are in.
         verdict: Option<&'static str>,
-        /// Of a checked body, whether any clause made at it (or at a closure in it) is in the
-        /// query: false when pruning removed them all.
-        in_query: Option<bool>,
+        /// Of a checked body, whether any clause made at it (or at a closure in it) is derivable:
+        /// false when a goal in the body would be dropped, nothing analysed entering it.
+        entered: Option<bool>,
         /// Of a checked body, where the `assume!`s in it and in its closures are written; left
         /// out when there is none.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -394,7 +394,7 @@ impl Json<'_, '_> {
                 reason: f.check.reason(),
                 parts: f.parts.as_deref(),
                 verdict: f.verdict,
-                in_query: f.in_query,
+                entered: f.entered,
                 assumes: f
                     .assumptions
                     .iter()

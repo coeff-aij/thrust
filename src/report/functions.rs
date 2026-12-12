@@ -25,11 +25,11 @@ pub struct Function {
     pub parts: Option<Vec<usize>>,
     /// Of a checked body, the verdict of the query or of the parts its clauses are in.
     pub verdict: Option<&'static str>,
-    /// Of a checked body, whether any clause made at it (or at a closure in it) is among the
-    /// clauses left in the query once the underivable and the unused are removed
-    /// ([`chc::emitted_clauses`]). A checked body none of whose clauses is, as one without a
-    /// contract that no analysed body calls, is not constrained by the query.
-    pub in_query: Option<bool>,
+    /// Of a checked body, whether any clause made at it (or at a closure in it) is derivable
+    /// ([`chc::derivable_clause_ids`]), the clauses the pruning keeps before it drops the unused
+    /// ones: a goal in the body would be in the query. A body none of whose clauses is, as one
+    /// without a contract that nothing analysed enters, is never entered from a checked entry.
+    pub entered: Option<bool>,
     /// Of a checked body, the `assume!`s in it and in the closures it holds.
     pub assumptions: Vec<AssumeSite>,
     /// The functions its body calls, by path then span.
@@ -52,8 +52,8 @@ pub fn functions(
     input: &Input<'_>,
     verdict: &'static str,
 ) -> Vec<Function> {
-    let emitted: Vec<chc::ClauseId> = chc::emitted_clauses(input.system);
-    let in_query: HashSet<LocalDefId> = parts::code(tcx, input.system, &emitted)
+    let derivable: Vec<chc::ClauseId> = chc::derivable_clause_ids(input.system);
+    let entered: HashSet<LocalDefId> = parts::code(tcx, input.system, &derivable)
         .into_iter()
         .map(|code| code.def)
         .collect();
@@ -75,7 +75,7 @@ pub fn functions(
             if check == BodyCheck::Specification {
                 return None;
             }
-            Some(function(tcx, input, &in_query, def, check, verdict))
+            Some(function(tcx, input, &entered, def, check, verdict))
         })
         .collect();
     functions.sort_by_key(|f| f.span.lo());
@@ -85,7 +85,7 @@ pub fn functions(
 fn function(
     tcx: TyCtxt<'_>,
     input: &Input<'_>,
-    in_query: &HashSet<LocalDefId>,
+    entered: &HashSet<LocalDefId>,
     def: LocalDefId,
     check: BodyCheck,
     verdict: &'static str,
@@ -127,9 +127,9 @@ fn function(
         check,
         parts: (checked && split).then(|| in_parts.iter().map(|p| p.id).collect()),
         verdict: checked.then_some(verdict),
-        in_query: checked.then(|| {
+        entered: checked.then(|| {
             let root = tcx.typeck_root_def_id(def.to_def_id());
-            in_query.iter().any(|d| {
+            entered.iter().any(|d| {
                 tcx.typeck_root_def_id(d.to_def_id()) == root
                     && (*d == def || def.to_def_id() == root)
             })
@@ -220,8 +220,8 @@ impl Function {
             n => format!("{status} under {n} assumptions"),
         };
         match self.parts.as_deref() {
-            None if self.in_query == Some(false) => {
-                format!("{status}, with no clause in the query ({verdict})")
+            None if self.entered == Some(false) => {
+                format!("{status}, never entered ({verdict})")
             }
             None => format!("{status} ({verdict})"),
             Some([]) => format!("{status}, with no clause ({verdict})"),

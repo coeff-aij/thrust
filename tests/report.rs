@@ -703,15 +703,15 @@ fn each_function_says_what_was_done_with_its_body() {
         ],
         "{lines:?}"
     );
-    let checked = r#""body":"checked","reason":null,"parts":null,"verdict":"sat","in_query":true}"#;
+    let checked = r#""body":"checked","reason":null,"parts":null,"verdict":"sat","entered":true}"#;
     for name in ["double", "twice", "twice::{closure#0}", "main"] {
         assert!(function_line(&lines, name).ends_with(checked), "{lines:?}");
     }
     let main = r#"{"kind":"function","fn":"main","span":{"file":"tests/report/function_bodies.rs","line":29,"column":1,"end_line":33,"end_column":2},"#;
     assert!(function_line(&lines, "main").starts_with(main), "{lines:?}");
-    let trusted = r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null,"in_query":null}"##;
+    let trusted = r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null,"entered":null}"##;
     assert!(function_line(&lines, "inc").ends_with(trusted), "{lines:?}");
-    let ignored = r##""body":"ignored","reason":"#[thrust::ignored]","parts":null,"verdict":null,"in_query":null}"##;
+    let ignored = r##""body":"ignored","reason":"#[thrust::ignored]","parts":null,"verdict":null,"entered":null}"##;
     assert!(function_line(&lines, "log").ends_with(ignored), "{lines:?}");
 }
 
@@ -735,7 +735,7 @@ fn a_function_line_says_why_a_body_is_not_checked() {
     let double = function_line(&lines, "double");
     assert!(double.contains(r#""parts":["#), "{lines:?}");
     assert!(
-        double.ends_with(r#""verdict":"sat","in_query":true}"#),
+        double.ends_with(r#""verdict":"sat","entered":true}"#),
         "{lines:?}"
     );
 
@@ -747,24 +747,39 @@ fn a_function_line_says_why_a_body_is_not_checked() {
     assert!(function_line(&lines, "id").contains(id), "{lines:?}");
 }
 
-/// A checked body is `in_query` when a clause made at it is left in the query: a function with no
-/// contract that no analyzed body calls has its precondition underivable and is pruned away, one
-/// that is called is not.
+/// A checked body is `entered` when a clause made at it is derivable, so that a goal in it would
+/// be in the query: a function with no contract that nothing analyzed calls is not, one that is
+/// called is, also when no goal depends on its result.
 #[test]
-fn a_function_line_says_whether_the_body_reaches_the_query() {
-    let lines = function_lines("in_query.rs", &[]);
-    let pruned = r#""body":"checked","reason":null,"parts":null,"verdict":"sat","in_query":false}"#;
-    let kept = r#""body":"checked","reason":null,"parts":null,"verdict":"sat","in_query":true}"#;
+fn a_function_line_says_whether_the_body_is_entered() {
+    let lines = function_lines("entered.rs", &[]);
+    let checked = |entered: bool| {
+        format!(
+            r#""body":"checked","reason":null,"parts":null,"verdict":"sat","entered":{entered}}}"#
+        )
+    };
+    let never = checked(false);
+    let entered = checked(true);
     assert!(
-        function_line(&lines, "uncalled").ends_with(pruned),
+        function_line(&lines, "uncalled").ends_with(&never),
         "{lines:?}"
     );
-    assert!(function_line(&lines, "called").ends_with(kept), "{lines:?}");
-    assert!(function_line(&lines, "main").ends_with(kept), "{lines:?}");
-    let output = report("in_query.rs", "functions");
+    assert!(
+        function_line(&lines, "called").ends_with(&entered),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "unused_result").ends_with(&entered),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "main").ends_with(&entered),
+        "{lines:?}"
+    );
+    let output = report("entered.rs", "functions");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("`uncalled`: checked, with no clause in the query (sat)"),
+        stderr.contains("`uncalled`: checked, never entered (sat)"),
         "{stderr}"
     );
 }
@@ -812,7 +827,7 @@ fn the_functions_report_lists_the_assumptions() {
         )
     };
     let fixed = format!(
-        r#""verdict":"sat","in_query":true,"assumes":[{}]}}"#,
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
         at(3, 5, 44)
     );
     assert!(
@@ -820,7 +835,7 @@ fn the_functions_report_lists_the_assumptions() {
         "{lines:?}"
     );
     let closure = format!(
-        r#""verdict":"sat","in_query":true,"assumes":[{}]}}"#,
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
         at(9, 9, 47)
     );
     assert!(
@@ -833,12 +848,12 @@ fn the_functions_report_lists_the_assumptions() {
     );
     for name in ["outer", "main"] {
         assert!(
-            function_line(&lines, name).ends_with(r#""verdict":"sat","in_query":true}"#),
+            function_line(&lines, name).ends_with(r#""verdict":"sat","entered":true}"#),
             "{lines:?}"
         );
     }
     let inner = format!(
-        r#""verdict":"sat","in_query":true,"assumes":[{}]}}"#,
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
         at(19, 9, 48)
     );
     assert!(
