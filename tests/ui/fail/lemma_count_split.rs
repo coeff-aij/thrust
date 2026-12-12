@@ -5,7 +5,7 @@
 use thrust_models::forall;
 use thrust_models::model::{Int, UInt};
 
-// After the loop, `proof!` applies `below_count`, built from the counting lemmas: at least
+// After the loop, `use_lemma!` applies `below_count`, built from the counting lemmas: at least
 // `n - b` of `n` distinct values below `n` are at least `b`, so `high` can be indexed at
 // `n - b - 1`.
 
@@ -157,7 +157,7 @@ fn last_high(s: &[usize], n: usize, b: usize) -> usize {
         }
         t += 1;
     }
-    thrust_macros::proof!(below_count(s, n, b));
+    thrust_macros::use_lemma!(below_count(s, n, b));
     high[n - b]
 }
 

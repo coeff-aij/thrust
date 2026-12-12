@@ -32,6 +32,7 @@ thrust_paths! {
     attr;
     trusted_path = "trusted";
     sealed_path = "sealed";
+    crate_types_only_path = "crate_types_only";
     opaque_path = "opaque";
     split_goals_path = "split_goals";
     reveal_path = "reveal";
@@ -94,6 +95,7 @@ thrust_paths! {
     seq_empty_path = "seq_empty";
     int_to_int_n_path = "int_to_int_n";
     proof_branch_path = "proof_branch";
+    lemma_forall_marker_path = "lemma_forall_marker";
     int_lit_path = "int_lit";
     int_n_to_int_path = "int_n_to_int";
     uint_to_uint_n_path = "uint_to_uint_n";

@@ -389,6 +389,12 @@ impl System {
         Ok(cones.into_iter().map(|(_, cone)| cone).collect())
     }
 
+    /// The goals of the system, in the order of their clauses: the clauses
+    /// [`Self::goal_cones`] gives a cone to.
+    pub fn goal_clauses(&self) -> Result<Vec<ClauseId>, NotHorn> {
+        Ok(self.goals_with_occurrences()?.0)
+    }
+
     /// The classes of clauses that share an unknown, with each goal `apart` picks set apart as a
     /// part of its own, its cone (`#[thrust::split_goals]`): a class holding such a goal keeps
     /// only the union of the cones of its other goals, and is no part when that is empty; the
@@ -418,8 +424,9 @@ impl System {
             .collect())
     }
 
-    /// Each goal with its cone, in the order of the goals, each cone in the order of its clauses.
-    fn goals_with_cones(&self) -> Result<Vec<(ClauseId, Vec<ClauseId>)>, NotHorn> {
+    /// The goals in the order of their clauses, with the occurrences of the unknowns the clauses
+    /// apply, once every clause is a definite Horn clause.
+    fn goals_with_occurrences(&self) -> Result<GoalsWithOccurrences, NotHorn> {
         if self
             .user_defined_pred_defs
             .iter()
@@ -444,6 +451,12 @@ impl System {
                 goals.push(id);
             }
         }
+        Ok((goals, occurrences))
+    }
+
+    /// Each goal with its cone, in the order of the goals, each cone in the order of its clauses.
+    fn goals_with_cones(&self) -> Result<Vec<(ClauseId, Vec<ClauseId>)>, NotHorn> {
+        let (goals, occurrences) = self.goals_with_occurrences()?;
         // Once every clause is definite, its unknowns in head positions are those it derives.
         let defining = deriving(&occurrences);
         let cone = |goal: ClauseId| {
@@ -493,6 +506,9 @@ impl System {
             .collect()
     }
 }
+
+/// The goals of a system and the occurrences of the unknowns in its clauses.
+type GoalsWithOccurrences = (Vec<ClauseId>, HashMap<ClauseId, Vec<(PredVarId, Position)>>);
 
 fn deriving(
     occurrences: &HashMap<ClauseId, Vec<(PredVarId, Position)>>,

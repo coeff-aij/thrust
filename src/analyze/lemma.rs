@@ -1,5 +1,5 @@
-//! Checks that let a lemma's contract be assumed where `proof!` does not run it: a lemma
-//! terminates and changes nothing, and `proof!` calls only lemmas.
+//! Checks that let a lemma's contract be assumed where `use_lemma!` does not run it: a lemma
+//! terminates and changes nothing, and `use_lemma!` calls only lemmas.
 //!
 //! As in Verus's proof mode and Creusot's ghost code, a lemma calls only what is known to
 //! terminate without effects: other lemmas without a cycle, itself through the companion
@@ -22,11 +22,17 @@ use crate::analyze;
 
 /// Checks every lemma of the crate; the errors are reported with those of
 /// [`check_proof_branches`].
-pub fn check_lemmas(tcx: TyCtxt<'_>, proof_branch: Option<DefId>, markers: [Option<DefId>; 2]) {
+pub fn check_lemmas(
+    tcx: TyCtxt<'_>,
+    proof_branch: Option<DefId>,
+    markers: [Option<DefId>; 2],
+    forall_marker: Option<DefId>,
+) {
     let checker = Checker {
         tcx,
         proof_branch,
         markers,
+        forall_marker,
     };
     // A law's proof, an impl's definition of a law or a trait's default body for one, is a
     // lemma too: what it proves is assumed wherever the trait is used through a type parameter,
@@ -60,6 +66,7 @@ pub fn is_proof(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
         tcx,
         proof_branch: None,
         markers: [None; 2],
+        forall_marker: None,
     };
     checker.is_lemma(def_id) || checker.is_lemma_rec(def_id) || checker.is_law_proof(def_id)
 }
@@ -71,17 +78,19 @@ pub fn is_own_companion(tcx: TyCtxt<'_>, caller: LocalDefId, callee: DefId) -> b
         tcx,
         proof_branch: None,
         markers: [None; 2],
+        forall_marker: None,
     };
     callee
         .as_local()
         .is_some_and(|local| checker.is_lemma_rec(callee) && checker.rec_target(local) == caller)
 }
 
-/// Checks the `proof!` branches of the functions whose bodies the analysis reads
+/// Checks the `use_lemma!` branches of the functions whose bodies the analysis reads
 /// (`analyzes_body`), where a branch it takes and the program does not must change nothing.
 pub fn check_proof_branches(
     tcx: TyCtxt<'_>,
     proof_branch: Option<DefId>,
+    forall_marker: Option<DefId>,
     analyzes_body: impl Fn(LocalDefId) -> bool,
 ) {
     if let Some(proof_branch) = proof_branch {
@@ -89,6 +98,7 @@ pub fn check_proof_branches(
             tcx,
             proof_branch: Some(proof_branch),
             markers: [None; 2],
+            forall_marker,
         };
         for &def_id in tcx.mir_keys(()) {
             let id = def_id.to_def_id();
@@ -105,6 +115,8 @@ struct Checker<'tcx> {
     proof_branch: Option<DefId>,
     /// The `ghost!` and `choose!` markers, as the crate's definition cache resolves them.
     markers: [Option<DefId>; 2],
+    /// The marker of `use_lemma!(forall(..))` ([`QuantifiedUse`]).
+    forall_marker: Option<DefId>,
 }
 
 /// A call a lemma or a law's proof makes, at generic arguments in the caller's own parameters.
@@ -329,7 +341,7 @@ impl<'tcx> Checker<'tcx> {
         let injected_std = def_id
             .as_local()
             .is_some_and(|local| analyze::is_injected_std(self.tcx, local));
-        // The branch `proof!` takes and the markers `ghost!` and `choose!` expand to are model
+        // The branch `use_lemma!` takes and the markers `ghost!` and `choose!` expand to are model
         // operations wherever they are defined: `std.rs` compiled as a source file
         // (THRUST_NO_INJECT_STD) defines its own, which its laws' proofs use.
         let model_operation = (injected_std && analyze::is_ignored(self.tcx, def_id))
@@ -382,6 +394,10 @@ impl<'tcx> Checker<'tcx> {
             dcx.span_err(span, CALLEE_ERROR);
             return;
         };
+        if let Some((closure, closure_args)) = quantified_use_closure(func, self.forall_marker) {
+            self.add_quantified_use(calls, lemma, closure, closure_args, span);
+            return;
+        }
         if self.is_ghost_fn(def_id) {
             return;
         }
@@ -437,6 +453,59 @@ impl<'tcx> Checker<'tcx> {
                 "a lemma's recursive call is at the lemma's own generic arguments",
             );
         }
+    }
+
+    /// Adds the lemma a quantified use in `lemma` makes (`use_lemma!(forall(..))`) to `calls`, as a
+    /// call of it: the lemma's proof rests on it at every value of the binders. The lemma itself
+    /// is not one, since no variant is checked at the values a quantified use takes.
+    fn add_quantified_use(
+        &self,
+        calls: &mut ProofCalls<'tcx>,
+        lemma: LocalDefId,
+        closure: DefId,
+        closure_args: mir_ty::GenericArgsRef<'tcx>,
+        span: rustc_span::Span,
+    ) {
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, lemma);
+        let quantified = match quantified_use(self.tcx, typing_env, closure, closure_args) {
+            Ok(quantified) => quantified,
+            Err((span, msg)) => {
+                self.tcx.dcx().span_err(span, msg);
+                return;
+            }
+        };
+        let Some((def_id, args)) =
+            self.resolve_trait_lemma(lemma, quantified.lemma, quantified.generic_args, span)
+        else {
+            return;
+        };
+        let Some(local) = def_id.as_local().filter(|_| self.is_lemma(def_id)) else {
+            self.tcx.dcx().span_err(span, CALLEE_ERROR);
+            return;
+        };
+        if local == lemma {
+            self.tcx.dcx().span_err(
+                span,
+                "a lemma cannot use itself in `use_lemma!(forall(..))`: no variant is checked at the \
+                 values it quantifies over",
+            );
+            return;
+        }
+        calls.lemmas.push(Call { def_id, args, span });
+    }
+
+    /// Whether `func` is the marker of a quantified use (`use_lemma!(forall(..))`), after reporting
+    /// what makes the use wrong. A wrong one still stands for the branch's lemma call, so that
+    /// the branch is not reported too.
+    fn is_checked_quantified_use(&self, func: &mir::Operand<'tcx>) -> bool {
+        let Some((closure, closure_args)) = quantified_use_closure(func, self.forall_marker) else {
+            return false;
+        };
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, closure);
+        if let Err((span, msg)) = quantified_use(self.tcx, typing_env, closure, closure_args) {
+            self.tcx.dcx().span_err(span, msg);
+        }
+        true
     }
 
     /// The function a call of a trait's lemma runs: the impl's lemma, or the trait's default body
@@ -705,7 +774,7 @@ impl<'tcx> Checker<'tcx> {
         }
     }
 
-    /// Each use of `__proof_branch` in `def_id` is the condition of a `proof!` branch: the
+    /// Each use of `__proof_branch` in `def_id` is the condition of a `use_lemma!` branch: the
     /// branch taken on it makes one lemma call and nothing else the program after it can see,
     /// so that not running it leaves the program as the analysis describes it.
     fn check_proof_branches(&self, def_id: LocalDefId, proof_branch: DefId) {
@@ -735,14 +804,15 @@ impl<'tcx> Checker<'tcx> {
             if !self.is_proof_branch(body, &uses, block, *destination, *target) {
                 self.tcx.dcx().span_err(
                     *fn_span,
-                    "`__proof_branch()` is only the condition of a `proof!`, which makes one lemma call",
+                    "`__proof_branch()` is only the condition of a `use_lemma!`, which makes one lemma call",
                 );
             }
         }
         if uses.proof_branch_constants != calls {
-            self.tcx
-                .dcx()
-                .span_err(body.span, "`__proof_branch` is only called, by `proof!`");
+            self.tcx.dcx().span_err(
+                body.span,
+                "`__proof_branch` is only called, by `use_lemma!`",
+            );
         }
     }
 
@@ -816,7 +886,8 @@ impl<'tcx> Checker<'tcx> {
                     ..
                 } if func
                     .const_fn_def()
-                    .is_some_and(|(def_id, _)| self.is_lemma(def_id)) =>
+                    .is_some_and(|(def_id, _)| self.is_lemma(def_id))
+                    || self.is_checked_quantified_use(func) =>
                 {
                     lemma_calls += 1;
                     assigned.push(destination.as_local()?);
@@ -830,6 +901,222 @@ impl<'tcx> Checker<'tcx> {
         }
         (lemma_calls == 1).then_some((path, assigned))
     }
+}
+
+/// A quantified use of a lemma, `use_lemma!(forall(|xs| lemma(args)))`: the closure
+/// `thrust_macros` passes to the marker `__lemma_forall_marker`, as its HIR reads.
+///
+/// The closure takes the binders as one tuple of plain bindings, and its body calls the lemma by
+/// path with arguments that are each a binder or a value the closure captures by value, at the
+/// type of the lemma's parameter. The use stands for the lemma's contract at every value of the
+/// binders, as Dafny's `forall x | P(x) ensures Q(x) { Lemma(x); }`, Verus's
+/// `assert forall|x| P(x) implies Q(x) by { lemma(x); }` and Creusot's lemmas, which it emits as
+/// Why3 axioms quantified over their parameters (`spec_axioms` in
+/// `creusot/src/backend/logic.rs`), state it.
+pub struct QuantifiedUse<'tcx> {
+    /// The lemma the closure calls, as the call names it.
+    pub lemma: DefId,
+    /// The lemma's generic arguments, at the closure's arguments.
+    pub generic_args: mir_ty::GenericArgsRef<'tcx>,
+    /// What each argument of the call is.
+    pub args: Vec<QuantifiedArg>,
+    /// The number of binders.
+    pub binders: usize,
+}
+
+/// An argument of the lemma call of a [`QuantifiedUse`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantifiedArg {
+    /// The binder of this index.
+    Bound(usize),
+    /// The capture of this index of the closure: a value evaluated before the use.
+    Captured(usize),
+}
+
+/// The closure a call of `func` passes to the marker of a quantified use, when `func` is that
+/// marker (`forall_marker`).
+pub fn quantified_use_closure<'tcx>(
+    func: &mir::Operand<'tcx>,
+    forall_marker: Option<DefId>,
+) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+    let (def_id, args) = func.const_fn_def()?;
+    if Some(def_id) != forall_marker {
+        return None;
+    }
+    match *args.type_at(1).kind() {
+        mir_ty::TyKind::Closure(closure, closure_args) => Some((closure, closure_args)),
+        _ => None,
+    }
+}
+
+/// Whether `closure` is the closure of a quantified use: the argument of a call of the marker
+/// `forall_marker`. Its body is not analyzed: the analysis reads it as the statement it stands
+/// for ([`quantified_use`]).
+pub fn is_quantified_use_closure(
+    tcx: TyCtxt<'_>,
+    closure: LocalDefId,
+    forall_marker: Option<DefId>,
+) -> bool {
+    if forall_marker.is_none() || !tcx.is_closure_like(closure.to_def_id()) {
+        return false;
+    }
+    let hir_id = tcx.local_def_id_to_hir_id(closure);
+    let rustc_hir::Node::Expr(call) = tcx.parent_hir_node(hir_id) else {
+        return false;
+    };
+    let rustc_hir::ExprKind::Call(func, [arg]) = call.kind else {
+        return false;
+    };
+    if arg.hir_id != hir_id {
+        return false;
+    }
+    let func_ty = tcx.typeck(closure).node_type(func.hir_id);
+    matches!(*func_ty.kind(), mir_ty::TyKind::FnDef(def_id, _) if Some(def_id) == forall_marker)
+}
+
+/// The quantified use the closure `closure` at `closure_args` stands for, or the span and the
+/// message of what makes it not one.
+pub fn quantified_use<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    closure: DefId,
+    closure_args: mir_ty::GenericArgsRef<'tcx>,
+) -> Result<QuantifiedUse<'tcx>, (rustc_span::Span, String)> {
+    let local = closure
+        .as_local()
+        .ok_or_else(|| (tcx.def_span(closure), FORALL_FORM_ERROR.to_owned()))?;
+    let body = tcx.hir_body_owned_by(local);
+    let binders = quantified_binders(body)?;
+    let call = peel_closure_body(body.value);
+    let rustc_hir::ExprKind::Call(func, call_args) = call.kind else {
+        return Err((call.span, FORALL_FORM_ERROR.to_owned()));
+    };
+    let typeck = tcx.typeck(local);
+    let func_ty = tcx.instantiate_and_normalize_erasing_regions(
+        closure_args,
+        typing_env,
+        mir_ty::EarlyBinder::bind(typeck.node_type(func.hir_id)),
+    );
+    let mir_ty::TyKind::FnDef(lemma, generic_args) = *func_ty.kind() else {
+        return Err((
+            func.span,
+            "`use_lemma!(forall(..))` calls a lemma named by its path".to_owned(),
+        ));
+    };
+    if !analyze::annot::has_thrust_attr(tcx, lemma, &analyze::annot::lemma_path()) {
+        return Err((
+            func.span,
+            format!(
+                "`use_lemma!(forall(..))` uses a lemma, and `{}` is not one: declare it with \
+                 `#[thrust_macros::lemma]`",
+                tcx.def_path_str(lemma)
+            ),
+        ));
+    }
+    let captures = tcx.closure_captures(local);
+    let args = call_args
+        .iter()
+        .map(|arg| quantified_arg(typeck, &binders, captures, arg))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(QuantifiedUse {
+        lemma,
+        generic_args,
+        args,
+        binders: binders.len(),
+    })
+}
+
+const FORALL_FORM_ERROR: &str =
+    "`__lemma_forall_marker` takes the closure `use_lemma!(forall(|xs| lemma(args)))` makes";
+
+/// The bindings of the binders, from the closure's one tuple parameter.
+fn quantified_binders(
+    body: &rustc_hir::Body<'_>,
+) -> Result<Vec<rustc_hir::HirId>, (rustc_span::Span, String)> {
+    let form_error = || (body.value.span, FORALL_FORM_ERROR.to_owned());
+    let [param] = body.params else {
+        return Err(form_error());
+    };
+    let rustc_hir::PatKind::Tuple(pats, dotdot) = param.pat.kind else {
+        return Err(form_error());
+    };
+    if dotdot.as_opt_usize().is_some() {
+        return Err(form_error());
+    }
+    pats.iter()
+        .map(|pat| match pat.kind {
+            rustc_hir::PatKind::Binding(rustc_hir::BindingMode::NONE, hir_id, _, None) => {
+                Ok(hir_id)
+            }
+            _ => Err((pat.span, FORALL_FORM_ERROR.to_owned())),
+        })
+        .collect()
+}
+
+/// The expression a closure's body is, out of the block and the temporaries scope rustc may wrap
+/// it in.
+fn peel_closure_body<'hir>(mut expr: &'hir rustc_hir::Expr<'hir>) -> &'hir rustc_hir::Expr<'hir> {
+    loop {
+        expr = match expr.kind {
+            rustc_hir::ExprKind::DropTemps(inner) => inner,
+            rustc_hir::ExprKind::Block(
+                rustc_hir::Block {
+                    stmts: [],
+                    expr: Some(inner),
+                    ..
+                },
+                None,
+            ) => inner,
+            _ => return expr,
+        };
+    }
+}
+
+/// What the argument `arg` of a quantified use's call is: a binder, or a capture by value of a
+/// whole variable, passed at its own type.
+fn quantified_arg<'tcx>(
+    typeck: &mir_ty::TypeckResults<'tcx>,
+    binders: &[rustc_hir::HirId],
+    captures: &[&mir_ty::CapturedPlace<'tcx>],
+    arg: &rustc_hir::Expr<'_>,
+) -> Result<QuantifiedArg, (rustc_span::Span, String)> {
+    if !typeck.expr_adjustments(arg).is_empty() {
+        return Err((
+            arg.span,
+            format!(
+                "`use_lemma!(forall(..))` passes this argument at `{}`, another type than its own \
+                 (`{}`): convert it before the use",
+                typeck.expr_ty_adjusted(arg),
+                typeck.expr_ty(arg)
+            ),
+        ));
+    }
+    let arg_error = || {
+        (
+            arg.span,
+            "an argument of the lemma in `use_lemma!(forall(..))` is a quantified value or a value \
+             evaluated before the use"
+                .to_owned(),
+        )
+    };
+    let rustc_hir::ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) = arg.kind else {
+        return Err(arg_error());
+    };
+    let rustc_hir::def::Res::Local(hir_id) = path.res else {
+        return Err(arg_error());
+    };
+    if let Some(index) = binders.iter().position(|binder| *binder == hir_id) {
+        return Ok(QuantifiedArg::Bound(index));
+    }
+    captures
+        .iter()
+        .position(|capture| {
+            capture.get_root_variable() == hir_id
+                && capture.place.projections.is_empty()
+                && matches!(capture.info.capture_kind, mir_ty::UpvarCapture::ByValue)
+        })
+        .map(QuantifiedArg::Captured)
+        .ok_or_else(arg_error)
 }
 
 const CALLEE_ERROR: &str = "a lemma or a law's proof calls only lemmas, logic functions, \

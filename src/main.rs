@@ -101,6 +101,8 @@ impl Callbacks for CompilerCalls {
         // optimization level.
         config.opts.unstable_opts.inline_mir = Some(false);
 
+        config.register_lints = Some(Box::new(|_sess, store| thrust::spec_style::register(store)));
+
         config.override_queries = Some(|_sess, providers| {
             providers.mir_borrowck = thrust::mir_borrowck_skip_formula_fn;
         });

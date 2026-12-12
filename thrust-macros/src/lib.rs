@@ -271,11 +271,16 @@ pub fn lemma(_attr: TokenStream, item: TokenStream) -> TokenStream {
     lemma::expand(item)
 }
 
-/// `proof!(lemma(args))` uses a lemma in executable code: the analysis checks its precondition
+/// `use_lemma!(lemma(args))` uses a lemma in executable code: the analysis checks its precondition
 /// and assumes its postcondition, and the program does not run it.
+///
+/// `use_lemma!(forall(|m: usize| lemma(a, m)))` uses it at every value of the closure's parameters:
+/// the analysis assumes the lemma's contract there, `forall m. pre(a, m) ==> post(a, m)` with the
+/// facts of `m`'s type, and checks nothing. Each argument is a parameter of the closure or an
+/// expression that names none, evaluated before the use.
 #[proc_macro]
-pub fn proof(input: TokenStream) -> TokenStream {
-    lemma::expand_proof(input)
+pub fn use_lemma(input: TokenStream) -> TokenStream {
+    lemma::expand_use_lemma(input)
 }
 
 /// Marks a trait function as a law: its `requires`/`ensures` are assumed of every

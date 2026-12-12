@@ -1,4 +1,4 @@
-//! Expansion of `#[thrust_macros::lemma]` and `thrust_macros::proof!`.
+//! Expansion of `#[thrust_macros::lemma]` and `thrust_macros::use_lemma!`.
 //!
 //! A lemma is an ordinary function whose contract is the statement and whose body is the proof.
 //! With `#[thrust_macros::variant(e)]`, each call the body makes to the lemma itself is redirected
@@ -28,7 +28,7 @@ pub fn expand(item: TokenStream) -> TokenStream {
         Err(e) => return error_with(e, &func),
     };
     func.attrs.push(syn::parse_quote!(#[thrust::lemma]));
-    // A lemma is a statement the program uses only through `proof!`.
+    // A lemma is a statement the program uses only through `use_lemma!`.
     func.attrs.push(syn::parse_quote!(#[allow(dead_code)]));
     let Some(variant) = variant else {
         return func.into_token_stream().into();
@@ -191,10 +191,16 @@ impl VisitMut for RedirectSelfCalls<'_> {
     }
 }
 
-/// `proof!(lemma(args))`: the arguments are evaluated, and the call is made in a branch the
+/// `use_lemma!(lemma(args))`: the arguments are evaluated, and the call is made in a branch the
 /// analysis takes and the program does not.
-pub fn expand_proof(input: TokenStream) -> TokenStream {
+pub fn expand_use_lemma(input: TokenStream) -> TokenStream {
     let call = syn::parse_macro_input!(input as syn::ExprCall);
+    if let Some(closure) = quantified_closure(&call) {
+        return match expand_quantified_proof(closure) {
+            Ok(tokens) => tokens.into(),
+            Err(e) => e.to_compile_error().into(),
+        };
+    }
     let func = &call.func;
     let args: Vec<syn::Ident> = (0..call.args.len())
         .map(|i| format_ident!("__thrust_proof_arg{}", i))
@@ -210,4 +216,134 @@ pub fn expand_proof(input: TokenStream) -> TokenStream {
         }
     }}
     .into()
+}
+
+/// The closure of `use_lemma!(forall(closure))`, the quantified use of a lemma; `None` for a plain
+/// `use_lemma!(lemma(args))`.
+fn quantified_closure(call: &syn::ExprCall) -> Option<&syn::ExprClosure> {
+    let syn::Expr::Path(func) = &*call.func else {
+        return None;
+    };
+    if func.qself.is_some() || !func.path.is_ident("forall") || call.args.len() != 1 {
+        return None;
+    }
+    match &call.args[0] {
+        syn::Expr::Closure(closure) => Some(closure),
+        _ => None,
+    }
+}
+
+/// `use_lemma!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the closure's
+/// parameters `xs`. An argument is a parameter itself or an expression that names none, which is
+/// evaluated before the branch as in `use_lemma!(lemma(args))`. The call is made in a closure of the
+/// parameters, as a tuple whose type has a model, passed to a marker in the branch the analysis
+/// takes and the program does not (`analyze::lemma::QuantifiedUse` reads it).
+fn expand_quantified_proof(closure: &syn::ExprClosure) -> syn::Result<TokenStream2> {
+    let binders = closure_binders(closure)?;
+    let syn::Expr::Call(call) = &*closure.body else {
+        return Err(syn::Error::new_spanned(
+            &closure.body,
+            "the body of `forall` in `use_lemma!` is a call of a lemma, `lemma(args)`",
+        ));
+    };
+    let names: Vec<&syn::Ident> = binders.iter().map(|(name, _)| name).collect();
+    let tys = binders.iter().map(|(_, ty)| ty);
+    let mut evaluated = Vec::new();
+    let mut call_args = Vec::new();
+    for (i, arg) in call.args.iter().enumerate() {
+        if is_binder(arg, &names) {
+            call_args.push(arg.to_token_stream());
+            continue;
+        }
+        if let Some(name) = mentioned_binder(arg.to_token_stream(), &names) {
+            return Err(syn::Error::new_spanned(
+                arg,
+                format!(
+                    "an argument of a lemma in `use_lemma!(forall(..))` is a quantified value itself \
+                     or names none; this one uses `{name}`"
+                ),
+            ));
+        }
+        let temp = syn::Ident::new(
+            &format!("__thrust_proof_arg{i}"),
+            proc_macro2::Span::mixed_site(),
+        );
+        evaluated.push(quote! {
+            #[allow(unused_variables)]
+            let #temp = #arg;
+        });
+        call_args.push(temp.to_token_stream());
+    }
+    let func = &call.func;
+    Ok(quote! {{
+        #(#evaluated)*
+        if crate::thrust_models::__proof_branch() {
+            crate::thrust_models::__lemma_forall_marker(
+                move |(#(#names,)*): (#(#tys,)*)| #func(#(#call_args),*)
+            );
+        }
+    }})
+}
+
+/// The parameters of a quantified use's closure, each a plain identifier with its type, `_`
+/// where none is written.
+fn closure_binders(closure: &syn::ExprClosure) -> syn::Result<Vec<(syn::Ident, syn::Type)>> {
+    if closure.inputs.is_empty() {
+        return Err(syn::Error::new_spanned(
+            closure,
+            "`forall` in `use_lemma!` binds at least one value; write `use_lemma!(lemma(args))` otherwise",
+        ));
+    }
+    if !matches!(closure.output, syn::ReturnType::Default) {
+        return Err(syn::Error::new_spanned(
+            &closure.output,
+            "the closure of `forall` in `use_lemma!` has no return type",
+        ));
+    }
+    closure
+        .inputs
+        .iter()
+        .map(|input| {
+            let (pat, ty) = match input {
+                syn::Pat::Type(pt) => (&*pt.pat, (*pt.ty).clone()),
+                pat => (pat, syn::parse_quote!(_)),
+            };
+            match pat {
+                syn::Pat::Ident(ident)
+                    if ident.by_ref.is_none()
+                        && ident.mutability.is_none()
+                        && ident.subpat.is_none() =>
+                {
+                    Ok((ident.ident.clone(), ty))
+                }
+                _ => Err(syn::Error::new_spanned(
+                    pat,
+                    "a value `forall` binds in `use_lemma!` is named by a plain identifier",
+                )),
+            }
+        })
+        .collect()
+}
+
+/// Whether `arg` is one of the quantified values `names`, alone.
+fn is_binder(arg: &syn::Expr, names: &[&syn::Ident]) -> bool {
+    let syn::Expr::Path(path) = arg else {
+        return false;
+    };
+    path.qself.is_none()
+        && path
+            .path
+            .get_ident()
+            .is_some_and(|ident| names.contains(&ident))
+}
+
+/// A quantified value of `names` that `tokens` mentions, by its identifier anywhere in them.
+fn mentioned_binder(tokens: TokenStream2, names: &[&syn::Ident]) -> Option<syn::Ident> {
+    tokens.into_iter().find_map(|tree| match tree {
+        proc_macro2::TokenTree::Ident(ident) => {
+            names.iter().any(|name| **name == ident).then_some(ident)
+        }
+        proc_macro2::TokenTree::Group(group) => mentioned_binder(group.stream(), names),
+        _ => None,
+    })
 }

@@ -768,7 +768,7 @@ enum ResolvedCallable<'tcx> {
     Unresolved,
 }
 
-/// The value of the condition of a `proof!` branch: `true`.
+/// The value of the condition of a `use_lemma!` branch: `true`.
 fn proof_branch_value() -> rty::RefinedType<Var> {
     rty::RefinedType::refined_with_term(rty::Type::bool(), chc::Term::bool(true))
 }
@@ -778,7 +778,7 @@ enum BuiltinCall {
     BoxNew,
     Forget,
     ManuallyDropNew,
-    /// The condition of a `proof!` branch, `true` in the analysis.
+    /// The condition of a `use_lemma!` branch, `true` in the analysis.
     ProofBranch,
 }
 
@@ -3046,6 +3046,127 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.env.assume(formula.map_var(PlaceTypeVar::Var));
     }
 
+    /// `use_lemma!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the binders
+    /// `xs`, `forall xs. facts(xs) /\ pre(args) ==> post(args)`, assumed from here on. The lemma
+    /// is verified for every argument with the facts of its parameter's type and its
+    /// precondition, so the formula holds and nothing is checked here. A binder ranges over the
+    /// facts a binding of the parameter has, those the lemma's own body assumes, as a law's
+    /// variable does ([`analyze::Analyzer::emit_pending_laws`]); an argument evaluated before the
+    /// use is the closure's capture, read as the closure's field.
+    fn type_quantified_lemma_use(
+        &mut self,
+        closure: DefId,
+        closure_args: mir_ty::GenericArgsRef<'tcx>,
+        closure_operand: &Operand<'tcx>,
+        span: rustc_span::Span,
+    ) {
+        let quantified =
+            analyze::lemma::quantified_use(self.tcx, self.typing_env, closure, closure_args)
+                .unwrap_or_else(|(span, msg)| self.tcx.dcx().span_fatal(span, msg));
+        let (def_id, generic_args) = (quantified.lemma, quantified.generic_args);
+        self.reject_ghost_fn_items_in(generic_args);
+        self.record_called_fn(def_id, generic_args);
+        let ty = self.callable_ty(def_id, generic_args);
+        if analyze::candidate_atoms_enabled() {
+            self.record_called_fn_ty(&ty);
+        }
+        let fn_ty = match ty {
+            rty::Type::Function(fn_ty) if !fn_ty_infers_part(&fn_ty) => fn_ty,
+            _ => self.tcx.dcx().span_fatal(
+                span,
+                format!(
+                    "`use_lemma!(forall(..))` needs the contract of `{}` written: a part of it is left \
+                     to the solver to infer, which a quantified use cannot assume under its \
+                     quantifier (give the lemma `requires` and `ensures`)",
+                    self.tcx.def_path_str(def_id)
+                ),
+            ),
+        };
+        // rustc's `ClosureArgs::upvar_tys` expects a tuple here too: another type is a bug, and
+        // an empty list would only fail later at `upvar_tys[field]`.
+        let tupled_upvars_ty = closure_args.as_closure().tupled_upvars_ty();
+        let mir_ty::TyKind::Tuple(upvar_tys) = tupled_upvars_ty.kind() else {
+            self.tcx.dcx().span_bug(
+                span,
+                format!(
+                    "the tupled upvars type of a closure is a tuple, found `{tupled_upvars_ty}`"
+                ),
+            )
+        };
+        let mut binders: Vec<Option<(chc::UserQuantifiedVarId, chc::Sort)>> =
+            vec![None; quantified.binders];
+        let mut args = IndexVec::<rty::FunctionParamIdx, chc::Term<Var>>::new();
+        for (idx, arg) in quantified.args.iter().enumerate() {
+            let term = match *arg {
+                analyze::lemma::QuantifiedArg::Bound(binder) => {
+                    let (var, sort) = binders[binder].get_or_insert_with(|| {
+                        let sort = fn_ty.params[rty::FunctionParamIdx::from(idx)].ty.to_sort();
+                        let var = self.ctx.generate_user_quantified_var(format!(
+                            "a value use_lemma!(forall(..)) binds at {span:?}"
+                        ));
+                        (var, sort)
+                    });
+                    chc::Term::UserQuantifiedVar(sort.clone(), *var)
+                }
+                analyze::lemma::QuantifiedArg::Captured(field) => {
+                    let place = closure_operand.place().unwrap_or_else(|| {
+                        self.tcx
+                            .dcx()
+                            .span_fatal(span, "a quantified use's closure with captures is a place")
+                    });
+                    let field_place = self.tcx.mk_place_field(
+                        place,
+                        FieldIdx::from_usize(field),
+                        upvar_tys[field],
+                    );
+                    let value = self.operand_refined_type(Operand::Copy(field_place));
+                    chc::Term::var(self.env.immut_bind_tmp(value))
+                }
+            };
+            args.push(term);
+        }
+        let mut ghost_consts = IndexVec::new();
+        self.push_ghost_const_args(def_id, generic_args, &mut ghost_consts);
+        for value in ghost_consts {
+            args.push(chc::Term::var(self.env.immut_bind_tmp(value)));
+        }
+        let mut vars: Vec<_> = binders.into_iter().flatten().collect();
+        let mut fresh = || {
+            self.ctx.generate_user_quantified_var(format!(
+                "a part of an argument of use_lemma!(forall(..)) at {span:?}"
+            ))
+        };
+        let mut parts = rty::PartVars {
+            defs: &self.ctx.enum_defs,
+            fresh: &mut fresh,
+        };
+        let mut pre = fn_ty.precondition_formula(&args.raw, &mut parts);
+        for (idx, arg) in quantified.args.iter().enumerate() {
+            if !matches!(arg, analyze::lemma::QuantifiedArg::Bound(_)) {
+                continue;
+            }
+            let idx = rty::FunctionParamIdx::from(idx);
+            let payload = || {
+                self.ctx.generate_user_quantified_var(format!(
+                    "a payload of a value use_lemma!(forall(..)) binds at {span:?}"
+                ))
+            };
+            if let Some((payloads, facts)) = rty::int_range_type_formula(
+                &fn_ty.params[idx].ty,
+                args[idx].clone(),
+                payload,
+                &self.ctx.enum_defs,
+            ) {
+                vars.extend(payloads);
+                pre = facts.and(pre);
+            }
+        }
+        let post = fn_ty.postcondition_formula(&args.raw, chc::Term::tuple(vec![]));
+        let mut fact = chc::Formula::forall(vars, pre.implies(post));
+        fact.simplify();
+        self.env.assume(fact.map_var(PlaceTypeVar::Var));
+    }
+
     /// A call of a lemma's companion in the lemma's own body is its recursive call: the lemma's
     /// variant at the call's actual arguments has to be non-negative and smaller than at the
     /// lemma's parameters on entry, whose values are the analysis's own. The companion carries the
@@ -3913,6 +4034,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 unimplemented!()
             }
 
+            if let Some((closure, closure_args)) = analyze::lemma::quantified_use_closure(
+                func,
+                self.ctx.def_ids().lemma_forall_marker(),
+            ) {
+                self.type_quantified_lemma_use(
+                    closure,
+                    closure_args,
+                    &args[0].node,
+                    term.source_info.span,
+                );
+                self.bind_local(destination, rty::RefinedType::unrefined(rty::Type::unit()));
+                return;
+            }
+
             if let Some((marker @ (FormulaMarker::Assert | FormulaMarker::Assume), def_id, args)) =
                 formula_marker_call(self.ctx, &self.local_decls, func, args)
             {
@@ -4536,4 +4671,12 @@ fn unspecified_unreachable() -> bool {
         std::env::var("THRUST_UNSPECIFIED_UNREACHABLE").as_deref(),
         Ok("1")
     )
+}
+
+/// Whether a part of the contract `fn_ty` is left to the solver: a predicate variable in a
+/// parameter's or the result's refinement, or an existential in the result's, which
+/// [`rty::FunctionType::postcondition_formula`] does not state.
+fn fn_ty_infers_part(fn_ty: &rty::FunctionType) -> bool {
+    rty::Type::<rty::Closed>::Function(fn_ty.clone()).has_pred_var()
+        || !fn_ty.ret.refinement.existentials.is_empty()
 }

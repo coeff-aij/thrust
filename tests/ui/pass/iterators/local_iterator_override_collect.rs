@@ -2,9 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `Up` overrides `collect`, whose std.rs contract covers only `B = Vec<T>`: verified once over
-// `B`, the override has no trait contract to be checked against, so it is checked at the
-// instance `B = Vec<i64>` a call takes that contract at.
+// `Up` overrides `collect`, whose std.rs contract covers every `B: FromIteratorSpec<T>`: the
+// override's body, verified once over `B`, is checked against that contract, with the bound a
+// premise that its call of `B::from_iter` needs.
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Up {

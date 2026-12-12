@@ -11,7 +11,7 @@ use bits::{
     low_mask_bits, masked, masked_def, masked_range, set_bit, test_bit, zero_word_bits,
 };
 use count::{
-    ones_full, ones_le, ones_le_upto, ones_past, ones_set_bit, ones_to_come, ones_to_come_at_start,
+    ones_full, ones_le, ones_past, ones_set_bit, ones_to_come, ones_to_come_at_start,
     ones_to_come_clear, ones_to_come_exhausted, ones_to_come_le, ones_to_come_next_word,
     zero_bits_ones,
 };
@@ -97,8 +97,8 @@ impl<T: Idx> DenseBitSet<T> {
         let num_words = num_words(domain_size);
         let words = vec![0; num_words];
         let s = thrust_macros::ghost!(|words: Vec<Word>| -> Seq<USize> { words });
-        thrust_macros::proof!(zero_bits_ones(s, domain_size));
-        thrust_macros::proof!(zero_word_bits(s));
+        thrust_macros::use_lemma!(zero_bits_ones(s, domain_size));
+        thrust_macros::use_lemma!(zero_word_bits(s));
         DenseBitSet {
             domain_size,
             words,
@@ -110,7 +110,7 @@ impl<T: Idx> DenseBitSet<T> {
     fn clear_excess_bits(&mut self) {
         let words = &self.words;
         let s = thrust_macros::ghost!(|words: &Vec<Word>| -> Seq<USize> { *words });
-        thrust_macros::proof!(masked_range(s, self.domain_size));
+        thrust_macros::use_lemma!(masked_range(s, self.domain_size));
         clear_excess_bits_in_final_word(self.domain_size, &mut self.words);
     }
 
@@ -129,7 +129,7 @@ impl<T: Idx> DenseBitSet<T> {
         let (word_index, mask) = word_index_and_mask(elem);
         let words = &self.words;
         let s = thrust_macros::ghost!(|words: &Vec<Word>| -> Seq<USize> { *words });
-        thrust_macros::proof!(test_bit(s, elem.index()));
+        thrust_macros::use_lemma!(test_bit(s, elem.index()));
         (self.words[word_index] & mask) != 0
     }
 
@@ -169,11 +169,11 @@ impl<T: Idx> DenseBitSet<T> {
         let word = *word_ref;
         let new_word = word | mask;
         *word_ref = new_word;
-        thrust_macros::proof!(set_bit(s, new_word, elem.index()));
-        thrust_macros::proof!(ones_set_bit(s, new_word, elem.index(), self.domain_size));
+        thrust_macros::use_lemma!(set_bit(s, new_word, elem.index()));
+        thrust_macros::use_lemma!(ones_set_bit(s, new_word, elem.index(), self.domain_size));
         let words = &self.words;
         let t = thrust_macros::ghost!(|words: &Vec<Word>| -> Seq<USize> { *words });
-        thrust_macros::proof!(ones_le(t, self.domain_size));
+        thrust_macros::use_lemma!(ones_le(t, self.domain_size));
         new_word != word
     }
 
@@ -190,12 +190,12 @@ impl<T: Idx> DenseBitSet<T> {
         self.clear_excess_bits();
         let words = &self.words;
         let t = thrust_macros::ghost!(|words: &Vec<Word>| -> Seq<USize> { *words });
-        thrust_macros::proof!(full_word_bits(t));
-        thrust_macros::proof!(low_mask_bits(t, u64::MAX, self.domain_size));
-        thrust_macros::proof!(filled_bits(s, self.domain_size, t));
-        thrust_macros::proof!(ones_full(t, self.domain_size));
-        thrust_macros::proof!(high_mask_bits(t, u64::MAX, self.domain_size));
-        thrust_macros::proof!(excess_bits_clear(s, u64::MAX, self.domain_size, t));
+        thrust_macros::use_lemma!(full_word_bits(t));
+        thrust_macros::use_lemma!(low_mask_bits(t, u64::MAX, self.domain_size));
+        thrust_macros::use_lemma!(filled_bits(s, self.domain_size, t));
+        thrust_macros::use_lemma!(ones_full(t, self.domain_size));
+        thrust_macros::use_lemma!(high_mask_bits(t, u64::MAX, self.domain_size));
+        thrust_macros::use_lemma!(excess_bits_clear(s, u64::MAX, self.domain_size, t));
     }
 
     // The ghost state (rewrites.md S11) is the set's members: `left` their count `card`, `rest`
@@ -215,11 +215,11 @@ impl<T: Idx> DenseBitSet<T> {
         let mut it = BitIter::new(words);
         let domain_size = self.domain_size;
         let s = thrust_macros::ghost!(|words: &Vec<Word>| -> Seq<USize> { *words });
-        thrust_macros::proof!(ones_le(s, domain_size));
+        thrust_macros::use_lemma!(ones_le(s, domain_size));
         let n = thrust_macros::ghost!(|domain_size: usize| -> USize { domain_size });
-        thrust_macros::proof!(ones_past(s, n, WORD_BITS * words.len()));
-        thrust_macros::proof!(ones_to_come_at_start(s, WORD_BITS * words.len()));
-        thrust_macros::proof!(bits_to_come_at_start(s));
+        thrust_macros::use_lemma!(ones_past(s, n, WORD_BITS * words.len()));
+        thrust_macros::use_lemma!(ones_to_come_at_start(s, WORD_BITS * words.len()));
+        thrust_macros::use_lemma!(bits_to_come_at_start(s));
         it.bound = thrust_macros::ghost!(|domain_size: usize| -> USize { domain_size });
         it.left = thrust_macros::ghost!(|words: &Vec<Word>, domain_size: usize| -> USize { ones(*words, domain_size) });
         it.rest = thrust_macros::ghost!(|words: &Vec<Word>, domain_size: usize| -> Array<USize, Int> { member_flags(*words, domain_size) });
@@ -446,9 +446,9 @@ impl<'a, T: Idx + thrust_models::Model> Iterator for BitIter<'a, T>
                 let bit_pos = this.word.trailing_zeros() as usize;
                 let word = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).0 });
                 this.word ^= 1 << bit_pos;
-                thrust_macros::proof!(bits_to_come_clear(s, this.iter.pos, word, bit_pos, this.word));
-                thrust_macros::proof!(ones_to_come_clear(s, this.iter.pos, word, bit_pos, this.word, WORD_BITS * this.iter.words.len()));
-                thrust_macros::proof!(ones_to_come_le(s, this.iter.pos, this.word, WORD_BITS * this.iter.words.len()));
+                thrust_macros::use_lemma!(bits_to_come_clear(s, this.iter.pos, word, bit_pos, this.word));
+                thrust_macros::use_lemma!(ones_to_come_clear(s, this.iter.pos, word, bit_pos, this.word, WORD_BITS * this.iter.words.len()));
+                thrust_macros::use_lemma!(ones_to_come_le(s, this.iter.pos, this.word, WORD_BITS * this.iter.words.len()));
                 this.count = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).5 + 1 });
                 this.left = thrust_macros::ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).6 - 1 });
                 this.rest = thrust_macros::ghost!(|this: &mut BitIter<'a, T>, bit_pos: usize| -> Array<USize, Int> {
@@ -460,12 +460,12 @@ impl<'a, T: Idx + thrust_models::Model> Iterator for BitIter<'a, T>
                 return Some(T::new(bit_pos + this.offset));
             }
 
-            thrust_macros::proof!(bits_to_come_exhausted(s, this.iter.pos));
-            thrust_macros::proof!(ones_to_come_exhausted(s, this.iter.pos, WORD_BITS * this.iter.words.len()));
+            thrust_macros::use_lemma!(bits_to_come_exhausted(s, this.iter.pos));
+            thrust_macros::use_lemma!(ones_to_come_exhausted(s, this.iter.pos, WORD_BITS * this.iter.words.len()));
             this.word = *this.iter.next()?;
             this.offset = this.offset.wrapping_add(WORD_BITS);
-            thrust_macros::proof!(bits_to_come_next_word(s, this.iter.pos));
-            thrust_macros::proof!(ones_to_come_next_word(s, this.iter.pos, WORD_BITS * this.iter.words.len()));
+            thrust_macros::use_lemma!(bits_to_come_next_word(s, this.iter.pos));
+            thrust_macros::use_lemma!(ones_to_come_next_word(s, this.iter.pos, WORD_BITS * this.iter.words.len()));
         }
     }
 }
@@ -498,7 +498,7 @@ impl<'a, T: Idx + thrust_models::Model> IteratorSpec for BitIter<'a, T>
                     || (k < self.4 && self.7[k] != 0 && o.7[k] == 0))
             && forall(|k: USize| !(o.7[k] != 0) || self.7[k] != 0)
             // No index is yielded twice: the elements of one `visited` sequence are pairwise
-            // distinct, which a sum over them (`sum_at`) needs to stay below the sum over all
+            // distinct, which a sum over them (`weight_at`) needs to stay below the sum over all
             // indices.
             && forall(|i: USize, j: USize, k: USize|
                 !(0 <= i && i < j && j < visited.len()
@@ -618,17 +618,17 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
         let mut it = BitIter::new(words);
         // The ghost column bound is at most `num_columns` (`wf`).
         let s = thrust_macros::ghost!(|words: &[Word]| -> Seq<USize> { *words });
-        thrust_macros::proof!(ones_le_upto(s, self.num_columns));
+        thrust_macros::use_lemma!(forall(|j: usize| ones_le(s, j)));
         let col_bound = &self.col_bound;
         let n = thrust_macros::ghost!(|col_bound: &Ghost<USize>| -> USize { *col_bound });
         let all_words = &self.words;
         let all = thrust_macros::ghost!(|all_words: &Vec<Word>| -> Seq<USize> { *all_words });
-        thrust_macros::proof!(row_cols_below(self, all, n, row.index(), start, end - start));
-        thrust_macros::proof!(row_words(all, s, start, end - start));
-        thrust_macros::proof!(row_bits_clear(all, s, start, end - start, n));
-        thrust_macros::proof!(ones_past(s, n, WORD_BITS * words.len()));
-        thrust_macros::proof!(ones_to_come_at_start(s, WORD_BITS * words.len()));
-        thrust_macros::proof!(bits_to_come_at_start(s));
+        thrust_macros::use_lemma!(row_cols_below(self, all, n, row.index(), start, end - start));
+        thrust_macros::use_lemma!(row_words(all, s, start, end - start));
+        thrust_macros::use_lemma!(row_bits_clear(all, s, start, end - start, n));
+        thrust_macros::use_lemma!(ones_past(s, n, WORD_BITS * words.len()));
+        thrust_macros::use_lemma!(ones_to_come_at_start(s, WORD_BITS * words.len()));
+        thrust_macros::use_lemma!(bits_to_come_at_start(s));
         it.bound = thrust_macros::ghost!(|col_bound: &Ghost<USize>| -> USize { *col_bound });
         it.left = thrust_macros::ghost!(|words: &[Word], col_bound: &Ghost<USize>| -> USize { ones(*words, *col_bound) });
         it.rest = thrust_macros::ghost!(|words: &[Word], col_bound: &Ghost<USize>| -> Array<USize, Int> { member_flags(*words, *col_bound) });
@@ -734,7 +734,7 @@ fn word_index_and_mask<T: Idx>(elem: T) -> (usize, Word) {
 fn clear_excess_bits_in_final_word(domain_size: usize, words: &mut [Word]) {
     let num_bits_in_final_word = domain_size % WORD_BITS;
     if num_bits_in_final_word > 0 {
-        thrust_macros::proof!(masked_def(words[words.len() - 1], domain_size));
+        thrust_macros::use_lemma!(masked_def(words[words.len() - 1], domain_size));
         let mask = (1 << num_bits_in_final_word) - 1;
         words[words.len() - 1] &= mask;
     }
@@ -1115,18 +1115,6 @@ mod count {
         if m > 0 {
             ones_le(s, m - 1);
             bit_range(s, m - 1);
-        }
-    }
-
-    /// `ones_le` at every bound up to `m`.
-    #[thrust::reveal]
-    #[thrust_macros::lemma]
-    #[thrust_macros::variant(m)]
-    #[thrust_macros::ensures(forall(|j: USize| 0 <= j && j <= m ==> 0 <= ones(s, j) && ones(s, j) <= j))]
-    pub(crate) fn ones_le_upto(s: Ghost<Seq<USize>>, m: usize) {
-        if m > 0 {
-            ones_le_upto(s, m - 1);
-            ones_le(s, m);
         }
     }
 

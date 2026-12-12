@@ -1325,7 +1325,7 @@ mod thrust_models {
             && <I as crate::IteratorSpec>::produces(__thrust_for_iter_old, __thrust_for_produced, __thrust_for_iter)
     }
 
-    /// Taken in the analysis and not at run time: the branch in which `proof!` calls a lemma.
+    /// Taken in the analysis and not at run time: the branch in which `use_lemma!` calls a lemma.
     /// Thrust types a call as `true`, as it types `Box::new` by a rule of its own.
     #[doc(hidden)]
     #[thrust::def::proof_branch]
@@ -1333,6 +1333,15 @@ mod thrust_models {
     pub fn __proof_branch() -> bool {
         false
     }
+
+    /// Taken in the analysis and not at run time: `use_lemma!(forall(|xs| lemma(args)))`, the
+    /// contract of the lemma `_f` calls, at every value of its parameters `A`. The bound on `A`
+    /// keeps the quantified values to types with a model.
+    #[doc(hidden)]
+    #[thrust::def::lemma_forall_marker]
+    #[thrust::ignored]
+    #[inline(never)]
+    pub fn __lemma_forall_marker<A: Model, F: FnOnce(A)>(_f: F) {}
 
     #[allow(dead_code)]
     #[thrust::def::fn_param_wrapper]
@@ -1448,7 +1457,10 @@ fn _extern_spec_option_partialeq_eq<T>(x: &Option<T>, y: &Option<T>) -> bool
 #[thrust_macros::requires(opt != None)]
 #[thrust_macros::ensures(Some(result) == opt)]
 fn _extern_spec_option_unwrap<T>(opt: Option<T>) -> T where T: thrust_models::Model {
-    Option::unwrap(opt)
+    thrust_std_target!(
+        Option::unwrap(opt),
+        crate::std_transcriptions::option_unwrap(opt)
+    )
 }
 
 // `expect` is `unwrap` with a message, as Creusot and Verus specify it; the message, a `&str`,
@@ -1457,7 +1469,10 @@ fn _extern_spec_option_unwrap<T>(opt: Option<T>) -> T where T: thrust_models::Mo
 #[thrust_macros::requires(opt != None)]
 #[thrust_macros::ensures(Some(result) == opt)]
 fn _extern_spec_option_expect<T>(opt: Option<T>, msg: &str) -> T where T: thrust_models::Model {
-    Option::expect(opt, msg)
+    thrust_std_target!(
+        Option::expect(opt, msg),
+        crate::std_transcriptions::option_expect(opt, msg)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1487,7 +1502,10 @@ fn _extern_spec_option_is_some<T>(opt: &Option<T>) -> bool where T: thrust_model
     || (opt == None && result == default)
 )]
 fn _extern_spec_option_unwrap_or<T>(opt: Option<T>, default: T) -> T where T: thrust_models::Model {
-    Option::unwrap_or(opt, default)
+    thrust_std_target!(
+        Option::unwrap_or(opt, default),
+        crate::std_transcriptions::option_unwrap_or(opt, default)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1505,7 +1523,10 @@ where
     U: thrust_models::Model,
     F: FnOnce(T) -> U,
 {
-    Option::map(opt, f)
+    thrust_std_target!(
+        Option::map(opt, f),
+        crate::std_transcriptions::option_map(opt, f)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1522,7 +1543,10 @@ where
     U: thrust_models::Model,
     F: FnOnce(T) -> U,
 {
-    Option::map_or(opt, default, f)
+    thrust_std_target!(
+        Option::map_or(opt, default, f),
+        crate::std_transcriptions::option_map_or(opt, default, f)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1536,7 +1560,10 @@ where
     T: thrust_models::Model,
     F: FnOnce() -> T,
 {
-    Option::unwrap_or_else(opt, f)
+    thrust_std_target!(
+        Option::unwrap_or_else(opt, f),
+        crate::std_transcriptions::option_unwrap_or_else(opt, f)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1549,14 +1576,20 @@ fn _extern_spec_option_ok_or<T, E>(opt: Option<T>, err: E) -> Result<T, E>
     where T: thrust_models::Model,
           E: thrust_models::Model,
 {
-    Option::ok_or(opt, err)
+    thrust_std_target!(
+        Option::ok_or(opt, err),
+        crate::std_transcriptions::option_ok_or(opt, err)
+    )
 }
 
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(!opt == None && result == *opt)]
 fn _extern_spec_option_take<T>(opt: &mut Option<T>) -> Option<T> where T: thrust_models::Model {
-    Option::take(opt)
+    thrust_std_target!(
+        Option::take(opt),
+        crate::std_transcriptions::option_take(opt)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1575,7 +1608,10 @@ fn _extern_spec_option_replace<T>(opt: &mut Option<T>, src: T) -> Option<T>
     || (opt == &None && result == None)
 )]
 fn _extern_spec_option_as_ref<T>(opt: &Option<T>) -> Option<&T> where T: thrust_models::Model {
-    Option::as_ref(opt)
+    thrust_std_target!(
+        Option::as_ref(opt),
+        crate::std_transcriptions::option_as_ref(opt)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1618,13 +1654,62 @@ fn _extern_spec_result_partialeq_eq<T, E>(x: &Result<T, E>, y: &Result<T, E>) ->
 }
 
 #[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(result == (x == y))]
+fn _extern_spec_control_flow_partialeq_eq<B, C>(x: &std::ops::ControlFlow<B, C>, y: &std::ops::ControlFlow<B, C>) -> bool
+  where B: thrust_models::Model + thrust_models::ModelEq + PartialEq,
+        C: thrust_models::Model + thrust_models::ModelEq + PartialEq,
+{
+    thrust_std_target!(
+        <std::ops::ControlFlow<B, C> as PartialEq>::eq(x, y),
+        crate::std_transcriptions::control_flow_eq(x, y)
+    )
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(
+    thrust_models::exists(|b| cf == std::ops::ControlFlow::Break(b) && result == Some(b))
+    || (thrust_models::exists(|c| cf == std::ops::ControlFlow::Continue(c)) && result == None)
+)]
+fn _extern_spec_control_flow_break_value<B, C>(cf: std::ops::ControlFlow<B, C>) -> Option<B>
+  where B: thrust_models::Model,
+        C: thrust_models::Model,
+{
+    thrust_std_target!(
+        <std::ops::ControlFlow<B, C>>::break_value(cf),
+        crate::std_transcriptions::control_flow_break_value(cf)
+    )
+}
+
+// The transcription of `break_value` is the target of its spec under `cfg(thrust_std_conformance)`,
+// so a transcription that calls it (`find`'s default body) finds no spec of std's. This copy of the
+// contract above is the spec of std's method in that build.
+#[cfg(thrust_std_conformance)]
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(
+    thrust_models::exists(|b| cf == std::ops::ControlFlow::Break(b) && result == Some(b))
+    || (thrust_models::exists(|c| cf == std::ops::ControlFlow::Continue(c)) && result == None)
+)]
+fn _extern_spec_control_flow_break_value_std<B, C>(cf: std::ops::ControlFlow<B, C>) -> Option<B>
+  where B: thrust_models::Model,
+        C: thrust_models::Model,
+{
+    <std::ops::ControlFlow<B, C>>::break_value(cf)
+}
+
+#[thrust::extern_spec_fn]
 #[thrust_macros::requires(thrust_models::exists(|x| res == Ok(x)))]
 #[thrust_macros::ensures(Ok(result) == res)]
 fn _extern_spec_result_unwrap<T, E: std::fmt::Debug>(res: Result<T, E>) -> T
   where T: thrust_models::Model,
         E: thrust_models::Model,
 {
-    Result::unwrap(res)
+    thrust_std_target!(
+        Result::unwrap(res),
+        crate::std_transcriptions::result_unwrap_transcription::result_unwrap(res)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1657,7 +1742,10 @@ fn _extern_spec_result_ok<T, E>(res: Result<T, E>) -> Option<T>
   where T: thrust_models::Model,
         E: thrust_models::Model,
 {
-    Result::ok(res)
+    thrust_std_target!(
+        Result::ok(res),
+        crate::std_transcriptions::result_ok(res)
+    )
 }
 
 #[thrust::extern_spec_fn]
@@ -1864,6 +1952,7 @@ uint_div_ceil_spec!(u64, _extern_spec_u64_div_ceil);
 // A conversion to `U` that fails exactly when the value does not fit, specified through the
 // source type: `fits` says the value is one of `U`, and `converts_to` relates it to the `U` it
 // becomes.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait TryIntoSpec<U>: core::convert::TryInto<U> + thrust_models::Model
 where
@@ -2311,6 +2400,7 @@ fn _extern_spec_slice_split_off_first_mut<'a, T>(slice: &mut &'a mut [T]) -> Opt
     <[T]>::split_off_first_mut(slice)
 }
 
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait SliceIndexSpec<T>: std::slice::SliceIndex<[T]> + thrust_models::Model
 where
@@ -2589,6 +2679,7 @@ fn _extern_spec_slice_iter_mut_next<'a, T>(
 // iterator whose `next` panics outside it (one building an index) can implement the trait, and
 // `produces_refl` holds at the states that satisfy it. The laws are Creusot's; they let a loop
 // over a type parameter accumulate what `next` produced.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 #[thrust::def::iterator_spec]
 trait IteratorSpec: std::iter::Iterator + thrust_models::Model
@@ -2613,7 +2704,7 @@ where
     // - The others keep `completed`: their `fold` ends where `next` does. `Rev`'s runs the inner
     //   `rfold` and `&mut I`'s the inner `try_fold`, which over the impls here step by `next_back`
     //   or `next` (`ZipImpl` and `SpecTake` override neither).
-    // `count`, `sum` and `fold` read it; `extend`, `collect` and `Vec::from_iter` allow it or
+    // `count`, `sum` and `fold` read it; `extend`, `collect` and `from_iter` allow it or
     // `completed`, as std runs `for_each` over a `TrustedLen` iterator, `try_fold` in the in-place
     // `collect` (`SourceIter`), and `next` otherwise; neither trait has a spec trait yet.
     // Paths with no spec trait yet are covered by `completed` cases that also allow them: `Zip`'s
@@ -2776,7 +2867,10 @@ fn _extern_spec_iterator_find<I, P>(it: &mut I, predicate: P) -> Option<I::Item>
           I::Item: thrust_models::Model,
           P: FnMut(&I::Item) -> bool
 {
-    <I as std::iter::Iterator>::find(it, predicate)
+    thrust_std_target!(
+        <I as std::iter::Iterator>::find(it, predicate),
+        <crate::std_transcriptions::StdBodies as crate::std_transcriptions::IteratorFindMethods<I, P>>::iterator_find(it, predicate)
+    )
 }
 
 // `all` and `any` call the predicate on the items in order until it returns `stop` (`false` for
@@ -3952,6 +4046,7 @@ where
 // `next_back` is specified once, through `produces_back`, as `next` is through `produces`
 // (Creusot's `DoubleEndedIteratorSpec`, creusot-std src/std/iter.rs). A type gets a `next_back`
 // by implementing the trait.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait DoubleEndedIteratorSpec: std::iter::DoubleEndedIterator + IteratorSpec
 where
@@ -4306,7 +4401,7 @@ where
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
         let gab = thrust_macros::ghost!(|ab: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty> { ab });
         let gbc = thrust_macros::ghost!(|bc: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty> { bc });
-        thrust_macros::proof!(_iter_spec_filter_trans_at::<I, P>(ga, gab, gb, gbc, gc));
+        thrust_macros::use_lemma!(_iter_spec_filter_trans_at::<I, P>(ga, gab, gb, gbc, gc));
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
     }
@@ -4500,7 +4595,7 @@ where
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
         let gab = thrust_macros::ghost!(|ab: thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty> { ab });
         let gbc = thrust_macros::ghost!(|bc: thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty> { bc });
-        thrust_macros::proof!(_iter_spec_chain_trans_cases::<A, B>(ga, gab, gb, gbc, gc));
+        thrust_macros::use_lemma!(_iter_spec_chain_trans_cases::<A, B>(ga, gab, gb, gbc, gc));
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
     }
@@ -4626,6 +4721,31 @@ where
                 && thrust_macros::post!(thrust_models::model::Mut::new(fs[k], fs[k + 1])(accs[k], s[k]), accs[k + 1])))
 }
 
+// Where `fold` ends: `fold_completed`. `Iterator`'s default `fold`, which the conformance check
+// transcribes, runs only for an iterator that does not override `fold`, and that iterator's
+// `fold_completed` is its default, `completed`; `fold_completed` of a generic `I` is not linked to
+// `completed` by any law, so under `cfg(thrust_std_conformance)` the check states `completed`.
+// That the two agree for such iterators is an argued step, not a checked one.
+#[cfg(not(thrust_std_conformance))]
+#[thrust_macros::predicate]
+fn _iter_spec_fold_end<I>(it: &mut I) -> bool
+where
+    I: IteratorSpec,
+    I::Item: thrust_models::Model,
+{
+    I::fold_completed(it)
+}
+
+#[cfg(thrust_std_conformance)]
+#[thrust_macros::predicate]
+fn _iter_spec_fold_end<I>(it: &mut I) -> bool
+where
+    I: IteratorSpec,
+    I::Item: thrust_models::Model,
+{
+    I::completed(it)
+}
+
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(
     I::inv(it)
@@ -4647,7 +4767,7 @@ where
                            it2: <I as thrust_models::Model>::Ty|
         _iter_spec_fold_chain::<I, B, F>(it, init, f, s, it1, accs, fs)
             && accs[s.len()] == result
-            && I::fold_completed(thrust_models::model::Mut::new(it1, it2)))
+            && _iter_spec_fold_end::<I>(thrust_models::model::Mut::new(it1, it2)))
 )]
 fn _extern_spec_iterator_fold<I, B, F>(it: I, init: B, f: F) -> B
     where I: IteratorSpec,
@@ -4655,11 +4775,178 @@ fn _extern_spec_iterator_fold<I, B, F>(it: I, init: B, f: F) -> B
           B: thrust_models::Model,
           F: FnMut(B, I::Item) -> B
 {
-    <I as std::iter::Iterator>::fold(it, init, f)
+    thrust_std_target!(
+        <I as std::iter::Iterator>::fold(it, init, f),
+        <crate::std_transcriptions::StdBodies as crate::std_transcriptions::IteratorFoldMethods<I, B, F>>::iterator_fold(it, init, f)
+    )
+}
+
+// `try_fold` at `Option<B>`: the chain of `fold` with each step's result `Some(accs[k + 1])`, in the
+// form of tests/ui/pass/creusot/generic/std/try_fold_map.rs, which verifies std's body of `try_fold`
+// against it. The result is `Some` of the last accumulator once the iterator is completed, or `None`
+// where the closure returned it on an item, after which the iterator has produced that item and no
+// more. An iterator's own `try_fold` is not checked and is assumed to step it as `next` does.
+#[thrust_macros::predicate]
+fn _iter_spec_try_fold_chain<I, B, F>(
+    iter: I,
+    init: B,
+    f: F,
+    s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+    it: I,
+    accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+    fs: thrust_models::model::Seq<F>,
+) -> bool
+where
+    I: IteratorSpec,
+    I::Item: thrust_models::Model,
+    B: thrust_models::Model,
+    F: FnMut(B, I::Item) -> Option<B>,
+{
+    I::produces(iter, s, it)
+        && accs.len() == s.len() + 1
+        && fs.len() == s.len() + 1
+        && accs[0] == init
+        && fs[0] == f
+        && thrust_macros::hist_inv!(f, fs[s.len()])
+        && thrust_models::forall(|k: thrust_models::model::Int| !(0 <= k && k < s.len())
+            || (thrust_macros::hist_inv!(f, fs[k])
+                && thrust_macros::post!(thrust_models::model::Mut::new(fs[k], fs[k + 1])(accs[k], s[k]), Some(accs[k + 1]))))
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(
+    I::inv(*it)
+        && thrust_models::forall(|s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                                  it1: <I as thrust_models::Model>::Ty,
+                                  accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+                                  fs: thrust_models::model::Seq<thrust_models::model::Closure<F>>,
+                                  x: <I::Item as thrust_models::Model>::Ty,
+                                  it2: <I as thrust_models::Model>::Ty|
+            (_iter_spec_try_fold_chain::<I, B, F>(*it, init, f, s, it1, accs, fs)
+                && I::produces(it1, thrust_models::model::Seq::singleton(x), it2))
+                ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
+)]
+#[thrust_macros::ensures(
+    thrust_models::forall(|r: <B as thrust_models::Model>::Ty|
+        !(result == Some(r))
+            || thrust_models::exists(|s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                                      it1: <I as thrust_models::Model>::Ty,
+                                      accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+                                      fs: thrust_models::model::Seq<thrust_models::model::Closure<F>>|
+                _iter_spec_try_fold_chain::<I, B, F>(*it, init, f, s, it1, accs, fs)
+                    && accs[s.len()] == r
+                    && I::completed(thrust_models::model::Mut::new(it1, !it))))
+)]
+#[thrust_macros::ensures(
+    !(result == None)
+        || thrust_models::exists(|s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                                  it1: <I as thrust_models::Model>::Ty,
+                                  accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+                                  fs: thrust_models::model::Seq<thrust_models::model::Closure<F>>,
+                                  x: <I::Item as thrust_models::Model>::Ty,
+                                  g: thrust_models::model::Closure<F>|
+            _iter_spec_try_fold_chain::<I, B, F>(*it, init, f, s, it1, accs, fs)
+                && I::produces(it1, thrust_models::model::Seq::singleton(x), !it)
+                && thrust_macros::post!(thrust_models::model::Mut::new(fs[s.len()], g)(accs[s.len()], x), None::<<B as thrust_models::Model>::Ty>))
+)]
+fn _extern_spec_iterator_try_fold_option<I, B, F>(it: &mut I, init: B, f: F) -> Option<B>
+    where I: IteratorSpec,
+          I::Item: thrust_models::Model,
+          B: thrust_models::Model,
+          F: FnMut(B, I::Item) -> Option<B>
+{
+    thrust_std_target!(
+        <I as std::iter::Iterator>::try_fold::<B, F, Option<B>>(it, init, f),
+        <crate::std_transcriptions::StdBodies as crate::std_transcriptions::IteratorTryFoldMethods<I, B, F>>::iterator_try_fold(it, init, f)
+    )
+}
+
+// `try_fold` at `ControlFlow<C, B>`: the chain of the `Option` form above with each step's result
+// `Continue(accs[k + 1])`. The result is `Continue` of the last accumulator once the iterator is
+// completed, or `Break(c)` where the closure returned it on an item, after which the iterator has
+// produced that item and no more.
+#[thrust_macros::predicate]
+fn _iter_spec_try_fold_control_flow_chain<I, B, C, F>(
+    iter: I,
+    init: B,
+    f: F,
+    s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+    it: I,
+    accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+    fs: thrust_models::model::Seq<F>,
+) -> bool
+where
+    I: IteratorSpec,
+    I::Item: thrust_models::Model,
+    B: thrust_models::Model,
+    C: thrust_models::Model,
+    F: FnMut(B, I::Item) -> std::ops::ControlFlow<C, B>,
+{
+    I::produces(iter, s, it)
+        && accs.len() == s.len() + 1
+        && fs.len() == s.len() + 1
+        && accs[0] == init
+        && fs[0] == f
+        && thrust_macros::hist_inv!(f, fs[s.len()])
+        && thrust_models::forall(|k: thrust_models::model::Int| !(0 <= k && k < s.len())
+            || (thrust_macros::hist_inv!(f, fs[k])
+                && thrust_macros::post!(thrust_models::model::Mut::new(fs[k], fs[k + 1])(accs[k], s[k]), std::ops::ControlFlow::<<C as thrust_models::Model>::Ty, <B as thrust_models::Model>::Ty>::Continue(accs[k + 1]))))
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(
+    I::inv(*it)
+        && thrust_models::forall(|s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                                  it1: <I as thrust_models::Model>::Ty,
+                                  accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+                                  fs: thrust_models::model::Seq<thrust_models::model::Closure<F>>,
+                                  x: <I::Item as thrust_models::Model>::Ty,
+                                  it2: <I as thrust_models::Model>::Ty|
+            (_iter_spec_try_fold_control_flow_chain::<I, B, C, F>(*it, init, f, s, it1, accs, fs)
+                && I::produces(it1, thrust_models::model::Seq::singleton(x), it2))
+                ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
+)]
+#[thrust_macros::ensures(I::inv(!it))]
+#[thrust_macros::ensures(
+    thrust_models::forall(|r: <B as thrust_models::Model>::Ty|
+        !(result == std::ops::ControlFlow::Continue(r))
+            || thrust_models::exists(|s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                                      it1: <I as thrust_models::Model>::Ty,
+                                      accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+                                      fs: thrust_models::model::Seq<thrust_models::model::Closure<F>>|
+                _iter_spec_try_fold_control_flow_chain::<I, B, C, F>(*it, init, f, s, it1, accs, fs)
+                    && accs[s.len()] == r
+                    && I::completed(thrust_models::model::Mut::new(it1, !it))))
+)]
+#[thrust_macros::ensures(
+    thrust_models::forall(|c: <C as thrust_models::Model>::Ty|
+        !(result == std::ops::ControlFlow::Break(c))
+            || thrust_models::exists(|s: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                                      it1: <I as thrust_models::Model>::Ty,
+                                      accs: thrust_models::model::Seq<<B as thrust_models::Model>::Ty>,
+                                      fs: thrust_models::model::Seq<thrust_models::model::Closure<F>>,
+                                      x: <I::Item as thrust_models::Model>::Ty,
+                                      g: thrust_models::model::Closure<F>|
+                _iter_spec_try_fold_control_flow_chain::<I, B, C, F>(*it, init, f, s, it1, accs, fs)
+                    && I::produces(it1, thrust_models::model::Seq::singleton(x), !it)
+                    && thrust_macros::post!(thrust_models::model::Mut::new(fs[s.len()], g)(accs[s.len()], x), std::ops::ControlFlow::<<C as thrust_models::Model>::Ty, <B as thrust_models::Model>::Ty>::Break(c))))
+)]
+fn _extern_spec_iterator_try_fold_control_flow<I, B, C, F>(it: &mut I, init: B, f: F) -> std::ops::ControlFlow<C, B>
+    where I: IteratorSpec,
+          I::Item: thrust_models::Model,
+          B: thrust_models::Model,
+          C: thrust_models::Model,
+          F: FnMut(B, I::Item) -> std::ops::ControlFlow<C, B>
+{
+    thrust_std_target!(
+        <I as std::iter::Iterator>::try_fold::<B, F, std::ops::ControlFlow<C, B>>(it, init, f),
+        <crate::std_transcriptions::StdBodies as crate::std_transcriptions::IteratorTryFoldControlFlowMethods<I, B, C, F>>::iterator_try_fold(it, init, f)
+    )
 }
 
 // `into_iter` is specified once, through `into_iter_is`; a type gets an `into_iter` by
 // implementing the trait. An iterator is its own `into_iter`.
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 trait IntoIteratorSpec: std::iter::IntoIterator + thrust_models::Model
 where
@@ -4847,6 +5134,28 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
     <Vec<T> as std::iter::Extend<T>>::extend(vec, iter)
 }
 
+// `FromIterator::from_iter` is specified once for every type, as Creusot does (creusot-std
+// src/std/iter.rs, `FromIterator` and `FromIteratorSpec`): the iterator runs to completion and the
+// result is what `from_iter_post` relates to the items it produced. Its bounds on `I` are premises
+// of every crate impl of `from_iter`, which cannot state them itself (E0276).
+#[thrust::crate_types_only]
+#[thrust_macros::context]
+trait FromIteratorSpec<A>: std::iter::FromIterator<A> + thrust_models::Model
+where
+    A: thrust_models::Model,
+{
+    #[thrust_macros::predicate]
+    fn from_iter_post(prod: Vec<A>, res: Self) -> bool;
+}
+
+#[thrust_macros::context]
+impl<T: thrust_models::Model> FromIteratorSpec<T> for Vec<T> {
+    #[thrust_macros::predicate]
+    fn from_iter_post(prod: Vec<T>, res: Self) -> bool {
+        res == prod
+    }
+}
+
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(
     thrust_models::forall(|it: <I::IntoIter as thrust_models::Model>::Ty|
@@ -4854,32 +5163,42 @@ fn _extern_spec_vec_extend<T, I>(vec: &mut Vec<T>, iter: I)
 )]
 #[thrust_macros::ensures(
     thrust_models::exists(|it: <I::IntoIter as thrust_models::Model>::Ty,
+                           prod: thrust_models::model::Seq<<A as thrust_models::Model>::Ty>,
                            done: <I::IntoIter as thrust_models::Model>::Ty,
                            fin: <I::IntoIter as thrust_models::Model>::Ty|
         I::into_iter_is(iter, it)
-            && <I::IntoIter as IteratorSpec>::produces(it, result, done)
+            && <I::IntoIter as IteratorSpec>::produces(it, prod, done)
             && (<I::IntoIter as IteratorSpec>::completed(thrust_models::model::Mut::new(done, fin))
-                || <I::IntoIter as IteratorSpec>::fold_completed(thrust_models::model::Mut::new(done, fin))))
+                || <I::IntoIter as IteratorSpec>::fold_completed(thrust_models::model::Mut::new(done, fin)))
+            && S::from_iter_post(prod, result))
 )]
-fn _extern_spec_vec_from_iter<T, I>(iter: I) -> Vec<T>
-    where T: thrust_models::Model,
-          I: IntoIteratorSpec<Item = T>, I::IntoIter: IteratorSpec
+fn _extern_spec_from_iter<A, S, I>(iter: I) -> S
+    where A: thrust_models::Model,
+          S: FromIteratorSpec<A>,
+          I: IntoIteratorSpec<Item = A>, I::IntoIter: IteratorSpec
 {
-    <Vec<T> as std::iter::FromIterator<T>>::from_iter(iter)
+    <S as std::iter::FromIterator<A>>::from_iter(iter)
 }
 
+// `Iterator::collect`, which std runs as `FromIterator::from_iter`, is specified once for every
+// `B: FromIteratorSpec`, as Creusot does (creusot-std src/std/iter.rs, `collect`); that bound is a
+// premise of a crate override of `collect`, which cannot state it.
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(I::inv(it))]
 #[thrust_macros::ensures(
-    thrust_models::exists(|done: <I as thrust_models::Model>::Ty, fin: <I as thrust_models::Model>::Ty|
-        I::produces(it, result, done)
-            && (I::completed(thrust_models::model::Mut::new(done, fin)) || I::fold_completed(thrust_models::model::Mut::new(done, fin))))
+    thrust_models::exists(|prod: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>,
+                           done: <I as thrust_models::Model>::Ty,
+                           fin: <I as thrust_models::Model>::Ty|
+        I::produces(it, prod, done)
+            && (I::completed(thrust_models::model::Mut::new(done, fin)) || I::fold_completed(thrust_models::model::Mut::new(done, fin)))
+            && B::from_iter_post(prod, result))
 )]
-fn _extern_spec_iterator_collect_vec<I, T>(it: I) -> Vec<T>
-    where I: IteratorSpec<Item = T>,
-          T: thrust_models::Model
+fn _extern_spec_iterator_collect<I, B>(it: I) -> B
+    where I: IteratorSpec,
+          I::Item: thrust_models::Model,
+          B: FromIteratorSpec<I::Item>
 {
-    <I as std::iter::Iterator>::collect::<Vec<T>>(it)
+    <I as std::iter::Iterator>::collect::<B>(it)
 }
 
 #[thrust::extern_spec_fn]
@@ -5041,6 +5360,7 @@ trait Invariant: thrust_models::Model {
 // and `min` by implementing it, as Creusot's `OrdLogic` does with `cmp_log`; the relation must
 // be functional, and `Ord` types must agree with `partial_cmp`, as std requires. A type with a
 // derived `PartialOrd` and no impl has the derive's lexicographic order (`analyze::derive`).
+#[thrust::crate_types_only]
 #[thrust_macros::context]
 #[thrust::def::partial_ord_spec]
 trait PartialOrdSpec: PartialOrd + thrust_models::Model {

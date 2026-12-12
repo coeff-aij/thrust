@@ -1,14 +1,16 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
-//@rustc-env: THRUST_VERIFY_ONLY=rustc_index::vec,rustc_index::slice::IndexSlice,rustc_index::slice::IterEnumerated::next,rustc_index::slice::IterEnumerated::produces_refl,rustc_index::slice::IterEnumerated::produces_trans,filled
+//@rustc-env: THRUST_VERIFY_ONLY=rustc_index::vec,rustc_index::slice::IndexSlice,rustc_index::slice::IterEnumerated::next,rustc_index::slice::IterEnumerated::produces_refl,rustc_index::slice::IterEnumerated::produces_trans,filled,IndexVec::at
 //@rustc-env: THRUST_INT_RANGE=conversions
 //@rustc-env: THRUST_SPLIT=1
 // rustc_index's `IndexVec` and `IndexSlice` under `THRUST_INT_RANGE=conversions`, where the model
 // of each integer type carries its width: the module tree type-checks with the option, which
 // bounds unsigned values above. A check of the option, not a run of the case study: `index.rs`
 // verifies these modules; with the option `count_ones` of bit_set.rs has no specification of `sum`.
-// `filled` is the caller the trusted `IndexVec` contracts are checked against (rewrites.md S5).
+// `filled` is the caller the trusted `IndexVec` contracts are checked against (rewrites.md S5);
+// `IndexVec::at`, the helper the drivers read elements through, is selected so its body is checked
+// against its contract.
 // The code is the module tree under tests/rustc_coroutine/; this file selects the stage and
 // drives it.
 #![feature(new_range_api)]

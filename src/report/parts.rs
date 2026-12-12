@@ -17,6 +17,8 @@ pub struct Part {
     /// Its number among the parts, from 1.
     pub id: usize,
     pub clauses: usize,
+    /// Where in the source each goal it checks is (see [`goal_locations`]).
+    pub goals: Vec<String>,
     /// The functions its clauses come from, in the order of their code.
     pub functions: Vec<PartCode>,
     /// See [`chc::verdict`].
@@ -60,10 +62,17 @@ pub struct PartCode {
 }
 
 impl Part {
-    pub fn new(tcx: TyCtxt<'_>, system: &chc::System, index: usize, part: &chc::Part) -> Self {
+    pub fn new(
+        tcx: TyCtxt<'_>,
+        system: &chc::System,
+        index: usize,
+        part: &chc::Part,
+        goals: Vec<String>,
+    ) -> Self {
         Part {
             id: index + 1,
             clauses: part.clauses.len(),
+            goals,
             functions: code(tcx, system, &part.clauses),
             verdict: chc::verdict(&part.result),
             message: message(&part.result),
@@ -143,6 +152,43 @@ pub fn code(tcx: TyCtxt<'_>, system: &chc::System, ids: &[chc::ClauseId]) -> Vec
         .collect();
     code.sort_by_key(|c| c.span.lo());
     code
+}
+
+/// Where the goals among the clauses `ids` are in the source, as `file:line:col` (the file as the
+/// report names it) of the code each was made at, the call of a macro rather than its expansion,
+/// in the order of the clauses, without repeats. `goals` are the system's goals
+/// ([`chc::System::goal_clauses`]). A goal made at no code of a body is at its function, marked
+/// ` (function)`.
+pub fn goal_locations(
+    tcx: TyCtxt<'_>,
+    system: &chc::System,
+    goals: &[chc::ClauseId],
+    ids: &[chc::ClauseId],
+) -> Vec<String> {
+    let source_map = tcx.sess.source_map();
+    let mut locations: Vec<String> = Vec::new();
+    for &id in ids.iter().filter(|id| goals.contains(id)) {
+        let provenance = Provenance::of(&system.clauses[id].debug_info);
+        let (span, at) = match provenance.span_in_body(tcx) {
+            Some(span) => (span, ""),
+            None => match provenance.span(tcx) {
+                Some(span) => (span, " (function)"),
+                None => continue,
+            },
+        };
+        let site = span.source_callsite();
+        let pos = source_map.lookup_char_pos(site.lo());
+        let location = format!(
+            "{}:{}:{}{at}",
+            file_name(tcx, site),
+            pos.line,
+            pos.col.0 + 1
+        );
+        if !locations.contains(&location) {
+            locations.push(location);
+        }
+    }
+    locations
 }
 
 /// `first-last` of the lines of `span`, or `line`.

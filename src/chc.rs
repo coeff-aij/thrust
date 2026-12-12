@@ -517,24 +517,21 @@ impl Sort {
                     *self = args[local_idx].clone();
                 }
             }
-            Sort::Box(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Mut(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Seq(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Tuple(ss) => {
-                for s in ss {
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Box(_)
+            | Sort::Mut(_)
+            | Sort::Seq(_)
+            | Sort::Tuple(_)
+            | Sort::Array(..)
+            | Sort::Datatype(_) => {
+                for s in self.children_mut() {
                     s.instantiate_params(args, forall_sort_resolver);
                 }
             }
-            Sort::Array(s1, s2) => {
-                s1.instantiate_params(args, forall_sort_resolver);
-                s2.instantiate_params(args, forall_sort_resolver);
-            }
-            Sort::Datatype(sort) => {
-                for s in &mut sort.args {
-                    s.instantiate_params(args, forall_sort_resolver);
-                }
-            }
-            Sort::Null | Sort::Int | Sort::BitVec { .. } | Sort::Bool | Sort::String => {}
         }
     }
 }
@@ -1188,6 +1185,42 @@ impl<V> Term<V> {
             | Term::ArrayEmpty(_, _)
             | Term::SeqEmpty(_)
             | Term::UserQuantifiedVar(_, _) => Vec::new(),
+        }
+    }
+
+    /// The sorts this term states itself, to modify in place: not those of its subterms, nor
+    /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
+    pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
+        match self {
+            Term::ArrayEmpty(s1, s2) => vec![s1, s2],
+            Term::SeqEmpty(s)
+            | Term::UserDefinedFn(_, s, _)
+            | Term::UserQuantifiedVar(s, _)
+            | Term::ArrayLambda(_, s, _) => vec![s],
+            Term::DatatypeCtor(sort, _, _) => sort.args_mut().iter_mut().collect(),
+            Term::DatatypeSelector(sel, _) => {
+                let Selector { sort, field, .. } = &mut **sel;
+                let mut sorts: Vec<&mut Sort> = sort.args_mut().iter_mut().collect();
+                sorts.push(field);
+                sorts
+            }
+            Term::Null
+            | Term::ForallDefault(_)
+            | Term::Var(_)
+            | Term::Bool(_)
+            | Term::Int(_)
+            | Term::String(_)
+            | Term::Box(_)
+            | Term::Mut(..)
+            | Term::BoxCurrent(_)
+            | Term::MutCurrent(_)
+            | Term::MutFinal(_)
+            | Term::App(..)
+            | Term::Tuple(_)
+            | Term::TupleProj(..)
+            | Term::DatatypeDiscr(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. } => Vec::new(),
         }
     }
 
@@ -2511,6 +2544,20 @@ impl<V> Formula<V> {
             Formula::Not(f) | Formula::Exists(_, f) | Formula::Forall(_, f) => vec![&mut **f],
             Formula::And(fs) | Formula::Or(fs) => fs.iter_mut().collect(),
             Formula::Implies(lhs, rhs) => vec![&mut **lhs, &mut **rhs],
+        }
+    }
+
+    /// The sorts of the variables this formula binds, to modify in place.
+    pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
+        match self {
+            Formula::Exists(vars, _) | Formula::Forall(vars, _) => {
+                vars.iter_mut().map(|(_, sort)| sort).collect()
+            }
+            Formula::Atom(_)
+            | Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..) => Vec::new(),
         }
     }
 
@@ -4374,7 +4421,7 @@ impl System {
             }
         }
         let query = system.query(&config).to_string();
-        if let Err(err) = config.save_query("thrust_output.smt2", &query) {
+        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query) {
             return Answer::of(Err(err.into()));
         }
         self.answer(&config, query, requests)
@@ -4475,14 +4522,24 @@ impl System {
     /// ([`System::components`]) or the cones of the goals ([`System::goal_cones`]), `jobs` at a
     /// time, reusing the verdicts `THRUST_CACHE_DIR` keeps. The system is satisfiable exactly when
     /// every part is. `THRUST_OUTPUT_DIR` gets each part's query as `thrust_output_part<i>.smt2`,
-    /// numbered from 1 as the parts are named.
-    pub fn solve_parts(&self, jobs: usize, parts: Vec<Vec<ClauseId>>) -> Vec<Part> {
+    /// numbered from 1 as the parts are named, with a `; goal: <location>` line for each of the
+    /// locations in `goals[i]`, where the goals of part `i` are in the source.
+    pub fn solve_parts(
+        &self,
+        jobs: usize,
+        parts: Vec<Vec<ClauseId>>,
+        goals: &[Vec<String>],
+    ) -> Vec<Part> {
         let config = Config::from_env();
         let cache = cache::Cache::from_env();
         let solve = |i: usize| {
             let query = self.part(&parts[i]).part_query(&config);
             let file = format!("thrust_output_part{}.smt2", i + 1);
-            if let Err(err) = config.save_query(&file, &query) {
+            let notes: Vec<String> = goals[i]
+                .iter()
+                .map(|goal| format!("goal: {goal}"))
+                .collect();
+            if let Err(err) = config.save_query(&file, &notes, &query) {
                 return cache::Verdict {
                     result: Err(err.into()),
                     cached: false,

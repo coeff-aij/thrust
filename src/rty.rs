@@ -1511,8 +1511,9 @@ fn char_seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
 /// `value` but for the elements of a sequence: through tuples, pointers (the current and final
 /// values of a `&mut`), the payloads of enums, each variant's as `is_C(v) => facts(sel_C(v))`, and
 /// the elements of sequences, as `forall k. 0 <= k < len(v) => facts(v[k])`. `Ok(None)` when it
-/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them in every
-/// mode, as every value of `ty` has them; the enums of `ty` are registered (`defs`).
+/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them, and is
+/// rejected where this is an error ([`binder_facts_formula`]); the enums of `ty` are registered
+/// (`defs`).
 ///
 /// An enum met again inside its own payload, or nested past [`ENUM_NESTING_LIMIT`], cannot be
 /// followed by a finite formula: when a `char` is in it, the error names it, as
@@ -1703,24 +1704,6 @@ fn holds_char(
     }
 }
 
-/// The range of a value `x` of the integer type `ty` as a formula, when [`int_range`] is in use for
-/// `ty`; `None` otherwise.
-pub fn int_range_formula<T, V>(ty: &Type<T>, x: chc::Term<V>) -> Option<chc::Formula<V>>
-where
-    V: Clone,
-{
-    let (signed, width) = match ty {
-        Type::Int(width) => (true, *width),
-        Type::UInt(width) => (false, *width),
-        _ => return None,
-    };
-    int_range(signed, width)?;
-    int_range_atoms(ty, x)?
-        .into_iter()
-        .map(chc::Formula::Atom)
-        .reduce(chc::Formula::and)
-}
-
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
 /// every value of `ty` when [`int_range_mode`] is on, and only those of the `char`s it holds when it
 /// is off, as [`enum_payload_facts`] states them; `None` when there are none.
@@ -1743,9 +1726,9 @@ pub type QuantifiedVars = Vec<(chc::UserQuantifiedVarId, chc::Sort)>;
 
 /// The facts [`RefinedType::formula_with`] states of every value of `ty`, as a formula about
 /// `value`: the ranges of its integers through tuples, pointers, sequences and enum payloads when
-/// [`int_range_mode`] is on, and `0 <=` of the unsigned integers `ty` holds through tuples and
-/// pointers when it is off; and in every mode the code points of its `char`s. `None` when there are
-/// none.
+/// [`int_range_mode`] is on, and `0 <=` of the unsigned integers `ty` holds through tuples,
+/// pointers and sequences when it is off; and in every mode the code points of its `char`s. `None`
+/// when there are none.
 ///
 /// A binding is assumed to have these facts, so a variable that stands for a binding of a proof,
 /// such as a law's, ranges over them: the law's quantifier gets them as a premise. Their
@@ -1755,7 +1738,7 @@ pub type QuantifiedVars = Vec<(chc::UserQuantifiedVarId, chc::Sort)>;
 pub fn int_range_type_formula<FV, W>(
     ty: &Type<FV>,
     value: chc::Term<W>,
-    mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
     defs: &dyn EnumDefProvider,
 ) -> Option<(QuantifiedVars, chc::Formula<W>)>
 where
@@ -1763,6 +1746,34 @@ where
     W: chc::Var,
 {
     let facts = RefinedType::unrefined(ty.clone()).formula_with(Some(defs));
+    facts_formula(facts, value, fresh)
+}
+
+/// The facts of a logic function's value of result type `ty` ([`logic_fn_value_facts`]) as a
+/// formula about `value`, as [`int_range_type_formula`] states those of every value.
+pub fn logic_fn_value_formula<W>(
+    ty: &Type<Closed>,
+    value: chc::Term<W>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> Option<(QuantifiedVars, chc::Formula<W>)>
+where
+    W: chc::Var,
+{
+    facts_formula(logic_fn_value_facts(ty, defs), value, fresh)
+}
+
+/// `facts` about `value`, with a variable `fresh` makes for each existential; `None` when `facts`
+/// is top.
+fn facts_formula<FV, W>(
+    facts: Refinement<FV>,
+    value: chc::Term<W>,
+    mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+) -> Option<(QuantifiedVars, chc::Formula<W>)>
+where
+    FV: chc::Var,
+    W: chc::Var,
+{
     if facts.is_top() {
         return None;
     }
@@ -1781,10 +1792,11 @@ where
     Some((vars, formula.into_formula()))
 }
 
-/// The variable of the element facts of a sequence. They are stated only of a sequence of integers
-/// of a type with a width or of `char`s, so they never nest and one reserved identifier serves.
-fn seq_elem_var() -> chc::UserQuantifiedVarId {
-    chc::UserQuantifiedVarId::from_u32(0xFFFF_0000)
+/// The variable of the element facts of a sequence at nesting `depth` ([`seq_elem_facts`]).
+/// Quantifiers of different depths nest, those of one depth do not; the identifiers are reserved.
+fn seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
+    assert!(depth < 0x1_0000, "sequence nested too deep");
+    chc::UserQuantifiedVarId::from_usize(0xFFFF_0000 + depth)
 }
 
 /// `len(seq) == len`, the length an array type fixes.
@@ -1792,43 +1804,34 @@ pub fn seq_len_atom<V>(len: u64, seq: chc::Term<V>) -> chc::Atom<V> {
     seq.seq_len().equal_to(chc::Term::int(len))
 }
 
-/// `forall i. 0 <= i < len(seq) => range(seq[i])` of a sequence whose element type `elem` is an
-/// integer type with a width whose range is in use ([`int_range`]), or `char` in every mode
-/// ([`char_code_point_formula`]); `None` otherwise.
-pub fn seq_elem_range<T, V>(elem: &Type<T>, seq: chc::Term<V>) -> Option<chc::Formula<V>>
+/// `forall i. 0 <= i < len(v) => facts(v[i])` of a sequence `v`, the value, whose elements have
+/// `facts`, a formula about the value without existentials; `i` is the variable of nesting
+/// `depth`. Top when `facts` is.
+fn seq_elem_facts<FV>(facts: Refinement<FV>, depth: usize) -> Refinement<FV>
 where
-    V: Clone,
+    FV: chc::Var,
 {
-    let i = chc::Term::UserQuantifiedVar(chc::Sort::int(), seq_elem_var());
+    if facts.is_top() {
+        return Refinement::top();
+    }
+    assert!(
+        !facts.has_existentials(),
+        "the facts of an element state no existential"
+    );
+    let var = seq_elem_var(depth);
+    let i = chc::Term::UserQuantifiedVar(chc::Sort::int(), var);
+    let seq = chc::Term::var(RefinedTypeVar::Value);
+    let nth = seq.clone().seq_nth(i.clone());
+    let elem = facts.subst_value_var(|| nth.clone()).body.into_formula();
     let in_bounds = chc::Formula::Atom(chc::Atom::new(
         chc::KnownPred::GREATER_THAN_OR_EQUAL.into(),
         vec![i.clone(), chc::Term::int(0)],
     ))
     .and(chc::Formula::Atom(chc::Atom::new(
         chc::KnownPred::LESS_THAN.into(),
-        vec![i.clone(), seq.clone().seq_len()],
+        vec![i, seq.seq_len()],
     )));
-    let range = match elem {
-        Type::Char => char_code_point_formula(seq.seq_nth(i)),
-        Type::Int(_) | Type::UInt(_) => int_range_formula(elem, seq.seq_nth(i))?,
-        Type::BitVec(_)
-        | Type::Bool
-        | Type::String
-        | Type::Opaque
-        | Type::Never
-        | Type::Param(_)
-        | Type::Alias(_)
-        | Type::Pointer(_)
-        | Type::Function(_)
-        | Type::Tuple(_)
-        | Type::Array(_)
-        | Type::Seq { .. }
-        | Type::Enum(_) => return None,
-    };
-    Some(chc::Formula::forall(
-        vec![(seq_elem_var(), chc::Sort::int())],
-        in_bounds.implies(range),
-    ))
+    chc::Formula::forall(vec![(var, chc::Sort::int())], in_bounds.implies(elem)).into()
 }
 
 /// Whether facts of a type are stated of a value as an assumption (in a clause body) or as an
@@ -1839,19 +1842,31 @@ enum FactsUse {
     Checked,
 }
 
+/// Which facts of a type a traversal states: all of them, all but those of the elements of
+/// sequences ([`logic_fn_value_facts`]), or only those ([`logic_fn_elem_facts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeqElems {
+    With,
+    Without,
+    Only,
+}
+
 /// The enum types nested more deeply than this, through their payloads, get no facts: the bound
 /// of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
 const ENUM_NESTING_LIMIT: usize = 8;
 
 /// What a traversal stating the facts of a type is at: how the facts are used, where the
-/// definitions of enums come from (none: their payloads get no facts) and the enum types whose
-/// payloads enclose the position.
+/// definitions of enums come from (none: their payloads get no facts), the enum types whose
+/// payloads enclose the position and the number of sequences whose elements do.
 struct FactsCx<'a> {
     use_: FactsUse,
     defs: Option<&'a dyn EnumDefProvider>,
     enclosing: Vec<EnumType<Closed>>,
+    seq_depth: usize,
     /// Whether only the facts of `char`s are stated, of no integer.
     chars_only: bool,
+    /// Which facts are stated, of the elements of sequences and of the rest.
+    seq_elems: SeqElems,
     /// A checked enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
 }
@@ -1862,9 +1877,17 @@ impl<'a> FactsCx<'a> {
             use_,
             defs,
             enclosing: Vec::new(),
+            seq_depth: 0,
             chars_only: false,
+            seq_elems: SeqElems::With,
             unsupported: None,
         }
+    }
+
+    /// Whether the facts at the position, outside the elements of sequences, are left out
+    /// ([`SeqElems::Only`]).
+    fn skips_outside_elems(&self) -> bool {
+        self.seq_elems == SeqElems::Only && self.seq_depth == 0
     }
 
     /// Whether the facts of the integers at the position are stated: everywhere when
@@ -1890,6 +1913,68 @@ pub fn type_fact_checks(
         Some(ty) => Err(ty),
         None => Ok(checks),
     }
+}
+
+/// The facts of the value of a logic function of result type `ty` at every argument: those of
+/// every value of `ty` ([`RefinedType::formula_with`]) but for those of the elements of sequences.
+/// Its definition is made total only by the quantifier-free facts of its parameters' types
+/// ([`domain_guard`]), which do not state the elements' either, so an argument whose elements lack
+/// them, such as a value a quantifier binds, may give a value whose elements lack them too (an
+/// identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
+pub fn logic_fn_value_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
+    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+    cx.seq_elems = SeqElems::Without;
+    RefinedType::unrefined(ty.clone()).facts(&mut cx)
+}
+
+/// [`logic_fn_value_facts`] as an obligation, as [`type_fact_checks`] states those of every value.
+pub fn logic_fn_value_fact_checks(
+    ty: &Type<Closed>,
+    defs: &dyn EnumDefProvider,
+) -> Result<Refinement<Closed>, Type<Closed>> {
+    let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    cx.seq_elems = SeqElems::Without;
+    let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+    match cx.unsupported {
+        Some(ty) => Err(ty),
+        None => Ok(checks),
+    }
+}
+
+/// The facts of the elements of the sequences a value of `ty` holds, the part of its facts
+/// ([`RefinedType::formula_with`]) that [`logic_fn_value_facts`] leaves out, in their checked form
+/// (an enum's payload as `forall f. v = C(f) => facts(f)`), which needs no existential, so that it
+/// is stated alike as an obligation, as an assumption and as a premise. A logic function's value
+/// has those of its result type where its arguments have those of their parameters' types, as a
+/// Creusot logic function's `ensures` holds where its `requires` does
+/// (`Analyzer::logic_fn_elem_law`). An enum met again inside its own payload gets none, as in
+/// [`type_fact_checks`]; leaving a part out weakens the premise and the conclusion alike.
+pub fn logic_fn_elem_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
+    let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    cx.seq_elems = SeqElems::Only;
+    RefinedType::unrefined(ty.clone()).facts(&mut cx)
+}
+
+/// [`logic_fn_elem_facts`] of `value`, a value of `ty`, as a formula; `None` when there are none.
+pub fn logic_fn_elem_formula<W>(
+    ty: &Type<Closed>,
+    value: chc::Term<W>,
+    defs: &dyn EnumDefProvider,
+) -> Option<chc::Formula<W>>
+where
+    W: chc::Var,
+{
+    let facts = logic_fn_elem_facts(ty, defs);
+    if facts.is_top() {
+        return None;
+    }
+    assert!(!facts.has_existentials(), "a check states no existential");
+    let formula = facts.body.subst_var(|v| match v {
+        RefinedTypeVar::Value => value.clone(),
+        RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
+        RefinedTypeVar::Free(v) => match v {},
+    });
+    Some(formula.into_formula())
 }
 
 /// The clauses that a value of type `ty`, which `value` states in the scope `builder` holds, has
@@ -1972,20 +2057,36 @@ where
     }
 }
 
-/// The values a quantifier's binder of type `ty` ranges over, as a formula about `value`: the
-/// range of an integer type in use, and the length of an array, also through tuples and pointers,
-/// so that the binder's domain is the type's, as a binding's is. `None` when the type has none.
-/// The code points of a binder's `char`s are stated by [`char_domain_formula`], which also follows
-/// enums and sequences.
-pub fn binder_domain<V>(ty: &Type<Closed>, value: chc::Term<V>) -> Option<chc::Formula<V>>
+/// The values a variable an annotation's `forall` or `exists` binds at type `ty` ranges over, as
+/// a formula about `value`, with the variables it states as existentials (the payloads of enums).
+/// With [`int_range_mode`] on, they are the facts of every value of `ty`
+/// ([`int_range_type_formula`]), which values have in enum payloads too. With it off, a value's
+/// enum payloads have no facts of their integers, so a variable matched against one (`exists(|x|
+/// r == Ok(x))`, `forall(|i| r == Some(i) ==> ..)`) ranges over every integer, and only the
+/// lengths of arrays, through tuples and pointers, and the code points of `char`s
+/// ([`char_domain_formula`]) are stated. An error names an enum whose `char`s cannot be stated.
+pub fn binder_facts_formula<V>(
+    ty: &Type<Closed>,
+    value: chc::Term<V>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> Result<Option<(QuantifiedVars, chc::Formula<V>)>, Type<Closed>>
 where
-    V: Clone,
+    V: chc::Var,
 {
-    if let Some(range) = int_range_formula(ty, value.clone()) {
-        return Some(range);
+    // With the option on, the facts below state the code points too, so `chars` is computed only
+    // for its error.
+    let chars = char_domain_formula(ty, value.clone(), defs)?;
+    if int_range_mode() != IntRange::Off {
+        return Ok(int_range_type_formula(ty, value, fresh, defs));
     }
-    let guard = facts_guard(ty, value, false)?;
-    Some(chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))))
+    let lengths = facts_guard(ty, value, false)
+        .map(|guard| chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))));
+    let facts = match (lengths, chars) {
+        (Some(lengths), Some(chars)) => Some(lengths.and(chars)),
+        (lengths, chars) => lengths.or(chars),
+    };
+    Ok(facts.map(|facts| (Vec::new(), facts)))
 }
 
 /// A value of `ty` that has the facts of its type (`type_fact_checks`), for the value of a logic
@@ -2244,6 +2345,17 @@ pub(super) fn has_range_facts(
     defs: &dyn EnumDefProvider,
     visited: &mut Vec<chc::DatatypeSymbol>,
 ) -> bool {
+    has_facts_within(ty, defs, visited, false)
+}
+
+/// [`has_range_facts`] of a value inside an element of a sequence when `in_elem` is set, where an
+/// array's length is not stated ([`RefinedType::formula`]).
+fn has_facts_within(
+    ty: &Type<Closed>,
+    defs: &dyn EnumDefProvider,
+    visited: &mut Vec<chc::DatatypeSymbol>,
+    in_elem: bool,
+) -> bool {
     let value = chc::Term::<RefinedTypeVar<Closed>>::var(RefinedTypeVar::Value);
     match ty {
         // `visited` holds the enums whose payloads enclose the position.
@@ -2257,17 +2369,17 @@ pub(super) fn has_range_facts(
         }
         Type::Char => true,
         Type::Seq { elem, fixed_len } => {
-            fixed_len.is_some() || seq_elem_range(&elem.ty, value).is_some()
+            (fixed_len.is_some() && !in_elem) || has_facts_within(&elem.ty, defs, visited, true)
         }
         Type::Tuple(ty) => ty
             .elems
             .iter()
-            .any(|elem| has_range_facts(&elem.ty, defs, visited)),
-        Type::Pointer(ty) => has_range_facts(&ty.elem.ty, defs, visited),
+            .any(|elem| has_facts_within(&elem.ty, defs, visited, in_elem)),
+        Type::Pointer(ty) => has_facts_within(&ty.elem.ty, defs, visited, in_elem),
         Type::Enum(ty) if visited.contains(&ty.symbol) => ty
             .args
             .iter()
-            .any(|arg| has_range_facts(&arg.ty, defs, visited)),
+            .any(|arg| has_facts_within(&arg.ty, defs, visited, in_elem)),
         Type::Enum(ty) if int_range_mode() == IntRange::Off && !defs.has_enum_def(&ty.symbol) => {
             false
         }
@@ -2277,7 +2389,7 @@ pub(super) fn has_range_facts(
                 variant
                     .field_tys
                     .iter()
-                    .any(|field_ty| has_range_facts(field_ty, defs, visited))
+                    .any(|field_ty| has_facts_within(field_ty, defs, visited, in_elem))
             });
             visited.pop();
             found
@@ -3361,7 +3473,7 @@ impl<FV> RefinedType<FV> {
     {
         let mut formula = self.refinement.clone();
         match &self.ty {
-            Type::UInt(_) | Type::Int(_) if !cx.states_int_facts() => {}
+            Type::UInt(_) | Type::Int(_) if !cx.states_int_facts() || cx.skips_outside_elems() => {}
             Type::UInt(_) | Type::Int(_) => {
                 let atoms = int_range_atoms(&self.ty, chc::Term::var(RefinedTypeVar::Value))
                     .expect("an integer type");
@@ -3369,25 +3481,37 @@ impl<FV> RefinedType<FV> {
                     formula.push_conj(atom.into());
                 }
             }
+            Type::Char if cx.skips_outside_elems() => {}
             Type::Char => {
                 formula.push_conj(
                     char_code_point_formula(chc::Term::var(RefinedTypeVar::Value)).into(),
                 );
             }
             Type::Seq { elem, fixed_len } => {
-                if let Some(len) = fixed_len.filter(|_| !cx.chars_only) {
+                // An array's length is stated outside the elements of sequences only: inside them
+                // it is left out, which only weakens what is assumed.
+                if let Some(len) = fixed_len
+                    .filter(|_| !cx.chars_only && !cx.skips_outside_elems() && cx.seq_depth == 0)
+                {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
                 }
-                // Integer elements have facts only where the integers' do; a `char`'s are stated
-                // everywhere.
-                if cx.states_int_facts() || matches!(elem.ty, Type::Char) {
-                    if let Some(range) =
-                        seq_elem_range(&elem.ty, chc::Term::var(RefinedTypeVar::Value))
-                    {
-                        formula.push_conj(range.into());
-                    }
+                if cx.seq_elems == SeqElems::Without {
+                    return formula;
                 }
+                // Those of an element are those of a value of its type. Its enums' payloads are
+                // stated in their checked form, `forall f. v = C(f) => facts(f)`, which needs no
+                // existential under the element's quantifier.
+                let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
+                cx.seq_depth += 1;
+                let elem_facts =
+                    RefinedType::unrefined(elem.ty.clone().strip_refinement()).facts(cx);
+                cx.seq_depth -= 1;
+                cx.use_ = use_;
+                formula.push_conj(seq_elem_facts(
+                    elem_facts.map_free_var(|v| match v {}),
+                    cx.seq_depth,
+                ));
             }
             Type::Tuple(ty) => {
                 for (index, elem) in ty.elems.iter().enumerate() {
@@ -3694,17 +3818,11 @@ fn subst_ty_params_in_atom<T, V>(atom: &mut chc::Atom<V>, subst: &TypeParamSubst
 
 /// Substitutes type parameters in all sorts appearing in a formula.
 fn subst_ty_params_in_formula<T, V>(formula: &mut chc::Formula<V>, subst: &TypeParamSubst<T>) {
-    match formula {
-        chc::Formula::Atom(atom) => subst_ty_params_in_atom(atom, subst),
-        chc::Formula::Exists(vars, _) | chc::Formula::Forall(vars, _) => {
-            for (_, sort) in vars {
-                subst_ty_params_in_sort(sort, subst);
-            }
-        }
-        chc::Formula::Not(_)
-        | chc::Formula::And(_)
-        | chc::Formula::Or(_)
-        | chc::Formula::Implies(..) => {}
+    if let chc::Formula::Atom(atom) = formula {
+        subst_ty_params_in_atom(atom, subst);
+    }
+    for sort in formula.sorts_mut() {
+        subst_ty_params_in_sort(sort, subst);
     }
     for f in formula.subformulas_mut() {
         subst_ty_params_in_formula(f, subst);
@@ -3713,43 +3831,8 @@ fn subst_ty_params_in_formula<T, V>(formula: &mut chc::Formula<V>, subst: &TypeP
 
 /// Substitutes type parameters in all sorts appearing in a term.
 fn subst_ty_params_in_term<T, V>(term: &mut chc::Term<V>, subst: &TypeParamSubst<T>) {
-    match term {
-        chc::Term::DatatypeSelector(sel, _) => {
-            for arg in sel.sort.args_mut() {
-                subst_ty_params_in_sort(arg, subst);
-            }
-            subst_ty_params_in_sort(&mut sel.field, subst);
-        }
-        chc::Term::UserDefinedFn(_, sort, _)
-        | chc::Term::SeqEmpty(sort)
-        | chc::Term::UserQuantifiedVar(sort, _)
-        | chc::Term::ArrayLambda(_, sort, _) => subst_ty_params_in_sort(sort, subst),
-        chc::Term::ArrayEmpty(s1, s2) => {
-            subst_ty_params_in_sort(s1, subst);
-            subst_ty_params_in_sort(s2, subst);
-        }
-        chc::Term::DatatypeCtor(s, _, _) => {
-            for arg in s.args_mut() {
-                subst_ty_params_in_sort(arg, subst);
-            }
-        }
-        chc::Term::Null
-        | chc::Term::ForallDefault(_)
-        | chc::Term::Var(_)
-        | chc::Term::Bool(_)
-        | chc::Term::Int(_)
-        | chc::Term::String(_)
-        | chc::Term::Box(_)
-        | chc::Term::Mut(..)
-        | chc::Term::BoxCurrent(_)
-        | chc::Term::MutCurrent(_)
-        | chc::Term::MutFinal(_)
-        | chc::Term::App(..)
-        | chc::Term::Tuple(_)
-        | chc::Term::TupleProj(..)
-        | chc::Term::DatatypeDiscr(..)
-        | chc::Term::ForallFn(..)
-        | chc::Term::IntToBitVec { .. } => {}
+    for sort in term.sorts_mut() {
+        subst_ty_params_in_sort(sort, subst);
     }
     for t in term.subterms_mut() {
         subst_ty_params_in_term(t, subst);

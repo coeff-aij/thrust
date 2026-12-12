@@ -290,12 +290,15 @@ impl Config {
         )
     }
 
-    /// Writes `query` with its `(check-sat)` to `name` in `THRUST_OUTPUT_DIR`, if it is set.
-    pub fn save_query(&self, name: &str, query: &str) -> std::io::Result<()> {
+    /// Writes `query` with its `(check-sat)` to `name` in `THRUST_OUTPUT_DIR`, if it is set,
+    /// after one comment line for each of `notes`. The notes are not part of the query the solver
+    /// reads or the cache keys.
+    pub fn save_query(&self, name: &str, notes: &[String], query: &str) -> std::io::Result<()> {
         let Some(dir) = &self.output_dir else {
             return Ok(());
         };
-        std::fs::write(dir.join(name), format!("{query}\n(check-sat)\n"))
+        let notes: String = notes.iter().map(|note| format!("; {note}\n")).collect();
+        std::fs::write(dir.join(name), format!("{notes}{query}\n(check-sat)\n"))
     }
 
     pub fn is_z3(&self) -> bool {
