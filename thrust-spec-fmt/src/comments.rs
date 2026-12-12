@@ -39,11 +39,17 @@ pub(crate) fn of(text: &str) -> Result<Comments, String> {
     Ok(comments)
 }
 
-/// The comment lines of `text` in order, to check that formatting kept them.
-pub(crate) fn texts(text: &str) -> Result<Vec<String>, String> {
-    let mut runs: Vec<(usize, Vec<String>)> = of(text)?.into_iter().collect();
+/// The comment runs of `text` with the index of the token each stands before, in order, to check
+/// that formatting kept every comment before the same token.
+pub(crate) fn by_token_index(text: &str) -> Result<Vec<(usize, Vec<String>)>, String> {
+    let starts: Vec<usize> = token_spans(text)?.iter().map(|&(start, _)| start).collect();
+    let mut runs = vec![];
+    for (offset, run) in of(text)? {
+        let index = starts.iter().position(|&start| start == offset);
+        runs.push((index.ok_or("a comment stands before no token")?, run));
+    }
     runs.sort();
-    Ok(runs.into_iter().flat_map(|(_, run)| run).collect())
+    Ok(runs)
 }
 
 /// The `//` comments between `start` and `end`, where only whitespace and comments stand.

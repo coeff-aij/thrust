@@ -217,12 +217,14 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
     if debug_check {
         check_formatting(inner, formatted, region.kind)?;
     }
+    // The parentheses the printer adds shift the token indexes, so they are left out here.
+    let (ungrouped, _) = split_markers(formatted)?;
+    if comments::by_token_index(&ungrouped) != comments::by_token_index(inner) {
+        return Err(format!("{PRINTER_FAILED}it moved a comment"));
+    }
     let formatted = formatted
         .replace(GROUP_OPEN_CHAR, "(")
         .replace(GROUP_CLOSE_CHAR, ")");
-    if comments::texts(&formatted) != comments::texts(inner) {
-        return Err(format!("{PRINTER_FAILED}it moved a comment"));
-    }
     Ok((formatted != inner).then_some(formatted))
 }
 

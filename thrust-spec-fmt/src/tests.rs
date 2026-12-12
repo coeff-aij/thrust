@@ -821,3 +821,11 @@ fn formats_a_partial_invariant() {
         "fn f() {\n    thrust_macros::partial_invariant!(|x: i64| x >= 0);\n}\n",
     );
 }
+
+#[test]
+fn comment_check_tells_a_comment_moved_to_another_token() {
+    use super::comments::by_token_index;
+    let before = "a\n// c\n&& b";
+    assert_eq!(by_token_index(before), by_token_index("a\n\n// c\n&&   b"));
+    assert_ne!(by_token_index(before), by_token_index("a\n&&\n// c\nb"));
+}
