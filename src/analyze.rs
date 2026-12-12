@@ -1687,6 +1687,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// Whether a predicate the refinements of `rty` apply is derived, directly or through a
     /// definition, or not defined yet.
     pub fn may_apply_derived<FV>(&self, rty: &rty::RefinedType<FV>) -> bool {
+        self.define_invariants();
         let system = self.system.borrow();
         let mut found = false;
         rty.any_pred(&mut |pred| {
@@ -2804,6 +2805,7 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     fn pred_var_reach<FV>(&self, rty: &rty::RefinedType<FV>) -> chc::PredVarReach {
+        self.define_invariants();
         let system = self.system.borrow();
         let mut reach = chc::PredVarReach::default();
         rty.any_pred(&mut |pred| {
@@ -2985,7 +2987,9 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Gives the system the definitions of the invariant predicates of enum types the facts
-    /// stated so far call ([`rty::EnumDefProvider::define_invariant`]).
+    /// stated so far call ([`rty::EnumDefProvider::define_invariant`]), before the query is
+    /// written and before a question about the definitions a refinement reaches, which takes a
+    /// symbol the system does not define for one that may name an unknown or a derived predicate.
     fn define_invariants(&self) {
         let pending = std::mem::take(&mut self.enum_defs.borrow_mut().pending_invariants);
         let mut system = self.system.borrow_mut();
