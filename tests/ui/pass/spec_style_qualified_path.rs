@@ -1,7 +1,8 @@
 //@check-pass
 //@compile-flags: -Adead_code -Aunused
-// `thrust::qualified_path` leaves a module-qualified path written twice in specifications and
-// those written in code.
+//@rustc-env: THRUST_QUALIFIED_PATH_MIN_USES=3
+// `thrust::qualified_path` leaves a module-qualified path written fewer times in a module's
+// specifications than `THRUST_QUALIFIED_PATH_MIN_USES` says, and those written in code.
 #![deny(thrust::qualified_path)]
 
 pub mod defs {
