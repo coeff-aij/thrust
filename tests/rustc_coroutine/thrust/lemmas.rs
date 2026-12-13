@@ -87,14 +87,6 @@ pub fn l4_all<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usiz
     }
 }
 
-/// L4 for one index.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(distinct::<I>(s, k))]
-#[thrust_macros::ensures(occ::<I>(x, s, k) <= 1)]
-pub fn l4<I: Idx + thrust_models::Model>(x: usize, s: Ghost<IndexVec<u32, I>>, k: usize) {
-    l4_all(s, k);
-}
-
 /// No index is below 0.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
@@ -187,7 +179,7 @@ pub fn below_at_least<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>,
     if b < n {
         below_at_least(s, n, b + 1);
         l3(s, n, b);
-        l4(b, s, n);
+        l4_all(s, n);
     } else {
         all_below(s, n, b);
     }
@@ -196,12 +188,12 @@ pub fn below_at_least<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>,
 /// An index that the first `k` entries count is the index of one of them.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(
+#[thrust_macros::ensures(forall(|x: USize|
     occ::<I>(x, s, k) >= 1 ==> exists(|j: Int| 0 <= j && j < k && I::index_logic(s[j]) == x)
-)]
-pub fn occurs<I: Idx + thrust_models::Model>(x: usize, s: Ghost<IndexVec<u32, I>>, k: usize) {
+))]
+pub fn occurs<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, k: usize) {
     if k > 0 {
-        occurs(x, s, k - 1);
+        occurs(s, k - 1);
     }
 }
 
@@ -219,7 +211,7 @@ pub fn index_occurs<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n
     l4_all(s, n);
     l5(s, n, i);
     l3(s, n, i);
-    occurs(i, s, n);
+    occurs(s, n);
 }
 
 /// The pigeonhole principle: `n` distinct indices below `n` hold every index below `m <= n`.
