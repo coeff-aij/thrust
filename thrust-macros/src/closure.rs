@@ -10,8 +10,11 @@
 //! );
 //! ```
 //!
-//! Rust attributes cannot sit on a closure expression, so the clauses are written
-//! inside the macro. The expansion prepends `#[thrust::formula_fn]` companions and
+//! The clauses are written inside the macro, or as attributes on the closure expression
+//! (`#[thrust_macros::requires(..)] #[thrust_macros::ensures(..)] #[thrust_macros::captures(..)]
+//! |x: i32| -> i32 { .. }`; the driver enables `stmt_expr_attributes` and `proc_macro_hygiene`):
+//! an attribute form is rewritten into the `closure!` call with the same clauses
+//! ([`attributes_to_macro`]), so there is one expansion. The expansion prepends `#[thrust::formula_fn]` companions and
 //! `#[thrust::requires_path]` / `#[thrust::ensures_path]` path statements to the
 //! closure body — the markers the plugin already reads for named `fn` specs (see
 //! `spec.rs`). Each clause is optional (an omitted one leaves that side inferred)
@@ -373,4 +376,72 @@ fn conjoin(preds: Vec<TokenStream2>) -> Option<TokenStream2> {
             quote!((#pred))
         })
         .reduce(|acc, pred| quote!(#acc && #pred))
+}
+
+/// The clause an attribute on a closure expression stands for, or `None` for another attribute:
+/// `#[thrust_macros::requires(..)]` and its `ensures`, `captures` and `closure_hist_inv` siblings
+/// (`hist_inv` is taken by the function-like macro of that name).
+fn clause_of_attribute(attr: &syn::Attribute) -> Option<&'static str> {
+    let segments: Vec<_> = attr.path().segments.iter().collect();
+    match segments.as_slice() {
+        [krate, _] if krate.ident == "thrust_macros" => {}
+        [_] => {}
+        _ => return None,
+    }
+    let name = &segments.last()?.ident;
+    ["requires", "ensures", "captures", "hist_inv"]
+        .into_iter()
+        .find(|clause| match *clause {
+            "hist_inv" => name == "closure_hist_inv",
+            clause => name == clause,
+        })
+}
+
+/// The `closure!` call a closure expression carrying clause attributes stands for, or `None`
+/// when it carries none. The clauses keep the order they are written in, and the other
+/// attributes stay on the call.
+pub fn attributes_to_macro(closure: &syn::ExprClosure) -> syn::Result<Option<syn::Expr>> {
+    let mut clauses = Vec::new();
+    let mut rest = Vec::new();
+    for attr in &closure.attrs {
+        match clause_of_attribute(attr) {
+            Some(clause) => {
+                let tokens = &attr.meta.require_list()?.tokens;
+                let clause = quote::format_ident!("{}", clause);
+                clauses.push(quote!(#clause(#tokens),));
+            }
+            None => rest.push(attr),
+        }
+    }
+    if clauses.is_empty() {
+        return Ok(None);
+    }
+    let mut bare = closure.clone();
+    bare.attrs.clear();
+    Ok(Some(syn::parse_quote!(
+        #(#rest)* ::thrust_macros::closure!(#(#clauses)* #bare)
+    )))
+}
+
+/// Expands one clause attribute written on a closure expression (`name` is its kind and `attr`
+/// its arguments), the outermost of the attributes on it, or `None` when `item` is no closure.
+pub fn expand_attribute(name: &str, attr: TokenStream, item: TokenStream) -> Option<TokenStream> {
+    use syn::parse::Parser as _;
+    let parse = |input: ParseStream| -> syn::Result<syn::ExprClosure> {
+        let attrs = input.call(syn::Attribute::parse_outer)?;
+        let mut closure: syn::ExprClosure = input.parse()?;
+        closure.attrs = attrs;
+        Ok(closure)
+    };
+    let mut closure = parse.parse(item).ok()?;
+    let name = quote::format_ident!("{}", name);
+    let attr = TokenStream2::from(attr);
+    closure
+        .attrs
+        .insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
+    Some(match attributes_to_macro(&closure) {
+        Ok(Some(expr)) => expr.into_token_stream().into(),
+        Ok(None) => unreachable!("the attribute just added is a clause"),
+        Err(e) => e.to_compile_error().into(),
+    })
 }

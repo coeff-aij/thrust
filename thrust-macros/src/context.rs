@@ -538,6 +538,12 @@ impl VisitMut for ContextInjector<'_> {
                 return;
             }
         }
+        if let syn::Expr::Closure(closure) = expr {
+            // A closure with clause attributes is its `closure!` call, which gets the context.
+            if let Ok(Some(call)) = crate::closure::attributes_to_macro(closure) {
+                *expr = call;
+            }
+        }
         crate::loop_label::reject_in_labelled(expr);
         if let syn::Expr::ForLoop(for_loop) = expr {
             if let Some(desugared) = crate::for_loop::desugar(for_loop) {
