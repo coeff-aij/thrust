@@ -15,12 +15,24 @@ use crate::rustc_index::{Idx, IndexVec};
 
 pub use crate::case_study::index_lib::index_count::*;
 
+/// An `Idx` value's index is not negative.
+#[thrust_macros::lemma]
+#[thrust_macros::ensures(I::index_logic(x) >= 0)]
+fn index_logic_nonneg<I: Idx + thrust_models::Model>(x: I) {
+    I::index_logic_is(&x);
+}
+
 /// The index of an entry of an `IndexVec<u32, I>` is the one `Idx::index_logic` gives.
 #[thrust_macros::context]
 impl<I: Idx + thrust_models::Model> IndexSeq for IndexVec<u32, I> {
     #[thrust_macros::logic]
     fn at(self, i: USize) -> USize {
         I::index_logic(self[i])
+    }
+
+    #[thrust_macros::law]
+    fn at_nonneg(s: &IndexVec<u32, I>, i: USize) {
+        thrust_macros::use_lemma!(forall(|x: I| index_logic_nonneg(x)));
     }
 }
 

@@ -19,4 +19,9 @@ pub type USize = thrust_models::model::UIntN<64>;
 pub trait IndexSeq: thrust_models::Model {
     #[thrust_macros::logic]
     fn at(self, i: USize) -> USize;
+
+    /// An index is not negative, which a generic proof cannot read off the result type of `at`.
+    #[thrust_macros::law]
+    #[thrust_macros::ensures(Self::at(*s, i) >= 0)]
+    fn at_nonneg(s: &Self, i: USize);
 }
