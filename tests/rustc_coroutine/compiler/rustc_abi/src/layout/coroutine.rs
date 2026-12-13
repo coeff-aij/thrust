@@ -1089,12 +1089,12 @@ fn weighs_always_sized_of<
 )]
 #[thrust_macros::requires(
     super::weight_total::<FieldIdx, F>(new)
-        == ww + crate::case_study::weights::weight_at::<LocalIdx>(
+        == ww + crate::case_study::weights::weight_at::<IndexVec<u32, LocalIdx>>(
             super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), picked, c)
 )]
 #[thrust_macros::requires(
     0 <= ww
-        && 0 <= crate::case_study::weights::weight_at::<LocalIdx>(
+        && 0 <= crate::case_study::weights::weight_at::<IndexVec<u32, LocalIdx>>(
             super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), picked, c)
         && (repr).align == None
 )]
@@ -1104,7 +1104,7 @@ fn weighs_always_sized_of<
             &fs, *vf, *assignments, SavedLocalEligibility::Assigned(index), local_layouts)
             || (0 <= weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
                 && weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
-                    + crate::case_study::weights::weight_at::<LocalIdx>(
+                    + crate::case_study::weights::weight_at::<IndexVec<u32, LocalIdx>>(
                         super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), picked, c)
                     <= super::weight_total::<LocalIdx, F>(local_layouts)))
 )]
@@ -1193,8 +1193,8 @@ fn variant_weights_ok<
     prefix_align: AbiAlign,
 ) -> bool {
     0 <= super::weight_total::<FieldIdx, F>(new)
-        - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
-        && lemmas::distinct::<LocalIdx>(*picked, (*picked).len())
+        - weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
+        && lemmas::distinct::<IndexVec<u32, LocalIdx>>(*picked, (*picked).len())
         && forall(|j: USize| !(0 <= j && j < (*picked).len())
             || (<LocalIdx as Idx>::index_logic((*picked)[j]) < (*local_layouts).len()
                 && forall(|vi: <VariantIdx as thrust_models::Model>::Ty|
@@ -1205,7 +1205,7 @@ fn variant_weights_ok<
                 || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
                 || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
             && 3 * (super::weight_total::<FieldIdx, F>(new)
-                    - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
+                    - weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
                     + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
                 + pow2(qa) + pow2(qi) < b)
         && (*repr).align == None
@@ -1227,8 +1227,8 @@ fn variant_weights_ok<
         && (*assignments).len() == (*local_layouts).len()
         && super::weight_total::<FieldIdx, F>(new)
             == super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                + weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
-        && lemmas::distinct::<LocalIdx>(*picked, (*picked).len())
+                + weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
+        && lemmas::distinct::<IndexVec<u32, LocalIdx>>(*picked, (*picked).len())
         && forall(|j: USize| !(0 <= j && j < (*picked).len())
             || (<LocalIdx as Idx>::index_logic((*picked)[j]) < (*local_layouts).len()
                 && exists(|li: USize| li == <LocalIdx as Idx>::index_logic((*picked)[j]) && DenseBitSet::<LocalIdx>::mem(*ineligible_locals, li))))
@@ -1322,7 +1322,7 @@ fn variant_fits_of_atoms<
     let repr_g = thrust_macros::ghost!(|repr: &ReprOptions| -> ReprOptions { *repr });
     let ww = thrust_macros::ghost!(|new: &IndexVec<FieldIdx, F>, local_layouts: &IndexSlice<LocalIdx, F>, picked: &IndexVec<u32, LocalIdx>| -> Int {
         super::weight_total::<FieldIdx, F>(new)
-            - weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
+            - weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
     });
     let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<LocalIdx, F>| -> Seq<Int> {
         super::weight_seq::<F>(*local_layouts, (*local_layouts).len())
@@ -1435,11 +1435,11 @@ fn prefix_fits_in_any_order<
 // entries is, for the `distinct` step of `promote_locals`' loop. It goes with that step
 // (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
 #[thrust_macros::lemma]
-#[thrust_macros::requires(lemmas::distinct::<I>(old, k))]
+#[thrust_macros::requires(lemmas::distinct::<IndexVec<u32, I>>(old, k))]
 #[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || <I as Idx>::index_logic(old[j]) != <I as Idx>::index_logic(x)))]
 #[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || new[j] == old[j]))]
 #[thrust_macros::requires(k < new.len() && new[k] == x)]
-#[thrust_macros::ensures(lemmas::distinct::<I>(new, k + 1))]
+#[thrust_macros::ensures(lemmas::distinct::<IndexVec<u32, I>>(new, k + 1))]
 fn distinct_after_push<I: Idx + thrust_models::Model>(
     old: thrust_models::Ghost<IndexVec<u32, I>>,
     new: thrust_models::Ghost<IndexVec<u32, I>>,
@@ -1485,14 +1485,14 @@ fn distinct_after_push<I: Idx + thrust_models::Model>(
 #[thrust_macros::ensures(forall(|k: USize| !(0 <= k && k <= (!prefix_layouts).len()) || <FieldIdx as Idx>::can_new(k)))]
 #[thrust_macros::ensures(layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &!prefix_layouts))]
 #[thrust_macros::ensures(
-    lemmas::distinct::<LocalIdx>(result, result.len())
+    lemmas::distinct::<IndexVec<u32, LocalIdx>>(result, result.len())
         && result.len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
         && forall(|j: USize| !(0 <= j && j < result.len())
             || (<LocalIdx as Idx>::index_logic(result[j]) < (*local_layouts).len()
                 && DenseBitSet::<LocalIdx>::mem(*ineligible_locals, <LocalIdx as Idx>::index_logic(result[j]))))
         && super::weight_total::<FieldIdx, F>(&!prefix_layouts)
             == super::weight_total::<FieldIdx, F>(&*prefix_layouts) + F::weight_of(tag_layout)
-                + weights::weight_at::<LocalIdx>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), result, result.len())
+                + weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), result, result.len())
 )]
 #[thrust_macros::context]
 #[thrust::split_goals]
@@ -1571,7 +1571,7 @@ fn promote_locals<
                     && forall(|k: USize| 0 <= k && k < (*local_layouts).len() ==> <LocalIdx as Idx>::can_new(k))
                     && (*current).len() == (*prefix_layouts.at_entry()).len() + 1 + produced.len()
                     && picked.len() == produced.len()
-                    && lemmas::distinct::<LocalIdx>(picked, picked.len())
+                    && lemmas::distinct::<IndexVec<u32, LocalIdx>>(picked, picked.len())
                     && forall(|k: USize| !(0 <= k && k < (*prefix_layouts.at_entry()).len())
                         || (*current)[k] == (*prefix_layouts.at_entry())[k])
                     && (*current)[(*prefix_layouts.at_entry()).len()] == tag_layout
@@ -1586,7 +1586,7 @@ fn promote_locals<
                     && super::weight_total::<FieldIdx, F>(&*current)
                         == super::weight_total::<FieldIdx, F>(&*prefix_layouts.at_entry())
                             + F::weight_of(tag_layout)
-                            + weights::weight_at::<LocalIdx>(ts, picked, picked.len())
+                            + weights::weight_at::<IndexVec<u32, LocalIdx>>(ts, picked, picked.len())
             }
         );
         // Temporary (triage): the loop's `produces` for the history with this item, stated where
@@ -1681,7 +1681,7 @@ fn promote_locals<
         picked.push(local);
         let picked_after = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
         thrust_macros::use_lemma!(distinct_after_push(picked_before, picked_after, picked_len, local));
-        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>| lemmas::distinct::<LocalIdx>(picked, picked.len()));
+        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>| lemmas::distinct::<IndexVec<u32, LocalIdx>>(picked, picked.len()));
         thrust_macros::use_lemma!(weights::weight_at_common_prefix(ts, picked_before, picked_after, picked_len));
         // The invariant's weight equation in three steps: the layouts' total grows by the pushed
         // layout's weight, which is the entry of `ts` at the new local, and the picked entries'
@@ -1697,8 +1697,8 @@ fn promote_locals<
         );
         thrust_macros::proof_assert!(
             |ts: thrust_models::Ghost<Seq<Int>>, picked: IndexVec<u32, LocalIdx>, picked_before: thrust_models::Ghost<IndexVec<u32, LocalIdx>>, local: LocalIdx, picked_len: usize|
-                weights::weight_at::<LocalIdx>(ts, picked, picked.len())
-                    == weights::weight_at::<LocalIdx>(ts, picked_before, picked_len) + ts[<LocalIdx as Idx>::index_logic(local)]
+                weights::weight_at::<IndexVec<u32, LocalIdx>>(ts, picked, picked.len())
+                    == weights::weight_at::<IndexVec<u32, LocalIdx>>(ts, picked_before, picked_len) + ts[<LocalIdx as Idx>::index_logic(local)]
         );
     }
     let picked_ghost = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
@@ -1801,12 +1801,12 @@ fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
                                     && forall(|k: USize| 0 <= k && k <= n ==> <FieldIdx as Idx>::can_new(k))
                                     && forall(|k: USize, i: USize|
                                         0 <= k && k < n && <FieldIdx as Idx>::index_is(order[k], i) ==> i < n)
-                                    && lemmas::distinct::<FieldIdx>(order, n)
+                                    && lemmas::distinct::<IndexVec<u32, FieldIdx>>(order, n)
                                     && in_memory_order_a.len() + in_memory_order_b.len() == produced.len()
                                     && produced.len() <= n
                                     && n <= 4294967295usize
                                     && in_memory_order_b.len()
-                                        == lemmas::cnt_ge::<FieldIdx>(order, produced.len(), <FieldIdx as Idx>::index_logic(b_start))
+                                        == lemmas::cnt_ge::<IndexVec<u32, FieldIdx>>(order, produced.len(), <FieldIdx as Idx>::index_logic(b_start))
                                     && forall(|k: USize|
                                         0 <= k && k < in_memory_order_b.len() ==> <FieldIdx as Idx>::index_logic(in_memory_order_b[k])
                                                 < n - <FieldIdx as Idx>::index_logic(b_start))
