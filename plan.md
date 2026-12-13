@@ -115,6 +115,10 @@ Names: existing `l3`, `l4`, `l5`, `l0`, `l6`, `absent` become `<op>_<property>` 
   or element equality) which stay in the case study and call the library.
 - Renames (step 5) are a follow-up PR. D131 and reported numbers untouched; the PR lists the count change.
 - Limits: CARGO_BUILD_JOBS=2, at most 1 solver container; commit locally at each step.
-- Next step: step 1 (definitions + `IndexSeq` impl for `IndexVec<u32, I>` in thrust/lemmas.rs; trait method
-  `at(self, i: Int) -> USize` if mixed Int/USize indexing typechecks, else `i: USize`). Baseline emission: run
-  ~/Remotes/thrust-research/scripts/emission_diff.py with the develop binary on a copy of tests/ at 5820bfb4 before editing.
+- Done: steps 1-2 (library in tests/lib, `IndexSeq::at(self, i: USize)` plus law `at_nonneg`, whose proof in
+  thrust/lemmas.rs goes through the lemma `index_logic_nonneg`), call sites use `::<IndexVec<u32, L>>`.
+  Findings: stub emission is not name-only (the lemmas are generic over `S`, so forall sorts and goal counts shift:
+  weights root 235 -> 237 goals); the check is the solver on the changed roots. Quantifier binders over
+  `at` are `USize` (the trait takes `USize`; `Int`/`UInt` do not convert).
+- Next: solver on pass/fail weights and selection_weights (running, log ~/.cache/libx/ui-w.log); then step 3
+  (ui copies lemma_count_* and probes/permutation_split.rs use the library), step 6 docs, draft PR.
