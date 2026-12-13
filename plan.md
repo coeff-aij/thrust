@@ -360,3 +360,37 @@ be reduced there, in order:
 
 So the "second round" is folded into the sweep and into (i); no selection-specific work is
 planned beyond it.
+
+# Part 3: state (12/13 night; resume from here)
+
+Build: fork worktree at origin/develop 5820bfb4 plus branch commits 80620964 (occurs, l4) and 86346325
+(`SelectedMap`); solver image coar:latest = coar:51cd35885 (id 7f7d253f3f98); runs at 4 CPUs/16 GB
+(`THRUST_PCSAT_CPUS=4 THRUST_PCSAT_MEMORY=16g`), 300 s a part, `THRUST_CACHE_DIR` (scratch dir, salt
+7f7d253f3f98). Earlier timeouts (layout parts 501/750 and 316 to 323/750, `selection_weight_bound`
+part 145/146) were runs at 2 CPUs/16 GB on the previous image.
+
+Verified:
+- `lemmas` root (pass and fail): ok (80620964, 2 CPUs).
+- `selection_weight_bound` alone: develop 144 parts all answered; 80620964 144 parts all answered.
+- `promote_locals` + `combine_offsets` (text identical on develop and the branch): 339 parts all answered.
+- `counts` root emission with `SelectedMap`: 294 parts equal to develop's modulo comment lines.
+- Removal trial 1 (the `produces` proof_asserts of `promote_locals`, 69 lines): rejected, part 260/260
+  (`IndexVec::push` goal) Timeout(300s).
+- Removal trial 2 (the `distinct` steps of `promote_locals`: the proof_assert that the new local is none of
+  those picked, the `use_lemma!(distinct_after_push ..)`, the `distinct` proof_assert): 265 parts all
+  answered on coar:51cd35885. The then unused lemma `distinct_after_push` is deleted, with its name in the
+  `THRUST_VERIFY_ONLY` lists of the pass root, fail twins and patches, and the README sentence.
+  Reason it was tried: the steps were added 12/05 for the solver gap and fptprove 8143bf7f3d (12/06,
+  graph option candidates on in pcsat_thrust.json) gave a gain on the univariant family.
+
+Pending: confirmation run of the final tree on `promote_locals` (`/tmp/.../lu/t3.log` in the scratch
+directory; its log ends with `done` when finished); full `layout` pass and fail twin at 4 CPUs/16 GB, one
+container (about 1,600 s summed solver time for the pass root); `check.sh` is clean.
+
+Next step: if the confirmation run answers every part, run the `layout` pass root and its fail twin once
+(`THRUST_UI_CASE_STUDY=1 THRUST_UI_THREADS=1 THRUST_PCSAT_CPUS=4 THRUST_PCSAT_MEMORY=16g COAR_IMAGE=coar:latest
+cargo test --test ui -- rustc_coroutine/layout.rs`), then push the branch.
+Candidates not tried (no fptprove change points to them): the remaining `Temporary (triage)` steps of
+`univariant_biased` (added 12/04; the root is not `sat` on the current build), `layout.rs:2321`/`2402`
+(named solver gaps with no later fix found), `runs_to_completion` for the three `exists(visited, ..)` copies in
+`thrust/iter.rs` (changes emission; needs a verdict run).
