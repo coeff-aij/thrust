@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::ensures;
 use thrust_models::Model;
 // `sides` has no contract, so a call at `T` takes no type from the default body, which `Sq`
 // overrides: it accepts any argument and says nothing of the result.
@@ -22,7 +23,7 @@ impl Shape for Sq {
     }
 }
 
-#[thrust_macros::ensures(true)]
+#[ensures(true)]
 fn f<T: Shape>(s: &T) -> u32 {
     s.sides()
 }

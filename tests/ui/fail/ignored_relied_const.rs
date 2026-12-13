@@ -3,6 +3,7 @@
 
 // `h`'s trusted contract, which `main` relies on at `S`, holds only where the code `T` brings meets
 // its specification: `T::F`, a constant that depends on `T`, is a pointer to the ignored `ig`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -24,8 +25,8 @@ impl Tr for S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == true)]
+#[requires(true)]
+#[ensures(result == true)]
 fn h<T: Tr>(_a: &T) -> bool {
     (T::F)()
 }

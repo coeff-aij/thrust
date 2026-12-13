@@ -7,31 +7,32 @@
 // loop invariant is inferred, not written; it is verified here in isolation, over the abstract
 // `I`, with no call site (`Map` and `Range` are unused). Composing this inference with the
 // `Map`-wrapped call site of `running_example.rs` times out on this build.
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::model::{Closure, Mut};
 use thrust_models::{exists, forall, Model};
 
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     // `step` relates one call of `next` to its successor state, so an invariant guarded by it
     // is not preserved by `next`. `produces` is monotone under `next`, which is what makes the
     // guard inductive.
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
-    #[thrust_macros::ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
     /// `item` is among what `self` may still produce.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool;
 }
 
@@ -61,19 +62,19 @@ where
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <I::Item as Model>::Ty|
             !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         exists(|i: <I::Item as Model>::Ty| {
             I::step(self.iter, i, dist.iter)
@@ -83,7 +84,7 @@ where
         && self.func == dist.func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         exists(|j: <I::Item as Model>::Ty| {
             I::produces(self.iter, j)
@@ -116,17 +117,17 @@ impl Iterator for Range {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         !((*self).start < (*self).end) && (*self) == (!self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         self.start < self.end
         && item == self.start
@@ -134,16 +135,16 @@ impl Iterator for Range {
         && dist.end == self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         self.start <= item && item < self.end
     }
 }
 
 // A generic consumer over any `Iterator`, with an inferred (not written) loop invariant.
-#[thrust_macros::context]
-#[thrust_macros::requires(I::invariant(*it))]
-#[thrust_macros::ensures(I::invariant(!it))]
+#[context]
+#[requires(I::invariant(*it))]
+#[ensures(I::invariant(!it))]
 fn count<I: Iterator + Model>(it: &mut I) -> usize
 where
     I::Item: Model,

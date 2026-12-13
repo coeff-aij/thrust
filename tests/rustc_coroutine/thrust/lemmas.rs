@@ -6,6 +6,8 @@
 //! the pigeonhole principle over the same counts, that `n` distinct indices below `n` hold every
 //! index below `n`, which `univariant_biased`'s memory order needs.
 
+use thrust_macros::{ensures, lemma, logic, requires};
+use thrust_models::Model;
 use crate::thrust_models;
 use thrust_models::{forall, Ghost};
 
@@ -15,15 +17,15 @@ use crate::rustc_index::{Idx, IndexVec};
 pub use crate::case_study::index_lib::index_count::*;
 
 /// An `Idx` value's index is not negative.
-#[thrust_macros::lemma]
-#[thrust_macros::ensures(I::index_logic(x) >= 0)]
-fn index_logic_nonneg<I: Idx + thrust_models::Model>(x: I) {
+#[lemma]
+#[ensures(I::index_logic(x) >= 0)]
+fn index_logic_nonneg<I: Idx + Model>(x: I) {
     I::index_logic_is(&x);
 }
 
 /// The index of an entry of an `IndexVec<u32, I>` is the one `Idx::index_logic` gives.
-impl<I: Idx + thrust_models::Model> IndexSeq for IndexVec<u32, I> {
-    #[thrust_macros::logic]
+impl<I: Idx + Model> IndexSeq for IndexVec<u32, I> {
+    #[logic]
     fn at(self, i: USize) -> USize {
         I::index_logic(self[i])
     }
@@ -36,21 +38,20 @@ impl<I: Idx + thrust_models::Model> IndexSeq for IndexVec<u32, I> {
 
 /// The other half of the permutation split: of `n` distinct indices below `n`, at most `n - b`
 /// are at least `b`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(b <= n && distinct::<IndexVec<u32, I>>(s, n))]
-#[thrust_macros::requires(forall(|p: USize, i: USize|
-    0 <= p && p < n && <I as Idx>::index_is(s[p], i) ==> i < n))]
-#[thrust_macros::ensures(cnt_ge::<IndexVec<u32, I>>(s, n, b) <= n - b)]
-pub fn permutation_split_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize, b: usize) {
+#[lemma]
+#[requires(b <= n && distinct::<IndexVec<u32, I>>(s, n))]
+#[requires(forall(|p: USize, i: USize| 0 <= p && p < n && <I as Idx>::index_is(s[p], i) ==> i < n))]
+#[ensures(cnt_ge::<IndexVec<u32, I>>(s, n, b) <= n - b)]
+pub fn permutation_split_le<I: Idx + Model>(s: Ghost<IndexVec<u32, I>>, n: usize, b: usize) {
     below_at_least(s, n, b);
     l6(s, n, b);
 }
 
 /// `distinct` from injectivity stated by `index_is`, as univariant's `arbitrary_of` states it.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|k: USize, k2: USize, i: USize|
+#[lemma]
+#[requires(forall(|k: USize, k2: USize, i: USize|
     0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && <I as Idx>::index_is(s[k], i)
     ==> !<I as Idx>::index_is(s[k2], i)))]
-#[thrust_macros::ensures(distinct::<IndexVec<u32, I>>(s, n))]
-pub fn distinct_of_injective<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize) {
+#[ensures(distinct::<IndexVec<u32, I>>(s, n))]
+pub fn distinct_of_injective<I: Idx + Model>(s: Ghost<IndexVec<u32, I>>, n: usize) {
 }

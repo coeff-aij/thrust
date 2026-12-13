@@ -1,8 +1,9 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(true)]
 #[thrust::trusted]
 fn rand() -> i64 { unimplemented!() }
 

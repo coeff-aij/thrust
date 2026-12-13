@@ -2,14 +2,15 @@
 //@compile-flags: -C debug-assertions=off
 //@no-rustfix
 
+use thrust_macros::{ensures, requires};
 pub enum X<'a, 'b> {
     A(&'a mut i64),
     B(&'b mut i64),
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn rand() -> i64 { unimplemented!() }
 
 fn x(i: &mut i64) -> X {

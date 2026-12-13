@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -Adead_code -Aunused
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::predicate;
 use thrust_models::Model;
 // A generic caller at `T := Even` calls an impl method that assumes the invariant, with an odd
 // value.
@@ -8,7 +9,7 @@ use thrust_models::Model;
 struct Even(i64);
 impl Model for Even { type Ty = Self; }
 impl Invariant for Even {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.0 % 2 == 0
     }

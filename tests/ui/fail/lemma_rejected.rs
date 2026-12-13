@@ -2,80 +2,81 @@
 
 // What would let a lemma fail to terminate, or `use_lemma!` assume a contract nothing proves.
 
-#[thrust_macros::lemma]
-#[thrust_macros::ensures(false)]
+use thrust_macros::{ensures, lemma};
+#[lemma]
+#[ensures(false)]
 fn circular(k: usize) {
     circular(k) //~ ERROR: a lemma calling itself needs #[thrust_macros::variant(..)]
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::ensures(false)]
+#[lemma]
+#[ensures(false)]
 fn spin() {
     loop {} //~ ERROR: a lemma or a law's proof cannot contain a loop
 }
 
 fn helper() {}
 
-#[thrust_macros::lemma]
+#[lemma]
 fn calls_helper() {
     helper() //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 fn writes_through_raw(x: i64) {
     let p = &raw const x; //~ ERROR: a lemma cannot contain an `unsafe` block or a raw pointer
     unsafe { *(p as *mut i64) = 5 } //~ ERROR: a lemma cannot contain an `unsafe` block or a raw pointer
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 unsafe fn unsafe_lemma() {} //~ ERROR: a lemma cannot be unsafe
 
-#[thrust_macros::lemma]
+#[lemma]
 fn takes_mut(_x: &mut i64) {} //~ ERROR: a lemma cannot take a `&mut`
 
 struct Wrapped<'a>(&'a mut i64);
 
-#[thrust_macros::lemma]
+#[lemma]
 fn takes_wrapped_mut(w: Wrapped) { //~ ERROR: a lemma cannot take a `&mut`
     *w.0 = 5;
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 fn takes_closure<F: FnOnce(i64) -> i64>(f: F) {
     let _ = Some(1i64).map(f); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 fn calls_back<T: Ord>(a: T, b: T) {
     let _ = std::cmp::max(a, b); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 fn passes_function() {
     let _ = Some(1i64).map(diverges_at); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 fn ping(k: usize) {
     pong(k)
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 fn pong(k: usize) {
     ping(k) //~ ERROR: mutual recursion between lemmas is not supported
 }
 
-#[thrust_macros::ensures(false)]
+#[ensures(false)]
 fn diverges() {
     loop {}
 }
 
-#[thrust_macros::ensures(false)]
+#[ensures(false)]
 fn diverges_at(_x: i64) -> i64 {
     loop {}
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 fn fact() {}
 
 fn more_than_a_lemma_call(mut x: i64) -> i64 {

@@ -6,8 +6,9 @@
 // wrong item (no answer in 120 s on `Some(6)`), so the fail twin breaks the predicate instead.
 // Fail twin: the predicate has a precondition, which `filter` does not allow (as in Creusot).
 
+use thrust_macros::closure;
 fn main() {
-    let c = thrust_macros::closure!(
+    let c = closure!(
         requires(*x >= 0),
         ensures(result == (*x >= 5)),
         |x: &i64| -> bool { *x >= 5 },

@@ -4,9 +4,10 @@
 
 // A type parameter instantiated with a trait object is rejected: the callee's contract and the
 // laws of its bounds would be assumed of `dyn Shape`.
+use thrust_macros::ensures;
 use thrust_models::Model;
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
@@ -22,7 +23,7 @@ impl Shape for Tri {
     }
 }
 
-#[thrust_macros::ensures(result >= 3)]
+#[ensures(result >= 3)]
 fn g<T: ?Sized + Shape>(s: &T) -> u32 {
     s.sides()
 }

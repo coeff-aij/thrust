@@ -6,6 +6,7 @@
 // `requires` is `inv`; `inv` states the closure's `pre!` of every item left, so the call
 // discharges the closure's obligation, as Creusot's `Filter` keeps the closure's precondition in
 // its type invariant (creusot-std/src/std/iter/filter.rs).
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Closure, Seq}};
 use thrust_models::model::Int;
 
@@ -35,18 +36,18 @@ impl<P: Fn(&i64) -> bool> Iterator for Keep<P> {
 }
 
 impl<P: Fn(&i64) -> bool> IteratorSpec for Keep<P> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.0 <= self.1
         && forall(|x: Int| !(self.0 <= x && x < self.1) || thrust_macros::pre!(self.2(&x)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.1 == o.1 && self.2 == o.2 && self.0 <= o.0 && o.0 <= o.1
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).0 >= (*self).1 && *self == !self
     }

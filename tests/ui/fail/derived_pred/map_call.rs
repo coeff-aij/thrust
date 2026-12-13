@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{closure, ensures, predicate, requires};
 use thrust_models::Model;
 // The fail twin of `pass/derived_pred/map_call`: the mapper needs `x > 1`, which the first item
 // of `1..5` does not meet. The derived `Range::produces` cannot excuse it, since any solution
@@ -15,26 +16,26 @@ use thrust_models::{exists, forall};
 trait Iterator {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
-    #[thrust_macros::ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -67,19 +68,19 @@ where
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <<I as Iterator>::Item as Model>::Ty|
             !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         exists(|i: <<I as Iterator>::Item as Model>::Ty|
             I::step(self.iter, i, dist.iter)
@@ -88,7 +89,7 @@ where
             && self.func == dist.func)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         exists(|j: <<I as Iterator>::Item as Model>::Ty|
             I::produces(self.iter, j)
@@ -120,12 +121,12 @@ impl Iterator for Range {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         !((*self).start < (*self).end) && *self == !self
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         self.start < self.end
         && self.end == dist.end
@@ -137,7 +138,7 @@ impl Iterator for Range {
 // The call site the guard is for: the mapper is only defined for positive
 // arguments, and every item a `1..5` range can produce is positive.
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(x > 1),
         ensures(result == x + 1),
         |x: isize| -> isize { x + 1 },

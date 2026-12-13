@@ -19,26 +19,26 @@
  // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`). The predicates the
  // contracts pass on unchanged are `#[thrust::opaque]`, so the solver reads them through the
  // contracts instead of unfolding them; so is `layout_pre`, which `univariant`'s body reveals, and
-@@ -27,7 +28,8 @@
+@@ -32,7 +33,8 @@
  use rustc_abi::{HasDataLayout, LayoutCalculator, LayoutData, ReprOptions, StructKind};
  use rustc_index::{Idx, IndexSlice};
  
 -// A caller of `univariant` that establishes its precondition, the size bound included.
 +// The fail twin: the caller of `univariant` does not establish that `F`'s `deref` is a function
 +// and the weight graph (`deref_functional`), which `univariant`'s `requires` demands.
- #[thrust_macros::context]
- #[thrust_macros::requires(
+ #[context]
+ #[requires(
      LayoutCalculator::<Cx>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind)
-@@ -37,11 +39,10 @@
+@@ -42,11 +44,10 @@
          repr,
          kind
      )
 -    && LayoutCalculator::<Cx>::deref_functional::<FieldIdx, VariantIdx, F>()
      && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
  )]
- #[thrust_macros::ensures(true)]
+ #[ensures(true)]
 -fn drive<
 +fn drive< //~ ERROR: Unsat
      'a,
-     Cx: HasDataLayout + thrust_models::Model<Ty: PartialEq>,
-     FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
+     Cx: HasDataLayout + Model<Ty: PartialEq>,
+     FieldIdx: Idx + Model<Ty: PartialEq>,

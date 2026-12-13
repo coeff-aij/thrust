@@ -4,6 +4,7 @@
 
 // The pass test of the same name with `Range::produces` off by one, so `next` does not produce its
 // item.
+use thrust_models::implies;
 use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Model};
@@ -52,7 +53,7 @@ impl Iterator for Range {
     #[predicate] fn produces(self, v: Seq<Int>, o: Self) -> bool {
         self.end == o.end
         && self.start <= o.start
-        && (!(v.len() > 0) || o.start <= o.end)
+        && implies(v.len() > 0, o.start <= o.end)
         && v.len() == o.start - self.start
         && forall(|i: Int| !(0 <= i && i < v.len()) || v[i] == self.start + i + 1)
     }

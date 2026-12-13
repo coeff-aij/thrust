@@ -4,6 +4,7 @@
 // `first`'s trusted contract relies on `C::IntoIter`'s `next`, which at `Coll` is `It`'s ignored
 // one: an associated type's impl, not a nested obligation of `Coll`'s impl.
 
+use thrust_macros::{ensures, requires};
 struct It;
 
 impl Iterator for It {
@@ -25,8 +26,8 @@ impl IntoIterator for Coll {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn first<C: IntoIterator>(c: C) -> bool {
     c.into_iter().next().is_some()
 }

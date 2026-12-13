@@ -5,19 +5,20 @@
 // A law may take a `&mut` behind a shared reference: with `Self = &mut i64`, `a: &Self` is
 // read only, so its proof cannot choose the final value and holds for every one.
 
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::Model;
 
 trait P: Model + Sized {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::p(*a) == Self::p(*a))]
+    #[law]
+    #[ensures(Self::p(*a) == Self::p(*a))]
     fn l(a: &Self);
 }
 
 impl<'x> P for &'x mut i64 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool {
         !self == 7
     }
@@ -25,8 +26,8 @@ impl<'x> P for &'x mut i64 {
     fn l(a: &&'x mut i64) {}
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(T::p(*x) == T::p(*x))]
+#[requires(true)]
+#[ensures(T::p(*x) == T::p(*x))]
 fn use_p<T: P>(x: &T) {}
 
 fn main() {

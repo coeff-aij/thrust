@@ -4,6 +4,7 @@
 
 // As `dyn_trait_invariant_escape`, with a contract of the impl's own on `get`, which does not
 // ensure `C`'s invariant either (its borrow outlives the call), so packing `C` is rejected.
+use thrust_macros::predicate;
 use thrust_models::Model;
 trait Counter {
     #[thrust_macros::ensures(true)]
@@ -22,7 +23,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

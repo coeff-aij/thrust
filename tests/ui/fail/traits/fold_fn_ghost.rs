@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, requires};
 use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
@@ -9,10 +10,10 @@ use thrust_models::{Ghost, Model};
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     #[thrust_macros::predicate]
@@ -33,13 +34,13 @@ impl<I: Iterator<Item = i64> + Model> Model for Run<I> {
     type Ty = (<I as Model>::Ty, Seq<Int>, Seq<Int>);
 }
 
-#[thrust_macros::requires(
+#[requires(
     I::invariant((*r).0)
     && (*r).1.len() == 0
     && (*r).2.len() == 1
     && forall(|a: Int| forall(|x: Int| thrust_macros::pre!(f(a, x))))
 )]
-#[thrust_macros::ensures(
+#[ensures(
     result == (!r).2[(!r).1.len()]
     && (!r).2.len() == (!r).1.len() + 1
     && forall(|k: Int|

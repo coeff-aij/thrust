@@ -5,6 +5,7 @@
 // `Up` overrides `sum`, whose std.rs contract covers only `S = usize`, by `Sum::sum`, given here
 // a contract at `usize`. The override is checked against `sum`'s contract at `S = usize`, the
 // instance the call in `main` takes it at.
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{exists, forall, Model, model::{Int, Mut, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -34,19 +35,19 @@ impl Iterator for Up {
 }
 
 impl IteratorSpec for Up {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.n <= 3
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<usize>, o: Self) -> bool {
         self.n <= o.n && o.n <= 3
         && visited.len() == o.n - self.n
         && forall(|i: Int| { !(0 <= i && i < visited.len()) || visited[i] == self.n + i })
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).n >= 3 && *self == !self
     }
@@ -63,12 +64,8 @@ impl IteratorSpec for Up {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(exists(|
-    prod: Seq<<usize as Model>::Ty>,
-    done: <I as Model>::Ty,
-    fin: <I as Model>::Ty
-|
+#[requires(I::inv(it))]
+#[ensures(exists(|prod: Seq<<usize as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
     I::produces(it, prod, done)
     && I::completed(Mut::new(done, fin))
     && result == seq_sum(prod, prod.len())))]

@@ -5,6 +5,7 @@
 // the closure relies on, holds only where `S`'s `eq` meets the trait's spec, so `h::<S>` is
 // followed again when verified code reaches it, and its `==` at `T`, which dispatches on `T`,
 // runs the ignored `eq` as verified code.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -20,21 +21,21 @@ impl PartialEq for S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == true)]
+#[requires(true)]
+#[ensures(result == true)]
 fn h<T: PartialEq + Model>(a: &T) -> bool {
     a == a
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn t1() {
     h(&S(0));
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn a() {
     t1()
 }

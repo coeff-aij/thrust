@@ -1,16 +1,17 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{exists, Model};
 trait A {
-    #[thrust_macros::requires(Self::p(*self))]
-    #[thrust_macros::ensures(Self::p(!self))]
+    #[requires(Self::p(*self))]
+    #[ensures(Self::p(!self))]
     fn f(&mut self);
 
-    #[thrust_macros::requires(Self::p(*self))]
+    #[requires(Self::p(*self))]
     fn g(&mut self);
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool;
 }
 
@@ -26,7 +27,7 @@ impl<I> A for Fz<I>
 where
     I: A + Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool {
         // self.iter == None || exists(|i| self.iter == Some(i) && I::p(i))
         self.iter == None || exists(|i: <I as Model>::Ty| self.iter == Some(i) && I::p(i))

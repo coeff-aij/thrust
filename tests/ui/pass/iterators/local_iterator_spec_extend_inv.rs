@@ -4,6 +4,7 @@
 
 // `Vec::extend` steps the iterator `into_iter` makes by `next`, which requires `inv`; this
 // `next` panics outside it.
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -31,12 +32,12 @@ impl Iterator for Counter {
 }
 
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.cur <= self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.end == o.end
         && self.cur <= o.cur && o.cur <= o.end
@@ -44,7 +45,7 @@ impl IteratorSpec for Counter {
         && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).cur >= (*self).end && *self == !self
     }

@@ -1,16 +1,17 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{Model, model::Closure};
 trait A {
-    #[thrust_macros::requires(Self::p(*self))]
-    #[thrust_macros::ensures(Self::p(!self))]
+    #[requires(Self::p(*self))]
+    #[ensures(Self::p(!self))]
     fn f(&mut self);
 
-    #[thrust_macros::requires(Self::p(*self))]
+    #[requires(Self::p(*self))]
     fn g(&mut self);
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool;
 }
 
@@ -28,7 +29,7 @@ where
     I: A + Model,
     F: FnMut(i64) -> i64,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool {
         I::p(self.0)
     }

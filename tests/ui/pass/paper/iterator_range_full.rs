@@ -12,6 +12,7 @@
 // writes its three predicates without `#[predicate]` and `invariant` with `&mut self` where the
 // trait has `self` (E0185, E0600), so they get the attribute and `self`; `Seq<i64>` in
 // `Range::produces` is `Seq<Int>`, the model of `i64` (E0053).
+use thrust_models::implies;
 use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Model};
@@ -60,7 +61,7 @@ impl Iterator for Range {
     #[predicate] fn produces(self, v: Seq<Int>, o: Self) -> bool {
         self.end == o.end
         && self.start <= o.start
-        && (!(v.len() > 0) || o.start <= o.end)
+        && implies(v.len() > 0, o.start <= o.end)
         && v.len() == o.start - self.start
         && forall(|i: Int| !(0 <= i && i < v.len()) || v[i] == self.start + i)
     }

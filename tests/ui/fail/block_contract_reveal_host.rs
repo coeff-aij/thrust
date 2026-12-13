@@ -4,22 +4,25 @@
 // The pass file without the reveals: the `ensures` of the blocks need the definitions of the
 // opaque `small` and `bounds::big`, which the hoisted functions do not see.
 
+use crate::bounds::big;
+use thrust_macros::{context, predicate, requires};
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::predicate;
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 }
 
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn small(x: i64) -> bool {
     x < 5
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(true)]
+#[context]
+#[requires(true)]
 fn host() -> i64 {
     thrust_macros::block_contract!(
         || -> i64
@@ -31,11 +34,11 @@ fn host() -> i64 {
 struct Shape;
 
 impl Shape {
-    #[thrust_macros::requires(true)]
+    #[requires(true)]
     fn make() -> i64 {
         thrust_macros::block_contract!(
             || -> i64
-                ensures(crate::bounds::big(result)),
+                ensures(big(result)),
             { 11 }
         )
     }

@@ -2,21 +2,19 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{context, ensures, requires};
+use thrust_models::model::Int;
 use thrust_models::forall;
 
-#[thrust_macros::requires(n > 0)]
-#[thrust_macros::ensures(
-    result.len() == n && forall(|k: thrust_models::model::Int| (0 <= k && k < n) ==> result[k] == 0)
-)]
-#[thrust_macros::context]
+#[requires(n > 0)]
+#[ensures(result.len() == n && forall(|k: Int| (0 <= k && k < n) ==> result[k] == 0))]
+#[context]
 fn zeros(n: i64) -> Vec<i64> {
     let mut w = Vec::new();
     let mut i = 0_i64;
     while i < n {
         thrust_macros::invariant!(|i: i64, w: Vec<i64>, n: i64|
-            w.len() == i
-            && i <= n
-            && forall(|k: thrust_models::model::Int| (0 <= k && k < i) ==> w[k] == 0));
+            w.len() == i && i <= n && forall(|k: Int| (0 <= k && k < i) ==> w[k] == 0));
         w.push(1);
         i += 1;
     }

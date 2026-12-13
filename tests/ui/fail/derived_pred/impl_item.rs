@@ -2,11 +2,12 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // Rejected. `#[thrust_macros::predicate(derived)]` on an impl's item rather than the trait's.
+use thrust_macros::{context, ensures, predicate};
 use thrust_models::{forall, Model};
 trait Iter {
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: isize) -> bool;
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<isize>;
 }
 
@@ -14,9 +15,9 @@ trait Iter {
 struct R { s: isize }
 impl Model for R { type Ty = R; }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for R {
-    #[thrust_macros::predicate(derived)] //~ ERROR: `#[thrust_macros::predicate(derived)]` declares
+    #[predicate(derived)] //~ ERROR: `#[thrust_macros::predicate(derived)]` declares
     fn produces(self, item: isize) -> bool;
 
     fn next(&mut self) -> Option<isize> { Some(self.s) }

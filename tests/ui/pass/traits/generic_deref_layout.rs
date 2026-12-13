@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Deref;
 use thrust_models::forall;
@@ -25,10 +26,10 @@ impl Model for LayoutData {
     type Ty = Self;
 }
 
-#[thrust_macros::requires(forall(|f: F, r: &&LayoutData, n: Niche|
+#[requires(forall(|f: F, r: &&LayoutData, n: Niche|
     thrust_macros::post!(<F as Deref>::deref(&f), r) && (**r).largest_niche == Some(n)
     ==> n.start <= n.end))]
-#[thrust_macros::ensures(true)]
+#[ensures(true)]
 fn niche_len<'a, F: Deref<Target = &'a LayoutData> + Copy>(field: F) -> u64 {
     match field.largest_niche {
         Some(niche) => {

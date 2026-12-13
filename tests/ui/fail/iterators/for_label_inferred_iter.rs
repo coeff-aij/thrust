@@ -6,11 +6,12 @@
 // loop, its whole invariant, still carries the outer loop's iterator, which it names through the
 // outer loop's label as `iter!('rows)`.
 // Fail twin: at the inner head the outer range has stepped, so its `start` is not `0`.
+use thrust_macros::{ensures, requires};
 use thrust_models::FnParam;
 use core::ops::Range;
 
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result == 2 * n)]
+#[requires(n >= 0)]
+#[ensures(result == 2 * n)]
 fn f(n: i64) -> i64 {
     let mut c = 0;
     'rows: for _i in 0..n {

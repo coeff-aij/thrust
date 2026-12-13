@@ -4,9 +4,10 @@
 // An extern spec of a local generic function at a fixed const argument covers only that
 // instance: the body of `f` meets the spec at `N = 3`, and not at the other instances.
 
+use thrust_macros::{ensures, requires};
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == 0)]
+#[requires(true)]
+#[ensures(result == 0)]
 fn _extern_spec_f() -> i64 {
     f::<3>()
 }

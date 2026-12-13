@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::{exists, forall};
@@ -8,21 +9,21 @@ use thrust_models::{exists, forall};
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
-    #[thrust_macros::ensures(Self::reaches(*self, !self))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[ensures(Self::reaches(*self, !self))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
     /// Reflexive-transitive closure of `step`, with the produced items forgotten.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reaches(self, dist: Self) -> bool;
 }
 
@@ -49,12 +50,12 @@ impl Iterator for Range {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // !(*self.start < *self.end) && *self == !self
         !((*self).start < (*self).end)
@@ -62,7 +63,7 @@ impl Iterator for Range {
         && (*self).end == (!self).end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // self.start < self.end && self.end == dist.end && self.start == item
         // && self.start + 1 == dist.start
@@ -72,7 +73,7 @@ impl Iterator for Range {
         && self.start + 1 == dist.start
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reaches(self, dist: Self) -> bool {
         // self.start <= dist.start && self.end == dist.end
         self.start <= dist.start && self.end == dist.end
@@ -98,7 +99,7 @@ impl<F: Fn(i64) -> i64> Iterator for Map<F> {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         // self.iter.invariant() &&
         // forall(|m: Range, e: i64, m2: Range|
@@ -119,13 +120,13 @@ impl<F: Fn(i64) -> i64> Iterator for Map<F> {
                     || thrust_macros::pre!((self.func)(e)))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // self.iter.completed() && *self.func == !self.func
         Range::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // exists(|i: i64| self.iter.step(i, dist.iter)) &&
         // pre!(self.func(i)) && post!(self.func(i), item) && self.func == dist.func
@@ -136,7 +137,7 @@ impl<F: Fn(i64) -> i64> Iterator for Map<F> {
             && self.func == dist.func)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reaches(self, dist: Self) -> bool {
         // self.iter.reaches(dist.iter) && self.func == dist.func
         Range::reaches(self.iter, dist.iter) && self.func == dist.func

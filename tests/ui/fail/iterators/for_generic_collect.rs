@@ -3,12 +3,13 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The pass twin keeping only the first item.
+use thrust_macros::{ensures, requires};
 use thrust_models::{exists, FnParam, model::Mut};
 use thrust_models::model::Seq;
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(exists(|last: I::Ty|
+#[requires(I::inv(it))]
+#[ensures(exists(|last: I::Ty|
     exists(|fin: I::Ty| I::produces(it, result, last) && I::completed(Mut::new(last, fin)))))]
 fn collect<I: IteratorSpec>(it: I) -> Vec<I::Item>
 where

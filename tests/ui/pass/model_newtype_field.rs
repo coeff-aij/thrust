@@ -9,6 +9,7 @@
 //
 // Each of the three functions pins the field against the whole value from a different side:
 // reading it, building the struct out of it, and writing through it.
+use thrust_macros::{context, ensures};
 use thrust_models::Model;
 use std::marker::PhantomData;
 
@@ -26,14 +27,14 @@ where
     type Ty = <[T] as Model>::Ty;
 }
 
-#[thrust_macros::context]
-#[thrust_macros::ensures(result == (*v).len())]
+#[context]
+#[ensures(result == (*v).len())]
 fn size(v: &IndexVec<Idx, i64>) -> usize {
     v.raw.len()
 }
 
-#[thrust_macros::context]
-#[thrust_macros::ensures(result.len() == raw.len())]
+#[context]
+#[ensures(result.len() == raw.len())]
 fn wrap(raw: Vec<i64>) -> IndexVec<Idx, i64> {
     IndexVec {
         raw,
@@ -41,8 +42,8 @@ fn wrap(raw: Vec<i64>) -> IndexVec<Idx, i64> {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::ensures((!v).len() == (*v).len() + 1)]
+#[context]
+#[ensures((!v).len() == (*v).len() + 1)]
 fn push(v: &mut IndexVec<Idx, i64>, x: i64) {
     v.raw.push(x);
 }

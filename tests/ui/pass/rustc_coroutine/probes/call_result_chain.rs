@@ -16,7 +16,9 @@
 // body is `place_field`, a function with a checked contract, so that the loop's back edge applies
 // one call's unknown.
 #![feature(new_range_api)]
+#![allow(thrust::repeated_formula, reason = "the repeated formulas are not named by predicates yet: a predicate changes the emitted clauses, so naming them is left to a change checked with the solver")]
 
+use thrust_macros::{ensures, requires};
 #[path = "../../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -31,12 +33,12 @@ use rustc_abi::{
     TargetDataLayout,
 };
 
-#[thrust_macros::requires(
+#[requires(
     (*dl).default_address_space_pointer_spec.pointer_size.raw == 2
     || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
     || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8
 )]
-#[thrust_macros::ensures(true)]
+#[ensures(true)]
 fn place_field(
     offset: Size,
     align: Align,
@@ -60,12 +62,12 @@ fn place_field(
     Ok((offset, align, max_repr_align))
 }
 
-#[thrust_macros::requires(
+#[requires(
     C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
     || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
     || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
 )]
-#[thrust_macros::ensures(true)]
+#[ensures(true)]
 fn place_fields<C: HasDataLayout>(
     calc: &LayoutCalculator<C>,
     fields: &[(Size, AbiAlign, Option<Align>)],

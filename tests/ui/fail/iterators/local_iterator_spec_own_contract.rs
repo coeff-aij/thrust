@@ -4,6 +4,7 @@
 
 // The pass twin with an impl contract that does not say an exhausted counter is unchanged, so
 // it does not imply the trait's `completed`; the body and the call in `main` still satisfy it.
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 struct Counter {
     cur: i64,
@@ -37,12 +38,12 @@ impl Iterator for Counter {
 }
 
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.0 <= self.1
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.1 == o.1
         && self.0 <= o.0 && o.0 <= o.1
@@ -50,7 +51,7 @@ impl IteratorSpec for Counter {
         && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.0 + i)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }

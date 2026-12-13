@@ -2,12 +2,13 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{context, ensures, requires};
+use thrust_models::model::Int;
 use thrust_models::forall;
 
-#[thrust_macros::requires(forall(|i: thrust_models::model::Int|
-    (0 <= i && i < (*v).len()) ==> (*v)[i] >= 0))]
-#[thrust_macros::ensures(true)]
-#[thrust_macros::context]
+#[requires(forall(|i: Int| (0 <= i && i < (*v).len()) ==> (*v)[i] >= 0))]
+#[ensures(true)]
+#[context]
 fn test(v: &Vec<i64>) {
     assert!(v[0] >= 0);
 }

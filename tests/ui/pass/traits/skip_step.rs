@@ -2,6 +2,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::FnParam;
 use thrust_models::model::{Array, Int, Mut, Seq};
 use thrust_models::{exists, forall, Model};
@@ -12,17 +14,17 @@ use thrust_models::{exists, forall, Model};
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
 }
 
@@ -75,7 +77,7 @@ where
     }
 
     // self.iter.invariant() && self.n >= 0
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.0) && self.1 >= 0
     }
@@ -84,7 +86,7 @@ where
     // && exists iters m. 0 <= m <= (*self).n && iters[0] == (*self).iter
     //    && (forall k. 0 <= k < m ==> exists i. iters[k].step(i, iters[k + 1]))
     //    && I::completed(Mut::new(iters[m], (!self).iter))
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (!self).1 == 0
         && exists(|iters: Array<Int, <I as Model>::Ty>|
@@ -92,9 +94,11 @@ where
                 0 <= m && m <= (*self).1
                 && iters[0] == (*self).0
                 && forall(|k: Int|
-                    !(0 <= k && k < m)
-                    || exists(|i: <<I as Iterator>::Item as Model>::Ty|
-                        I::step(iters[k], i, iters[k + 1])))
+                    implies(
+                        0 <= k && k < m,
+                        exists(|i: <<I as Iterator>::Item as Model>::Ty|
+                            I::step(iters[k], i, iters[k + 1]))
+                    ))
                 && I::completed(Mut::new(iters[m], (!self).0))))
     }
 
@@ -102,7 +106,7 @@ where
     // && exists iters. iters[0] == self.iter
     //    && (forall k. 0 <= k < self.n ==> exists i. iters[k].step(i, iters[k + 1]))
     //    && iters[self.n].step(item, dist.iter)
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         dist.1 == 0
         && exists(|iters: Array<Int, <I as Model>::Ty>|

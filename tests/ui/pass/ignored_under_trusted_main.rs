@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/ignored_under_trusted_main.rs`: `S`'s `m` is analyzed.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -11,8 +12,8 @@ impl Model for S {
 }
 
 trait Tr {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == true)]
+    #[requires(true)]
+    #[ensures(result == true)]
     fn m(&self) -> bool;
 }
 
@@ -22,8 +23,8 @@ impl Tr for S {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn g<T: Tr>(x: &T) {
     assert!(x.m());
 }

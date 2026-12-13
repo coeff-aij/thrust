@@ -2,15 +2,16 @@
 //@compile-flags: -Aunused_mut -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
+use thrust_macros::{ensures, requires};
 use thrust_models::{exists, forall, Model, model::{Mut, Closure}};
 
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     #[thrust_macros::predicate]
@@ -21,7 +22,7 @@ trait Iterator {
     fn step(self, item: Self::Item, dist: Self) -> bool;
 
     
-    #[thrust_macros::requires(
+    #[requires(
         Self::invariant(self)
         && forall(|it: <Self as Model>::Ty|
             forall(|item|
@@ -29,7 +30,7 @@ trait Iterator {
                 ==> forall(|f_final: Closure<F>|
                     thrust_macros::pre!(Mut::new(f, f_final)(init, item)))))
     )]
-    #[thrust_macros::ensures(
+    #[ensures(
         exists(|it: <Self as Model>::Ty| Self::completed(Mut::new(self, it)) && result == init)
         || exists(|it: <Self as Model>::Ty|
             exists(|item|

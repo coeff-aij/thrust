@@ -5,21 +5,22 @@
 // `needs_big(11)`, whose precondition `big(11)` holds only by the definition of `big`.
 
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::{ensures, predicate, requires};
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 
-    #[thrust_macros::requires(big(v))]
-    #[thrust_macros::ensures(true)]
+    #[requires(big(v))]
+    #[ensures(true)]
     pub fn needs_big(v: i64) -> i64 {
         v
     }
 
     #[thrust::reveal]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(true)]
+    #[requires(true)]
+    #[ensures(true)]
     pub fn make() -> i64 {
         let f = || needs_big(11);
         f()

@@ -3,6 +3,7 @@
 // `TrustedRandomAccessNoCoerceSpec` stands for std's `TrustedRandomAccessNoCoerce`, which std's
 // `Zip` and `Take` specialize on, and only Thrust's std.rs implements it: an impl for a type std
 // does not specialize on would make `Zip`'s spec claim std's index path for it.
+use thrust_macros::{logic, predicate};
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -29,12 +30,12 @@ impl Iterator for Counter {
 }
 
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.cur <= self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.end == o.end
         && self.cur <= o.cur && o.cur <= o.end
@@ -42,7 +43,7 @@ impl IteratorSpec for Counter {
         && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).cur >= (*self).end && *self == !self
     }
@@ -60,7 +61,7 @@ impl IteratorSpec for Counter {
 }
 
 impl TrustedRandomAccessNoCoerceSpec for Counter { //~ ERROR: implemented only in Thrust's std.rs
-    #[thrust_macros::logic]
+    #[logic]
     fn size(self) -> Int {
         0
     }

@@ -4,16 +4,17 @@
 
 // The innermost range starts past its end, so the invariant `next` requires of
 // `Take<Take<Range>>` fails two instantiations down.
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
 }
 
@@ -47,7 +48,7 @@ where
     }
 
     // self.iter.invariant()
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
     }
@@ -77,7 +78,7 @@ impl Iterator for Range {
     }
 
     // self.start <= self.end
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.start <= self.end
     }

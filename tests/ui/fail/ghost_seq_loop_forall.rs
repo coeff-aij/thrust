@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{context, ensures, requires};
 use thrust_models::{FnParam, Model};
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
@@ -15,9 +16,9 @@ impl Model for Recorder {
     type Ty = (Int, Seq<Int>);
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires((*r).0 == 0 && (*r).1.len() == 0 && n >= 0)]
-#[thrust_macros::ensures(forall(|k: Int| 0 <= k && k < (!r).1.len() ==> (!r).1[k] < n))]
+#[context]
+#[requires((*r).0 == 0 && (*r).1.len() == 0 && n >= 0)]
+#[ensures(forall(|k: Int| 0 <= k && k < (!r).1.len() ==> (!r).1[k] < n))]
 fn record_bounded(r: &mut Recorder, n: i64) {
     let rr = r;
     let mut i = 0;

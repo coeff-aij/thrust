@@ -4,15 +4,16 @@
 
 // A macro in the variant reads the parameters: the variant is `m + k`, which does not decrease at
 // `f(m - 1, 1 - m)` from the entry values.
+use thrust_macros::{ensures, lemma};
 macro_rules! id {
     ($e:expr) => {
         $e
     };
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(m + id!(k) + 0 * k)]
-#[thrust_macros::ensures(false)]
+#[ensures(false)]
 fn f(m: i64, k: i64) {
     f(m - 1, 1 - m);
 }

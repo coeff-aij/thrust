@@ -3,8 +3,9 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // The higher-order function names the closure through a `&mut` in `pre!`/`post!`, while a
 // closure that only reads its captures receives its upvars as they are.
-#[thrust_macros::requires(thrust_macros::pre!(f()))]
-#[thrust_macros::ensures(thrust_macros::post!(f(), result))]
+use thrust_macros::{ensures, requires};
+#[requires(thrust_macros::pre!(f()))]
+#[ensures(thrust_macros::post!(f(), result))]
 fn call<F: Fn() -> i64>(f: &mut F) -> i64 {
     f()
 }

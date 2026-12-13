@@ -4,8 +4,9 @@
 
 // With overflow checks the read of `s[i]` is in the bounds check's target block and the write
 // follows the overflow assert in the next one.
-#[thrust_macros::requires(i < (*s).len() && 0 <= (*s)[i] && (*s)[i] < 100)]
-#[thrust_macros::ensures((!s)[i] == (*s)[i] + 2 && (!s).len() == (*s).len())]
+use thrust_macros::{ensures, requires};
+#[requires(i < (*s).len() && 0 <= (*s)[i] && (*s)[i] < 100)]
+#[ensures((!s)[i] == (*s)[i] + 2 && (!s).len() == (*s).len())]
 fn inc(s: &mut [i64], i: usize) {
     s[i] += 1;
 }

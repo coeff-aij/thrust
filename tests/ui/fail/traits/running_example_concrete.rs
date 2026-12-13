@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{context, ensures, requires};
 use thrust_models::{forall, Model};
 // Fail twin of `pass/traits/running_example_concrete.rs`: `count` promises a positive result,
 // which an empty range (`start == end`, allowed by the precondition) refutes.
@@ -15,8 +16,8 @@ impl Model for Range {
 }
 
 impl Range {
-    #[thrust_macros::ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
-    #[thrust_macros::ensures(forall(|i|
+    #[ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
+    #[ensures(forall(|i|
         result == Some(i)
         ==> ((*self).start < (*self).end
             && i == (*self).start
@@ -33,9 +34,9 @@ impl Range {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires((*it).start <= (*it).end)]
-#[thrust_macros::ensures(result > 0)]
+#[context]
+#[requires((*it).start <= (*it).end)]
+#[ensures(result > 0)]
 fn count(it: &mut Range) -> usize {
     let mut n = 0;
     let b = it;

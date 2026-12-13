@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 // `creusot/try_fold` with `Range::produces` left out: the loop reads `x >= 0` from `next`'s
 // `produces` postcondition, so the derived predicate must carry the items' lower bound.
+use thrust_macros::{ensures, invariant, law, predicate, requires};
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Model;
@@ -23,33 +24,32 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i|
-        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -78,7 +78,7 @@ impl Iterator for Range {
 
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self && (*self).start >= (*self).end
     }
@@ -86,14 +86,13 @@ impl Iterator for Range {
 
 // `try_fold` over a `Range`: a running sum that bails out to `None` before it would cross
 // `bound`, so a `Some(s)` result always has `0 <= s <= bound`.
-#[thrust_macros::requires(0 <= start && start <= end && 0 <= bound)]
-#[thrust_macros::ensures(forall(|s: Int| result == Some(s) ==> (0 <= s && s <= bound)))]
+#[requires(0 <= start && start <= end && 0 <= bound)]
+#[ensures(forall(|s: Int| result == Some(s) ==> (0 <= s && s <= bound)))]
 fn try_fold(start: isize, end: isize, bound: isize) -> Option<isize> {
     let mut it = Range { start, end };
     let mut acc: isize = 0;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|it: Range, acc: isize, bound: isize|
-            it.start >= 0 && acc >= 0 && acc <= bound);
+        invariant!(|it: Range, acc: isize, bound: isize| it.start >= 0 && 0 <= acc && acc <= bound);
         if acc + x > bound {
             return None;
         }

@@ -1,5 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use thrust_models::model::BitVec;
 
@@ -13,21 +14,21 @@ impl Model for BitSet64 {
 
 impl BitSet64 {
     #[thrust::trusted]
-    #[thrust_macros::ensures(result == BitVec::from_int(0))]
+    #[ensures(result == BitVec::from_int(0))]
     fn new() -> Self {
         BitSet64 { bits: 0 }
     }
 
     #[thrust::trusted]
-    #[thrust_macros::requires(i < 64)]
-    #[thrust_macros::ensures(!self == *self | (BitVec::from_int(1) << BitVec::from_int(i)))]
+    #[requires(i < 64)]
+    #[ensures(!self == *self | (BitVec::from_int(1) << BitVec::from_int(i)))]
     fn insert(&mut self, i: usize) {
         self.bits |= 1 << i;
     }
 
     #[thrust::trusted]
-    #[thrust_macros::requires(i < 64)]
-    #[thrust_macros::ensures(
+    #[requires(i < 64)]
+    #[ensures(
         result == ((*self >> BitVec::from_int(i)) & BitVec::from_int(1) == BitVec::from_int(1))
     )]
     fn contains(&self, i: usize) -> bool {

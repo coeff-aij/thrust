@@ -6,23 +6,26 @@
 // `same`. (`f` is opaque too: a transparent recursive definition that applies a universal
 // function gets no answer from PCSat.)
 
+use m::f;
+use thrust_macros::{ensures, requires};
 mod m {
-    #[thrust_macros::logic]
+    use thrust_macros::{logic, variant};
+    #[logic]
     #[thrust::opaque]
     pub fn same(k: i64) -> i64 {
         k
     }
 
-    #[thrust_macros::variant(k)]
-    #[thrust_macros::logic]
+    #[variant(k)]
+    #[logic]
     #[thrust::opaque]
     pub fn f(k: i64) -> i64 {
         if same(k) > 0 { f(k - 1) } else { 0 }
     }
 }
 
-#[thrust_macros::requires(m::f(k) == 0)]
-#[thrust_macros::ensures(result == k)]
+#[requires(f(k) == 0)]
+#[ensures(result == k)]
 fn use_f(k: i64) -> i64 {
     k
 }

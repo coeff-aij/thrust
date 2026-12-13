@@ -3,18 +3,21 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `for` over std's `Take`: it hands out at most `n` items.
+use core::iter::Take;
+use core::slice::Iter;
+use thrust_macros::{ensures, requires};
 use thrust_models::FnParam;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result <= 3)]
+#[requires(true)]
+#[ensures(result <= 3)]
 fn count_first_three(v: &Vec<i64>) -> usize {
     let mut c = 0;
     for _x in v.iter().take(3) {
         thrust_macros::invariant!(|
-            iter: core::iter::Take<core::slice::Iter<'_, i64>>,
-            iter_old: Ghost<core::iter::Take<core::slice::Iter<'_, i64>>>,
+            iter: Take<Iter<'_, i64>>,
+            iter_old: Ghost<Take<Iter<'_, i64>>>,
             produced: Ghost<Seq<&Int>>,
             c: usize,
             v: FnParam<&Vec<i64>>

@@ -1,6 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::{FnParam, model::Mut};
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
@@ -17,21 +19,21 @@ where
 {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i|
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i|
         forall(|s: Seq<<Self::Item as Model>::Ty>|
             result == Some(i) && s.len() == 1 && s[0] == i ==> Self::produces(*self, s, !self))))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::ensures(forall(|s: Seq<<Self::Item as Model>::Ty>|
+    #[ensures(forall(|s: Seq<<Self::Item as Model>::Ty>|
         s.len() == 0 ==> Self::produces(*a, s, *a)))]
     fn produces_refl(a: &Self);
 
-    #[thrust_macros::requires(Self::produces(a, ab, b) && Self::step(b, i, c))]
-    #[thrust_macros::ensures(forall(|t: Seq<<Self::Item as Model>::Ty>|
+    #[requires(Self::produces(a, ab, b) && Self::step(b, i, c))]
+    #[ensures(forall(|t: Seq<<Self::Item as Model>::Ty>|
         t == ab.push(i) ==> Self::produces(a, t, c)))]
     fn produces_step(
         a: Ghost<<Self as Model>::Ty>,
@@ -45,8 +47,8 @@ where
     // there, so nothing on its own connects the iterator handed back to the state the loop
     // invariant had reached; an iterator that legitimately writes to itself on the exhausted
     // path (setting a flag, emptying a slot) still preserves every history that led to it.
-    #[thrust_macros::requires(Self::completed(Mut::new(cur, fin)))]
-    #[thrust_macros::ensures(forall(|b: <Self as Model>::Ty|
+    #[requires(Self::completed(Mut::new(cur, fin)))]
+    #[ensures(forall(|b: <Self as Model>::Ty|
         forall(|s: Seq<<Self::Item as Model>::Ty>|
             Self::produces(b, s, cur) ==> Self::produces(b, s, fin))))]
     fn exhaustion_preserves_produces(
@@ -54,13 +56,13 @@ where
         fin: Ghost<<Self as Model>::Ty>,
     );
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
 }
 
@@ -93,18 +95,18 @@ impl Iterator for Range {
 
     fn exhaustion_preserves_produces(cur: Ghost<Range>, fin: Ghost<Range>) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // self.resolve() && self.start >= self.end
         *self == !self && (*self).start >= (*self).end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // self.start < self.end && self.end == dist.end && self.start == item
         // && self.start + 1 == dist.start
@@ -114,7 +116,7 @@ impl Iterator for Range {
         && self.start + 1 == dist.start
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<Int>, o: Self) -> bool {
         // self.end == o.end && self.start <= o.start
         // && (visited.len() > 0 ==> o.start <= o.end)
@@ -122,7 +124,7 @@ impl Iterator for Range {
         // && forall zi. 0 <= zi < visited.len() ==> visited[zi] == self.start + zi
         self.end == o.end
         && self.start <= o.start
-        && (!(visited.len() > 0) || o.start <= o.end)
+        && implies(visited.len() > 0, o.start <= o.end)
         && visited.len() == o.start - self.start
         && forall(|zi: Int| !(0 <= zi && zi < visited.len()) || visited[zi] == self.start + zi)
     }
@@ -147,8 +149,8 @@ where
 // ghost snapshots taken around `next`, instead of relying on a one-step ensures of `next`.
 // Item is fixed to i64 because the singleton `[x]` handed to the law is built with
 // `Seq::singleton`, which at a generic Item needs the abstract sort's default element.
-#[thrust_macros::requires(I::invariant((*r).0) && init == (*r).0 && (*r).1.len() == 0)]
-#[thrust_macros::ensures(I::produces(init, (!r).1, (!r).0))]
+#[requires(I::invariant((*r).0) && init == (*r).0 && (*r).1.len() == 0)]
+#[ensures(I::produces(init, (!r).1, (!r).0))]
 fn drain<I: Iterator<Item = i64> + Model>(r: &mut Run<I>, init: Ghost<<I as Model>::Ty>)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
@@ -187,8 +189,8 @@ where
 }
 
 // Owned entry point: build the `Run` here, run the `&mut` loop, hand the `Run` back.
-#[thrust_macros::requires(I::invariant(iter) && init == iter)]
-#[thrust_macros::ensures(I::produces(init, result.1, result.0))]
+#[requires(I::invariant(iter) && init == iter)]
+#[ensures(I::produces(init, result.1, result.0))]
 fn drain_owned<I: Iterator<Item = i64> + Model>(iter: I, init: Ghost<<I as Model>::Ty>) -> Run<I>
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,

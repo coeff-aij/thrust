@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, requires};
 use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
@@ -9,10 +10,10 @@ use thrust_models::{Ghost, Model};
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     #[thrust_macros::predicate]
@@ -41,8 +42,8 @@ where
     type Ty = (<I as Model>::Ty, Seq<<I as Model>::Ty>, Seq<<I::Item as Model>::Ty>);
 }
 
-#[thrust_macros::requires(I::invariant((*r).0) && (*r).1.len() == 1 && (*r).1[0] == (*r).0)]
-#[thrust_macros::ensures(forall(|k: Int|
+#[requires(I::invariant((*r).0) && (*r).1.len() == 1 && (*r).1[0] == (*r).0)]
+#[ensures(forall(|k: Int|
     0 <= k && k < (!r).2.len() ==> I::step((!r).1[k], (!r).2[k], (!r).1[k + 1])))]
 fn drain_chain<I: Iterator + Model>(r: &mut Run<I>)
 where

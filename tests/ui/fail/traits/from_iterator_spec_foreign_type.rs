@@ -4,9 +4,10 @@
 // sound only where the type's `FromIterator` impl is checked against them. `Option`'s is std's,
 // which Thrust does not check, so this impl would let the assertion below verify.
 
+use thrust_macros::predicate;
 impl FromIteratorSpec<Option<i64>> for Option<Vec<i64>> {
 //~^ ERROR: is implemented only where the crate implements the std trait it extends
-    #[thrust_macros::predicate]
+    #[predicate]
     fn from_iter_post(prod: Vec<Option<i64>>, res: Self) -> bool {
         res == None
     }

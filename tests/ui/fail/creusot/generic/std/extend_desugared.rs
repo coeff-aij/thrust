@@ -14,11 +14,12 @@
 // at entry among it, as `old!(vec)` and `old!(iterator)`. Annotation code beside the invariant:
 // the ghosts `old_vec`, `old_iter` and `produced`, the ghost `x`, the item before it moves into
 // the vector, and a call of the lemma `produces_refl` before the loop.
+use thrust_macros::{context, ensures, requires};
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, Ghost, Model};
 
-#[thrust_macros::requires(I::inv(iterator))]
-#[thrust_macros::ensures(exists(|done: <I as Model>::Ty|
+#[requires(I::inv(iterator))]
+#[ensures(exists(|done: <I as Model>::Ty|
     exists(|fin: <I as Model>::Ty|
         exists(|prod: Seq<<T as Model>::Ty>|
             I::completed(Mut::new(done, fin))
@@ -54,7 +55,7 @@ fn extend_desugared<T: Model, I: IteratorSpec<Item = T>>(vec: &mut Vec<T>, mut i
     }
 }
 
-#[thrust_macros::context]
+#[context]
 #[thrust::callable]
 fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) {
     let old1 = thrust_macros::ghost!(|v1: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v1 });

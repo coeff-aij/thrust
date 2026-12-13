@@ -4,6 +4,7 @@
 
 // The projected entry field is pinned to the entry state, not to the current local:
 // `count` is incremented every iteration, so it leaves the entry value behind.
+use thrust_macros::{context, requires};
 use thrust_models::{FnParam, Model};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
@@ -17,8 +18,8 @@ impl Model for Recorder {
     type Ty = (Int, Seq<Int>);
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires((*r).0 == 7 && (*r).1.len() == 0 && n >= 0)]
+#[context]
+#[requires((*r).0 == 7 && (*r).1.len() == 0 && n >= 0)]
 fn record_upto(r: &mut Recorder, n: i64) {
     let rr = r;
     let mut i = 0;

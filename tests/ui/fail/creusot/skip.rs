@@ -12,6 +12,7 @@
 // entry, `old!(self)`. Creusot's third invariant
 // and the `resolve` of the skipped items in `completed` and `produces` have no counterpart: Thrust
 // has no `resolve` predicate (fork issue #156).
+use thrust_macros::predicate;
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, Ghost, Model};
 
@@ -34,12 +35,12 @@ where
 {
     type Item = I::Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (!self).n == 0
         && exists(|s: Seq<<Self::Item as Model>::Ty>|
@@ -49,7 +50,7 @@ where
                 && I::completed(Mut::new(i, (!self).iter))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         (visited.len() == 0 && self == o)
         || (o.n == 0

@@ -1,6 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
+use thrust_macros::{ensures, law, predicate, requires};
+use thrust_models::implies;
 use thrust_models::FnParam;
 use thrust_models::{exists, forall};
 use thrust_models::model::Mut;
@@ -21,38 +23,37 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i|
-        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     // `collect` delegates to `from_iter`; `self` in the ensures is the entry value.
-    #[thrust_macros::requires(Self::invariant(self))]
-    #[thrust_macros::ensures(exists(|pre: <Self as Model>::Ty|
+    #[requires(Self::invariant(self))]
+    #[ensures(exists(|pre: <Self as Model>::Ty|
         exists(|fin: <Self as Model>::Ty|
             Self::produces(self, result, pre) && Self::completed(Mut::new(pre, fin)))))]
     fn collect<B: FromIterator<Self::Item>>(self) -> B
@@ -90,16 +91,16 @@ impl Iterator for Range {
 
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self && (*self).start >= (*self).end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
         && self.start <= o.start
-        && (!(visited.len() > 0) || o.start <= o.end)
+        && implies(visited.len() > 0, o.start <= o.end)
         && visited.len() == o.start - self.start
         && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
@@ -112,8 +113,8 @@ where
     Self: Model<Ty = Seq<<A as Model>::Ty>>,
     <A as Model>::Ty: Model<Ty = <A as Model>::Ty>,
 {
-    #[thrust_macros::requires(I::invariant(iter))]
-    #[thrust_macros::ensures(exists(|pre: <I as Model>::Ty|
+    #[requires(I::invariant(iter))]
+    #[ensures(exists(|pre: <I as Model>::Ty|
         exists(|fin: <I as Model>::Ty|
             I::produces(iter, result, pre) && I::completed(Mut::new(pre, fin)))))]
     fn from_iter<I: Iterator<Item = A> + Model>(iter: I) -> Self
@@ -140,8 +141,8 @@ where
     }
 }
 
-#[thrust_macros::requires(start <= end)]
-#[thrust_macros::ensures(
+#[requires(start <= end)]
+#[ensures(
     result.len() == end - start
     && forall(|k: Int| 0 <= k && k < result.len() ==> result[k] == start + k)
 )]

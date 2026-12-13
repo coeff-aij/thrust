@@ -1,13 +1,14 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{closure, ensures, requires};
 use thrust_models::{exists, forall, model::{Closure, Mut}};
 
 // The clause holds of each call and of a state and itself, but not of two calls in a row. The
 // analysis checks the clause before any caller uses it.
 
-#[thrust_macros::requires(forall(|c: Closure<F>| thrust_macros::pre!(c())))]
-#[thrust_macros::ensures(exists(|g|
+#[requires(forall(|c: Closure<F>| thrust_macros::pre!(c())))]
+#[ensures(exists(|g|
     thrust_macros::hist_inv!(*f, g) && thrust_macros::post!(Mut::new(g, !f)(), result)))]
 fn call_twice<F: FnMut() -> i64>(f: &mut F) -> i64 {
     f();
@@ -16,7 +17,7 @@ fn call_twice<F: FnMut() -> i64>(f: &mut F) -> i64 {
 
 fn main() {
     let mut n: i64 = 0;
-    let mut c = thrust_macros::closure!(
+    let mut c = closure!(
         captures(n: &mut i64),
         requires(true),
         ensures(!n == *n + 1 && result == !n),

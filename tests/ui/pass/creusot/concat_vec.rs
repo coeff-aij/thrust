@@ -7,10 +7,11 @@
 // src/std/vec.rs at 3620de437), with the artifact's assertion in Thrust syntax. The current
 // Creusot's copy (`08_collect_extend.rs`) calls a local `extend` with a `for` loop instead
 // (`extend_for.rs`).
+use thrust_macros::context;
 use thrust_models::model::Seq;
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
+#[context]
 #[thrust::callable]
 fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) {
     let old1 = thrust_macros::ghost!(|v1: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v1 });

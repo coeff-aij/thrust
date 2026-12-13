@@ -5,6 +5,8 @@
 // The enumerate position over a bit-set iterator stays below the domain size: `BitIter`'s model
 // is (bound, count), as in tests/ui/pass/rustc_coroutine/eligibility.rs.
 
+use thrust_macros::{ensures, invariant, law, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, forall};
 
@@ -27,21 +29,21 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(
         a: &Self,
         ab: Seq<<Self::Item as thrust_models::Model>::Ty>,
@@ -51,22 +53,21 @@ where
     ) {
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i|
-        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     // Creusot's `enumerate` (creusot-std/src/std/iter.rs) without its two requirements, which are
     // there only for the absence of overflow in the count (Thrust's integers do not wrap).
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result.0 == self && result.1 == 0)]
+    #[requires(true)]
+    #[ensures(result.0 == self && result.1 == 0)]
     fn enumerate(self) -> Enumerate<Self>
     where
         Self: Sized,
@@ -104,21 +105,21 @@ where
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.0)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool {
         visited.len() == o.1 - self.1
         && exists(|s: Seq<<I::Item as thrust_models::Model>::Ty>|
             I::produces(self.0, s, o.0)
             && s.len() == visited.len()
-            && forall(|i: USize| !(0 <= i && i < s.len()) || visited[i] == (self.1 + i, s[i])))
+            && forall(|i: USize| implies(0 <= i && i < s.len(), visited[i] == (self.1 + i, s[i]))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).0, (!self).0)) && (*self).1 == (!self).1
     }
@@ -141,14 +142,14 @@ impl thrust_models::Model for BitIter {
 
 impl DenseBitSet {
     #[thrust::trusted]
-    #[thrust_macros::ensures(result.0 == domain_size)]
+    #[ensures(result.0 == domain_size)]
     fn new_empty(domain_size: usize) -> DenseBitSet {
         DenseBitSet { domain_size, marker: () }
     }
 
     #[thrust::trusted]
     #[thrust::callable]
-    #[thrust_macros::ensures(result.0 == (*self).0 && result.1 == 0)]
+    #[ensures(result.0 == (*self).0 && result.1 == 0)]
     fn iter(&self) -> BitIter {
         BitIter {}
     }
@@ -161,12 +162,12 @@ impl Iterator for BitIter {
         self.next_bit()
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.1 <= self.0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool {
         self.0 == o.0
         && o.1 == self.1 + visited.len()
@@ -174,7 +175,7 @@ impl Iterator for BitIter {
         && forall(|i: USize| !(0 <= i && i < visited.len()) || visited[i] < self.0)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         true
     }
@@ -184,8 +185,8 @@ impl Iterator for BitIter {
 // method of an impl of the local trait has the trait's.
 impl BitIter {
     #[thrust::trusted]
-    #[thrust_macros::requires(<Self as Iterator>::invariant(*self))]
-    #[thrust_macros::ensures(
+    #[requires(<Self as Iterator>::invariant(*self))]
+    #[ensures(
         <Self as Iterator>::invariant(!self)
         && (result == None ==> <Self as Iterator>::completed(self))
         && forall(|x: <usize as thrust_models::Model>::Ty|
@@ -196,15 +197,15 @@ impl BitIter {
     }
 }
 
-#[thrust_macros::requires(idx < n - 1)]
-#[thrust_macros::ensures(true)]
+#[requires(idx < n - 1)]
+#[ensures(true)]
 fn need(idx: usize, n: usize) {}
 
 fn test(n: usize) {
     let set: DenseBitSet = DenseBitSet::new_empty(n);
     let mut it = set.iter().enumerate();
     while let Some((idx, _local)) = it.next() {
-        thrust_macros::invariant!(|it: Enumerate<BitIter>, n: usize|
+        invariant!(|it: Enumerate<BitIter>, n: usize|
             it.0.0 == n && it.1 == it.0.1 && 0 <= it.1 && it.1 <= n);
         need(idx, n);
     }

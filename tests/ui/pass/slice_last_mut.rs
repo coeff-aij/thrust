@@ -2,9 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures((*result).len() > 0 && (*result)[(*result).len() - 1] == 30)]
+#[requires(true)]
+#[ensures((*result).len() > 0 && (*result)[(*result).len() - 1] == 30)]
 fn slice() -> &'static mut [i32] {
     unimplemented!()
 }

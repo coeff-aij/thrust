@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The pass twin asserting one item more than the counter produces.
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{exists, FnParam, forall, Model, model::{Int, Mut, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -29,12 +30,12 @@ impl Iterator for Counter {
 }
 
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.cur <= self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.end == o.end
         && self.cur <= o.cur && o.cur <= o.end
@@ -42,7 +43,7 @@ impl IteratorSpec for Counter {
         && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).cur >= (*self).end && *self == !self
     }
@@ -59,8 +60,8 @@ impl IteratorSpec for Counter {
     }
 }
 
-#[thrust_macros::requires(I::inv(iter))]
-#[thrust_macros::ensures(exists(|last: I::Ty|
+#[requires(I::inv(iter))]
+#[ensures(exists(|last: I::Ty|
     exists(|fin: I::Ty| I::produces(iter, result, last) && I::completed(Mut::new(last, fin)))))]
 fn collect<I: IteratorSpec>(iter: I) -> Vec<I::Item>
 where

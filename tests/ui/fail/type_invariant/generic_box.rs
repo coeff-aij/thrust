@@ -5,9 +5,10 @@
 // `g`'s written contract is verified over `T`, where `bump` assumes nothing, and at `C`, where the
 // call runs `C::bump`, which assumes the invariant of the value inside the `Box`. A contract
 // written at `T` cannot require it, so `g` fails at `C` whatever the argument.
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -20,7 +21,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }
@@ -33,7 +34,7 @@ impl Counter for C {
     }
 }
 
-#[thrust_macros::ensures(result <= 100)]
+#[ensures(result <= 100)]
 fn g<T: Counter>(mut x: Box<T>) -> u32 {
     x.bump()
 }

@@ -1,9 +1,10 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+use thrust_macros::{context, ensures};
 const K: i64 = 2;
 
-#[thrust_macros::context]
-#[thrust_macros::ensures(result == x + 2)]
+#[context]
+#[ensures(result == x + 2)]
 fn host(x: i64) -> i64 {
     thrust_macros::block_contract!(
         |x: i64| -> i64 requires(true), ensures(result == x + 2), { x + K }

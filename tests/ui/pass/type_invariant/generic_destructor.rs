@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::predicate;
 use thrust_models::Model;
 // `W<T>`'s destructor, checked once over `T`, takes no invariant; dropping a `W<C>` in verified code
 // runs it at `C` and is not rejected (`fail/type_invariant/std_drops_generic_destructor.rs`).
@@ -13,7 +14,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

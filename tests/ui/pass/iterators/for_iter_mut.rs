@@ -4,16 +4,18 @@
 
 // A `for` over `v.iter_mut()` whose invariant names the iterator `iter` alone, so the loop is
 // desugared without `iter_old` and `produced`.
+use core::slice::IterMut;
+use thrust_macros::{ensures, requires};
 use thrust_models::{forall, model::Int};
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(forall(|k: Int| !(0 <= k && k < result.len()) || result[k] == 0))]
+#[requires(true)]
+#[ensures(forall(|k: Int| 0 <= k && k < result.len() ==> result[k] == 0))]
 fn clear(mut v: Vec<i64>) -> Vec<i64> {
     for x in v.iter_mut() {
-        thrust_macros::invariant!(|iter: core::slice::IterMut<'_, i64>, v: Vec<i64>|
+        thrust_macros::invariant!(|iter: IterMut<'_, i64>, v: Vec<i64>|
             v == iter.1
             && iter.0.len() == iter.1.len()
             && 0 <= iter.2 && iter.2 <= iter.0.len()
-            && forall(|k: Int| !(0 <= k && k < iter.2) || iter.1[k] == 0));
+            && forall(|k: Int| 0 <= k && k < iter.2 ==> iter.1[k] == 0));
         *x = 0;
     }
     v

@@ -5,9 +5,10 @@
 // other parameter's: a `FnParam<..>` binder called `self`, read with `at_entry()`.
 // The loop carries a rebinding of the receiver, so the invariant needs both that
 // loop-carried value and the entry value to tie the two prophecies together.
+use thrust_macros::{ensures, requires};
 use thrust_models::{FnParam, Model};
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 #[thrust::trusted]
 fn rand() -> bool {
     unimplemented!()
@@ -23,8 +24,8 @@ impl Model for Counter {
 }
 
 impl Counter {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures((!self).value >= (*self).value)]
+    #[requires(true)]
+    #[ensures((!self).value >= (*self).value)]
     fn climb(&mut self) {
         let s = self;
         while rand() {

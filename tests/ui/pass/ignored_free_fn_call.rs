@@ -3,12 +3,13 @@
 
 // The twin of `fail/ignored_free_fn_call.rs`: the helper is analyzed.
 
+use thrust_macros::{ensures, requires};
 fn helper(x: i32) -> i32 {
     x
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn g() {
     let _ = helper(1);
 }

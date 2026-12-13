@@ -6,16 +6,19 @@
 // is assumed only together with that check, so `main_with`'s `ensures`, which the law alone
 // proves, does not make the crate verify.
 
+use counts::bad;
+use thrust_macros::{ensures, requires};
 mod counts {
-    #[thrust_macros::logic]
+    use thrust_macros::logic;
+    #[logic]
     #[thrust::opaque]
     pub fn bad(a: usize, b: usize) -> usize {
         a - b
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(counts::bad(a, b) >= 0)]
+#[requires(true)]
+#[ensures(bad(a, b) >= 0)]
 fn main_with(a: usize, b: usize) {}
 
 fn main() {

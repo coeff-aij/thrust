@@ -1,6 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens -A dead_code
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+use thrust_macros::{context, ensures, law, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::UInt;
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
@@ -32,33 +34,32 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i|
-        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     // Creusot's `collect` (iter.rs), an extern spec and so trusted: `exists done prod.
@@ -67,8 +68,8 @@ where
     // produced sequence, a `Vec`, the one collection the cases build. `&mut self`: the caller keeps
     // the adapter. A loop that builds the `Vec` is checked in `collect_for.rs`, Creusot's `collect`.
     #[thrust::trusted]
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(exists(|pre: <Self as Model>::Ty|
+    #[requires(Self::invariant(*self))]
+    #[ensures(exists(|pre: <Self as Model>::Ty|
         Self::produces(*self, result, pre) && Self::completed(Mut::new(pre, !self))))]
     fn collect(&mut self) -> Vec<Self::Item>
     where
@@ -84,7 +85,7 @@ where
 
     // creusot-std's `map_inv` (`std/iter.rs`): the adapter over `self` and `func` with an empty
     // history. Creusot requires the adapter's type invariant here; `collect` requires it.
-    #[thrust_macros::ensures(result.0 == self && result.1 == func && result.2 == Seq::empty())]
+    #[ensures(result.0 == self && result.1 == func && result.2 == Seq::empty())]
     fn map_inv<B, F>(self, func: F) -> Map<Self, <Self::Item as Model>::Ty, F>
     where
         Self: Sized,
@@ -120,7 +121,7 @@ where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
     <B as Model>::Ty: Model<Ty = <B as Model>::Ty>,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn next_precondition(iter: I, func: F, produced: Seq<A>) -> bool {
         forall(|e: A|
             forall(|i: <I as Model>::Ty|
@@ -130,7 +131,7 @@ where
     // Creusot's `preservation_inv` (and, at `produced == []`, `preservation`), over every closure
     // state `f1` that `func` reaches (`func.hist_inv(*f)`) and its successor `f2` (Creusot's
     // `f: &mut F`).
-    #[thrust_macros::predicate]
+    #[predicate]
     fn preservation_inv(iter: I, func: F, produced: Seq<A>) -> bool {
         forall(|s: Seq<A>|
             forall(|e1: A|
@@ -147,14 +148,16 @@ where
 
     // Creusot's `reinitialize`: after completion (`produced` reset to []), the next item's
     // precondition and preservation hold again, for every closure state.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reinitialize() -> bool {
         forall(|cur: <I as Model>::Ty|
             forall(|fin: <I as Model>::Ty|
                 forall(|f: Closure<F>|
-                    !I::completed(Mut::new(cur, fin))
-                    || (Self::next_precondition(fin, f, Seq::empty())
-                        && Self::preservation_inv(fin, f, Seq::empty())))))
+                    implies(
+                        I::completed(Mut::new(cur, fin)),
+                        Self::next_precondition(fin, f, Seq::empty())
+                        && Self::preservation_inv(fin, f, Seq::empty())
+                    ))))
     }
 
 }
@@ -192,7 +195,7 @@ where
     }
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         Self::reinitialize()
         && Self::preservation_inv(self.0, self.1, self.2)
@@ -200,7 +203,7 @@ where
         && Self::next_precondition(self.0, self.1, self.2)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (!self).2 == Seq::empty()
         && I::completed(Mut::new((*self).0, (!self).0))
@@ -210,7 +213,7 @@ where
     // Creusot's `produces`: the inner items `s`, the closure states `fs` with `fs[k]` before and
     // `fs[k + 1]` after the `k`-th call (Creusot's `fs: Seq<&mut F>` read as `*fs[k]` and
     // `^fs[k]`), and the history `produced ++ s[..k]` at the `k`-th call.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         thrust_macros::hist_inv!(self.1, o.1)
         && exists(|s: Seq<A>|
@@ -222,9 +225,11 @@ where
                 && fs[0] == self.1
                 && fs[visited.len()] == o.1
                 && forall(|k: Int|
-                    !(0 <= k && k < visited.len())
-                    || (thrust_macros::hist_inv!(self.1, fs[k])
-                        && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k], self.2.concat(s.subsequence(0, k))), visited[k])))))
+                    implies(
+                        0 <= k && k < visited.len(),
+                        thrust_macros::hist_inv!(self.1, fs[k])
+                        && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k], self.2.concat(s.subsequence(0, k))), visited[k])
+                    ))))
     }
 }
 
@@ -237,23 +242,23 @@ impl Iterator for core::ops::Range<u32> {
         std::iter::Iterator::next(self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         <Self as IteratorSpec>::inv(self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         <Self as IteratorSpec>::completed(self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         <Self as IteratorSpec>::produces(self, visited, o)
     }
 }
 
-#[thrust_macros::context]
+#[context]
 #[thrust::callable]
 pub fn decuple_range() {
     let v: Vec<u32> = (0..10)

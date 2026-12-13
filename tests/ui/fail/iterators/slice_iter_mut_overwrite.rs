@@ -5,12 +5,14 @@
 // The first element is stepped over before the loop starts, so it keeps whatever the caller
 // passed in, and the claim that every element ends up equal to `v` is false of every slice
 // whose first element differs from `v`.
+use core::slice::IterMut;
+use thrust_macros::{ensures, requires};
 use thrust_models::{FnParam, Model};
 use thrust_models::forall;
 use thrust_models::model::Int;
 
-#[thrust_macros::requires((*s).len() >= 0)]
-#[thrust_macros::ensures(
+#[requires((*s).len() >= 0)]
+#[ensures(
     (!s).len() == (*s).len() && forall(|j: Int| (0 <= j && j < (!s).len()) ==> ((!s)[j] == v))
 )]
 fn overwrite<T>(s: &mut [T], v: T)
@@ -19,7 +21,7 @@ fn overwrite<T>(s: &mut [T], v: T)
     let mut it = s.iter_mut();
     let _skipped = it.next();
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|it: core::slice::IterMut<'_, T>, v: T, s: FnParam<&mut [T]>|
+        thrust_macros::invariant!(|it: IterMut<'_, T>, v: T, s: FnParam<&mut [T]>|
             it.0 == *s.at_entry()
             && it.1 == !s.at_entry()
             && it.1.len() == it.0.len()

@@ -4,6 +4,7 @@
 
 // The pass test of the same name with `Map::invariant` without `next_precondition`, so nothing gives
 // the closure's precondition at its call.
+use thrust_models::implies;
 use thrust_macros::{ensures, hist_inv, law, post, pre, predicate, requires};
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Model};
@@ -52,7 +53,7 @@ impl Iterator for Range {
     #[predicate] fn produces(self, v: Seq<Int>, o: Self) -> bool {
         self.end == o.end
         && self.start <= o.start
-        && (!(v.len() > 0) || o.start <= o.end)
+        && implies(v.len() > 0, o.start <= o.end)
         && v.len() == o.start - self.start
         && forall(|i: Int| !(0 <= i && i < v.len()) || v[i] == self.start + i)
     }
@@ -86,8 +87,10 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> where I::Item: Mod
         forall(|cur: <I as Model>::Ty|
             forall(|fin: <I as Model>::Ty|
                 forall(|f: Closure<F>|
-                    !I::completed(Mut::new(cur, fin))
-                    || (Self::next_precondition(fin, f) && Self::preservation_inv(fin, f)))))
+                    implies(
+                        I::completed(Mut::new(cur, fin)),
+                        Self::next_precondition(fin, f) && Self::preservation_inv(fin, f)
+                    ))))
     }
 }
 
@@ -115,9 +118,11 @@ where I::Item: Model
                 && fs[0] == self.1
                 && fs[visited.len()] == o.1
                 && forall(|k: Int|
-                    !(0 <= k && k < visited.len())
-                    || (hist_inv!(self.1, fs[k])
-                        && post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])))))
+                    implies(
+                        0 <= k && k < visited.len(),
+                        hist_inv!(self.1, fs[k])
+                        && post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])
+                    ))))
     }
 }
 

@@ -1,9 +1,10 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 trait A {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool;
 }
 
@@ -15,14 +16,14 @@ impl Model for X {
 }
 
 impl A for X {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool {
         self.0 > 0
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(X::p(result))]
+#[requires(true)]
+#[ensures(X::p(result))]
 fn target() -> X {
     X(0)
 }

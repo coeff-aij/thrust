@@ -5,12 +5,13 @@
 // The payload of an enum value is in its type's range wherever the value is bound, not only where
 // a `match` takes it out: the quantifier over `UIntN<64>` in `none`'s postcondition rules out every
 // `Some` the result can be, so it is not a `Some`, which this file asserts.
+use thrust_macros::{ensures, requires};
 use thrust_models::forall;
 use thrust_models::model::UIntN;
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(forall(|i: UIntN<64>| result != Some(i)))]
+#[requires(true)]
+#[ensures(forall(|i: UIntN<64>| result != Some(i)))]
 fn none() -> Option<usize> {
     unimplemented!()
 }

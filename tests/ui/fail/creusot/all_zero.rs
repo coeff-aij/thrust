@@ -3,12 +3,13 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // The loop writes `1`, so the claim that every element ends up zero is false of every
 // non-empty vector.
+use thrust_macros::ensures;
 use core::slice::IterMut;
 use thrust_models::forall;
 use thrust_models::model::{Int, Mut, Seq, UInt};
 use thrust_models::{FnParam, Ghost};
 
-#[thrust_macros::ensures(
+#[ensures(
     (!v).len() == (*v).len() && forall(|i: Int| (0 <= i && i < (!v).len()) ==> ((!v)[i] == 0))
 )]
 fn all_zero(v: &mut Vec<usize>) {

@@ -5,6 +5,7 @@
 // `Skip` over an iterator with its own `IteratorSpec`: std's `Skip::next` calls the iterator's
 // `nth`, which is checked against `Iterator::nth`'s contract.
 // Fail twin: an `nth` that ignores `n`, under which `skip(2)` hands out 0 first.
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -34,19 +35,19 @@ impl Iterator for Up {
 }
 
 impl IteratorSpec for Up {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.n <= 10
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.n <= o.n && o.n <= 10
         && visited.len() == o.n - self.n
         && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.n + i)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).n >= 10 && *self == !self
     }

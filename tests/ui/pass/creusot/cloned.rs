@@ -6,6 +6,8 @@
 // carries as the type invariant of the field; `completed` is the inner iterator's, as in Creusot (no `resolve`).
 // `next` matches the inner `next()` where Creusot calls `Option::cloned`, which std.rs does not specify.
 // `T::clone.postcondition((s[i],), visited[i])` is `s[i] == &visited[i]`: a clone is its referent in the model, as std.rs's `Cloned` has it.
+use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::forall;
 use thrust_models::exists;
 use thrust_models::model::{Int, Mut, Seq};
@@ -30,22 +32,22 @@ where
 {
     type Item = T;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).iter, (!self).iter))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         exists(|s: Seq<&'a <T as Model>::Ty>| {
             I::produces(self.iter, s, o.iter)
             && visited.len() == s.len()
-            && forall(|i: Int| !(0 <= i && i < s.len()) || s[i] == &visited[i])
+            && forall(|i: Int| implies(0 <= i && i < s.len(), s[i] == &visited[i]))
         })
     }
 

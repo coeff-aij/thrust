@@ -6,16 +6,17 @@
 // `Result::expect`'s `requires(exists(|x| res == Ok(x)))` holds of a call's result known only to
 // be `Ok`, and an iterator-like `next` contract `forall(|i| result == Some(i) ==> ..)` gives its
 // conclusion about the payload the caller binds.
+use thrust_macros::ensures;
 use thrust_models::forall;
 
 #[thrust::trusted]
-#[thrust_macros::ensures(matches!(result, Ok(_)))]
+#[ensures(matches!(result, Ok(_)))]
 fn get() -> Result<u64, ()> {
     Ok(1)
 }
 
 #[thrust::trusted]
-#[thrust_macros::ensures(forall(|i| result == Some(i) ==> i < 10))]
+#[ensures(forall(|i| result == Some(i) ==> i < 10))]
 fn next() -> Option<u64> {
     None
 }

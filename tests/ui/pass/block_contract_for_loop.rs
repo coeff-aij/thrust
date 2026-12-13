@@ -6,7 +6,8 @@
 // function around it, with the structural invariant where the iterator implements
 // `IteratorSpec`; `no_structural_invariant!()` opts a loop of the body out.
 
-#[thrust_macros::context]
+use thrust_macros::context;
+#[context]
 fn with_facts() -> i64 {
     let mut c = 0i64;
     thrust_macros::block_contract!(
@@ -22,7 +23,7 @@ fn with_facts() -> i64 {
     c
 }
 
-#[thrust_macros::context]
+#[context]
 fn without_facts() -> i64 {
     let mut c = 0i64;
     thrust_macros::block_contract!(

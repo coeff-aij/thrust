@@ -3,9 +3,10 @@
 // A quantified value is passed only at its own type: an argument that rustc coerces (here an
 // array reference to a slice reference) is rejected.
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, lemma, requires};
+#[lemma]
+#[requires(true)]
+#[ensures(true)]
 fn takes_slice(_s: &[i64]) {}
 
 fn uses() {

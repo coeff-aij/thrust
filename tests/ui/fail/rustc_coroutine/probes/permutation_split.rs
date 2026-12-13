@@ -5,6 +5,8 @@
 // THRUST_EMIT_ALL_CLAUSES: PCSat exceeds the wrapper's memory on the query without the clauses
 // pruning leaves out and answers the whole one; remove it once the solver answers the pruned query.
 
+use std::vec::IntoIter;
+use thrust_macros::{ensures, law, lemma, logic, predicate, requires};
 use thrust_models::model::Seq;
 use thrust_models::{forall, Ghost, Model};
 
@@ -18,24 +20,24 @@ trait Idx: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn can_new(idx: USize) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn index_is(self, i: USize) -> bool;
 
-    #[thrust_macros::logic]
+    #[logic]
     fn index_logic(self) -> USize;
 
-    #[thrust_macros::requires(Self::can_new(idx))]
-    #[thrust_macros::ensures(Self::index_is(result, idx))]
+    #[requires(Self::can_new(idx))]
+    #[ensures(Self::index_is(result, idx))]
     fn new(idx: usize) -> Self;
 
-    #[thrust_macros::ensures(Self::index_is(self, result))]
+    #[ensures(Self::index_is(self, result))]
     fn index(self) -> usize;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(
+    #[law]
+    #[ensures(
         Self::index_logic(*a) >= 0
         && Self::index_is(*a, Self::index_logic(*a))
         && forall(|i: USize| Self::index_is(*a, i) ==> i == Self::index_logic(*a))
@@ -44,17 +46,17 @@ where
 }
 
 impl Idx for u32 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn can_new(idx: USize) -> bool {
         idx <= 4294967295usize
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn index_is(self, i: USize) -> bool {
         i == self
     }
 
-    #[thrust_macros::logic]
+    #[logic]
     fn index_logic(self) -> USize {
         self
     }
@@ -81,19 +83,19 @@ impl<I: Idx> IndexSeq for Vec<I>
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
-    #[thrust_macros::logic]
+    #[logic]
     fn at(self, i: USize) -> USize {
         I::index_logic(self[i])
     }
 
-    #[thrust_macros::law]
+    #[law]
     fn at_nonneg(s: &Vec<I>, i: USize) {
         thrust_macros::use_lemma!(forall(|x: I| index_logic_nonneg(x)));
     }
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::ensures(I::index_logic(x) >= 0)]
+#[lemma]
+#[ensures(I::index_logic(x) >= 0)]
 fn index_logic_nonneg<I: Idx>(x: I)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
@@ -102,11 +104,11 @@ where
 }
 
 // `distinct` from the memory order's injectivity as `arbitrary_of` states it.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|k: USize, k2: USize, i: USize|
+#[lemma]
+#[requires(forall(|k: USize, k2: USize, i: USize|
     !(0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && I::index_is(s[k], i))
     || !I::index_is(s[k2], i)))]
-#[thrust_macros::ensures(distinct::<Vec<I>>(s, n))]
+#[ensures(distinct::<Vec<I>>(s, n))]
 fn distinct_of_injective<I: Idx>(s: Ghost<Vec<I>>, n: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
@@ -115,12 +117,12 @@ where
 
 // The arm of `layout()` that splits the order, with `Vec` for `IndexVec` and the second part
 // returned with its length.
-#[thrust_macros::requires(
+#[requires(
     in_memory_order.len() == n
     && b_start <= n
-    && forall(|k: USize| !(0 <= k && k <= n) || FieldIdx::can_new(k))
+    && forall(|k: USize| 0 <= k && k <= n ==> FieldIdx::can_new(k))
     && forall(|k: USize, i: USize|
-        !(0 <= k && k < n && FieldIdx::index_is(in_memory_order[k], i)) || i < n)
+        0 <= k && k < n && FieldIdx::index_is(in_memory_order[k], i) ==> i < n)
     && forall(|k: USize, k2: USize, i: USize|
         !(0 <= k && k < n
             && 0 <= k2 && k2 < n
@@ -128,10 +130,10 @@ where
             && FieldIdx::index_is(in_memory_order[k], i))
         || !FieldIdx::index_is(in_memory_order[k2], i))
 )]
-#[thrust_macros::ensures(
+#[ensures(
     result.len() >= n - b_start + 1
     && forall(|k: USize, i: USize|
-        !(0 <= k && k < result.len() && FieldIdx::index_is(result[k], i)) || i < result.len())
+        0 <= k && k < result.len() && FieldIdx::index_is(result[k], i) ==> i < result.len())
 )]
 fn split<FieldIdx: Idx>(in_memory_order: Vec<FieldIdx>, n: usize, b_start: usize) -> Vec<FieldIdx>
 where
@@ -145,8 +147,8 @@ where
     let mut in_memory_order_b = Vec::<FieldIdx>::new();
     for i in in_memory_order {
         thrust_macros::invariant!(|
-            iter: std::vec::IntoIter<FieldIdx>,
-            iter_old: Ghost<std::vec::IntoIter<FieldIdx>>,
+            iter: IntoIter<FieldIdx>,
+            iter_old: Ghost<IntoIter<FieldIdx>>,
             produced: Ghost<Seq<<FieldIdx as Model>::Ty>>,
             order: Ghost<Vec<FieldIdx>>,
             in_memory_order_a: Vec<FieldIdx>,
@@ -158,15 +160,15 @@ where
             && iter_old.1 == 0
             && order.len() == n
             && b_start <= n
-            && forall(|k: USize| !(0 <= k && k <= n) || FieldIdx::can_new(k))
+            && forall(|k: USize| 0 <= k && k <= n ==> FieldIdx::can_new(k))
             && forall(|k: USize, i: USize|
-                !(0 <= k && k < n && FieldIdx::index_is(order[k], i)) || i < n)
+                0 <= k && k < n && FieldIdx::index_is(order[k], i) ==> i < n)
             && distinct::<Vec<FieldIdx>>(order, n)
             && in_memory_order_a.len() + in_memory_order_b.len() == produced.len()
             && in_memory_order_b.len() == cnt_ge::<Vec<FieldIdx>>(order, produced.len(), b_start)
             && forall(|k: USize|
-                !(0 <= k && k < in_memory_order_b.len())
-                || FieldIdx::index_logic(in_memory_order_b[k]) < n - b_start)
+                0 <= k && k < in_memory_order_b.len()
+                ==> FieldIdx::index_logic(in_memory_order_b[k]) < n - b_start)
         });
         if let Some(j) = i.index().checked_sub(b_start) {
             in_memory_order_b.push(FieldIdx::new(j));

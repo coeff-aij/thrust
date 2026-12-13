@@ -6,11 +6,12 @@
 // the annotated loop that names `iter!('rows)` gets the history, whose ghosts have fixed names;
 // the reference still names the outer loop's iterator, not the middle loop's of the same type.
 // Fail twin: the outer range's `end` is `n`, not the middle range's `1`.
+use thrust_macros::{ensures, requires};
 use thrust_models::FnParam;
 use core::ops::Range;
 
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result >= 0)]
+#[requires(n >= 0)]
+#[ensures(result >= 0)]
 fn f(n: i64) -> i64 {
     let mut c = 0;
     'rows: for _i in 0..n {

@@ -3,13 +3,14 @@
 // A law is assumed at every type parameter of its trait because each impl proves it. An impl
 // that inherits a law Thrust cannot check there, here one whose default body is ignored, is
 // rejected rather than left unchecked.
+use thrust_macros::predicate;
 use thrust_models::Model;
 
 trait Tr
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool;
 
     #[thrust_macros::law]
@@ -27,7 +28,7 @@ impl Model for S {
 }
 
 impl Tr for S { //~ ERROR: this impl inherits has no contract to check it against here
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool {
         self.x > 0
     }

@@ -4,6 +4,7 @@
 
 // The mapper is narrower than the range it is applied to: `1..5` produces `1`,
 // which a closure defined only above `1` cannot be called on.
+use thrust_macros::{closure, ensures, predicate, requires};
 use thrust_models::model::{Closure, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -13,31 +14,31 @@ where
 {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     // `step` relates one call of `next` to its successor state, so an invariant
     // guarded by it ("closure pre for what the inner can step to NOW") is not
     // preserved by `next`. `produces` is monotone under `next`, which is what makes
     // the guard inductive.
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
-    #[thrust_macros::ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
     // The produced item as a one-element sequence. The literal's element type is the adapter's
     // `Item` projection, which has to resolve at every instantiation of this contract.
-    #[thrust_macros::ensures(forall(|i|
+    #[ensures(forall(|i|
         forall(|s: Seq<<Self::Item as Model>::Ty>|
             result == Some(i) && s == Seq::singleton(i) ==> s.len() == 1 && s[0] == i)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
     /// `item` is among what `self` may still produce.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool;
 }
 
@@ -69,7 +70,7 @@ where
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         // self.iter.invariant() &&
         // forall(|i: I::Item| self.iter.produces(i) ==> pre!(self.func(i)))
@@ -78,13 +79,13 @@ where
             !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // self.iter.completed() && *self.func == !self.func
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // exists(|i: I::Item| self.iter.step(i, dist.iter)
         //     && pre!(self.func(i)) && post!(self.func(i), item))
@@ -96,7 +97,7 @@ where
             && self.func == dist.func)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         // exists(|j: I::Item| self.iter.produces(j)
         //     && pre!(self.func(j)) && post!(self.func(j), item))
@@ -130,18 +131,18 @@ impl Iterator for Range {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // !(*self.start < *self.end) && *self == !self
         !((*self).start < (*self).end) && *self == !self
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // self.start < self.end && self.end == dist.end && self.start == item
         // && self.start + 1 == dist.start
@@ -151,7 +152,7 @@ impl Iterator for Range {
         && self.start + 1 == dist.start
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         // self.start <= item && item < self.end
         self.start <= item && item < self.end
@@ -161,7 +162,7 @@ impl Iterator for Range {
 // The call site the guard is for: the mapper is only defined for positive
 // arguments, and every item a `1..5` range can produce is positive.
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(x > 1),
         ensures(result == x + 1),
         |x: i64| -> i64 { x + 1 },

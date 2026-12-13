@@ -5,6 +5,7 @@
 // Indexing at an index type that is a projection of a type parameter, as in
 // `v[key.into_slice_idx()]`, is specified through the index's `SliceIndexSpec` predicates.
 
+use thrust_macros::{context, ensures, requires};
 trait Key {
     type Ix: SliceIndexSpec<i32> + std::slice::SliceIndex<[i32], Output = i32>;
 }
@@ -13,9 +14,9 @@ impl Key for u8 {
     type Ix = usize;
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(<K::Ix as SliceIndexSpec<i32>>::in_bounds(ix, *v))]
-#[thrust_macros::ensures(<K::Ix as SliceIndexSpec<i32>>::has_value(ix, *v, result))]
+#[context]
+#[requires(<K::Ix as SliceIndexSpec<i32>>::in_bounds(ix, *v))]
+#[ensures(<K::Ix as SliceIndexSpec<i32>>::has_value(ix, *v, result))]
 fn get<K: Key>(v: &Vec<i32>, ix: K::Ix) -> i32
 where
     K::Ix: Copy,

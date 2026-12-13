@@ -2,10 +2,11 @@
 //@compile-flags: -C debug-assertions=off
 
 mod counter {
+    use thrust_macros::invariant;
     pub fn count_to(n: i64) -> i64 {
         let mut i = 0_i64;
         while i < n {
-            thrust_macros::invariant!(|i: i64| i >= 0);
+            invariant!(|i: i64| i >= 0);
             i += 1;
         }
         i

@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
+use thrust_macros::{closure, ensures, predicate, requires};
 use thrust_models::FnParam;
 // The paper's running example: a generic `Map` adapter over a `Range` source, consumed by a
 // generic `count` with a written loop invariant. The call site's closure is defined on every
@@ -15,25 +16,25 @@ use thrust_models::{exists, forall, Model};
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     // `step` relates one call of `next` to its successor state, so an invariant guarded by it
     // is not preserved by `next`. `produces` is monotone under `next`, which is what makes the
     // guard inductive.
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
-    #[thrust_macros::ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
     /// `item` is among what `self` may still produce.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool;
 }
 
@@ -63,19 +64,19 @@ where
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <I::Item as Model>::Ty|
             !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         exists(|i: <I::Item as Model>::Ty| {
             I::step(self.iter, i, dist.iter)
@@ -85,7 +86,7 @@ where
         && self.func == dist.func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         exists(|j: <I::Item as Model>::Ty| {
             I::produces(self.iter, j)
@@ -118,17 +119,17 @@ impl Iterator for Range {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         !((*self).start < (*self).end) && (*self) == (!self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         self.start < self.end
         && item == self.start
@@ -136,15 +137,15 @@ impl Iterator for Range {
         && dist.end == self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         self.start <= item && item < self.end
     }
 }
 
 // A generic consumer over any `Iterator`, with a written loop invariant.
-#[thrust_macros::requires(I::invariant(*it))]
-#[thrust_macros::ensures(I::invariant(!it))]
+#[requires(I::invariant(*it))]
+#[ensures(I::invariant(!it))]
 fn count<I: Iterator + Model>(it: &mut I) -> usize
 where
     I::Item: Model,
@@ -162,7 +163,7 @@ where
 // The call site: the mapper is defined on every positive value, and every item a `1..5` range
 // can still produce is positive, so `Map`'s invariant holds at this instantiation.
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(x > 1),
         ensures(result == x + 1),
         |x: isize| -> isize { x + 1 },

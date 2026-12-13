@@ -4,9 +4,10 @@
 
 // A method without a trait contract has no type at a call through `dyn`: nothing relates the
 // impls the call may reach.
+use thrust_macros::ensures;
 use thrust_models::Model;
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 
     fn corners(&self) -> u32;

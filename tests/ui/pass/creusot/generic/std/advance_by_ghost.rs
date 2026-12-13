@@ -14,16 +14,18 @@
 // its `impl<I: Iterator>` specialises it to a `try_fold` over `NonZero`.
 // Annotation code beside the invariant: the ghosts `old_it` (the iterator at entry) and `taken`,
 // and a call of the lemma `produces_refl` before the loop.
+use core::ops::Range;
+use thrust_macros::{context, ensures, requires};
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
-#[thrust_macros::requires(I::inv(*it))]
-#[thrust_macros::ensures(I::inv(!it))]
-#[thrust_macros::ensures(
+#[requires(I::inv(*it))]
+#[ensures(I::inv(!it))]
+#[ensures(
     result == Ok(())
     ==> exists(|s: Seq<<I::Item as Model>::Ty>| s.len() == n && I::produces(*it, s, !it))
 )]
-#[thrust_macros::ensures(forall(|k: <usize as Model>::Ty|
+#[ensures(forall(|k: <usize as Model>::Ty|
     result == Err(k)
     ==> (0 < k && k <= n
         && exists(|s: Seq<<I::Item as Model>::Ty>, mid: <I as Model>::Ty|
@@ -38,8 +40,8 @@ where
     I::produces_refl(&*it);
     for i in 0..n {
         thrust_macros::partial_invariant!(|
-            iter: core::ops::Range<usize>,
-            iter_old: Ghost<core::ops::Range<usize>>,
+            iter: Range<usize>,
+            iter_old: Ghost<Range<usize>>,
             produced: Ghost<Seq<<usize as Model>::Ty>>,
             it: &mut I,
             old_it: Ghost<I>,
@@ -64,7 +66,7 @@ where
     Ok(())
 }
 
-#[thrust_macros::context]
+#[context]
 #[thrust::callable]
 fn advance_three() {
     let mut r = 0..10i64;

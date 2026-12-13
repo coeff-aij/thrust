@@ -7,7 +7,8 @@
 // combines the bare and the named form.
 
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::predicate;
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
@@ -15,16 +16,18 @@ mod bounds {
 }
 
 mod shapes {
+    use crate::bounds::big;
+    use thrust_macros::{ensures, predicate, requires};
     pub struct Shape;
 
     impl Shape {
-        #[thrust_macros::predicate]
+        #[predicate]
         #[thrust::opaque]
         pub fn wide(x: i64) -> bool {
             x > 5
         }
 
-        #[thrust_macros::predicate]
+        #[predicate]
         #[thrust::opaque]
         fn narrow(x: i64) -> bool {
             x < 20
@@ -33,18 +36,19 @@ mod shapes {
 
     // Both forms combine: the module's opaque functions and the named ones.
     #[thrust::reveal]
-    #[thrust::reveal(crate::bounds::big)]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Shape::wide(result) && crate::bounds::big(result))]
+    #[thrust::reveal(big)]
+    #[requires(true)]
+    #[ensures(Shape::wide(result) && big(result))]
     pub fn both() -> i64 {
         11
     }
 
     // A private function of a module is visible in its child modules, so they may reveal it.
     pub mod inner {
+        use thrust_macros::{ensures, requires};
         #[thrust::reveal(super::Shape::narrow)]
-        #[thrust_macros::requires(true)]
-        #[thrust_macros::ensures(super::Shape::narrow(result))]
+        #[requires(true)]
+        #[ensures(super::Shape::narrow(result))]
         pub fn make() -> i64 {
             11
         }
@@ -52,9 +56,12 @@ mod shapes {
 }
 
 mod user {
-    #[thrust::reveal(crate::bounds::big, crate::shapes::Shape::wide)]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(crate::bounds::big(result) && crate::shapes::Shape::wide(result))]
+    use crate::bounds::big;
+    use crate::shapes::Shape;
+    use thrust_macros::{ensures, requires};
+    #[thrust::reveal(big, Shape::wide)]
+    #[requires(true)]
+    #[ensures(big(result) && Shape::wide(result))]
     pub fn make() -> i64 {
         11
     }

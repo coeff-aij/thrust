@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, requires};
 use thrust_models::{FnParam, Model};
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
@@ -17,14 +18,14 @@ impl Model for Run {
 
 // `Fn` rather than `FnMut`: the closure has no state to project, so the accumulator
 // chain needs no prophecy, only the closure's own pre/postcondition.
-#[thrust_macros::requires(
+#[requires(
     n >= 0
     && (*r).0.len() == 0
     && (*r).1.len() == 1
     && (*r).1[0] == init
     && forall(|a: Int| forall(|x: Int| thrust_macros::pre!(f(a, x))))
 )]
-#[thrust_macros::ensures(
+#[ensures(
     result == (!r).1[(!r).0.len()]
     && (!r).1.len() == (!r).0.len() + 1
     && forall(|k: Int|

@@ -1,14 +1,15 @@
 //@compile-flags: -C debug-assertions=off
 // The closure holds `p` at a tuple of a type parameter and a `&mut`; restated as an integer, the
 // shape differs, and with it the `&mut`.
-#[thrust_macros::requires(thrust_macros::pre!(f(x)))]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{context, ensures, requires};
+#[requires(thrust_macros::pre!(f(x)))]
+#[ensures(true)]
 fn call<F: FnOnce(i64) -> i64>(x: i64, f: F) -> i64 {
     f(x)
 }
 
 #[thrust::callable]
-#[thrust_macros::context]
+#[context]
 fn g<T>(t: T, a: &mut i64) -> i64 {
     let p = (t, a);
     call(

@@ -3,19 +3,20 @@
 // The `&mut` can come through `Self`: a law taking `a: Self` in an impl for `&mut i64` could
 // write through `a`, so the impl is rejected although the trait names no `&mut`.
 
+use thrust_macros::{ensures, law, predicate};
 use thrust_models::Model;
 
 trait P: Model + Sized {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::p(a))]
+    #[law]
+    #[ensures(Self::p(a))]
     fn l(a: Self);
 }
 
 impl<'x> P for &'x mut i64 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(self) -> bool {
         !self == 7
     }

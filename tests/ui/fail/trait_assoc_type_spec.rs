@@ -1,14 +1,15 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, predicate};
 use thrust_models::{exists, Model};
 trait Source {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, x: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(exists(|x| Self::produces(*self, x)))]
+    #[ensures(exists(|x| Self::produces(*self, x)))]
     fn nonempty(&self);
 }
 
@@ -24,7 +25,7 @@ impl Model for S {
 impl Source for S {
     type Item = i64;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, x: Self::Item) -> bool {
         "false";
         false

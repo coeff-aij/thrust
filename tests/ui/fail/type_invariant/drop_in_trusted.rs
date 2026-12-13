@@ -1,12 +1,13 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -Adead_code -Aunused
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::predicate;
 use thrust_models::Model;
 // A trusted function that takes an odd `Even` (`open_inv`) drops it, running the destructor.
 struct Even(i64);
 impl Model for Even { type Ty = Self; }
 impl Invariant for Even {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.0 % 2 == 0
     }

@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{context, ensures, requires};
 use thrust_models::{forall, Model};
 // The running example before generics: a concrete `Range` with an inherent `next`, consumed by
 // a concrete `count` whose loop invariant is inferred. No trait, no type parameter, so the
@@ -17,8 +18,8 @@ impl Model for Range {
 }
 
 impl Range {
-    #[thrust_macros::ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
-    #[thrust_macros::ensures(forall(|i|
+    #[ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
+    #[ensures(forall(|i|
         result == Some(i)
         ==> ((*self).start < (*self).end
             && i == (*self).start
@@ -35,8 +36,8 @@ impl Range {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires((*it).start <= (*it).end)]
+#[context]
+#[requires((*it).start <= (*it).end)]
 fn count(it: &mut Range) -> usize {
     let mut n = 0;
     let b = it;

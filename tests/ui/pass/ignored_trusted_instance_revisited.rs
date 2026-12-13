@@ -4,6 +4,7 @@
 
 // The twin of `fail/ignored_trusted_instance_revisited.rs`: `S`'s `eq` is checked against the trait's spec,
 // which `h`'s trusted contract relies on at `S`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -18,21 +19,21 @@ impl PartialEq for S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == true)]
+#[requires(true)]
+#[ensures(result == true)]
 fn h<T: PartialEq + Model>(a: &T) -> bool {
     a == a
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn t1() {
     h(&S(0));
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn a() {
     t1()
 }

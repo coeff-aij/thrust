@@ -3,6 +3,7 @@
 
 // A trusted `main` is a root of the ignored check: it runs the verified `g` at `S`, which runs
 // `S`'s ignored `m`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -11,8 +12,8 @@ impl Model for S {
 }
 
 trait Tr {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == true)]
+    #[requires(true)]
+    #[ensures(result == true)]
     fn m(&self) -> bool;
 }
 
@@ -23,8 +24,8 @@ impl Tr for S {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn g<T: Tr>(x: &T) {
     assert!(x.m());
 }

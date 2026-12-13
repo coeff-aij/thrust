@@ -4,6 +4,7 @@
 
 // The whole-ADT comparison against the entry state tracks the entry value, not the
 // current one: the loop raises `lo`, so the current bounds leave the entry bounds behind.
+use thrust_macros::{context, requires};
 use thrust_models::{FnParam, Model};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
@@ -27,8 +28,8 @@ impl Model for Walk {
     type Ty = (Bounds, Seq<Int>);
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires((*w).0.lo == 3 && (*w).0.hi == 9 && (*w).1.len() == 0 && n >= 0)]
+#[context]
+#[requires((*w).0.lo == 3 && (*w).0.hi == 9 && (*w).1.len() == 0 && n >= 0)]
 fn walk_upto(w: &mut Walk, n: i64) {
     let ww = w;
     let mut i = 0;

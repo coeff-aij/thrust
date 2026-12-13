@@ -8,12 +8,13 @@
 // Creusot's loop keeps the iterator it started from, `iter_old`, as a snapshot; a written
 // `invariant!` is the loop's whole invariant, so it also states what `iter_old` is: the entry and
 // final sequences of `v` at the cursor 0. With no invariant written, Thrust infers one.
+use thrust_macros::ensures;
 use core::slice::IterMut;
 use thrust_models::forall;
 use thrust_models::model::{Int, Mut, Seq, UInt};
 use thrust_models::{FnParam, Ghost};
 
-#[thrust_macros::ensures(
+#[ensures(
     (!v).len() == (*v).len() && forall(|i: Int| (0 <= i && i < (!v).len()) ==> ((!v)[i] == 0))
 )]
 fn all_zero(v: &mut Vec<usize>) {

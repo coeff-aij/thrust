@@ -2,6 +2,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+use thrust_macros::{closure, ensures, law, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{UInt, UIntN};
 // `filter.rs` with every `invariant!` removed: the loop invariant is left to inference.
 use thrust_models::{exists, forall};
@@ -33,33 +35,32 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i|
-        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -88,16 +89,16 @@ impl Iterator for Range {
 
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self && (*self).start >= (*self).end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
         && self.start <= o.start
-        && (!(visited.len() > 0) || o.start <= o.end)
+        && implies(visited.len() > 0, o.start <= o.end)
         && visited.len() == o.start - self.start
         && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
@@ -105,7 +106,7 @@ impl Iterator for Range {
 
 // The calls of the predicate along `s`: `fs[k]` is its state before the call on `s[k]`, which
 // returned `bs[k]`, and `fs[0]` is `p`.
-#[thrust_macros::predicate]
+#[predicate]
 fn filter_chain<I, P>(p: P, s: Seq<<<I as Iterator>::Item as Model>::Ty>, bs: Seq<bool>, fs: Seq<Closure<P>>) -> bool
 where
     I: Iterator + Model,
@@ -120,28 +121,32 @@ where
 
 // `out` is the subsequence of `s` at the positions where `bs` is `true`, in order: Creusot's
 // `Filter::produces`, with the index map `idx`.
-#[thrust_macros::predicate]
+#[predicate]
 fn filter_kept<I>(s: Seq<<<I as Iterator>::Item as Model>::Ty>, bs: Seq<bool>, idx: Seq<USize>, out: Seq<<<I as Iterator>::Item as Model>::Ty>) -> bool
 where
     I: Iterator + Model,
 {
     out.len() == idx.len()
     && forall(|j: Int|
-        !(0 <= j && j < idx.len())
-        || (0 <= idx[j] && idx[j] < s.len() && out[j] == s[idx[j]] && !bs[idx[j]]))
-    && forall(|i: Int, j: Int| !(0 <= i && i < j && j < idx.len()) || idx[i] < idx[j])
+        implies(
+            0 <= j && j < idx.len(),
+            0 <= idx[j] && idx[j] < s.len() && out[j] == s[idx[j]] && !bs[idx[j]]
+        ))
+    && forall(|i: Int, j: Int| implies(0 <= i && i < j && j < idx.len(), idx[i] < idx[j]))
     && forall(|k: Int|
-        !(0 <= k && k < s.len() && bs[k])
-        || exists(|j: Int| 0 <= j && j < idx.len() && idx[j] == k))
+        implies(
+            0 <= k && k < s.len() && bs[k],
+            exists(|j: Int| 0 <= j && j < idx.len() && idx[j] == k)
+        ))
 }
 
 // `filter` collected into a `Vec` over any iterator, in the `produces` form: `iter` produced `s`
 // and then completed, the predicate's calls along `s` returned `bs`, and the result is the items
 // of `s` it accepted, in order. The predicate may be called on every item in every state.
-#[thrust_macros::requires(I::invariant(iter))]
-#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+#[requires(I::invariant(iter))]
+#[requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
     thrust_macros::pre!(c(x))))]
-#[thrust_macros::ensures(exists(|
+#[ensures(exists(|
     s: Seq<<<I as Iterator>::Item as Model>::Ty>,
     done: <I as Model>::Ty,
     fin: <I as Model>::Ty,
@@ -194,7 +199,7 @@ where
 }
 
 fn main() {
-    let c = thrust_macros::closure!(
+    let c = closure!(
         ensures(result == (x >= 5)),
         |x: isize| -> bool { x >= 5 },
     );

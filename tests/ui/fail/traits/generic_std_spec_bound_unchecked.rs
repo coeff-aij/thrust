@@ -2,6 +2,7 @@
 
 // Rejected, not Unsat. `number` calls `j.enumerate()`, whose std.rs spec needs `J: IteratorSpec`,
 // and does not state it. The error does not depend on an instance: `Good` implements the trait.
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{Model, model::Seq};
 #[derive(PartialEq)]
 struct Good;
@@ -19,17 +20,17 @@ impl Iterator for Good {
 }
 
 impl IteratorSpec for Good {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }
@@ -46,8 +47,8 @@ impl IteratorSpec for Good {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn number<J: Iterator<Item = i64>>(j: J) { //~ ERROR: spec bound `J: IteratorSpec` is not stated
     let _ = j.enumerate();
 }

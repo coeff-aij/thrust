@@ -7,8 +7,9 @@
 // Fail twin: the body is reached, so the precondition holds and the contract is not vacuous.
 // (PCSat gives no answer in 120 s on `i + 1 < v.len()` or `i != 0`.)
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(true)]
 fn f(v: &Vec<i64>) {
     for (i, x) in v.iter().enumerate() {
         assert!(false);

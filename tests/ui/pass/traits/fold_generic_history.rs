@@ -2,6 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
+use thrust_macros::{ensures, requires};
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{FnParam, Ghost, Model};
@@ -20,12 +21,12 @@ impl<T: Model, B: Model> Model for History<T, B> {
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
-    #[thrust_macros::ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     #[thrust_macros::predicate]
@@ -38,7 +39,7 @@ trait Iterator {
     #[thrust_macros::predicate]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::requires(
+    #[requires(
         Self::invariant(self)
         && (*h).0.len() == 0
         && (*h).1.len() == 1
@@ -47,7 +48,7 @@ trait Iterator {
             forall(|x: <Self::Item as Model>::Ty|
                 Self::produces(self, x) ==> thrust_macros::pre!(f(a, x))))
     )]
-    #[thrust_macros::ensures(
+    #[ensures(
         result == (!h).1[(!h).0.len()]
         && (!h).1.len() == (!h).0.len() + 1
         && forall(|k: Int|

@@ -2,9 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::ensures;
 use thrust_models::{exists, model::{Mut, Int}};
 
-#[thrust_macros::ensures(exists(|g, h, i: Int|
+#[ensures(exists(|g, h, i: Int|
     thrust_macros::post!(Mut::new(*f, g)(), i) && thrust_macros::post!(Mut::new(h, !f)(), result)))]
 fn call_twice<F: FnMut() -> i32>(f: &mut F) -> i32 {
     f();

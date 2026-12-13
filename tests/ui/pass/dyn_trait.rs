@@ -3,9 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A call through `&dyn Shape` takes the trait's contract, which each impl proves.
+use thrust_macros::ensures;
 use thrust_models::Model;
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
@@ -33,7 +34,7 @@ impl Shape for Square {
     }
 }
 
-#[thrust_macros::ensures(result >= 3)]
+#[ensures(result >= 3)]
 fn min_sides(s: &dyn Shape) -> u32 {
     s.sides()
 }

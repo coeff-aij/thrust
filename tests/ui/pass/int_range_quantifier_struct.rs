@@ -5,6 +5,7 @@
 // With `THRUST_INT_RANGE`, a variable a quantifier binds at a struct or an enum ranges over the
 // values of its type: its fields and payloads have the ranges of their integer types, and an
 // `exists` over an enum has a witness whose payload has them.
+use thrust_macros::ensures;
 use thrust_models::{exists, forall};
 
 #[derive(Clone, Copy)]
@@ -13,12 +14,12 @@ struct Pair {
     b: i8,
 }
 
-#[thrust_macros::ensures(forall(|x: Pair| x.a <= 255 && -128 <= x.b && x.b <= 127))]
-#[thrust_macros::ensures(forall(|o: Option<u8>| match o {
+#[ensures(forall(|x: Pair| x.a <= 255 && -128 <= x.b && x.b <= 127))]
+#[ensures(forall(|o: Option<u8>| match o {
     Some(n) => n <= 255,
     None => true,
 }))]
-#[thrust_macros::ensures(exists(|o: Option<u8>| o == Some(255)))]
+#[ensures(exists(|o: Option<u8>| o == Some(255)))]
 fn ranges() {}
 
 fn main() {}

@@ -4,6 +4,7 @@
 
 // `pre!` of `Deref::deref` at a type parameter is `true`, so `claim` holds without calling it, and
 // the impl an instance reaches has to accept any argument, as for a call.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Deref;
 
@@ -24,13 +25,13 @@ impl Deref for Wrapper {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*result == (*w).0)]
+#[requires(true)]
+#[ensures(*result == (*w).0)]
 fn _extern_spec_wrapper_deref(w: &Wrapper) -> &u64 {
     <Wrapper as Deref>::deref(w)
 }
 
-#[thrust_macros::ensures(thrust_macros::pre!(<F as Deref>::deref(&x)))]
+#[ensures(thrust_macros::pre!(<F as Deref>::deref(&x)))]
 fn claim<F: Deref<Target = u64> + Copy>(x: F) {}
 
 fn main() {
