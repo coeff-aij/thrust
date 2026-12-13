@@ -2492,8 +2492,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 // variables the loop changes: build the block type without a
                 // precondition pvar and install the invariant as its precondition,
                 // conjoined with an unknown predicate over the variables the loop
-                // does not change and the parameters' entry values
-                // (`params_unchanged_in_loop`). Multiple `invariant!` calls at the
+                // does not change and the parameters' entry values, which only the
+                // edge into the loop establishes (`params_unchanged_in_loop`). Multiple `invariant!` calls at the
                 // same header are AND'd in source order.
                 //
                 // When one of them is partial (`partial_invariant!`), the block
@@ -2531,7 +2531,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 bty.conjoin_precondition(inv);
                 if !partial {
                     let params = self.params_unchanged_in_loop(bb, &bty);
-                    bty.conjoin_unknown_over(&mut self.ctx, &params);
+                    bty.conjoin_entry_fact_over(&mut self.ctx, &params);
                 }
                 self.ctx
                     .register_basic_block_ty_with_precondition(self.analysis_key(), bb, bty);
@@ -2817,9 +2817,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// change: the locals no block of the loop writes, mutably borrows or moves out, and the
     /// entry values of the function's parameters.
     ///
-    /// The unknown predicate over them is part of the head's precondition, so every edge into
-    /// the head checks it as any inferred invariant: what held of them on entry is kept, as in
-    /// verifiers that havoc only what a loop assigns, without relying on this set being right.
+    /// The unknown predicate over them is established by the edge into the loop alone and
+    /// assumed at the head, as verifiers that havoc only what a loop assigns keep what held of
+    /// the rest (Creusot's Coma, Dafny, Viper): a back edge passes these variables on as they
+    /// were, so the set must leave out every variable the loop can change
+    /// ([`analyze::basic_block::locals_changed_in`]).
     fn params_unchanged_in_loop(
         &self,
         header: BasicBlock,

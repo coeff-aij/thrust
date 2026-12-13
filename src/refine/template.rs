@@ -1667,6 +1667,7 @@ where
             locals,
             outer_fn_param_count: body.arg_count,
             precondition_names: Default::default(),
+            entry_fact: None,
         }
     }
 

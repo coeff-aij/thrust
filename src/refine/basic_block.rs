@@ -7,6 +7,7 @@ use rustc_index::IndexVec;
 use rustc_middle::mir::Local;
 use rustc_middle::ty as mir_ty;
 
+use crate::chc;
 use crate::rty;
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,9 @@ pub struct BasicBlockType {
     /// What the existentials of the precondition hold, for the report, when it is inherited
     /// from the block before (see [`BasicBlockType::describe_precondition`]).
     pub(super) precondition_names: crate::refine::ExistentialNames,
+    /// The unknown of a loop head over what the loop does not change, which only the edge into
+    /// the loop establishes (see [`BasicBlockType::conjoin_entry_fact_over`]).
+    pub(super) entry_fact: Option<chc::PredVarId>,
 }
 
 impl<'a, D> Pretty<'a, D, termcolor::ColorSpec> for &BasicBlockType
@@ -201,9 +205,12 @@ impl BasicBlockType {
             .push_conj(mapped);
     }
 
-    /// Adds to the precondition an unknown predicate over `params` alone, which inference
-    /// fills; nothing is added when `params` is empty.
-    pub fn conjoin_unknown_over<R>(&mut self, registry: &mut R, params: &[rty::FunctionParamIdx])
+    /// Adds to the precondition of a loop head an unknown predicate over `params` alone, the
+    /// variables the loop does not change, which inference fills from the edge into the loop
+    /// only: a back edge passes those variables on unchanged, so what held of them on entry
+    /// holds again (see [`BasicBlockType::params_required_on_back_edge`]). Nothing is added when
+    /// `params` is empty.
+    pub fn conjoin_entry_fact_over<R>(&mut self, registry: &mut R, params: &[rty::FunctionParamIdx])
     where
         R: crate::refine::TemplateRegistry,
     {
@@ -215,7 +222,32 @@ impl BasicBlockType {
             template.add_dependency(idx, self.ty.params[idx].ty.to_sort());
         }
         let unknown = registry.register_template(template.build(rty::Type::unit()));
+        self.entry_fact = unknown
+            .refinement
+            .body
+            .atoms
+            .iter()
+            .find_map(|atom| match atom.pred {
+                chc::Pred::Var(pred) => Some(pred),
+                _ => None,
+            });
         self.conjoin_precondition(unknown.refinement);
+    }
+
+    /// The parameters a back edge into this block is checked against: those of the block
+    /// without its entry fact, which the back edge does not establish again.
+    pub fn params_required_on_back_edge(
+        &self,
+    ) -> IndexVec<rty::FunctionParamIdx, rty::RefinedType<rty::FunctionParamIdx>> {
+        let mut params = self.ty.params.clone();
+        if let Some(entry_fact) = self.entry_fact {
+            let precondition = &mut params.raw.last_mut().unwrap().refinement;
+            precondition
+                .body
+                .atoms
+                .retain(|atom| atom.pred != chc::Pred::Var(entry_fact));
+        }
+        params
     }
 
     /// Inner function type of BasicBlockType contains extra parameters that carry original

@@ -5,7 +5,7 @@ use num_bigint::BigInt;
 use rustc_abi::FieldIdx;
 use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
-use rustc_middle::mir::visit::{NonMutatingUseContext, PlaceContext, Visitor};
+use rustc_middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use rustc_middle::mir::{
     self, BasicBlock, Body, Local, Operand, Rvalue, StatementKind, TerminatorKind,
 };
@@ -758,28 +758,95 @@ fn changes(context: PlaceContext) -> bool {
     context.is_mutating_use() || is_move(context)
 }
 
-/// The locals some statement or terminator of `blocks` writes, mutably borrows or moves out,
-/// whole or in part.
+/// The locals the loop made of `blocks` may change, as far as the MIR shows, erring towards
+/// more: those a statement or terminator of `blocks` writes, mutably borrows or moves out, whole
+/// or in part; those of a type that may change behind a shared reference (interior mutability,
+/// raw pointers, or a type not known here) that `blocks` use at all; and those whose address any
+/// block of `body` takes as a raw pointer.
 pub(super) fn locals_changed_in<'tcx>(
     body: &mir::Body<'tcx>,
     blocks: impl IntoIterator<Item = BasicBlock>,
 ) -> HashSet<Local> {
-    let mut changed = ChangedLocals::default();
+    let mut in_loop = LoopUses::default();
     for bb in blocks {
-        changed.visit_basic_block_data(bb, &body.basic_blocks[bb]);
+        in_loop.visit_basic_block_data(bb, &body.basic_blocks[bb]);
     }
-    changed.locals
+    let mut raw = RawBorrowed::default();
+    raw.visit_body(body);
+    let shared_changes = in_loop
+        .used
+        .into_iter()
+        .filter(|local| may_change_behind_shared_ref(body.local_decls[*local].ty));
+    in_loop
+        .changed
+        .into_iter()
+        .chain(shared_changes)
+        .chain(raw.locals)
+        .collect()
 }
 
+/// Whether a value of `ty` may change while only shared references to it are used: it holds an
+/// `UnsafeCell` (`Cell`, `RefCell`, atomics) or a raw pointer, or a type whose content is not
+/// known here (a type parameter, an associated or opaque type, a trait object, a foreign type).
+fn may_change_behind_shared_ref(ty: mir_ty::Ty<'_>) -> bool {
+    // `walk` visits the components of each type (fields' generic arguments, a closure's
+    // captures), so a kind that only holds others is not one by itself; any other kind is.
+    ty.walk()
+        .filter_map(|arg| arg.as_type())
+        .any(|ty| match ty.kind() {
+            mir_ty::TyKind::Adt(adt, _) => adt.is_unsafe_cell(),
+            mir_ty::TyKind::Bool
+            | mir_ty::TyKind::Char
+            | mir_ty::TyKind::Int(_)
+            | mir_ty::TyKind::Uint(_)
+            | mir_ty::TyKind::Float(_)
+            | mir_ty::TyKind::Str
+            | mir_ty::TyKind::Array(..)
+            | mir_ty::TyKind::Slice(_)
+            | mir_ty::TyKind::Ref(..)
+            | mir_ty::TyKind::Tuple(_)
+            | mir_ty::TyKind::FnDef(..)
+            | mir_ty::TyKind::FnPtr(..)
+            | mir_ty::TyKind::Closure(..)
+            | mir_ty::TyKind::Never => false,
+            _ => true,
+        })
+}
+
+/// The locals some place of the visited blocks writes, mutably borrows or moves out
+/// (`changed`), and those it uses in any way (`used`).
 #[derive(Default)]
-struct ChangedLocals {
-    locals: HashSet<Local>,
+struct LoopUses {
+    changed: HashSet<Local>,
+    used: HashSet<Local>,
 }
 
-impl<'tcx> Visitor<'tcx> for ChangedLocals {
+impl<'tcx> Visitor<'tcx> for LoopUses {
     // The context of the place as a whole, as in `FindUse`.
     fn visit_place(&mut self, place: &mir::Place<'tcx>, context: PlaceContext, _: mir::Location) {
         if changes(context) {
+            self.changed.insert(place.local);
+        }
+        if context.is_use() {
+            self.used.insert(place.local);
+        }
+    }
+}
+
+/// The locals whose address the visited body takes as a raw pointer.
+#[derive(Default)]
+struct RawBorrowed {
+    locals: HashSet<Local>,
+}
+
+impl<'tcx> Visitor<'tcx> for RawBorrowed {
+    fn visit_place(&mut self, place: &mir::Place<'tcx>, context: PlaceContext, _: mir::Location) {
+        let raw = matches!(
+            context,
+            PlaceContext::MutatingUse(MutatingUseContext::RawBorrow)
+                | PlaceContext::NonMutatingUse(NonMutatingUseContext::RawBorrow)
+        );
+        if raw {
             self.locals.insert(place.local);
         }
     }
@@ -2056,7 +2123,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .inherit_basic_block_param_types(self.analysis_key, bb, types);
         }
         let bty = self.basic_block_ty_with_precondition(bb);
-        let clauses = self.relate_fn_param_sub_types(bty.as_ref().params.clone(), expected_args);
+        // An edge from a block `bb` dominates goes back into the loop `bb` heads.
+        let back_edge = self
+            .body
+            .basic_blocks
+            .dominators()
+            .dominates(bb, self.basic_block);
+        let params = if back_edge {
+            bty.params_required_on_back_edge()
+        } else {
+            bty.as_ref().params.clone()
+        };
+        let clauses = self.relate_fn_param_sub_types(params, expected_args);
         self.ctx.extend_clauses(clauses);
     }
 
