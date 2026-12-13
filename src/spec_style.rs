@@ -44,15 +44,22 @@ rustc_session::declare_tool_lint! {
 
 rustc_session::declare_tool_lint! {
     /// A module-qualified path, in a formula or naming an annotation macro, written in one
-    /// module's specifications at least as many times as `THRUST_QUALIFIED_PATH_MIN_USES` says
-    /// (default [`QUALIFIED_MIN_USES`]), which a `use` could shorten.
+    /// module's specifications at least [`QUALIFIED_MIN_USES`] times, which a `use` could
+    /// shorten.
     pub thrust::QUALIFIED_PATH,
     Allow,
     "a module-qualified path written in a module's specifications"
 }
 
+/// The thresholds are fixed, so that the lints report the same sites everywhere (in normal use
+/// and in CI). `thrust::repeated_formula` reports a sub-formula of at least this many tokens
+/// (about one line of a specification) ...
 pub const REPEATED_MIN_TOKENS: usize = 20;
+/// ... written at least this many times (two copies are a coincidence, three are a pattern).
 pub const REPEATED_MIN_SITES: usize = 3;
+/// `thrust::qualified_path` reports a module-qualified path written at least this many times in
+/// a module's specifications: once, since one `use` per module and path is the style the lint
+/// asks for however often the path is written.
 pub const QUALIFIED_MIN_USES: usize = 1;
 
 /// Registers the lints and their pass with the driver's lint store.
@@ -65,24 +72,13 @@ pub fn register(store: &mut LintStore) {
     ]);
     store.register_late_pass(|_| {
         Box::new(SpecStyle {
-            qualified_min_uses: qualified_path_min_uses(),
             ..SpecStyle::default()
         })
     });
 }
 
-/// The number of times a module-qualified path is written in a module's specifications from
-/// which `thrust::qualified_path` reports it.
-fn qualified_path_min_uses() -> usize {
-    std::env::var("THRUST_QUALIFIED_PATH_MIN_USES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(QUALIFIED_MIN_USES)
-}
-
 #[derive(Default)]
 struct SpecStyle {
-    qualified_min_uses: usize,
     /// The sites of each sub-formula, by its tokens, with the module each is written in.
     formulas: HashMap<Vec<String>, Vec<(Span, LocalModDefId)>>,
     /// The sites of each module-qualified path, by module and path.
@@ -176,7 +172,7 @@ impl SpecStyle {
         let mut paths: Vec<_> = std::mem::take(&mut self.paths)
             .into_iter()
             .map(|((module, path), sites)| (distinct_sites(sites), module, path))
-            .filter(|(sites, _, _)| sites.len() >= self.qualified_min_uses)
+            .filter(|(sites, _, _)| sites.len() >= QUALIFIED_MIN_USES)
             .collect();
         paths.sort_by_key(|(sites, _, _)| sites[0]);
         for (sites, module, path) in paths {
