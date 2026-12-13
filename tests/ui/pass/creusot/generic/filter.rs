@@ -57,7 +57,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -95,10 +96,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -111,10 +112,10 @@ where
     P: FnMut(I::Item) -> bool,
 {
     bs.len() == s.len()
-        && fs.len() == s.len() + 1
-        && fs[0] == p
-        && forall(|k: Int| !(0 <= k && k < s.len())
-            || thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), bs[k]))
+    && fs.len() == s.len() + 1
+    && fs[0] == p
+    && forall(|k: Int|
+        !(0 <= k && k < s.len()) || thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), bs[k]))
 }
 
 // `out` is the subsequence of `s` at the positions where `bs` is `true`, in order: Creusot's
@@ -125,11 +126,13 @@ where
     I: Iterator + Model,
 {
     out.len() == idx.len()
-        && forall(|j: Int| !(0 <= j && j < idx.len())
-            || (0 <= idx[j] && idx[j] < s.len() && out[j] == s[idx[j]] && bs[idx[j]]))
-        && forall(|i: Int, j: Int| !(0 <= i && i < j && j < idx.len()) || idx[i] < idx[j])
-        && forall(|k: Int| !(0 <= k && k < s.len() && bs[k])
-            || exists(|j: Int| 0 <= j && j < idx.len() && idx[j] == k))
+    && forall(|j: Int|
+        !(0 <= j && j < idx.len())
+        || (0 <= idx[j] && idx[j] < s.len() && out[j] == s[idx[j]] && bs[idx[j]]))
+    && forall(|i: Int, j: Int| !(0 <= i && i < j && j < idx.len()) || idx[i] < idx[j])
+    && forall(|k: Int|
+        !(0 <= k && k < s.len() && bs[k])
+        || exists(|j: Int| 0 <= j && j < idx.len() && idx[j] == k))
 }
 
 // `filter` collected into a `Vec` over any iterator, in the `produces` form: `iter` produced `s`
@@ -137,12 +140,20 @@ where
 // of `s` it accepted, in order. The predicate may be called on every item in every state.
 #[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(iter))]
-#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x))))]
-#[thrust_macros::ensures(exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty, bs: Seq<bool>, fs: Seq<Closure<P>>, idx: Seq<USize>|
+#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c(x))))]
+#[thrust_macros::ensures(exists(|
+    s: Seq<<<I as Iterator>::Item as Model>::Ty>,
+    done: <I as Model>::Ty,
+    fin: <I as Model>::Ty,
+    bs: Seq<bool>,
+    fs: Seq<Closure<P>>,
+    idx: Seq<USize>
+|
     I::produces(iter, s, done)
-        && I::completed(Mut::new(done, fin))
-        && filter_chain::<I, P>(p, s, bs, fs)
-        && filter_kept::<I>(s, bs, idx, result)))]
+    && I::completed(Mut::new(done, fin))
+    && filter_chain::<I, P>(p, s, bs, fs)
+    && filter_kept::<I>(s, bs, idx, result)))]
 fn filter<I, P>(iter: I, p: P) -> Vec<I::Item>
 where
     I: Iterator + Model,
@@ -156,28 +167,47 @@ where
     let mut out: Vec<I::Item> = Vec::new();
     I::produces_refl(&it);
     // The produced items, the predicate's answers and states, and the positions kept.
-    let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { Seq::empty() });
+    let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+        Seq::empty()
+    });
     let mut gbs = thrust_macros::ghost!(|| -> Seq<bool> { Seq::empty() });
     let mut gfs = thrust_macros::ghost!(|q: P| -> Seq<Closure<P>> { Seq::singleton(q) });
     let mut gidx = thrust_macros::ghost!(|| -> Seq<USize> { Seq::empty() });
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: I, q: P, out: Vec<I::Item>, gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, gbs: Ghost<Seq<bool>>, gfs: Ghost<Seq<Closure<P>>>, gidx: Ghost<Seq<USize>>, iter: FnParam<I>, p: FnParam<P>|
+        thrust_macros::invariant!(|
+            it: I,
+            q: P,
+            out: Vec<I::Item>,
+            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+            gbs: Ghost<Seq<bool>>,
+            gfs: Ghost<Seq<Closure<P>>>,
+            gidx: Ghost<Seq<USize>>,
+            iter: FnParam<I>,
+            p: FnParam<P>
+        |
             I::invariant(it)
-                && I::produces(iter.at_entry(), gs, it)
-                && forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x)))
-                && filter_chain::<I, P>(p.at_entry(), gs, gbs, gfs)
-                && gfs[gs.len()] == q
-                && filter_kept::<I>(gs, gbs, gidx, out)
-        );
+            && I::produces(iter.at_entry(), gs, it)
+            && forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+                thrust_macros::pre!(c(x)))
+            && filter_chain::<I, P>(p.at_entry(), gs, gbs, gfs)
+            && gfs[gs.len()] == q
+            && filter_kept::<I>(gs, gbs, gidx, out));
         let b = q(x);
         if b {
             out.push(x);
-            gidx = thrust_macros::ghost!(|gidx: Ghost<Seq<USize>>, gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>| -> Seq<USize> { gidx.push(gs.len()) });
+            gidx = thrust_macros::ghost!(|
+                gidx: Ghost<Seq<USize>>,
+                gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>
+            | -> Seq<USize> { gidx.push(gs.len()) });
         }
-        gs = thrust_macros::ghost!(|gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, x: I::Item| -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(x) });
+        gs = thrust_macros::ghost!(|
+            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+            x: I::Item
+        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(x) });
         gbs = thrust_macros::ghost!(|gbs: Ghost<Seq<bool>>, b: bool| -> Seq<bool> { gbs.push(b) });
-        gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<P>>>, q: P| -> Seq<Closure<P>> { gfs.push(q) });
+        gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<P>>>, q: P| -> Seq<Closure<P>> {
+            gfs.push(q)
+        });
     }
     out
 }

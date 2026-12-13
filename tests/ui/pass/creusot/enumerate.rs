@@ -36,10 +36,10 @@ where
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
-            && forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| forall(|i: <I as Model>::Ty|
+        && forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
+            forall(|i: <I as Model>::Ty|
                 !I::produces(self.iter, s, i) || self.count + s.len() < usize::MAX))
-            && forall(|i: Mut<<I as Model>::Ty>|
-                !I::completed(i) || I::produces(*i, Seq::empty(), !i))
+        && forall(|i: Mut<<I as Model>::Ty>| !I::completed(i) || I::produces(*i, Seq::empty(), !i))
     }
 
     #[thrust_macros::predicate]
@@ -50,14 +50,13 @@ where
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         visited.len() == o.count - self.count
-            && exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| {
-                I::produces(self.iter, s, o.iter)
-                    && visited.len() == s.len()
-                    && forall(|i: Int| {
-                        !(0 <= i && i < s.len())
-                            || (visited[i].0 == self.count + i && visited[i].1 == s[i])
-                    })
+        && exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| {
+            I::produces(self.iter, s, o.iter)
+            && visited.len() == s.len()
+            && forall(|i: Int| {
+                !(0 <= i && i < s.len()) || (visited[i].0 == self.count + i && visited[i].1 == s[i])
             })
+        })
     }
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -74,9 +73,10 @@ where
 
 // These two requirements are here only to prove the absence of overflow.
 #[thrust_macros::context]
-#[thrust_macros::requires(forall(|i: Mut<<I as Model>::Ty>| !I::completed(i) || I::produces(*i, Seq::empty(), !i)))]
-#[thrust_macros::requires(forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| forall(|i: <I as Model>::Ty|
-    !I::produces(iter, s, i) || s.len() < usize::MAX)))]
+#[thrust_macros::requires(forall(|i: Mut<<I as Model>::Ty>|
+    !I::completed(i) || I::produces(*i, Seq::empty(), !i)))]
+#[thrust_macros::requires(forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
+    forall(|i: <I as Model>::Ty| !I::produces(iter, s, i) || s.len() < usize::MAX)))]
 #[thrust_macros::requires(I::invariant(iter))]
 #[thrust_macros::ensures(result.iter == iter && result.count == 0)]
 #[thrust_macros::ensures(<Enumerate<I> as Iterator>::invariant(result))]

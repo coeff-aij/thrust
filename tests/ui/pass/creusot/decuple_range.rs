@@ -57,7 +57,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     // Creusot's `collect` (iter.rs), an extern spec and so trusted: `exists done prod.
@@ -122,8 +123,9 @@ where
 {
     #[thrust_macros::predicate]
     fn next_precondition(iter: I, func: F, produced: Seq<A>) -> bool {
-        forall(|e: A| forall(|i: <I as Model>::Ty|
-            !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e, produced))))
+        forall(|e: A|
+            forall(|i: <I as Model>::Ty|
+                !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e, produced))))
     }
 
     // Creusot's `preservation_inv` (and, at `produced == []`, `preservation`), over every closure
@@ -132,26 +134,28 @@ where
     #[thrust_macros::predicate]
     fn preservation_inv(iter: I, func: F, produced: Seq<A>) -> bool {
         forall(|s: Seq<A>|
-        forall(|e1: A|
-        forall(|e2: A|
-        forall(|i: <I as Model>::Ty|
-        forall(|f1: Closure<F>|
-        forall(|f2: Closure<F>|
-        forall(|b: <B as Model>::Ty|
-            !(thrust_macros::hist_inv!(func, f1)
-                && I::produces(iter, s.push(e1).push(e2), i)
-                && thrust_macros::post!(Mut::new(f1, f2)(e1, produced.concat(s)), b))
-                || thrust_macros::pre!(f2(e2, produced.concat(s).push(e1))))))))))
+            forall(|e1: A|
+                forall(|e2: A|
+                    forall(|i: <I as Model>::Ty|
+                        forall(|f1: Closure<F>|
+                            forall(|f2: Closure<F>|
+                                forall(|b: <B as Model>::Ty|
+                                    !(thrust_macros::hist_inv!(func, f1)
+                                        && I::produces(iter, s.push(e1).push(e2), i)
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1, produced.concat(s)), b))
+                                    || thrust_macros::pre!(f2(e2, produced.concat(s).push(e1))))))))))
     }
 
     // Creusot's `reinitialize`: after completion (`produced` reset to []), the next item's
     // precondition and preservation hold again, for every closure state.
     #[thrust_macros::predicate]
     fn reinitialize() -> bool {
-        forall(|cur: <I as Model>::Ty| forall(|fin: <I as Model>::Ty| forall(|f: Closure<F>|
-            !I::completed(Mut::new(cur, fin))
-                || (Self::next_precondition(fin, f, Seq::empty())
-                    && Self::preservation_inv(fin, f, Seq::empty())))))
+        forall(|cur: <I as Model>::Ty|
+            forall(|fin: <I as Model>::Ty|
+                forall(|f: Closure<F>|
+                    !I::completed(Mut::new(cur, fin))
+                    || (Self::next_precondition(fin, f, Seq::empty())
+                        && Self::preservation_inv(fin, f, Seq::empty())))))
     }
 
 }
@@ -174,8 +178,10 @@ where
     fn next(&mut self) -> Option<B> {
         match self.iter.next() {
             Some(v) => {
-                let produced = thrust_macros::ghost!(
-                    |self: &mut Self, v: <I as Iterator>::Item| -> Seq<A> { (*self).2.push(v) });
+                let produced = thrust_macros::ghost!(|
+                    self: &mut Self,
+                    v: <I as Iterator>::Item
+                | -> Seq<A> { (*self).2.push(v) });
                 let r = (self.func)(v, self.produced);
                 self.produced = produced;
                 Some(r)
@@ -191,16 +197,16 @@ where
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
         Self::reinitialize()
-            && Self::preservation_inv(self.0, self.1, self.2)
-            && I::invariant(self.0)
-            && Self::next_precondition(self.0, self.1, self.2)
+        && Self::preservation_inv(self.0, self.1, self.2)
+        && I::invariant(self.0)
+        && Self::next_precondition(self.0, self.1, self.2)
     }
 
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         (!self).2 == Seq::empty()
-            && I::completed(Mut::new((*self).0, (!self).0))
-            && (*self).1 == (!self).1
+        && I::completed(Mut::new((*self).0, (!self).0))
+        && (*self).1 == (!self).1
     }
 
     // Creusot's `produces`: the inner items `s`, the closure states `fs` with `fs[k]` before and
@@ -209,8 +215,9 @@ where
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         thrust_macros::hist_inv!(self.1, o.1)
-            && exists(|s: Seq<A>| exists(|fs: Seq<Closure<F>>|
-            s.len() == visited.len()
+        && exists(|s: Seq<A>|
+            exists(|fs: Seq<Closure<F>>|
+                s.len() == visited.len()
                 && I::produces(self.0, s, o.0)
                 && o.2 == self.2.concat(s)
                 && fs.len() == visited.len() + 1
@@ -218,8 +225,8 @@ where
                 && fs[visited.len()] == o.1
                 && forall(|k: Int|
                     !(0 <= k && k < visited.len())
-                        || (thrust_macros::hist_inv!(self.1, fs[k])
-                            && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k], self.2.concat(s.subsequence(0, k))), visited[k])))))
+                    || (thrust_macros::hist_inv!(self.1, fs[k])
+                        && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k], self.2.concat(s.subsequence(0, k))), visited[k])))))
     }
 }
 
@@ -259,5 +266,6 @@ pub fn decuple_range() {
             |x: u32, produced: Ghost<Seq<U32>>| -> u32 { x * 10 },
         ))
         .collect();
-    thrust_macros::proof_assert!(|v: Vec<u32>| forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i * 10));
+    thrust_macros::proof_assert!(|v: Vec<u32>|
+        forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i * 10));
 }
