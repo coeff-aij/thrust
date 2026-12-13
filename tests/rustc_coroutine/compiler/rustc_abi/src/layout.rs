@@ -190,7 +190,7 @@ pub(crate) fn weight_seq_sum_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_model
 #[thrust_macros::requires(n <= l.len() && k <= fs.len())]
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k)
     || (fs[j] == l[L::index_logic(s[j])] && L::index_logic(s[j]) < n)))]
-#[thrust_macros::ensures(weights::weight_first(weight_seq::<F>(fs, k), k) == weights::weight_at::<L>(weight_seq::<F>(l, n), s, k))]
+#[thrust_macros::ensures(weights::weight_first(weight_seq::<F>(fs, k), k) == weights::weight_at::<IndexVec<u32, L>>(weight_seq::<F>(l, n), s, k))]
 pub(crate) fn weight_total_of_list<F: Weighted, L: Idx + thrust_models::Model>(
     l: Ghost<Seq<<F as thrust_models::Model>::Ty>>,
     n: usize,
@@ -224,7 +224,7 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_models::M
 #[thrust_macros::requires(nv == vf.len())]
 #[thrust_macros::requires(n == local_layouts.len())]
 #[thrust_macros::requires(forall(|x: <F as thrust_models::Model>::Ty| 0 <= F::weight_of(x)))]
-#[thrust_macros::requires(crate::case_study::lemmas::distinct::<L>(p, c))]
+#[thrust_macros::requires(crate::case_study::lemmas::distinct::<IndexVec<u32, L>>(p, c))]
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < c)
     || (L::index_logic(p[j]) < n && !(a[L::index_logic(p[j])] == *e))))]
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < vf.len()) || L::index_logic(vf[j]) < n))]
@@ -236,7 +236,7 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_models::M
     !crate::case_study::counts::selection_of::<J, L, K, T, F>(&fs, *vf, *a, *e, local_layouts)
         || (0 <= weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len())
             && weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len())
-                + crate::case_study::weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), p, c)
+                + crate::case_study::weights::weight_at::<IndexVec<u32, L>>(weight_seq::<F>(*local_layouts, n), p, c)
                 <= weights::weight_first(weight_seq::<F>(*local_layouts, n), n))))]
 #[thrust::reveal(crate::case_study::counts::selection_of, crate::case_study::counts::selects)]
 #[thrust::split_goals]
@@ -281,7 +281,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
             !(m == mu && mu == fs.len()
                 && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
                 && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || (lemmas::distinct::<L>(selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
+            || (lemmas::distinct::<IndexVec<u32, L>>(selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
                 && forall(|j: Int| !(0 <= j && j < mu)
                     || (fs[j] == (*local_layouts)[L::index_logic(selection_weights::sel_list::<J, L>(*vf, f, mu)[j])] && L::index_logic(selection_weights::sel_list::<J, L>(*vf, f, mu)[j]) < n
                         && (*a)[L::index_logic(selection_weights::sel_list::<J, L>(*vf, f, mu)[j])] == *e)))));
@@ -296,7 +296,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
             !(m == mu && mu == fs.len()
                 && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
                 && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || forall(|x: USize| lemmas::occ::<L>(x, p, c) + lemmas::occ::<L>(x, selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= 1)));
+            || forall(|x: USize| lemmas::occ::<IndexVec<u32, L>>(x, p, c) + lemmas::occ::<IndexVec<u32, L>>(x, selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= 1)));
     thrust_macros::proof_assert!(|vf: &IndexVec<J, L>,
          a: &IndexVec<K, T>,
          e: &T,
@@ -308,7 +308,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
             !(m == mu && mu == fs.len()
                 && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
                 && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || (weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len()) == weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
+            || (weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len()) == weights::weight_at::<IndexVec<u32, L>>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu)
                 && 0 <= weights::weight_first(weight_seq::<F>(fs, fs.len()), fs.len()))));
     thrust_macros::proof_assert!(|vf: &IndexVec<J, L>,
          a: &IndexVec<K, T>,
@@ -321,7 +321,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
             !(m == mu && mu == fs.len()
                 && counts::selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
                 && forall(|k: Int| !(0 <= k && k < fs.len()) || fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
-            || weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), p, c) + weights::weight_at::<L>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= weights::weight_first(weight_seq::<F>(*local_layouts, n), n)));
+            || weights::weight_at::<IndexVec<u32, L>>(weight_seq::<F>(*local_layouts, n), p, c) + weights::weight_at::<IndexVec<u32, L>>(weight_seq::<F>(*local_layouts, n), selection_weights::sel_list::<J, L>(*vf, f, mu), mu) <= weights::weight_first(weight_seq::<F>(*local_layouts, n), n)));
 }
 
 /// A list pushed with one more field keeps the weights of its first `k` fields.
@@ -763,7 +763,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     #[thrust_macros::requires(Self::order_ok::<FieldIdx>(order, n, kind))]
     #[thrust_macros::ensures(forall(|ts: Seq<Int>, k: USize|
         !(0 <= k && k <= n && forall(|x: USize| !(0 <= x && x < n) || ts[x] >= 0))
-            || weights::weight_at::<FieldIdx>(ts, order, k) <= weights::weight_first(ts, n)))]
+            || weights::weight_at::<IndexVec<u32, FieldIdx>>(ts, order, k) <= weights::weight_first(ts, n)))]
     fn weight_at_le_of_order_ok<FieldIdx: Idx + thrust_models::Model>(
         order: Ghost<IndexVec<u32, FieldIdx>>,
         n: usize,
@@ -971,7 +971,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     #[thrust_macros::predicate]
     fn order_ok<FieldIdx: Idx + thrust_models::Model>(order: IndexVec<u32, FieldIdx>, n: USize, kind: StructKind) -> bool {
         order.len() == n
-            && lemmas::distinct::<FieldIdx>(order, n)
+            && lemmas::distinct::<IndexVec<u32, FieldIdx>>(order, n)
             && forall(|j: USize| !(0 <= j && j < n) || <FieldIdx as Idx>::index_logic(order[j]) < n)
             && forall(|i: USize| !(0 <= i && i < n)
                 || exists(|j: USize| 0 <= j && j < n && <FieldIdx as Idx>::index_logic(order[j]) == i))
@@ -1514,7 +1514,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 && (!matches!(kind, StructKind::MaybeUnsized)
                     || <FieldIdx as Idx>::index_logic(in_memory_order[(*fields).len() - 1]) == (*fields).len() - 1));
         thrust_macros::proof_assert!(|in_memory_order: IndexVec<u32, FieldIdx>, fields: &IndexSlice<FieldIdx, F>|
-            lemmas::distinct::<FieldIdx>(in_memory_order, (*fields).len()));
+            lemmas::distinct::<IndexVec<u32, FieldIdx>>(in_memory_order, (*fields).len()));
         let order = thrust_macros::ghost!(|in_memory_order: IndexVec<u32, FieldIdx>| -> IndexVec<u32, FieldIdx> {
             in_memory_order
         });
@@ -2223,7 +2223,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             ensures(
                 forall(|ts: Seq<Int>, k: USize|
                     !(0 <= k && k <= (*fields).len() && forall(|x: USize| !(0 <= x && x < (*fields).len()) || ts[x] >= 0))
-                        || weights::weight_at::<FieldIdx>(ts, *in_memory_order, k) <= weights::weight_first(ts, (*fields).len()))
+                        || weights::weight_at::<IndexVec<u32, FieldIdx>>(ts, *in_memory_order, k) <= weights::weight_first(ts, (*fields).len()))
                     && niche_ends_by(None, *dl, *offset)
             ),
             {
@@ -2280,13 +2280,13 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         && Self::order_ok::<FieldIdx>(*in_memory_order.at_entry(), (*fields).len(), kind)
                         && forall(|ts: Seq<Int>, k: USize|
                             !(0 <= k && k <= (*fields).len() && forall(|x: USize| !(0 <= x && x < (*fields).len()) || ts[x] >= 0))
-                                || weights::weight_at::<FieldIdx>(ts, *in_memory_order.at_entry(), k) <= weights::weight_first(ts, (*fields).len()))
+                                || weights::weight_at::<IndexVec<u32, FieldIdx>>(ts, *in_memory_order.at_entry(), k) <= weights::weight_first(ts, (*fields).len()))
                         && (*offsets).len() == (*fields).len()
                         && (*next_offset).raw <= 4611686018427387904u64
                         && niche_ends_by(*largest_niche, *dl, *next_offset)
                         && forall(|ts: Seq<Int>, q: USize, q0: USize|
                             !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q == (*struct_align).pow2 && q0 == (*align.at_entry()).pow2)
-                                || (*next_offset).raw + pow2(q) <= (*offset.at_entry()).raw + pow2(q0) + weights::weight_at::<FieldIdx>(ts, *in_memory_order.at_entry(), produced.len()))
+                                || (*next_offset).raw + pow2(q) <= (*offset.at_entry()).raw + pow2(q0) + weights::weight_at::<IndexVec<u32, FieldIdx>>(ts, *in_memory_order.at_entry(), produced.len()))
                         && (*largest_niche != None || *largest_niche_available == 0)
                         && (*largest_niche == None || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
                         && (!(matches!(*niche_bias, NicheBias::End) && *largest_niche == None)
@@ -2406,7 +2406,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     && forall(|ts: Seq<Int>, q: USize, q0: USize|
                         !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q == (*struct_align).pow2 && q0 == (*old!(align)).pow2)
                             || (*next_offset).raw + pow2(q) + ts[<FieldIdx as Idx>::index_logic(i)]
-                                <= (*old!(offset)).raw + pow2(q0) + weights::weight_at::<FieldIdx>(ts, *in_memory_order, produced!('place).len()))
+                                <= (*old!(offset)).raw + pow2(q0) + weights::weight_at::<IndexVec<u32, FieldIdx>>(ts, *in_memory_order, produced!('place).len()))
             );
             // Rewrite (rewrites.md R18): the rest of the body as `place_field`.
             Self::place_field::<FieldIdx, VariantIdx, F>(

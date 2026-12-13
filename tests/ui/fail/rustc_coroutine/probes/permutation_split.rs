@@ -5,10 +5,9 @@
 // THRUST_EMIT_ALL_CLAUSES: PCSat exceeds the wrapper's memory on the query without the clauses
 // pruning leaves out and answers the whole one; remove it once the solver answers the pruned query.
 
-use thrust_models::model::{Int, Seq, UInt};
+use thrust_models::model::Seq;
 use thrust_models::{forall, Ghost, Model};
 
-type USize = UInt;
 
 // `layout()`'s split of univariant's memory order at `b_start`, over a generic `FieldIdx`: the
 // order is a permutation of `0..n` (`arbitrary_of`, stated by `index_is`), the loop is rustc's,
@@ -72,160 +71,35 @@ impl Idx for u32 {
     fn index_logic_is(a: &u32) {}
 }
 
-// The counting library of thrust/lemmas.rs, over the model of a vector of indices.
+// The counting library of tests/lib, over the model of a vector of indices.
+#[path = "../../../../lib/mod.rs"]
+mod index_lib;
+use index_lib::index_count::{cnt_ge, distinct, permutation_split};
+use index_lib::{IndexSeq, USize};
 
-#[thrust_macros::logic]
-#[thrust_macros::variant(k)]
-fn occ<I: Idx>(x: USize, s: Vec<I>, k: USize) -> USize
+#[thrust_macros::context]
+impl<I: Idx> IndexSeq for Vec<I>
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
-    if k <= 0 {
-        0
-    } else {
-        occ::<I>(x, s, k - 1) + if I::index_logic(s[k - 1]) == x { 1 } else { 0 }
+    #[thrust_macros::logic]
+    fn at(self, i: USize) -> USize {
+        I::index_logic(self[i])
     }
-}
 
-#[thrust_macros::logic]
-#[thrust_macros::variant(k)]
-fn cnt_lt<I: Idx>(s: Vec<I>, k: USize, b: USize) -> USize
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    if k <= 0 {
-        0
-    } else {
-        cnt_lt::<I>(s, k - 1, b) + if I::index_logic(s[k - 1]) < b { 1 } else { 0 }
-    }
-}
-
-#[thrust_macros::logic]
-#[thrust_macros::variant(k)]
-fn cnt_ge<I: Idx>(s: Vec<I>, k: USize, b: USize) -> USize
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    if k <= 0 {
-        0
-    } else {
-        cnt_ge::<I>(s, k - 1, b) + if I::index_logic(s[k - 1]) >= b { 1 } else { 0 }
-    }
-}
-
-#[thrust_macros::predicate]
-fn distinct<I: Idx>(s: Vec<I>, k: USize) -> bool
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    forall(|i: Int, j: Int| {
-        !(0 <= i && i < j && j < k) || I::index_logic(s[i]) != I::index_logic(s[j])
-    })
-}
-
-#[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::ensures(cnt_lt::<I>(s, k, b + 1) == cnt_lt::<I>(s, k, b) + occ::<I>(b, s, k))]
-fn l3<I: Idx>(s: Ghost<Vec<I>>, k: usize, b: usize)
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    if k > 0 {
-        l3(s, k - 1, b);
-    }
-}
-
-// The last of the first `k + 1` entries does not occur among the first `j` when they are
-// distinct and `j <= k`.
-#[thrust_macros::lemma]
-#[thrust_macros::variant(j)]
-#[thrust_macros::requires(j <= k && distinct::<I>(s, k + 1))]
-#[thrust_macros::ensures(occ::<I>(I::index_logic(s[k]), s, j) == 0)]
-fn absent<I: Idx>(s: Ghost<Vec<I>>, k: usize, j: usize)
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    if j > 0 {
-        absent(s, k, j - 1);
+    #[thrust_macros::law]
+    fn at_nonneg(s: &Vec<I>, i: USize) {
+        thrust_macros::use_lemma!(forall(|x: I| index_logic_nonneg(x)));
     }
 }
 
 #[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::requires(distinct::<I>(s, k))]
-#[thrust_macros::ensures(forall(|x: UInt| occ::<I>(x, s, k) <= 1))]
-fn l4_all<I: Idx>(s: Ghost<Vec<I>>, k: usize)
+#[thrust_macros::ensures(I::index_logic(x) >= 0)]
+fn index_logic_nonneg<I: Idx>(x: I)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
-    if k > 0 {
-        l4_all(s, k - 1);
-        absent(s, k - 1, k - 1);
-    }
-}
-
-#[thrust_macros::lemma]
-#[thrust_macros::requires(distinct::<I>(s, k))]
-#[thrust_macros::ensures(occ::<I>(x, s, k) <= 1)]
-fn l4<I: Idx>(x: usize, s: Ghost<Vec<I>>, k: usize)
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    l4_all(s, k);
-}
-
-#[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::requires(b == 0)]
-#[thrust_macros::ensures(cnt_lt::<I>(s, k, b) == 0)]
-fn l0<I: Idx>(s: Ghost<Vec<I>>, k: usize, b: usize)
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    if k > 0 {
-        l0(s, k - 1, b);
-    }
-}
-
-#[thrust_macros::lemma]
-#[thrust_macros::variant(b)]
-#[thrust_macros::requires(forall(|x: UInt| !(x < b) || occ::<I>(x, s, n) <= 1))]
-#[thrust_macros::ensures(cnt_lt::<I>(s, n, b) <= b)]
-fn l5<I: Idx>(s: Ghost<Vec<I>>, n: usize, b: usize)
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    if b > 0 {
-        l5(s, n, b - 1);
-        l3(s, n, b - 1);
-    } else {
-        l0(s, n, b);
-    }
-}
-
-#[thrust_macros::lemma]
-#[thrust_macros::variant(k)]
-#[thrust_macros::ensures(cnt_lt::<I>(s, k, b) + cnt_ge::<I>(s, k, b) == k)]
-fn l6<I: Idx>(s: Ghost<Vec<I>>, k: usize, b: usize)
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    if k > 0 {
-        l6(s, k - 1, b);
-    }
-}
-
-// The permutation split: of `n` distinct indices, at least `n - b` are at least `b`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(b <= n && distinct::<I>(s, n))]
-#[thrust_macros::ensures(cnt_ge::<I>(s, n, b) >= n - b)]
-fn permutation_split<I: Idx>(s: Ghost<Vec<I>>, n: usize, b: usize)
-where
-    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
-{
-    l4_all(s, n);
-    l5(s, n, b);
-    l6(s, n, b);
+    I::index_logic_is(&x);
 }
 
 // `distinct` from the memory order's injectivity as `arbitrary_of` states it.
@@ -235,7 +109,7 @@ where
         !(0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && I::index_is(s[k], i))
             || !I::index_is(s[k2], i))
 )]
-#[thrust_macros::ensures(distinct::<I>(s, n))]
+#[thrust_macros::ensures(distinct::<Vec<I>>(s, n))]
 fn distinct_of_injective<I: Idx>(s: Ghost<Vec<I>>, n: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
@@ -287,9 +161,9 @@ where
                     && forall(|k: USize| !(0 <= k && k <= n) || FieldIdx::can_new(k))
                     && forall(|k: USize, i: USize|
                         !(0 <= k && k < n && FieldIdx::index_is(order[k], i)) || i < n)
-                    && distinct::<FieldIdx>(order, n)
+                    && distinct::<Vec<FieldIdx>>(order, n)
                     && in_memory_order_a.len() + in_memory_order_b.len() == produced.len()
-                    && in_memory_order_b.len() == cnt_ge::<FieldIdx>(order, produced.len(), b_start)
+                    && in_memory_order_b.len() == cnt_ge::<Vec<FieldIdx>>(order, produced.len(), b_start)
                     && forall(|k: USize|
                         !(0 <= k && k < in_memory_order_b.len())
                             || FieldIdx::index_logic(in_memory_order_b[k]) < n - b_start)
