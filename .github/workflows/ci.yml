@@ -43,6 +43,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: sh tests/rustc_coroutine/fail/check.sh
+  # The filter of scripts/apply_spec_style_fixes.py, which edits sources, needs no toolchain.
+  fix-script:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m unittest discover scripts
   # The ui tests that name a CoAR wrapper need the CoAR image built from fptprove, which CI does
   # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides.
   test:
