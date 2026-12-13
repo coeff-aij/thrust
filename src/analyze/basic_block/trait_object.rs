@@ -160,19 +160,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.check_auto_trait_drop(hidden_ty, dyn_ty);
         } else {
             let owner = self.type_builder.owner_fn_id();
-            let invariant = self
-                .ctx
-                .type_invariant_instance(hidden_ty, owner)
-                .map(|instance| {
-                    chc::Pred::from(self.ctx.predicate_with_args(
-                        instance.def_id(),
-                        instance.args,
-                        owner,
-                    ))
-                });
+            let value = chc::Term::var(rty::RefinedTypeVar::Value);
+            let current = if source_ty.is_mutable_ptr() {
+                value.mut_current()
+            } else {
+                value.box_current()
+            };
+            let invariant = self.ctx.type_invariant_formula(hidden_ty, current, owner);
             self.check_vtable_methods(hidden_ty, dyn_ty, invariant.is_some());
-            if let Some(pred) = invariant {
-                self.require_hidden_invariant(source_ty, pred, source.clone());
+            if let Some(invariant) = invariant {
+                self.require_hidden_invariant(invariant, source.clone());
             }
         }
         let expected_ty = self.type_builder.build(ty).vacuous().ty;
@@ -199,22 +196,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         ));
     }
 
-    /// Requires the type invariant `pred` of the value packed into a trait object, as a parameter
+    /// Requires the type invariant `invariant` of the value packed into a trait object, as a parameter
     /// of type `&T`, `&mut T` or `Box<T>` requires it: the impl's methods are checked assuming
     /// it, and a call through the trait object does not state it.
     fn require_hidden_invariant(
         &mut self,
-        source_ty: mir_ty::Ty<'tcx>,
-        pred: chc::Pred,
+        invariant: chc::Formula<rty::RefinedTypeVar<Var>>,
         source: PlaceType,
     ) {
-        let value = chc::Term::var(rty::RefinedTypeVar::Value);
-        let current = if source_ty.is_mutable_ptr() {
-            value.mut_current()
-        } else {
-            value.box_current()
-        };
-        let invariant = chc::Formula::Atom(chc::Atom::new(pred, vec![current]));
         let expected = rty::RefinedType::<Var>::new(source.ty.clone(), invariant.into());
         let got: rty::RefinedType<Var> = source.into();
         let clauses = self.env.relate_sub_refined_type(&got, &expected);
