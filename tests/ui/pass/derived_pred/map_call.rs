@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_models::Model;
-// `creusot/weaker/map_call` with `produces` declared derived: `Range` leaves it undefined, and
+// `Map` over `Range` with a partial closure, with `produces` declared derived: `Range` leaves it undefined, and
 // the solver infers it from what `Range::next` concludes of it (its two `ensures` over
 // `produces`), the least fixpoint being `start <= item < end`. `Map` defines its own. `main`
 // only assumes `Range::produces`, inside `Map::invariant`'s antecedent, so the predicate is

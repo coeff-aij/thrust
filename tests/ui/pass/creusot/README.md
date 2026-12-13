@@ -10,8 +10,7 @@ iterator and the closure, in `generic/`). `<file>.rs` is the pass side;
 `tests/ui/fail/creusot/<file>.rs` is its fail twin (two extra fail-only files:
 `collect_for_contract.rs` and `extend_for_contract.rs` break the postcondition of `collect` and
 `extend` themselves, where the twins of `collect_for.rs` and `extend_for.rs` break the client's
-assertion). `weaker/` holds
-variants of a case whose property is weaker than Creusot's but still verifies.
+assertion).
 
 `range.rs`, `take.rs`, `skip.rs`, `fuse_produces.rs`, `map.rs`, `map_ext.rs` and `iter_mut.rs` are
 Creusot's code (3620de437) with only the rewrites Thrust needs (`skip.rs`'s `next` has the control
@@ -35,7 +34,6 @@ with empty bodies, as Creusot does). The step-form files repeat theirs in the sa
 | `range.rs` | `examples/iterators/01_range.rs` (3620de437) | `produces` |
 | `take.rs` | `examples/iterators/16_take.rs` (3620de437) | `produces` |
 | `skip.rs` | `examples/iterators/04_skip.rs` (3620de437), `next` in the control flow of the 2022 artifact's `iterators/skip.rs` | `produces`, concatenated |
-| `fuse.rs` | `iterators/fuse.rs` | `step` |
 | `fuse_produces.rs` | the current Creusot's `examples/iterators/07_fuse.rs` (3620de437) | `produces` + `FusedIterator::is_fused` with its state `Option<I>` and its `completed` and `produces` |
 | `fuse_produces_result.rs` | `iterators/fuse.rs` | `produces` + `FusedIterator::is_fused` with Creusot's state `Result<I, Ghost<I>>`; `next` keeps `iter` live past the ghost of the exhausted iterator, as Creusot's `ghost! { *iter }` reads it |
 | `map.rs` | `examples/iterators/05_map.rs` (3620de437) | `produces` over an `FnMut` closure with the chain `fs` of closure states and `hist_inv!`, both laws inherited with no lemma, fully checked |
@@ -44,7 +42,6 @@ with empty bodies, as Creusot does). The step-form files repeat theirs in the sa
 | `all_zero.rs` | `examples/all_zero.rs` | a `for` loop over std's `slice::IterMut` with its `next` through std.rs, the invariant over the loop's `iter` (`slice::IterMut` has no `IteratorSpec`, so no `produced`; Creusot's own `IterMut` and constructor are in `iter_mut.rs`) |
 | `decuple_range.rs` | `examples/decuple_range.rs` of the 2022 artifact | `produces`, positional property, fully checked: the artifact's code over std's `Range<u32>`, with `counter_creusot.rs`'s `MapInv` built by `map_inv`, `collect` trusted as creusot-std's is, and the artifact's `proof_assert!` |
 | `skip_take.rs` | `skip_take` of `examples/iterators/03_std_iterators.rs` (3620de437) | Creusot's client over std's `take` and `skip` through std.rs's `IteratorSpec`, generic in `I`, with Creusot's `proof_assert!` |
-| `counter.rs` | `examples/counter.rs` | `step` + a unary `next_item` guard, `MapInv`'s ghost history |
 | `counter_creusot.rs` | the current Creusot's `counter` in `examples/iterators/03_std_iterators.rs` (3620de437) | `produces` with Creusot's property over `v.iter()` of a `Vec<u32>` (`x == v`, `cnt == x.len()`), the closure's contract (the step, and the history fact as precondition and as postcondition on the entry state) written where Creusot takes it from the body, since `collect` is trusted as creusot-std's is and Thrust infers a closure's precondition only from callers it analyzes; `MapInv` built by `map_inv`, std's `slice::Iter` through its std.rs model, `MapInv` over an `FnMut` closure whose states are related by `hist_inv!` (Creusot's `hist_inv`), as in creusot-std's `std/iter/map_inv.rs` |
 | `counter_creusot_lemma.rs` | `examples/counter.rs` | the form of `counter_creusot.rs` before `map_inv` and the trusted `collect`: `Map` built by its fields and a checked `FromIterator` loop, with the witnesses of `produces_trans` written as source-level lemmas (Creusot's session gives them by hand) |
 | `map_ext.rs` | `examples/iterators/06_map_precond.rs` (3620de437) | `produces` with an existential input sequence, `MapInv`'s ghost history, over an `FnMut` closure with the chain `fs` and `hist_inv!` as `counter_creusot.rs` |
@@ -120,15 +117,6 @@ items taken. std runs the `advance_by` loop only for unsized iterators; a `Sized
 `try_fold` specialisation, so these two verify the fallback loop. `advance_by_ghost.rs` is kept to
 compare an explicit ghost witness with the existential the invariant of `advance_by.rs` infers. The
 fail twins return an error one too small (`advance_by*`) or discard each item (`extend_desugared`).
-
-Weaker variants (`weaker/`, still verify):
-
-| file | weaker than | how |
-| --- | --- | --- |
-| `map.rs` | `map.rs` | `step` + a unary `next_item` guard instead of the ternary `produces` |
-| `map_call.rs` | `map.rs` | the same, at a call site with a partial closure |
-| `collect_mutref.rs` | `collect.rs` | `collect(&mut self)` / `from_iter(&mut I)` instead of by value |
-| `decuple_range.rs` | `decuple_range.rs` | the `step` form's positionless property (every element in range) instead of `v[i] == 10 * i` |
 
 Every case's probe programs are drafts,
 not yet verified or superseded by the files above: see [drafts/creusot/README.md](../../../../drafts/creusot/README.md).

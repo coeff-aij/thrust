@@ -13,7 +13,7 @@ instance the crate uses. Fail twins and rejected files are in `../../fail/derive
 
 | file | what it shows | state |
 | --- | --- | --- |
-| `map_call.rs` | `creusot/weaker/map_call` with `Range::produces` left out; `main` assumes it through `Map::invariant` | verifies; the fail twin is refuted |
+| `map_call.rs` | `Map` over `Range` at a call site with a partial closure, with `Range::produces` left out; `main` assumes it through `Map::invariant` | verifies; the fail twin is refuted |
 | `take.rs` | `creusot/take` with `Range::produces` left out; `main` reads the first item of `Take<Range>` through it | verifies; the fail twins `take.rs` (a defect in `Take::produces`) and `take_value.rs` (an item `Range` never yields first) are refuted |
 | `try_fold.rs` | `creusot/try_fold` with `Range::produces` left out | verifies; the fail twin is refuted |
 | `checked_assumption.rs` | an analyzed function's `ensures` negates `produces`, and `main` assumes it | verifies |
