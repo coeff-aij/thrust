@@ -305,22 +305,7 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
         Err(e) => return e.to_compile_error().into(),
     };
 
-    let mut host_sig = func.sig().clone();
-    let in_trait_impl =
-        matches!(&outer, Some(FnOuterItem::ItemImpl(item_impl)) if item_impl.trait_.is_some());
-    // The spec macros copy the host's signature as their context, so the predicates for the
-    // projections they name are on it before they are rewritten.
-    if !in_trait_impl {
-        let projections = spec_macro_projection_predicates(&func, &host_sig, outer.as_ref());
-        if !projections.is_empty() {
-            for sig in [&mut host_sig, func.sig_mut()] {
-                sig.generics
-                    .make_where_clause()
-                    .predicates
-                    .extend(projections.clone());
-            }
-        }
-    }
+    let host_sig = func.sig().clone();
     let inherited_attrs = crate::block_contract::inherited_attrs(func.attrs());
     // A method may parse as a free function, so the place is read from the enclosing item.
     let can_hoist = match &outer {
@@ -374,6 +359,8 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
     // `Model` impl, so that `<Self as Model>::Ty` no longer normalizes in the function and its
     // formulas read `Self` at a sort of its own.
     let mut predicates = type_lowering.model_where_predicates();
+    let in_trait_impl =
+        matches!(&outer, Some(FnOuterItem::ItemImpl(item_impl)) if item_impl.trait_.is_some());
     if !in_trait_impl {
         let model_eq = crate::formula_fn_type_lowering::model_partial_eq_predicates(&predicates);
         predicates.extend(model_eq);
@@ -398,38 +385,6 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
         .iter()
         .map(|(name, contract)| contract.hoisted_function(name, &host));
     quote!(#func #(#hoisted)*).into()
-}
-
-/// The `Model` predicates for the associated types of the host's type parameters that the spec
-/// macros in the body of `func` name in a type (`|res: Option<I::Item>| ...`), which the host's
-/// signature alone does not show.
-fn spec_macro_projection_predicates(
-    func: &FnItemWithSignature,
-    host_sig: &Signature,
-    outer: Option<&FnOuterItem>,
-) -> Vec<syn::WherePredicate> {
-    use syn::visit::Visit;
-    struct SpecTypePaths(Vec<syn::TypePath>);
-    impl<'ast> Visit<'ast> for SpecTypePaths {
-        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if context_carrying_form(&mac.path).is_some() {
-                self.0
-                    .extend(crate::formula_fn_type_lowering::type_paths_in_tokens(
-                        &mac.tokens,
-                    ));
-            }
-        }
-    }
-    let Some(body) = func.block() else {
-        return Vec::new();
-    };
-    let mut paths = SpecTypePaths(Vec::new());
-    paths.visit_block(body);
-    let lowering = match outer {
-        Some(outer) => crate::FormulaFnTypeLowering::with_outer_context(host_sig, outer),
-        None => crate::FormulaFnTypeLowering::new(host_sig),
-    };
-    lowering.model_where_predicates_for_projections(&paths.0, &lowering.model_where_predicates())
 }
 
 /// The span of the first item statement in `block`, at any depth: the items a function declares

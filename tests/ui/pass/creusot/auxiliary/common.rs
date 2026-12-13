@@ -7,12 +7,9 @@ use crate::thrust_models::forall;
 use crate::thrust_models::model::Seq;
 use crate::thrust_models::Model;
 
-pub trait Iterator
-where
-    Self: Model,
-    Self::Item: Model,
-{
-    type Item;
+#[thrust_macros::context]
+pub trait Iterator: Model {
+    type Item: Model;
 
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
