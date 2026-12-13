@@ -3295,10 +3295,11 @@ impl<FV> Refinement<FV> {
     }
 
     pub fn subst_ty_params_in_sorts<T>(&mut self, subst: &TypeParamSubst<T>) {
+        let mut visitor = SubstTypeParams(subst);
         for sort in &mut self.existentials {
-            subst_ty_params_in_sort(sort, subst);
+            chc::VisitMut::<RefinedTypeVar<FV>>::visit_sort(&mut visitor, sort);
         }
-        subst_ty_params_in_body(&mut self.body, subst);
+        chc::walk_body(&mut visitor, &mut self.body);
     }
 }
 
@@ -3784,58 +3785,19 @@ impl RefinedType<Closed> {
     }
 }
 
-/// Substitutes type parameters in a sort.
-fn subst_ty_params_in_sort<T>(sort: &mut chc::Sort, subst: &TypeParamSubst<T>) {
-    if let chc::Sort::Param(idx) = sort {
-        let type_param_idx = TypeParamIdx::from_usize(*idx);
-        if let Some(rty) = subst.get(type_param_idx) {
-            *sort = rty.ty.to_sort();
+/// Replaces the type parameters a substitution maps, in every sort of a constraint.
+struct SubstTypeParams<'a, T>(&'a TypeParamSubst<T>);
+
+impl<T, V> chc::VisitMut<V> for SubstTypeParams<'_, T> {
+    fn visit_sort(&mut self, sort: &mut chc::Sort) {
+        if let chc::Sort::Param(idx) = sort {
+            let type_param_idx = TypeParamIdx::from_usize(*idx);
+            if let Some(rty) = self.0.get(type_param_idx) {
+                *sort = rty.ty.to_sort();
+            }
+            return;
         }
-        return;
-    }
-    for s in sort.children_mut() {
-        subst_ty_params_in_sort(s, subst);
-    }
-}
-
-/// Substitutes type parameters in all sorts appearing in a body.
-fn subst_ty_params_in_body<T, V>(body: &mut chc::Body<V>, subst: &TypeParamSubst<T>) {
-    for atom in &mut body.atoms {
-        subst_ty_params_in_atom(atom, subst);
-    }
-    subst_ty_params_in_formula(&mut body.formula, subst);
-}
-
-/// Substitutes type parameters in all sorts appearing in an atom.
-fn subst_ty_params_in_atom<T, V>(atom: &mut chc::Atom<V>, subst: &TypeParamSubst<T>) {
-    if let Some(guard) = &mut atom.guard {
-        subst_ty_params_in_formula(guard, subst);
-    }
-    for term in &mut atom.args {
-        subst_ty_params_in_term(term, subst);
-    }
-}
-
-/// Substitutes type parameters in all sorts appearing in a formula.
-fn subst_ty_params_in_formula<T, V>(formula: &mut chc::Formula<V>, subst: &TypeParamSubst<T>) {
-    if let chc::Formula::Atom(atom) = formula {
-        subst_ty_params_in_atom(atom, subst);
-    }
-    for sort in formula.sorts_mut() {
-        subst_ty_params_in_sort(sort, subst);
-    }
-    for f in formula.subformulas_mut() {
-        subst_ty_params_in_formula(f, subst);
-    }
-}
-
-/// Substitutes type parameters in all sorts appearing in a term.
-fn subst_ty_params_in_term<T, V>(term: &mut chc::Term<V>, subst: &TypeParamSubst<T>) {
-    for sort in term.sorts_mut() {
-        subst_ty_params_in_sort(sort, subst);
-    }
-    for t in term.subterms_mut() {
-        subst_ty_params_in_term(t, subst);
+        chc::walk_sort::<V, _>(self, sort);
     }
 }
 

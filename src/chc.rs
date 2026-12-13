@@ -37,7 +37,7 @@ pub use dedup::dedup_pred_args;
 pub use flatten::flatten_recursive_pred_args;
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
 pub use unbox::{unbox, unbox_formula, unbox_sort};
-pub(crate) use visit::{walk_atom, walk_clause, walk_term, VisitMut};
+pub(crate) use visit::{walk_atom, walk_body, walk_clause, walk_sort, walk_term, VisitMut};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///
