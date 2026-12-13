@@ -4,6 +4,7 @@
 // loop that has ghosts.
 
 use core::ops::Range;
+use thrust_macros::invariant as invariant_by_another_name;
 
 fn unknown_label(n: i64) {
     for _ in 0..n {
@@ -106,9 +107,11 @@ fn mistyped(n: i64) {
     }
 }
 
+// The driver finds `invariant!` by its name, so a macro imported under another name leaves the
+// function without the context.
 fn outside_context(n: i64) {
     'rows: for _ in 0..n {
-        thrust_macros::invariant!(|iter!('rows): Range<i64>| iter!('rows).start >= 0); //~ ERROR: is resolved by `#[thrust_macros::context]`
+        invariant_by_another_name!(|iter!('rows): Range<i64>| iter!('rows).start >= 0); //~ ERROR: is resolved by `#[thrust_macros::context]`
     }
 }
 
