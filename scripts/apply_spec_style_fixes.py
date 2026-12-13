@@ -3,17 +3,23 @@
 
 usage: scripts/apply_spec_style_fixes.py [--list] [--source-dir DIR]... <thrust-rustc> <rustc arguments...>
 
-Compiles the crate as `<thrust-rustc> --error-format=json -W thrust::negated_implication
--W thrust::noncanonical_bounds <rustc arguments...>` and rewrites the source files by the
-suggestions of those two lints, in rounds until a compilation brings none. Suggestions of any
-other diagnostic are ignored. A suggestion is taken only if its span is written in a file under
-a source directory (by default the directory of the root `.rs` file among the arguments; give
-`--source-dir` for modules outside it) and is not the result of a macro expansion, so the
-`std.rs` the driver injects is never edited. A round that has an error stops without editing, and
-after the last round one more compilation must have no suggestion and no error. With `--list`
-nothing is written: the edits of the first round are printed as `file:start-end replacement`.
-The lints need no solver: set `THRUST_SOLVER=scripts/answer-sat.sh`, which answers `sat` to every query. Run it once per root of the crate; a file
-shared by several roots is fixed by the first.
+- Compiles the crate as `<thrust-rustc> --error-format=json -W thrust::negated_implication
+  -W thrust::noncanonical_bounds <rustc arguments...>` and rewrites the source files by the
+  suggestions of those two lints, in rounds until a compilation brings none; the same sources
+  give the same result. Run it once per root of the crate; a file shared by several roots is
+  fixed by the first. `LD_LIBRARY_PATH` must name the toolchain's `lib`, as for any run of
+  `thrust-rustc`.
+- Suggestions of any other diagnostic are ignored. A suggestion is taken only if its span is in
+  a real file under a source directory (by default the directory of the root `.rs` file among
+  the arguments; `--source-dir` adds others) and is not from a macro expansion, so the `std.rs`
+  the driver injects is never edited.
+- The compilation runs with `THRUST_SOLVER=scripts/answer-sat.sh`, which answers `sat` to every
+  query: no solver runs and no verdict comes out of it. A compilation that exits with a non-zero
+  status stops the script without editing in that round; edits of earlier rounds stay applied
+  (each is a valid rewrite). After the last round one more compilation must exit 0 with no
+  suggestion.
+- `--list` writes nothing and prints the edits of the first round as `file:start-end replacement`.
+- `python3 -m unittest discover scripts` tests the filter and the parsing.
 """
 import json
 import os
@@ -23,6 +29,7 @@ import tempfile
 
 LINT_CODES = ["thrust::negated_implication", "thrust::noncanonical_bounds"]
 MAX_ROUNDS = 10
+ANSWER_SAT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "answer-sat.sh")
 
 
 def inside(file, source_dirs):
@@ -53,23 +60,32 @@ def lint_edits(diagnostic, source_dirs):
             )
 
 
-def compile_crate(command, source_dirs):
-    """The set of edits of the lints and whether the compilation reported an error."""
-    result = subprocess.run(command, capture_output=True, text=True)
-    edits = set()
-    has_error = False
-    for line in result.stderr.splitlines():
+def parse_diagnostics(stderr):
+    """The JSON diagnostics among the lines of rustc's stderr; other lines are skipped."""
+    for line in stderr.splitlines():
         if not line.startswith("{"):
             continue
         try:
             diagnostic = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if diagnostic.get("$message_type") != "diagnostic":
-            continue
-        has_error |= diagnostic.get("level") in ("error", "error: internal compiler error")
+        if diagnostic.get("$message_type") == "diagnostic":
+            yield diagnostic
+
+
+def compile_crate(command, source_dirs):
+    """The set of edits of the lints; exits if the compilation does not succeed."""
+    environment = dict(os.environ, THRUST_SOLVER=ANSWER_SAT)
+    result = subprocess.run(command, capture_output=True, text=True, env=environment)
+    if result.returncode != 0:
+        sys.exit(
+            f"the compilation exited with status {result.returncode}; edits of earlier rounds "
+            f"stay applied, none was made in this one\n{result.stderr[-2000:]}"
+        )
+    edits = set()
+    for diagnostic in parse_diagnostics(result.stderr):
         edits.update(lint_edits(diagnostic, source_dirs))
-    return edits, has_error
+    return edits
 
 
 def rewrite(file, data):
@@ -118,24 +134,39 @@ def parse_arguments(arguments):
     return list_only, source_dirs, arguments
 
 
+def list_edits(command, source_dirs):
+    for file, start, end, text in sorted(compile_crate(command, source_dirs)):
+        print(f"{file}:{start}-{end} {text!r}")
+
+
+def apply_in_rounds(command, source_dirs):
+    """Applies rounds of edits; whether a compilation brought none within MAX_ROUNDS."""
+    for _ in range(MAX_ROUNDS):
+        edits = compile_crate(command, source_dirs)
+        if not edits:
+            return True
+        apply_edits(edits)
+    return False
+
+
+def check_no_suggestions_remain(command, source_dirs):
+    """After MAX_ROUNDS rounds: one more compilation must bring no suggestion."""
+    if compile_crate(command, source_dirs):
+        sys.exit(
+            f"suggestions remain after {MAX_ROUNDS} rounds; the edits of those rounds "
+            "stay applied (each is a valid rewrite)"
+        )
+
+
 def main():
     list_only, source_dirs, arguments = parse_arguments(sys.argv[1:])
     flags = [f"-W{code}" for code in LINT_CODES]
     command = [arguments[0], "--error-format=json", *flags, *arguments[1:]]
-    for _ in range(MAX_ROUNDS):
-        edits, has_error = compile_crate(command, source_dirs)
-        if has_error:
-            sys.exit("the compilation has an error; nothing was edited this round")
-        if list_only:
-            for file, start, end, text in sorted(edits):
-                print(f"{file}:{start}-{end} {text!r}")
-            return
-        if not edits:
-            break
-        apply_edits(edits)
-    edits, has_error = compile_crate(command, source_dirs)
-    if has_error or edits:
-        sys.exit("suggestions or errors remain after the last round")
+    if list_only:
+        list_edits(command, source_dirs)
+        return
+    if not apply_in_rounds(command, source_dirs):
+        check_no_suggestions_remain(command, source_dirs)
 
 
 if __name__ == "__main__":

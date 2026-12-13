@@ -1,4 +1,4 @@
 #!/bin/sh
-# A stand-in for THRUST_SOLVER when only the compiler's diagnostics matter (the spec-style lints):
-# it answers `sat` to every query without solving it.
+# Only for collecting lint suggestions: a stand-in for THRUST_SOLVER that answers `sat` to every
+# query without solving it. Its output is never a verification result.
 echo sat

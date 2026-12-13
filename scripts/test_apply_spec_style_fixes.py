@@ -2,7 +2,9 @@
 source file, outside a macro expansion, is taken. Run: python3 -m unittest discover scripts"""
 import os
 import tempfile
+import json
 import unittest
+from unittest import mock
 
 import apply_spec_style_fixes as fixes
 
@@ -23,7 +25,8 @@ class FilterTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp())
         self.file = os.path.join(self.dir, "a.rs")
-        open(self.file, "w").close()
+        with open(self.file, "w"):
+            pass
 
     def edits(self, d):
         return list(fixes.lint_edits(d, [self.dir]))
@@ -48,7 +51,30 @@ class FilterTest(unittest.TestCase):
         with open(self.file, "w") as f:
             f.write("abcdef")
         fixes.apply_edits({(self.file, 0, 1, "X"), (self.file, 3, 5, "YY")})
-        self.assertEqual(open(self.file).read(), "XbcYYf")
+        with open(self.file) as f:
+            self.assertEqual(f.read(), "XbcYYf")
+
+
+class ParsingTest(unittest.TestCase):
+    def test_malformed_and_non_diagnostic_lines_are_skipped(self):
+        good = json.dumps({"$message_type": "diagnostic", "level": "warning"})
+        other = json.dumps({"$message_type": "artifact"})
+        stderr = "\n".join(["plain text", "{not json", other, good])
+        self.assertEqual(list(fixes.parse_diagnostics(stderr)), [json.loads(good)])
+
+
+class ExitStatusTest(unittest.TestCase):
+    def test_non_zero_exit_stops_the_script(self):
+        failed = mock.Mock(returncode=101, stderr="panicked", stdout="")
+        with mock.patch.object(fixes.subprocess, "run", return_value=failed):
+            with self.assertRaises(SystemExit) as stop:
+                fixes.compile_crate(["thrust-rustc"], [])
+        self.assertIn("101", str(stop.exception))
+
+    def test_success_without_diagnostics_has_no_edits(self):
+        ok = mock.Mock(returncode=0, stderr="", stdout="")
+        with mock.patch.object(fixes.subprocess, "run", return_value=ok):
+            self.assertEqual(fixes.compile_crate(["thrust-rustc"], []), set())
 
 
 if __name__ == "__main__":
