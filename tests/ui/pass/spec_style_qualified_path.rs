@@ -23,6 +23,7 @@ use thrust_macros::{ensures, requires};
 #[requires(positive(x))]
 #[ensures(positive(result))]
 fn one(x: i64) -> i64 {
+    // A qualified path in code, not in a specification, is out of the lint's scope.
     crate::defs::id(crate::defs::id(crate::defs::id(x)))
 }
 
