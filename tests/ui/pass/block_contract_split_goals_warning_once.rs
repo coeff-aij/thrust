@@ -8,7 +8,6 @@
     #[thrust::opaque]
     pub fn big(x: i64) -> bool { x > 10 }
 
-    #[thrust_macros::context]
     #[thrust::split_goals]
     #[thrust::reveal]
     #[thrust_macros::requires(true)]

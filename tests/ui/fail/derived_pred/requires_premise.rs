@@ -6,7 +6,6 @@
 // Thrust does not analyze, calls it: as for a precondition left to inference, it must hold of every
 // argument there (the entry rule of D59), which `k == 0` alone refutes.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

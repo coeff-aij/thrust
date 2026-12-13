@@ -17,7 +17,6 @@ impl<C: thrust_models::Model> thrust_models::Model for Calc<C> {
 fn either<C: thrust_models::Model<Ty: PartialEq>>(a: C, b: C) -> bool {
     a == b || b == b
 }
-#[thrust_macros::context]
 impl<C: Copy + thrust_models::Model<Ty: PartialEq>> Calc<C> {
     #[thrust_macros::predicate]
     fn below(calc: Calc<C>, n: i64) -> bool {

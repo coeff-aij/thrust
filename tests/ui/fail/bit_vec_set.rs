@@ -11,7 +11,6 @@ impl Model for BitSet64 {
     type Ty = BitVec<64, false>;
 }
 
-#[thrust_macros::context]
 impl BitSet64 {
     #[thrust::trusted]
     #[thrust_macros::ensures(result == BitVec::from_int(0))]

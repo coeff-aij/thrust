@@ -1,5 +1,5 @@
-//! Prototype: puts `#[::thrust_macros::context]` on the items of a user's source file that need it,
-//! before rustc parses the file, so that the user does not write the attribute.
+//! Puts `#[::thrust_macros::context]` on the items of a user's source file that need it, before
+//! rustc parses the file, so that the user does not write the attribute.
 //!
 //! The rewrite is text insertion at the start of an item's first line, so line numbers do not move.
 //! It runs as a rustc [`FileLoader`], hence on the crate root and on every out-of-line module file,

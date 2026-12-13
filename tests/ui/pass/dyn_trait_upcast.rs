@@ -4,13 +4,11 @@
 
 // A coercion between trait objects that drops an auto trait keeps the vtable.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
-#[thrust_macros::context]
 trait Sub: Shape {
     #[thrust_macros::ensures(result >= 1)]
     fn sub(&self) -> u32;

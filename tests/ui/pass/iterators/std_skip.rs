@@ -7,7 +7,6 @@ use thrust_models::FnParam;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(v.len() == 0 || result < v.len())]
 fn count_after_first(v: &Vec<i64>) -> usize {

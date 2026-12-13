@@ -11,7 +11,6 @@ fn f(a: i64) -> i64 {
     a + 2
 }
 
-#[thrust_macros::context]
 #[thrust_macros::ensures(result == x + 2)]
 fn host(x: i64) -> i64 {
     thrust_macros::block_contract!(

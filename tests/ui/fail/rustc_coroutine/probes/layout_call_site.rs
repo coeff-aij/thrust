@@ -26,7 +26,6 @@ impl thrust_models::Model for BitMatrix {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl BitMatrix {
     #[thrust_macros::predicate]
     fn wf(self) -> bool {

@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_PER_INSTANCE_GENERICS=1
 
 // With the context, the formula names variables of a type parameter.
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == x)]
 fn pick<T: Copy>(x: T, y: T, first: bool) -> T {

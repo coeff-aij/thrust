@@ -23,7 +23,6 @@ impl<I: Model> Model for Enumerate<I> {
     type Ty = Enumerate<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Enumerate<I>
 where
     I: Iterator,

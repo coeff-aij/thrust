@@ -12,7 +12,6 @@
 use thrust_models::exists;
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Absurd
 where
     Self: Model,
@@ -42,7 +41,6 @@ fn at_a() {}
 #[thrust_macros::ensures(true)]
 fn at_b() {}
 
-#[thrust_macros::context]
 impl Absurd for S {
     #[thrust_macros::predicate]
     fn tag(self) -> bool {

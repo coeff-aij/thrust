@@ -16,7 +16,6 @@ impl<F> Model for Apply<F> {
     type Ty = Apply<Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> Apply<F> {
     #[thrust_macros::predicate]
     fn ready(self) -> bool {

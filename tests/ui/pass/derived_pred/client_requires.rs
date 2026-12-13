@@ -6,7 +6,6 @@
 // relation includes it. Accepted: the relation is the solver's, not the least one, and the
 // program does not depend on what it is.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

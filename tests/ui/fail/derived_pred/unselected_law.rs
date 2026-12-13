@@ -4,7 +4,6 @@
 // Rejected. With the inherited law `r_refl` outside `THRUST_VERIFY_ONLY` it is not checked for `S`,
 // so it gives `r` no rule; without the selection the file is accepted.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Rel {
     #[thrust_macros::predicate(derived)]
     fn r(self, o: Self) -> bool;

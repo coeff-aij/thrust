@@ -17,7 +17,6 @@ use thrust_models::{exists, forall, FnParam, Model};
 mod common;
 pub use common::Iterator;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(it))]
 #[thrust_macros::ensures(exists(|done: <I as Model>::Ty| exists(|fin: <I as Model>::Ty|
     I::produces(it, result, done) && I::completed(Mut::new(done, fin)))))]
@@ -36,7 +35,6 @@ where
     res
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(it))]
 #[thrust_macros::requires(forall(|prod: Seq<<u32 as Model>::Ty>, fin: <I as Model>::Ty|
     I::produces(it, prod, fin) ==> forall(|i: Int| 0 <= i && i < prod.len() ==> prod[i] == i)))]

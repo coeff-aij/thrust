@@ -24,7 +24,6 @@ type USize = UIntN<64>;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -71,7 +70,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 
@@ -135,7 +133,6 @@ where
 // `filter` collected into a `Vec` over any iterator, in the `produces` form: `iter` produced `s`
 // and then completed, the predicate's calls along `s` returned `bs`, and the result is the items
 // of `s` it accepted, in order. The predicate may be called on every item in every state.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(iter))]
 #[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x))))]
 #[thrust_macros::ensures(exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty, bs: Seq<bool>, fs: Seq<Closure<P>>, idx: Seq<USize>|

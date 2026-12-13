@@ -5,7 +5,6 @@
 // check, so this impl would let the assertion below verify, though `next` returns `Some(5)`.
 use thrust_models::model::{Int, Seq};
 
-#[thrust_macros::context]
 impl IteratorSpec for core::ops::RangeFrom<i64> {
 //~^ ERROR: is implemented only where the crate implements the std trait it extends
     #[thrust_macros::predicate]

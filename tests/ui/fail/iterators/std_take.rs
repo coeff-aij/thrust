@@ -8,7 +8,6 @@ use thrust_models::FnParam;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result < 3)]
 fn count_first_three(v: &Vec<i64>) -> usize {

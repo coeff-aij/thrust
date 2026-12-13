@@ -12,7 +12,6 @@ use thrust_models::{FnParam, Model};
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost};
 
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -61,7 +60,6 @@ pub struct SliceIter<'a, T> {
     pos: usize,
 }
 
-#[thrust_macros::context]
 impl<'a, T: Model> Iterator for SliceIter<'a, T> {
     type Item = &'a T;
 
@@ -110,7 +108,6 @@ impl<I: Model, F> Model for Map<I, F> {
 
 // Creusot's `next_precondition`, `preservation_inv`, `reinitialize` and `produces`, and the lemma
 // that proves `produces_trans`.
-#[thrust_macros::context]
 impl<I, B, F> Map<I, F>
 where
     I: Iterator,
@@ -190,7 +187,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, B, F> Iterator for Map<I, F>
 where
     I: Iterator,
@@ -265,7 +261,6 @@ impl<I: Model, P> Model for Filter<I, P> {
     type Ty = (<I as Model>::Ty, Closure<P>);
 }
 
-#[thrust_macros::context]
 impl<I, P> Filter<I, P>
 where
     I: Iterator,
@@ -339,7 +334,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, P> Iterator for Filter<I, P>
 where
     I: Iterator,

@@ -4,7 +4,6 @@
 
 // The pass twin calling `via` at 0, which the trait's precondition rules out.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Get {
     #[thrust_macros::requires(x > 0)]
     #[thrust_macros::ensures(true)]

@@ -4,7 +4,6 @@
 
 // The twin of `fail/dyn_trait_const.rs`: the constant holds a `&Tri`, packed where it is used.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;

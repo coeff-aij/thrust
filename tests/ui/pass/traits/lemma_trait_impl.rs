@@ -5,7 +5,6 @@
 // The twin of `fail/traits/lemma_trait_impl.rs`: an impl's definition of a trait's lemma is a
 // lemma, which `use_lemma!` calls through the trait.
 
-#[thrust_macros::context]
 trait Helper {
     #[thrust_macros::lemma]
     #[thrust_macros::requires(x == 0)]
@@ -15,7 +14,6 @@ trait Helper {
 
 struct X;
 
-#[thrust_macros::context]
 impl Helper for X {
     #[thrust_macros::lemma]
     #[thrust_macros::requires(x == 0)]

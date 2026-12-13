@@ -32,7 +32,6 @@ pub struct DenseBitSet<T> {
     marker: PhantomData<T>,
 }
 
-#[thrust_macros::context]
 impl<T: Idx> DenseBitSet<T> {
     /// `i` is a member of the set: bit `i % 64` of word `i / 64`, rustc's layout.
     #[thrust_macros::predicate]
@@ -237,7 +236,6 @@ pub struct WordIter<'a> {
 // `WordIter`'s model is the `(words, pos)` pair: `words` is the `&[Word]`
 // field's model (`&Seq<Int>`), so the predicates read `self.0` (the sequence)
 // and `self.1` (the cursor) and can index by the model `Int`.
-#[thrust_macros::context]
 impl<'a> WordIter<'a> {
     /// `self.words.len() == n`.
     #[thrust_macros::predicate]
@@ -265,7 +263,6 @@ impl<'a> WordIter<'a> {
 
 // `Option<&'a Word>` models as `Option<&'a Int>`, so the yielded word is named by
 // `exists(|x: Int| result == Some(&x) && ..)`.
-#[thrust_macros::context]
 impl<'a> Iterator for WordIter<'a> {
     type Item = &'a Word;
 
@@ -287,7 +284,6 @@ impl<'a> Iterator for WordIter<'a> {
 }
 
 // The words from the cursor on, as std.rs's `IteratorSpec` of `slice::Iter`.
-#[thrust_macros::context]
 impl<'a> IteratorSpec for WordIter<'a> {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
@@ -342,7 +338,6 @@ pub struct BitIter<'a, T: Idx> {
 // `BitIter`'s model is the tuple of its fields' models,
 // `(word, offset, (words, pos), marker, bound, count, left, rest)`, so that std.rs's
 // `IteratorSpec` impl can compare two states; the word array is `self.2.0`.
-#[thrust_macros::context]
 impl<'a, T: Idx> BitIter<'a, T> {
     /// `n == self.iter.words.len() * WORD_BITS`: the number of bits the
     /// underlying word array holds. Every index this iterator yields is
@@ -413,7 +408,6 @@ impl<'a, T: Idx> BitIter<'a, T> {
 // it, an element not yielded stays, and none joins; at completion it has no member below the
 // bound. `next` builds its item with `T::new`, which panics unless `can_new` holds; the model
 // does not say which bit comes next, so every index below the bound must be buildable.
-#[thrust_macros::context]
 impl<'a, T: Idx + thrust_models::Model> Iterator for BitIter<'a, T>
 {
     type Item = T;
@@ -470,7 +464,6 @@ impl<'a, T: Idx + thrust_models::Model> Iterator for BitIter<'a, T>
     }
 }
 
-#[thrust_macros::context]
 impl<'a, T: Idx + thrust_models::Model> IteratorSpec for BitIter<'a, T>
 {
     #[thrust_macros::predicate]
@@ -548,7 +541,6 @@ pub struct BitMatrix<R: Idx, C: Idx> {
     pub(crate) col_bound: thrust_models::Ghost<USize>,
 }
 
-#[thrust_macros::context]
 impl<R: Idx, C: Idx> BitMatrix<R, C> {
     /// Well-formedness: `words` holds `num_words(num_columns)` words per row
     /// (the invariant `BitMatrix::new` establishes). `num_words` is

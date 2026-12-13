@@ -26,7 +26,6 @@ impl<I, T: Model> Model for IndexSlice<I, T> {
     type Ty = <[T] as Model>::Ty;
 }
 
-#[thrust_macros::context]
 impl<I, T> IndexVec<I, T> {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]
@@ -36,7 +35,6 @@ impl<I, T> IndexVec<I, T> {
     }
 }
 
-#[thrust_macros::context]
 impl<I, T> IndexSlice<I, T> {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]

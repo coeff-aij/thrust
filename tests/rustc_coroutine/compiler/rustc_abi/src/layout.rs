@@ -90,7 +90,6 @@ pub(crate) fn shl_is_pow2(q: u64) {
 /// given it as the weight of that referent. It stands for every implementation in a signature, as
 /// Creusot's `View::view` and a Verus trait `spec fn` do, so no existential over the weights'
 /// sequence is needed.
-#[thrust_macros::context]
 pub trait Weighted: Copy + thrust_models::Model {
     #[thrust_macros::logic]
     fn weight_of(x: Self) -> Int;
@@ -221,7 +220,6 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_models::M
 /// of a list of distinct entries of `local_layouts` of another class, is at most the weight of all
 /// of `local_layouts`: the two share no local, as the class sets the list and the selection come
 /// from are disjoint (the selection is `counts::selection_of`; the list is the promoted locals).
-#[thrust_macros::context]
 #[thrust_macros::lemma]
 #[thrust_macros::requires(nv == vf.len())]
 #[thrust_macros::requires(n == local_layouts.len())]
@@ -339,7 +337,6 @@ pub(crate) fn weight_seq_push_prefix<F: Weighted>(s: Ghost<Seq<<F as thrust_mode
 }
 
 /// The weight of a list pushed with one field is the list's weight plus the field's.
-#[thrust_macros::context]
 #[thrust_macros::lemma]
 #[thrust_macros::requires(n == s.len())]
 #[thrust_macros::ensures(
@@ -511,7 +508,6 @@ fn niche_sized(niche: Option<Niche>, dl: &TargetDataLayout, k: usize) {
 // They ensure too that an `Ok` layout is one `layout_pre` accepts as a field or a prefix, which
 // `layout()` passes the prefix's layout on as: its size below the object size bound, for which
 // the final check `size.bytes() >= dl.obj_size_bound()` returns `SizeOverflow`.
-#[thrust_macros::context]
 impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// The panic condition of `univariant` and `univariant_biased` apart from the size.
     #[thrust_macros::predicate]

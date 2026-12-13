@@ -7,7 +7,6 @@ fn foo(a: i64) -> i64 {
     a + 10
 }
 
-#[thrust_macros::context]
 fn host(n: i64) -> i64 {
     let c = move |k: i64| {
         thrust_macros::block_contract!(

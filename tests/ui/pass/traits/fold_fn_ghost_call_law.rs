@@ -6,7 +6,6 @@ use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -34,7 +33,6 @@ impl<I: Iterator<Item = i64> + Model> Model for Run<I> {
     type Ty = (<I as Model>::Ty, Seq<Int>, Seq<Int>);
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(
     I::invariant((*r).0)
         && (*r).1.len() == 0
@@ -94,7 +92,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 

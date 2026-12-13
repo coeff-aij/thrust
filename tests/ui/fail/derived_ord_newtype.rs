@@ -12,7 +12,6 @@ impl Model for Align {
     type Ty = UInt;
 }
 
-#[thrust_macros::context]
 impl PartialOrdSpec for Align {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {

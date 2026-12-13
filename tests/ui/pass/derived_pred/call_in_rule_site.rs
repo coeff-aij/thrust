@@ -5,7 +5,6 @@
 // A call inside `next` concludes `produces` of an item `next` never yields: the inferred relation
 // includes it. Accepted, as `client_requires`.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

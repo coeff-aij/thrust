@@ -21,7 +21,6 @@ impl<P> Model for W<P> {
     type Ty = W<P>;
 }
 
-#[thrust_macros::context]
 impl<P: FnMut(i64) -> bool> W<P> {
     fn step(&mut self) -> bool {
         let g = thrust_macros::ghost!(|self: &mut W<P>| -> i64 { (*self).n });

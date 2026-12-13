@@ -4,7 +4,6 @@
 
 // A trait object may have methods without a contract, as long as they are not called through it.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;

@@ -7,7 +7,6 @@
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::context]
 fn produced_only(n: i64) {
     let mut s = 0;
     for i in 0..n {

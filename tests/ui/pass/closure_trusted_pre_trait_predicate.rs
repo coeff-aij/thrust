@@ -6,7 +6,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Positive
 where
     Self: Model,

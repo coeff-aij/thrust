@@ -8,7 +8,6 @@
 // unbounded), and the expected error is that check.
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait Mk: Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -17,7 +16,6 @@ where
     fn big(self, n: usize) -> Self;
 }
 
-#[thrust_macros::context]
 impl Mk for u64 {
     #[thrust_macros::logic]
     fn big(self, n: usize) -> u64 {
@@ -25,7 +23,6 @@ impl Mk for u64 {
     }
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == T::big(t, n))]
 fn mk<T: Mk>(t: T, n: usize) -> Ghost<T>

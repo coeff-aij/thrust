@@ -29,7 +29,6 @@ impl Iterator for Up {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Up {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {

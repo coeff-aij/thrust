@@ -11,7 +11,6 @@ use thrust_models::Model;
 use thrust_models::model::Int;
 use thrust_models::{exists, forall};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -51,7 +50,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 
@@ -108,7 +106,6 @@ impl Model for Inc {
     type Ty = Inc;
 }
 
-#[thrust_macros::context]
 impl Iterator for Inc {
     type Item = i64;
 

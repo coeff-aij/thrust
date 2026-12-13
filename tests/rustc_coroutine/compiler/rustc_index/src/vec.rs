@@ -25,7 +25,6 @@ impl<I: Idx, T: fmt::Debug> fmt::Debug for IndexVec<I, T> {
     }
 }
 
-#[thrust_macros::context]
 impl<I: Idx, T> IndexVec<I, T> {
     #[inline]
     pub const fn new() -> Self {
@@ -146,7 +145,6 @@ impl<'a, I: Idx, T: thrust_models::Model> IntoIterator for &'a mut IndexVec<I, T
 }
 
 // The iterators the three `into_iter`s start, as std.rs's `IntoIteratorSpec` of `Vec` says.
-#[thrust_macros::context]
 impl<I: Idx + thrust_models::Model, T: thrust_models::Model> IntoIteratorSpec for IndexVec<I, T>
 {
     #[thrust_macros::predicate]
@@ -155,7 +153,6 @@ impl<I: Idx + thrust_models::Model, T: thrust_models::Model> IntoIteratorSpec fo
     }
 }
 
-#[thrust_macros::context]
 impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model + 'a> IntoIteratorSpec for &'a IndexVec<I, T>
 {
     #[thrust_macros::predicate]
@@ -164,7 +161,6 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model + 'a> IntoIterat
     }
 }
 
-#[thrust_macros::context]
 impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model + 'a> IntoIteratorSpec for &'a mut IndexVec<I, T>
 {
     #[thrust_macros::predicate]

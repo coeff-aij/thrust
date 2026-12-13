@@ -1,7 +1,6 @@
 //@compile-flags: -C debug-assertions=off
 
 // The value of an associated const of `Self` is not known in a trait method's contract.
-#[thrust_macros::context]
 trait Tr {
     const K: i64;
 

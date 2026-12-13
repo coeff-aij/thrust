@@ -4,7 +4,6 @@
 use thrust_models::Model;
 // The default `sides` calls `raw` at `Self`, where a contractless `raw` takes no type from its
 // default body, which `Sq` overrides.
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result >= 3)]

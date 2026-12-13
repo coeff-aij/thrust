@@ -7,7 +7,6 @@ use thrust_models::{exists, FnParam, model::Mut};
 use thrust_models::model::Seq;
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(it))]
 #[thrust_macros::ensures(exists(|last: I::Ty| exists(|fin: I::Ty|
     I::produces(it, result, last) && I::completed(Mut::new(last, fin)))))]

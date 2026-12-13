@@ -15,7 +15,6 @@ use thrust_models::Model;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -62,7 +61,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 
@@ -100,7 +98,6 @@ impl Iterator for Range {
 #[thrust_macros::requires(forall(|a: isize| forall(|x: isize| (a >= 0 && start <= x && x < end) ==> thrust_macros::pre!(f(a, x)))))]
 #[thrust_macros::requires(forall(|a: isize| forall(|x: isize| forall(|r: isize| (a >= 0 && x >= 0) ==> (thrust_macros::post!(f(a, x), r) ==> r >= 0)))))]
 #[thrust_macros::ensures(result >= 0)]
-#[thrust_macros::context]
 fn fold<F: Fn(isize, isize) -> isize>(start: isize, end: isize, init: isize, f: F) -> isize {
     let mut it = Range { start, end };
     let mut acc = init;

@@ -4,7 +4,6 @@
 
 // `&s` of an `s: &mut [i64]`, coerced to `&[i64]` at a trait's logic function or predicate called
 // at a type parameter, is the current value, of the same sort as `&*s`.
-#[thrust_macros::context]
 trait Measure {
     #[thrust_macros::logic]
     fn head(s: &[i64]) -> i64;

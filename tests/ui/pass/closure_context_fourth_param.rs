@@ -11,7 +11,6 @@ fn apply<T, R, F: Fn(T) -> R>(f: F, x: T) -> R {
 // A `closure!` clause naming the enclosing function's fourth type parameter: its formula function
 // is instantiated at the closure's parent arguments, also when the closure's analyzer holds
 // those alone.
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == d)]
 fn g<A: Model, B: Model, C: Model, D: Copy + Model<Ty: PartialEq>>(_a: A, _b: B, _c: C, d: D) -> D {

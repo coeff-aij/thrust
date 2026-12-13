@@ -10,7 +10,6 @@ fn apply<T, R, F: Fn(T) -> R>(f: F, x: T) -> R {
 
 // As the pass twin, with a closure clause that says nothing of the result, so `g`'s postcondition
 // does not follow.
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == d)]
 fn g<A: Model, B: Model, C: Model, D: Copy + Model<Ty: PartialEq>>(_a: A, _b: B, _c: C, d: D) -> D {

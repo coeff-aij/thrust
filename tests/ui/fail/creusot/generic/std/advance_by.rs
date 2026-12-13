@@ -15,7 +15,6 @@
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(*it))]
 #[thrust_macros::ensures(I::inv(!it))]
 #[thrust_macros::ensures(result == Ok(()) ==> exists(|s: Seq<<I::Item as Model>::Ty>| s.len() == n && I::produces(*it, s, !it)))]

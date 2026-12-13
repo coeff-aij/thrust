@@ -8,7 +8,6 @@ use thrust_models::{Ghost, Model};
 
 // Creusot's common.rs: ternary `produces(self, visited, o)` over a Seq, `completed(&mut self)`,
 // and `next`'s ensures `Some(v) ==> produces(*self, [v], ^self)`.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -56,7 +55,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 
@@ -122,7 +120,6 @@ where
     type Ty = (<I as Model>::Ty, Seq<<I as Model>::Ty>, Seq<<I::Item as Model>::Ty>);
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(
     I::invariant((*r).0) && (*r).1.len() == 1 && (*r).1[0] == (*r).0 && (*r).2.len() == 0 && I::produces((*r).1[0], (*r).2, (*r).0)
 )]

@@ -35,7 +35,6 @@ impl Iterator for Countdown {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Countdown {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {

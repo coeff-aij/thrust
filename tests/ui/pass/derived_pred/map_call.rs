@@ -14,7 +14,6 @@ use thrust_models::{exists, forall};
 // one call of `next` to its successor state, and the unary `produces(self, item)` says `item` is
 // among what `self` may still produce. `produces` is monotone under `next`, which makes a guard
 // over it inductive where a guard over `step` (one call ahead) is not.
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -52,7 +51,6 @@ impl<I: Model, F> Model for Map<I, F> {
     type Ty = Map<<I as Model>::Ty, Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<I: Iterator + Model, B: Model, F: Fn(I::Item) -> B> Iterator for Map<I, F>
 where
     <I as Model>::Ty: PartialEq,
@@ -111,7 +109,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 

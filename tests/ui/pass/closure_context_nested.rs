@@ -10,7 +10,6 @@ fn apply<T, R, F: Fn(T) -> R>(f: F, x: T) -> R {
 
 // Under `#[thrust_macros::context]` a `closure!` written in another `closure!`'s body sees the
 // function's generics too: the inner closure's parameter is of the generic type `D`.
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == d)]
 fn g<D: Copy + Model<Ty: PartialEq>>(d: D) -> D {

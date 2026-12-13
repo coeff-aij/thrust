@@ -20,7 +20,6 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {

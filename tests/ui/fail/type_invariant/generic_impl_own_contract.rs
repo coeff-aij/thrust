@@ -6,18 +6,15 @@ use thrust_models::Model;
 #[derive(Clone, Copy)]
 struct Even(i64);
 impl Model for Even { type Ty = Self; }
-#[thrust_macros::context]
 impl Invariant for Even {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool { self.0 % 2 == 0 }
 }
-#[thrust_macros::context]
 trait Tr: Sized {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(true)]
     fn m(self);
 }
-#[thrust_macros::context]
 impl Tr for Even {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(true)]

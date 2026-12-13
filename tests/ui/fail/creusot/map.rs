@@ -24,7 +24,6 @@ impl<I: Model, F> Model for Map<I, F> {
     type Ty = Map<<I as Model>::Ty, Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Iterator for Map<I, F> {
     type Item = B;
 
@@ -69,7 +68,6 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Iterator for Map<I, F> {
     }
 }
 
-#[thrust_macros::context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> {
     #[thrust_macros::predicate]
     pub fn next_precondition(iter: I, func: F) -> bool {

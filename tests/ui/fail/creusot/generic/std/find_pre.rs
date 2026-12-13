@@ -17,7 +17,6 @@ use thrust_models::Model;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -64,7 +63,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 
@@ -118,7 +116,6 @@ impl<B> ControlFlow<B> {
 // called on every item in every state. `Continue` means `iter` produced some items and then
 // completed; `Break(v)` means it produced some items and then `x`, on which a call of the closure
 // from a state reachable from `f` returned `Break(v)`.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(*iter))]
 #[thrust_macros::requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c((), x))))]
 #[thrust_macros::ensures(I::invariant(!iter))]
@@ -164,7 +161,6 @@ where
 }
 
 // std's `find`, without its postcondition.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(*iter))]
 fn find<I, P>(iter: &mut I, mut predicate: P) -> Option<I::Item>
 where

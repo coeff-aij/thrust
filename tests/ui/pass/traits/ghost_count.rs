@@ -6,7 +6,6 @@ use thrust_models::forall;
 use thrust_models::model::Seq;
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -40,7 +39,6 @@ where
 }
 
 // A fold whose accumulator is related to the produced history by the returned value.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant((*r).0) && (*r).1.len() == 0)]
 #[thrust_macros::ensures(result == (!r).1.len())]
 fn count<I: Iterator + Model>(r: &mut Run<I>) -> i64

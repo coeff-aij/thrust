@@ -14,7 +14,6 @@ trait Fast: Model {}
 
 impl Fast for u8 {}
 
-#[thrust_macros::context]
 trait Iter {
     #[thrust_macros::predicate(derived)]
     fn produces(self, item: isize) -> bool;

@@ -42,7 +42,6 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> Iterator for It
     }
 }
 
-#[thrust_macros::context]
 impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IteratorSpec for IterEnumerated<'a, I, T>
 {
     // `next` builds `I::new(pos)`, so the invariant carries `can_new` of the positions left.
@@ -82,7 +81,6 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IteratorSpec fo
 // The last item of a sequence the iterator produces is the entry right after the items before it,
 // with its index: a `Map` over the iterator reads its closure's `requires` at that item in
 // `preservation_inv`, where the sequence is `s.push(e1).push(e2)`.
-#[thrust_macros::context]
 impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IterEnumerated<'a, I, T> {
     #[thrust_macros::ensures(forall(|s: Seq<<(I, &'a T) as thrust_models::Model>::Ty>, e: <(I, &'a T) as thrust_models::Model>::Ty, o: <Self as thrust_models::Model>::Ty|
         !<Self as IteratorSpec>::produces(*it, s.push(e), o)
@@ -93,7 +91,6 @@ impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model> IterEnumerated<
     pub fn yields_last(it: &Self) {}
 }
 
-#[thrust_macros::context]
 impl<I: Idx, T> IndexSlice<I, T> {
     // Trusted: the body is an unsafe cast through a raw pointer, which Thrust does not model.
     // `IndexSlice` is `repr(transparent)` over `[T]`, so the cast is the identity on the
@@ -158,7 +155,6 @@ impl<I: Idx, T> IndexSlice<I, T> {
     }
 }
 
-#[thrust_macros::context]
 impl<I: Idx, T: thrust_models::Model> IndexSlice<I, T>
 {
     #[inline]
@@ -169,7 +165,6 @@ impl<I: Idx, T: thrust_models::Model> IndexSlice<I, T>
     }
 }
 
-#[thrust_macros::context]
 impl<I: Idx + thrust_models::Model, J: Idx + thrust_models::Model> IndexSlice<I, J> {
     // `debug_assert_eq!` calls dropped (debug assertions are off; rewrites.md S6). The body
     // panics when an element is not below the length (`inverse[i2]`) or an index up to the length

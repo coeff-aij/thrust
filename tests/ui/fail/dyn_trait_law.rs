@@ -5,7 +5,6 @@
 // A trait object of a trait with a law is rejected, as Creusot rejects it (`unsound_dyn`):
 // `dyn Level` implements `Level`, but no impl proves the law of it.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Level {
     #[thrust_macros::predicate]
     fn ok(self) -> bool
@@ -28,7 +27,6 @@ impl Model for A {
     type Ty = A;
 }
 
-#[thrust_macros::context]
 impl Level for A {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {

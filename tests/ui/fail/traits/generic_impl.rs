@@ -3,7 +3,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Foo {
     type Item;
 
@@ -13,7 +12,6 @@ trait Foo {
 
 struct Bar<T>(T);
 
-#[thrust_macros::context]
 impl<T> Foo for Bar<T>
 where
     T: Foo + Model,

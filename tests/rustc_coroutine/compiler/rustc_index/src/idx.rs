@@ -9,7 +9,6 @@ use thrust_models::{exists, forall};
 use crate::IteratorSpec;
 use crate::case_study::USize;
 
-#[thrust_macros::context]
 pub trait Idx: Copy + 'static + Eq + PartialEq + Debug + Hash {
     #[thrust_macros::predicate]
     fn can_new(idx: USize) -> bool;
@@ -78,7 +77,6 @@ pub trait Idx: Copy + 'static + Eq + PartialEq + Debug + Hash {
     fn index_is_injective(a: &Self, b: &Self, i: usize) {}
 }
 
-#[thrust_macros::context]
 impl Idx for usize {
     #[thrust_macros::logic]
     fn index_logic(self) -> USize {
@@ -105,7 +103,6 @@ impl Idx for usize {
     }
 }
 
-#[thrust_macros::context]
 impl Idx for u32 {
     #[cfg(not(thrust_int_range))]
     #[thrust_macros::logic]
@@ -172,7 +169,6 @@ impl<I: Idx> IdxRange<I> {
 
 // `IdxRange`'s model is the struct itself, so `(*self).start` keeps its Rust type `usize` in a
 // formula; the `s == (*self).start` guards under `forall` pass it to `Idx`'s predicates.
-#[thrust_macros::context]
 impl<I: Idx + thrust_models::Model> Iterator for IdxRange<I>
 {
     type Item = I;
@@ -203,7 +199,6 @@ impl<I: Idx + thrust_models::Model> Iterator for IdxRange<I>
 }
 
 // The positions left are buildable; `produces` and `completed` restate `next`'s contract.
-#[thrust_macros::context]
 impl<I: Idx + thrust_models::Model> IteratorSpec for IdxRange<I>
 {
     #[thrust_macros::predicate]
@@ -240,7 +235,6 @@ impl<I: Idx + thrust_models::Model> IteratorSpec for IdxRange<I>
     }
 }
 
-#[thrust_macros::context]
 pub trait IntoSliceIdx<I, T: ?Sized + thrust_models::Model> {
     // `Model` lets a contract quantify over positions (`into_logic_is`); `usize`, the one output
     // here, has it.
@@ -267,7 +261,6 @@ pub trait IntoSliceIdx<I, T: ?Sized + thrust_models::Model> {
     fn into_logic_is(a: &Self) {}
 }
 
-#[thrust_macros::context]
 impl<I: Idx, T: thrust_models::Model> IntoSliceIdx<I, [T]> for I {
     type Output = usize;
 

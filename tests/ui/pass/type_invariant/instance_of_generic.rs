@@ -10,7 +10,6 @@ struct W<T>(T);
 impl<T: Model> Model for W<T> {
     type Ty = T::Ty;
 }
-#[thrust_macros::context]
 impl Invariant for W<u32> {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

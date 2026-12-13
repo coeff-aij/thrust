@@ -13,7 +13,6 @@ use thrust_models::{forall, FnParam};
 #[thrust_macros::ensures(0 <= result && result <= n)]
 #[thrust_macros::ensures(forall(|j: i64| 0 <= j && j < result ==> thrust_macros::post!(p(j), false)))]
 #[thrust_macros::ensures(result < n ==> thrust_macros::post!(p(result), true))]
-#[thrust_macros::context]
 fn find_first<P: Fn(i64) -> bool>(p: P, n: i64) -> i64 {
     let mut i = 0_i64;
     while i < n {

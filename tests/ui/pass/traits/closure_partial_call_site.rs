@@ -10,7 +10,6 @@ use thrust_models::{Model, model::Closure};
 // be entered where the closure's own precondition holds. `main` supplies the
 // witness for that precondition from the adapter's postcondition rather than
 // from a literal: all the caller knows about `v` is what `seeded` says.
-#[thrust_macros::context]
 trait Seeded {
     type Seed;
 
@@ -29,7 +28,6 @@ impl<F> Model for S<F> {
     type Ty = S<Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> Seeded for S<F> {
     type Seed = i64;
 
@@ -43,7 +41,6 @@ impl<F: Fn(i64) -> i64> Seeded for S<F> {
     }
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> S<F> {
     #[thrust_macros::requires(thrust_macros::pre!(((*self).func)(v)))]
     #[thrust_macros::ensures(thrust_macros::post!(((*self).func)(v), result))]

@@ -294,7 +294,6 @@ mod std_transcriptions {
 
     pub struct StdBodies;
 
-    #[thrust_macros::context]
     impl<I, B, F> IteratorTryFoldMethods<I, B, F> for StdBodies
     where
         I: crate::IteratorSpec,
@@ -334,7 +333,6 @@ mod std_transcriptions {
         }
     }
 
-    #[thrust_macros::context]
     impl<I, B, C, F> IteratorTryFoldControlFlowMethods<I, B, C, F> for StdBodies
     where
         I: crate::IteratorSpec,
@@ -375,7 +373,6 @@ mod std_transcriptions {
         }
     }
 
-    #[thrust_macros::context]
     impl<I, B, F> IteratorFoldMethods<I, B, F> for StdBodies
     where
         I: crate::IteratorSpec,
@@ -414,7 +411,6 @@ mod std_transcriptions {
         }
     }
 
-    #[thrust_macros::context]
     impl<I, P> IteratorFindMethods<I, P> for StdBodies
     where
         I: crate::IteratorSpec,
@@ -452,7 +448,6 @@ mod std_transcriptions {
         }
     }
 
-    #[thrust_macros::context]
     impl<I, F> IteratorMethods<I, F> for StdBodies
     where
         I: crate::IteratorSpec,

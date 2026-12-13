@@ -15,7 +15,6 @@ macro_rules! use_other {
     };
 }
 
-#[thrust_macros::context]
 fn host(x: i64) -> i64 {
     use_other!();
     thrust_macros::block_contract!(

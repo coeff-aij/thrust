@@ -30,7 +30,6 @@ type U32 = UIntN<32>;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -94,7 +93,6 @@ impl<I: Model, A, F> Model for Map<I, A, F> {
     type Ty = (<I as Model>::Ty, Closure<F>, Seq<A>);
 }
 
-#[thrust_macros::context]
 impl<I, A, B, F> Map<I, A, F>
 where
     I: Iterator + Model,
@@ -251,7 +249,6 @@ where
     fn history_join(a: Ghost<Self>, ab: Ghost<Seq<<B as Model>::Ty>>, bc: Ghost<Seq<<B as Model>::Ty>>) {}
 }
 
-#[thrust_macros::context]
 impl<I, A, B, F> Iterator for Map<I, A, F>
 where
     I: Iterator + Model,
@@ -334,7 +331,6 @@ where
 
 // `slice::Iter<u32>` as an iterator of the local spec; `next` is std's, through its extern spec,
 // and the predicates are std.rs's `IteratorSpec` ones for it.
-#[thrust_macros::context]
 impl<'a> Iterator for core::slice::Iter<'a, u32> {
     type Item = &'a u32;
 
@@ -359,7 +355,6 @@ impl<'a> Iterator for core::slice::Iter<'a, u32> {
 }
 
 // `FromIterator<A>` reduced to `from_iter`; `Self: Model<Ty = Seq<..>>` lets `result` feed `produces`.
-#[thrust_macros::context]
 trait FromIterator<A: Model>: Sized
 where
     Self: Model<Ty = Seq<<A as Model>::Ty>>,
@@ -371,7 +366,6 @@ where
     fn from_iter<I: Iterator<Item = A> + Model>(iter: &mut I) -> Self;
 }
 
-#[thrust_macros::context]
 impl FromIterator<u32> for Vec<u32> {
     fn from_iter<I: Iterator<Item = u32> + Model>(iter: &mut I) -> Vec<u32>
     {

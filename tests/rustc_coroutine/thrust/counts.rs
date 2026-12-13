@@ -332,7 +332,6 @@ pub fn selection_of_intro<J: Idx + thrust_models::Model, L: Idx + thrust_models:
 /// `e`, when the filter accepts the entries whose local is of class `e` and the closure returns the
 /// entry of `l` at the local it is given: `layout()`'s variant's fields are the layouts of the
 /// locals Assigned to it, in the order of its entries.
-#[thrust_macros::context]
 #[thrust_macros::requires((*it).0.0.0 == *fields && (*it).0.0.1 == 0)]
 #[thrust_macros::requires(forall(|s: Seq<&<L as thrust_models::Model>::Ty>, k: Int, r: bool|
     !(0 <= k && k < s.len() && Filter::<core::slice::Iter<'a, L>, P>::answers((*it).0.1, s, k, r))
@@ -530,7 +529,6 @@ pub fn filter_selects_all<'a, J, L, K, T, P, M, B>(
 /// filter accepts the entries whose local is of class `e`: the converse of `filter_count`, which
 /// `layout()`'s count of a variant's fields needs. `k` is the length, which a lemma's proof cannot
 /// call `len` for.
-#[thrust_macros::context]
 #[thrust_macros::requires((*it).0.0.0 == *fields && (*it).0.0.1 == 0 && k == (*fields).len())]
 #[thrust_macros::requires(forall(|s: Seq<&<L as thrust_models::Model>::Ty>, k: Int, r: bool|
     !(0 <= k && k < s.len() && Filter::<core::slice::Iter<'a, L>, P>::answers((*it).0.1, s, k, r))
@@ -573,7 +571,6 @@ pub fn map_count_exact<'a, J, L, K, T, P, M, B>(
 /// lengths, which a lemma's proof cannot call `len` for. The witnesses are
 /// universally quantified, so the caller instantiates them with those of `collect`'s
 /// postcondition.
-#[thrust_macros::context]
 // `inv` states the `pre!` of the two closures, which the call hands over.
 #[thrust_macros::requires(<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::inv(*it))]
 #[thrust_macros::requires((*it).0.0.0 == *fields && (*it).0.0.1 == 0 && k == (*fields).len() && n == (*a).len())]

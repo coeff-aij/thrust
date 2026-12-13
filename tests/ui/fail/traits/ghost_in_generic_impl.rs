@@ -5,7 +5,6 @@
 use thrust_models::model::Int;
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait A {
     type Item;
 

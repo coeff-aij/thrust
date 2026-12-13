@@ -5,7 +5,6 @@
 // An impl for `Box<T>` at `T: ?Sized` used at `T = dyn Shape` instantiates its type parameter
 // with a trait object, which is rejected as `g::<dyn Shape>` is.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;

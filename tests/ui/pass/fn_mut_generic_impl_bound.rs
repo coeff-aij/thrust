@@ -6,7 +6,6 @@ use thrust_models::{Model, model::Closure};
 // closure (D34); `conc`'s closure is such an instance. `gen` reaches `apply` only through `Ap`,
 // and `caller2` runs it at `W` holding `dec`: that dispatched instance is analyzed, where `dec`'s
 // assertion holds at 1.
-#[thrust_macros::context]
 trait Ap {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(true)]

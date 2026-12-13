@@ -4,7 +4,6 @@
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -68,7 +67,6 @@ fn push_produced(produced: Ghost<Seq<Int>>, x: i64) -> Ghost<Seq<Int>> {
     thrust_macros::ghost!(|produced: Ghost<Seq<Int>>, x: i64| -> Seq<Int> { produced.push(x) })
 }
 
-#[thrust_macros::context]
 impl<I: Iterator<Item = i64> + Model, F: Fn(i64, Ghost<Seq<Int>>) -> i64> Iterator for Map<I, F>
 {
     type Item = i64;

@@ -16,7 +16,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Range {
     #[thrust_macros::ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
     #[thrust_macros::ensures(forall(|i| result == Some(i) ==> (*self).start < (*self).end && i == (*self).start && (!self).start == i + 1 && (!self).end == (*self).end))]

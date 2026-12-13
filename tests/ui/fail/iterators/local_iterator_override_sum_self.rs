@@ -37,7 +37,6 @@ impl<P: Model> Iterator for W<P> {
     }
 }
 
-#[thrust_macros::context]
 impl<P: Model> IteratorSpec for W<P> {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {

@@ -5,7 +5,6 @@
 // An inherent impl of `Range` concludes `produces` of an item `next` never yields. Accepted, as
 // `client_requires`.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
@@ -41,7 +40,6 @@ impl Iter for Range {
     }
 }
 
-#[thrust_macros::context]
 impl Range {
     #[thrust_macros::ensures(Range::produces(r, i))]
     fn claim(r: Range, i: isize) {}

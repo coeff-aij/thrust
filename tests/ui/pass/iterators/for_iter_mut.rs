@@ -5,7 +5,6 @@
 // A `for` over `v.iter_mut()` whose invariant names the iterator `iter` alone, so the loop is
 // desugared without `iter_old` and `produced`.
 use thrust_models::{forall, model::Int};
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(forall(|k: Int|
     !(0 <= k && k < result.len()) || result[k] == 0))]

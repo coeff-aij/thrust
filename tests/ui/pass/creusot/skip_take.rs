@@ -5,7 +5,6 @@
 // and Thrust's annotations: `iter.take(n).skip(n).next()` is `None` for any iterator, over std's
 // `take` and `skip` with std.rs's specifications, as Creusot's uses creusot-std's.
 // `requires(I::inv(iter))` is Creusot's type invariant of `iter`.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(iter))]
 pub fn skip_take<I: IteratorSpec>(iter: I, n: usize) {
     let res = iter.take(n).skip(n).next();

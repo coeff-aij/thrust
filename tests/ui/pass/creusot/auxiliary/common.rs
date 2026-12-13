@@ -7,7 +7,6 @@ use crate::thrust_models::forall;
 use crate::thrust_models::model::Seq;
 use crate::thrust_models::Model;
 
-#[thrust_macros::context]
 pub trait Iterator
 where
     Self: Model,

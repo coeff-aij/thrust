@@ -8,7 +8,6 @@ struct Even(i64);
 impl Model for Even {
     type Ty = Self;
 }
-#[thrust_macros::context]
 impl Invariant for Even {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
@@ -19,7 +18,6 @@ trait K {}
 struct Z;
 impl K for Z {}
 struct W<T>(T);
-#[thrust_macros::context]
 impl<T: K> W<T> {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]

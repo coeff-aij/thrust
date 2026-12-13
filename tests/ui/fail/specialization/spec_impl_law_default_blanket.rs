@@ -9,7 +9,6 @@ use thrust_models::Model;
 // `u8` (`x <= -1`), and is refuted at the blanket impl. There the self type is the impl's type
 // parameter `T`, with no `T: Lim` to assume the law from: `lim` is opaque because the blanket impl
 // marks it `default`, and takes no law.
-#[thrust_macros::context]
 trait Lim: Model {
     #[thrust_macros::predicate]
     fn lim(x: i64) -> bool;
@@ -20,7 +19,6 @@ trait Lim: Model {
     fn lim_nonneg(x: i64);
 }
 
-#[thrust_macros::context]
 impl<T: Model> Lim for T {
     #[thrust_macros::predicate]
     default fn lim(x: i64) -> bool {
@@ -30,7 +28,6 @@ impl<T: Model> Lim for T {
     fn lim_nonneg(x: i64) {}
 }
 
-#[thrust_macros::context]
 impl Lim for u8 {
     #[thrust_macros::predicate]
     fn lim(x: i64) -> bool {

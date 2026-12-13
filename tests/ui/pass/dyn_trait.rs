@@ -4,7 +4,6 @@
 
 // A call through `&dyn Shape` takes the trait's contract, which each impl proves.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;

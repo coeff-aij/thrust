@@ -6,7 +6,6 @@ use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -42,7 +41,6 @@ where
     type Ty = (<I as Model>::Ty, Seq<<I as Model>::Ty>, Seq<<I::Item as Model>::Ty>);
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(
     I::invariant((*r).0) && (*r).1.len() == 1 && (*r).1[0] == (*r).0
 )]

@@ -12,7 +12,6 @@ use thrust_models::FnParam;
 use thrust_models::model::{Closure, Mut};
 use thrust_models::{exists, forall, Model};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -50,7 +49,6 @@ impl<I: Model, F> Model for Map<I, F> {
     type Ty = Map<<I as Model>::Ty, Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<I: Iterator + Model, B: Model, F: Fn(I::Item) -> B> Iterator for Map<I, F>
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
@@ -105,7 +103,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 
@@ -144,7 +141,6 @@ impl Iterator for Range {
 }
 
 // A generic consumer over any `Iterator`, with a written loop invariant.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(*it))]
 #[thrust_macros::ensures(I::invariant(!it))]
 fn count<I: Iterator + Model>(it: &mut I) -> usize

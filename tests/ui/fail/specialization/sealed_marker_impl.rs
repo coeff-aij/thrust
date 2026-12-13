@@ -28,7 +28,6 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
@@ -62,7 +61,6 @@ impl IteratorSpec for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl TrustedRandomAccessNoCoerceSpec for Counter { //~ ERROR: implemented only in Thrust's std.rs
     #[thrust_macros::logic]
     fn size(self) -> Int {

@@ -8,7 +8,6 @@ fn call<F: FnOnce(i64) -> i64>(x: i64, f: F) -> i64 {
 }
 
 #[thrust::callable]
-#[thrust_macros::context]
 fn g<T>(t: T, a: &mut i64) -> i64 {
     let p = (t, a);
     call(

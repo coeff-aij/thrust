@@ -6,7 +6,6 @@
 // position 0 over the sequence the vector held. The vector is gone by the loop header, so the
 // invariant names its entry value through `FnParam` rather than the parameter itself.
 use thrust_models::FnParam;
-#[thrust_macros::context]
 #[thrust_macros::requires(v.len() >= 0)]
 #[thrust_macros::ensures(result == v.len())]
 fn count<T>(v: Vec<T>) -> usize

@@ -15,7 +15,6 @@ impl Model for Counter {
     type Ty = (Int, Int);
 }
 
-#[thrust_macros::context]
 impl Iterator for Counter {
     type Item = i64;
 
@@ -37,7 +36,6 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {

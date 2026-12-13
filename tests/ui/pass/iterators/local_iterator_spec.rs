@@ -30,7 +30,6 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {

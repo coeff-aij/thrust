@@ -11,7 +11,6 @@ use thrust_models::Model;
 // trait (`weight_of`), which the graph of `deref` ties to the code (`deref_graph`), so the weight
 // of a list is a recursive logic function (`sum_of`) with no existential to give a witness for.
 
-#[thrust_macros::context]
 trait Weighted: core::ops::Deref<Target = u64> + Copy + Model<Ty: Model> {
     #[thrust_macros::logic]
     fn weight_of(x: <Self as Model>::Ty) -> Int;

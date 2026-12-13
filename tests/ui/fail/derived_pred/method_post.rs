@@ -5,7 +5,6 @@
 // trusted method whose `ensures` has `produces` negated; a generic function reads its
 // postcondition through `post!`.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
@@ -46,7 +45,6 @@ trait Probe {
     fn probe(&self, k: isize) -> bool;
 }
 
-#[thrust_macros::context]
 impl Probe for Small {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]

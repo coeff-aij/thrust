@@ -5,7 +5,6 @@
 // The loop steps the count by two per element, so it no longer counts the elements of the
 // vector it consumed.
 use thrust_models::FnParam;
-#[thrust_macros::context]
 #[thrust_macros::requires(v.len() >= 0)]
 #[thrust_macros::ensures(result == v.len())]
 fn count<T>(v: Vec<T>) -> usize

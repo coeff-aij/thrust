@@ -2,7 +2,6 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_models::FnParam;
-#[thrust_macros::context]
 trait A {
     #[thrust_macros::requires(Self::p(*self))]
     #[thrust_macros::ensures(Self::p(!self))]
@@ -15,7 +14,6 @@ trait A {
     fn p(self) -> bool;
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(n > 0)]
 #[thrust_macros::ensures(T::p(!x) && S::p(!y))]
 fn multi_loop<'a, T: A, S: A>(x: &mut T, y: &mut S, n: u64) {

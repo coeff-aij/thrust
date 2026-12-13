@@ -15,7 +15,6 @@ type USize = UInt;
 // and the counting lemmas of thrust/lemmas.rs give that the second part has at least
 // `n - b_start` entries, each below `n - b_start`, which `invert_bijective_mapping` and the
 // variants need. `Idx` is the case study's, with `index_logic` and its law.
-#[thrust_macros::context]
 trait Idx: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -45,7 +44,6 @@ where
     fn index_logic_is(a: &Self);
 }
 
-#[thrust_macros::context]
 impl Idx for u32 {
     #[thrust_macros::predicate]
     fn can_new(idx: USize) -> bool {
@@ -246,7 +244,6 @@ where
 
 // The arm of `layout()` that splits the order, with `Vec` for `IndexVec` and the second part
 // returned with its length.
-#[thrust_macros::context]
 #[thrust_macros::requires(
     in_memory_order.len() == n
         && b_start <= n

@@ -7,7 +7,6 @@ use thrust_models::Model;
 
 // A law over a trait's logic function: each implementation proves it, and a generic function
 // (`equal_by_ix`) gets it as a premise of the function standing for `ix` at its parameter.
-#[thrust_macros::context]
 trait Ix: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -28,7 +27,6 @@ impl Model for A {
     type Ty = (Int,);
 }
 
-#[thrust_macros::context]
 impl Ix for A {
     #[thrust_macros::logic]
     fn ix(self) -> Int {
@@ -45,7 +43,6 @@ impl Model for B {
     type Ty = (Int,);
 }
 
-#[thrust_macros::context]
 impl Ix for B {
     #[thrust_macros::logic]
     fn ix(self) -> Int {

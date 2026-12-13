@@ -12,7 +12,6 @@ fn make() -> Vec<i64> {
     v
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(true)]
 fn f() {

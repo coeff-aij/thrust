@@ -1,7 +1,6 @@
 use thrust_models::model::UInt;
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Counter: Model {
     #[thrust_macros::logic]
     fn count(self) -> UInt;
@@ -30,7 +29,6 @@ impl Model for Clicks {
     type Ty = (UInt,);
 }
 
-#[thrust_macros::context]
 impl Counter for Clicks {
     #[thrust_macros::logic]
     fn count(self) -> UInt {

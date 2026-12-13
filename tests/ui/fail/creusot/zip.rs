@@ -23,7 +23,6 @@ impl<A: Model, B: Model> Model for Zip<A, B> {
     type Ty = Zip<<A as Model>::Ty, <B as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> {
     type Item = (A::Item, B::Item);
 

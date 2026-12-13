@@ -6,7 +6,6 @@
 // is proven in the system, by `g`'s body, of the relation the solver picks; that relation
 // contains the least one, so the negated fact holds of the least one too. Accepted.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

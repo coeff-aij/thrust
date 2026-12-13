@@ -29,7 +29,6 @@ type U32 = UIntN<32>;
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract. `produces_refl` keeps `requires(Self::invariant(*a))`, as
 // std.rs's `IteratorSpec` does, where the shared `auxiliary/common.rs` has no premise.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -114,7 +113,6 @@ impl<I: Model, A, F> Model for Map<I, A, F> {
     type Ty = (<I as Model>::Ty, Closure<F>, Seq<A>);
 }
 
-#[thrust_macros::context]
 impl<I, A, B, F> Map<I, A, F>
 where
     I: Iterator + Model,
@@ -161,7 +159,6 @@ where
 
 }
 
-#[thrust_macros::context]
 impl<I, A, B, F> Iterator for Map<I, A, F>
 where
     I: Iterator + Model,
@@ -230,7 +227,6 @@ where
 
 // `slice::Iter<u32>` as an iterator of the local spec; `next` is std's, through its extern spec,
 // and the predicates are std.rs's `IteratorSpec` ones for it.
-#[thrust_macros::context]
 impl<'a> Iterator for core::slice::Iter<'a, u32> {
     type Item = &'a u32;
 

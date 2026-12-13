@@ -10,7 +10,6 @@ impl Model for S {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result == true)]

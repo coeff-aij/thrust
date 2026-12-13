@@ -4,7 +4,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Foo {
     #[thrust_macros::predicate]
     fn valid(self, x: i64) -> bool;
@@ -17,7 +16,6 @@ impl<T> Model for Bar<T> {
     type Ty = Bar<T>;
 }
 
-#[thrust_macros::context]
 impl<T> Foo for Bar<T>
 where
     T: Foo + Model,

@@ -12,7 +12,7 @@
 // writes its three predicates without `#[predicate]` and `invariant` with `&mut self` where the
 // trait has `self` (E0185, E0600), so they get the attribute and `self`; `Seq<i64>` in
 // `Range::produces` is `Seq<Int>`, the model of `i64` (E0053).
-use thrust_macros::{context, ensures, law, predicate, requires};
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Model};
 
@@ -20,7 +20,6 @@ use thrust_models::{forall, Model};
 struct Range { start: i64, end: i64 }
 impl Model for Range { type Ty = Range; }
 
-#[context]
 trait Iterator
 where
     Self: Model,
@@ -47,7 +46,6 @@ where
     fn produces_trans(a: &Self, s: Seq<<Self::Item as Model>::Ty>, b: &Self, t: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 }
 
-#[context]
 impl Iterator for Range {
     type Item = i64;
     fn next(&mut self) -> Option<i64> {
