@@ -203,6 +203,32 @@ impl VisitMut for RedirectSelfCalls<'_> {
 /// analysis takes and the program does not.
 pub fn expand_use_lemma(input: TokenStream) -> TokenStream {
     let call = syn::parse_macro_input!(input as syn::ExprCall);
+    expand_use_call(call)
+}
+
+/// `_use_lemma_with_context!(#outer_attr #sig; call)`, the form `#[thrust_macros::context]` rewrites a
+/// `use_lemma!` into when an argument holds a `ghost!` or `choose!`: the enclosing context is
+/// given to those, as to any other formula macro written in the function, and the use is expanded
+/// as [`expand_use_lemma`] does.
+pub fn expand_use_lemma_with_context(input: TokenStream) -> TokenStream {
+    let parser = |input: syn::parse::ParseStream| {
+        let context: crate::formula_fn_lifting::EnclosingContext = input.parse()?;
+        let call: syn::ExprCall = input.parse()?;
+        Ok((context, call))
+    };
+    let (context, call) = match syn::parse::Parser::parse(parser, input) {
+        Ok(parsed) => parsed,
+        Err(e) => return e.to_compile_error().into(),
+    };
+    let mut call = syn::Expr::Call(call);
+    context.inject_into(&mut call);
+    let syn::Expr::Call(call) = call else {
+        unreachable!("the context rewrites the macros inside a call, not the call itself")
+    };
+    expand_use_call(call)
+}
+
+fn expand_use_call(call: syn::ExprCall) -> TokenStream {
     if let Some(closure) = quantified_closure(&call) {
         return match expand_quantified_proof(closure) {
             Ok(tokens) => tokens.into(),

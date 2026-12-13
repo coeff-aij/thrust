@@ -515,6 +515,16 @@ impl VisitMut for ContextInjector<'_> {
     }
 
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if is_use_lemma(&mac.path) {
+            // Only a use with a formula macro among its arguments needs the context; any other is
+            // left as written.
+            if mentions_formula_macro(mac.tokens.clone()) {
+                self.injected = true;
+                mac.tokens = self.inject_context(&mac.tokens);
+                mac.path = syn::parse_quote!(::thrust_macros::_use_lemma_with_context);
+            }
+            return;
+        }
         let Some(with_context) = context_carrying_form(&mac.path) else {
             return;
         };
@@ -527,6 +537,37 @@ impl VisitMut for ContextInjector<'_> {
         mac.tokens = self.inject_context(&mac.tokens);
         mac.path = with_context;
     }
+}
+
+fn is_use_lemma(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == "use_lemma")
+}
+
+/// Whether `tokens` hold a call of `ghost!` or `choose!`, which a `use_lemma!` passes a value made
+/// by to its lemma.
+fn mentions_formula_macro(tokens: TokenStream2) -> bool {
+    let mut previous_name = false;
+    for tree in tokens {
+        match tree {
+            proc_macro2::TokenTree::Ident(ident) => {
+                previous_name = ident == "ghost" || ident == "choose";
+                continue;
+            }
+            proc_macro2::TokenTree::Punct(punct) if previous_name && punct.as_char() == '!' => {
+                return true;
+            }
+            proc_macro2::TokenTree::Group(group) if mentions_formula_macro(group.stream()) => {
+                return true;
+            }
+            proc_macro2::TokenTree::Group(_)
+            | proc_macro2::TokenTree::Punct(_)
+            | proc_macro2::TokenTree::Literal(_) => {}
+        }
+        previous_name = false;
+    }
+    false
 }
 
 /// A reference to a labelled loop's ghost left in `mac`, a formula macro, once the loops around

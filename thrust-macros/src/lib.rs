@@ -283,6 +283,14 @@ pub fn use_lemma(input: TokenStream) -> TokenStream {
     lemma::expand_use_lemma(input)
 }
 
+/// Context-carrying counterpart of `use_lemma!`, emitted by `#[thrust_macros::context]` for a use
+/// whose arguments hold a `ghost!` or `choose!`. Not intended to be written by hand.
+#[doc(hidden)]
+#[proc_macro]
+pub fn _use_lemma_with_context(input: TokenStream) -> TokenStream {
+    lemma::expand_use_lemma_with_context(input)
+}
+
 /// Marks a trait function as a law: its `requires`/`ensures` are assumed of every
 /// implementation wherever the trait's predicates are used through a type parameter, and
 /// each implementation proves them with an empty body.
