@@ -123,11 +123,19 @@ Creusot's iterator loops `slice_iter`, `vec_iter`, `sum_range`, `all_zero`
 (`examples/iterators/03_std_iterators.rs`) and `inc_max_repeat` (`tests/should_succeed/rusthorn/`,
 3620de437), derived from them and not Creusot's code: the loop is a function over
 `I: IteratorSpec` whose contract is stated through `produces` and `completed`, and the concrete
-loop is a client calling it at `slice::Iter`, `&Vec`'s iterator, `Range<isize>` or `slice::IterMut`,
-with Creusot's precondition and postcondition. `*_noinv.rs` drops the loop's `invariant!`, and the
-fail twins break a client's postcondition (`count_items.rs`) or write 1 instead of 0
-(`zero_all.rs`) or assert one more than the property (`inc_max_repeat.rs`). `sum_range` returns `usize` where Creusot returns `isize`: the cast makes the goal
-time out at 60 s.
+loop is a client calling it at `slice::Iter`, `&Vec`'s iterator, `Range<isize>`, `slice::IterMut`
+or `Range<u32>`, with Creusot's precondition and postcondition.
+
+- `*_noinv.rs` drops the loop's `invariant!`; the invariant is inferred.
+- The fail twins break a client's postcondition (`count_items.rs`), write 1 instead of 0
+  (`zero_all.rs`) or assert one more than the property (`inc_max_repeat.rs`).
+- Thrust's default mode treats integers as mathematical integers (an unsigned value is only
+  assumed non-negative; the range of a Rust integer type is assumed only under `THRUST_INT_RANGE`,
+  see the top-level README). The contracts here are over those integers, so the overflow freedom
+  that Creusot proves in `inc_max_repeat` with its `<= 1_000_000 + produced.len()` invariant is
+  not proved.
+- `sum_range` returns `usize` where Creusot returns `isize`: the cast makes the goal time out at
+  60 s.
 
 Every case's probe programs are drafts,
 not yet verified or superseded by the files above: see [drafts/creusot/README.md](../../../../drafts/creusot/README.md).

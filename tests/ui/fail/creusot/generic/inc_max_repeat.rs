@@ -7,8 +7,9 @@
 // returns `a` and `b`; its contract says that, with `k` the number of items produced, one of them
 // is at least the other plus `k` (Creusot's second invariant). `inc_max_repeat` calls it at
 // `Range<u32>` (`0..n`) with Creusot's precondition and asserts Creusot's final assertion. Creusot's
-// first invariant (`a <= 1_000_000 + produced.len()`) is its overflow bound; the loop here has none
-// since overflow is not checked with `debug-assertions=off`.
+// first invariant (`a <= 1_000_000 + produced.len()`) is its overflow bound and is not stated:
+// the contract is over mathematical integers (see tests/ui/pass/creusot/README.md), so overflow
+// freedom is not proved here.
 // Fail twin: the client asserts `a >= b + n + 1 || b >= a + n + 1`.
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, FnParam, Ghost, Model};

@@ -8,7 +8,9 @@
 // sequence. Each concrete loop is a call at one instance; its property is implied by the
 // instance's `IteratorSpec` through `count_items`'s contract alone. Each client keeps Creusot's
 // preconditions and postcondition; `count_items` itself needs no length bound. `enumerate_range`
-// is not here: its property is about the pairs, not the count. `sum_range` returns the count as a `usize` where Creusot returns `isize` (`as isize` makes the goal time out at 60 s); the property `result == n` is over the same mathematical integers.
+// is not here: its property is about the pairs, not the count. `sum_range` returns the count as a
+// `usize` where Creusot returns `isize` (`as isize` makes the goal time out at 60 s); the property
+// `result == n` is over the same mathematical integers (tests/ui/pass/creusot/README.md).
 // Inferred variant: `count_items`'s loop has no `invariant!`.
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, FnParam, Ghost, Model};
