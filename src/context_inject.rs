@@ -81,18 +81,40 @@ pub fn inject(text: &str) -> String {
     insert_at(text, &starts)
 }
 
-/// Inserts the attribute at each (line, column), the last first so earlier columns stay valid.
+/// Inserts the attribute for each item start (line, column), the last first so that the columns of
+/// the earlier ones stay valid. Where the line before the item holds no comment, the attribute goes
+/// at the end of that line, which moves no column of a diagnostic; otherwise (or on the first line)
+/// it goes before the item, which moves the columns of the item's first line only.
 fn insert_at(text: &str, starts: &BTreeSet<(usize, usize)>) -> String {
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
     for &(line, column) in starts.iter().rev() {
+        if line >= 2 && append_to_line(&mut lines[line - 2]) {
+            continue;
+        }
         let line = &mut lines[line - 1];
         let offset = line
             .char_indices()
             .nth(column)
             .map_or(line.len(), |(offset, _)| offset);
-        line.insert_str(offset, "#[::thrust_macros::context] ");
+        line.insert_str(offset, ATTRIBUTE);
     }
     lines.concat()
+}
+
+const ATTRIBUTE: &str = "#[::thrust_macros::context] ";
+
+/// Appends the attribute after the code of `line`, unless the line may hold a comment (or the end
+/// of a block comment); returns whether it did.
+fn append_to_line(line: &mut String) -> bool {
+    if ["//", "/*", "*/"]
+        .iter()
+        .any(|marker| line.contains(marker))
+    {
+        return false;
+    }
+    let code_end = line.trim_end().len();
+    line.insert_str(code_end, &format!(" {}", ATTRIBUTE.trim_end()));
+    true
 }
 
 fn visit_item(item: &syn::Item, starts: &mut BTreeSet<(usize, usize)>) {
