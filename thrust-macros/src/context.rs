@@ -540,8 +540,14 @@ impl VisitMut for ContextInjector<'_> {
         }
         if let syn::Expr::Closure(closure) = expr {
             // A closure with clause attributes is its `closure!` call, which gets the context.
-            if let Ok(Some(call)) = crate::closure::attributes_to_macro(closure) {
-                *expr = call;
+            match crate::closure::attributes_to_macro(closure) {
+                Ok(Some(call)) => *expr = call,
+                Ok(None) => {}
+                Err(e) => {
+                    *expr = syn::parse2(e.to_compile_error())
+                        .expect("a compile error is an expression");
+                    return;
+                }
             }
         }
         crate::loop_label::reject_in_labelled(expr);
