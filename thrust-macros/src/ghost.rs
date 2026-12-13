@@ -49,8 +49,14 @@ impl Form {
     }
 
     /// The body of the formula function relating `value` to the closure's `body`.
-    fn relation(self, value: &syn::Ident, body: &syn::Expr) -> syn::Expr {
+    ///
+    /// `inferred_value` is whether the value's type is left to inference: its `==` then asks
+    /// nothing of the types in rustc, and the analyzer compares them (`log_eq_open`).
+    fn relation(self, value: &syn::Ident, body: &syn::Expr, inferred_value: bool) -> syn::Expr {
         match self {
+            Form::Term if inferred_value => syn::parse_quote!(
+                crate::thrust_models::log_eq_args(&#value, &(#body)).log_eq_open()
+            ),
             Form::Term => {
                 syn::parse_quote!(crate::thrust_models::log_eq_args(&#value, &(#body)).log_eq())
             }
@@ -131,14 +137,14 @@ fn expand_ghost(
         params.push(syn::parse_quote!(#pat: #ty));
     }
 
-    let body = form.relation(&value, &closure.body);
+    let body = form.relation(&value, &closure.body, written_ty.is_none());
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format_ident!("{}_{}", form.item_prefix(), id);
     let LiftedFormulaFn { item, reference } = if written_ty.is_some() {
         formula_fn_lifting::lift(&name, &params, &body, context)?
     } else {
-        formula_fn_lifting::lift_open_value(&name, &params, &body, context)?
+        formula_fn_lifting::lift_with_inferred_value(&name, &params, &body, context)?
     };
     let marker = form.marker();
     let marker_value_ty: syn::Type = match &written_ty {

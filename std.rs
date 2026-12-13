@@ -1044,6 +1044,19 @@ mod thrust_models {
     #[allow(dead_code)]
     pub struct LogEqSameArgs<'a, T: ?Sized, U: ?Sized>(&'a T, &'a U);
 
+    /// `==` as the formula function of a `ghost!` without a written value type writes it, between
+    /// the value, whose type is the type parameter `__ThrustGhostValue` there, and the term. It
+    /// asks nothing of the operand types, which the analyzer compares at the types it replaces the
+    /// parameter with, as `log_eq` asks of them here (`LogEq`, or one type).
+    impl<'a, T: ?Sized, U: ?Sized> LogEqArgs<'a, T, U> {
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[thrust::ignored]
+        pub fn log_eq_open(self) -> bool {
+            unimplemented!()
+        }
+    }
+
     impl<'a, T: ?Sized, U: ?Sized> LogEqArgs<'a, T, U> where T: LogEq<U> {
         #[allow(dead_code)]
         #[thrust::ignored]
@@ -1087,6 +1100,7 @@ mod thrust_models {
     /// overlap. It has no impl for a type with itself, which would make a comparison with
     /// `Seq::empty()` ambiguous between that impl and `Seq`'s.
     #[marker]
+    #[thrust::def::log_eq]
     pub trait LogEq<Rhs: ?Sized> {}
 
     impl<T: ?Sized, U: ?Sized> LogEq<U> for T
@@ -1104,26 +1118,15 @@ mod thrust_models {
     impl<I: ?Sized, T: ?Sized, U: ?Sized> LogEq<U> for model::Array<I, T> where U: Model<Ty = Self> {}
     impl<T: ?Sized, U: ?Sized> LogEq<U> for Ghost<T> where T: Model, U: Model<Ty = <T as Model>::Ty> {}
 
-    /// The model of the type parameter of the formula function of a `ghost!` that leaves its value
-    /// type to inference (`__ThrustGhostValue`) is bounded by this, so that the body's `==` between
-    /// the value and the term type-checks for it. The analyzer replaces the parameter with the
-    /// marker's value type, so no real type is compared through this impl.
-    #[doc(hidden)]
-    #[marker]
-    pub trait GhostValueHole {}
-
-    /// What a `ghost!` without a written value type instantiates that type parameter with at the
-    /// reference of its formula function.
+    /// What a `ghost!` without a written value type instantiates the type parameter of its formula
+    /// function (`__ThrustGhostValue`) with at the reference; the analyzer replaces it with the
+    /// marker's value type. Nothing else uses it.
     #[doc(hidden)]
     pub struct GhostValuePlaceholder;
-
-    impl GhostValueHole for GhostValuePlaceholder {}
 
     impl Model for GhostValuePlaceholder {
         type Ty = GhostValuePlaceholder;
     }
-
-    impl<T: GhostValueHole, U: ?Sized> LogEq<U> for T {}
 
     #[thrust::def::invariant_marker]
     #[thrust::ignored]

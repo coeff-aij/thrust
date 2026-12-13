@@ -106,10 +106,10 @@ pub fn lift(
 }
 
 /// [`lift`] for the formula of a `ghost!` whose value type is left to inference: the type of its
-/// first parameter is a type parameter of the item, [`GHOST_VALUE_HOLE`], bounded by `GhostValueHole`
-/// so that the body's `==` type-checks for it, instantiated at the reference by a placeholder. The
-/// analyzer replaces it with the model of the marker's value type (`formula_marker_call`).
-pub fn lift_open_value(
+/// first parameter is a type parameter of the item, [`GHOST_VALUE_HOLE`], instantiated at the
+/// reference by a placeholder. The analyzer replaces it with the marker's value type
+/// (`formula_marker_call`) and compares it with the term's type.
+pub fn lift_with_inferred_value(
     name: &syn::Ident,
     params: &[FnArg],
     body: &syn::Expr,
@@ -365,7 +365,7 @@ fn closure_local_types(
     Ok(holes)
 }
 
-/// [`lift`], [`lift_statement`] and [`lift_open_value`]; `local_types` is given by the second,
+/// [`lift`], [`lift_statement`] and [`lift_with_inferred_value`]; `local_types` is given by the second,
 /// `open_value` by the third.
 fn lift_inner(
     name: &syn::Ident,
@@ -402,8 +402,7 @@ fn lift_inner(
     }
 
     // The hole stands for the value type, which the first parameter's type lowers to its model
-    // as it does a written one; the model of the placeholder meets `GhostValueHole`, which is what
-    // lets the body's `==` type-check.
+    // as it does a written one.
     let value_hole = syn::Ident::new(GHOST_VALUE_HOLE, proc_macro2::Span::call_site());
     if open_value {
         def_params.push(value_hole.to_token_stream());
@@ -426,9 +425,6 @@ fn lift_inner(
     def_wheres.extend(type_lowering.model_where_predicates());
     if open_value {
         def_wheres.push(syn::parse_quote!(#value_hole: crate::thrust_models::Model));
-        def_wheres.push(syn::parse_quote!(
-            <#value_hole as crate::thrust_models::Model>::Ty: crate::thrust_models::GhostValueHole
-        ));
     }
     for hole in closure_locals.iter().filter(|hole| !hole.bounds.is_empty()) {
         let ident = &hole.ident;
