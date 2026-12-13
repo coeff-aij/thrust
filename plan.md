@@ -63,5 +63,5 @@ at the reference by a placeholder that meets its bound, replaced by the analyzer
 
 ## Next step (update at each commit)
 
-Read std.rs `LogEq` impls and `LocalType`; add trait/struct/impl; extend `lift_inner`; edit `expand_ghost`;
-patch `formula_marker_call`; build with CARGO_BUILD_JOBS=2.
+
+Implemented (macro hole, std.rs impl, formula_marker_call). Next: run the new ui tests with one solver container (`cargo test --test ui -- ghost_value_type`), the emission diff, fmt/clippy/test, README, then the PR.

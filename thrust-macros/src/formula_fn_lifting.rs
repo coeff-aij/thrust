@@ -102,7 +102,20 @@ pub fn lift(
     body: &syn::Expr,
     context: Option<&EnclosingContext>,
 ) -> syn::Result<LiftedFormulaFn> {
-    lift_inner(name, params, body, context, None)
+    lift_inner(name, params, body, context, None, false)
+}
+
+/// [`lift`] for the formula of a `ghost!` whose value type is left to inference: the type of its
+/// first parameter is a type parameter of the item, [`GHOST_VALUE_HOLE`], bounded by `GhostValueHole`
+/// so that the body's `==` type-checks for it, instantiated at the reference by a placeholder. The
+/// analyzer replaces it with the model of the marker's value type (`formula_marker_call`).
+pub fn lift_open_value(
+    name: &syn::Ident,
+    params: &[FnArg],
+    body: &syn::Expr,
+    context: Option<&EnclosingContext>,
+) -> syn::Result<LiftedFormulaFn> {
+    lift_inner(name, params, body, context, None, true)
 }
 
 /// [`lift`] for the formula of a statement (`proof_assert!`, `assume!`), whose parameter types may leave a closure's type, which cannot be written,
@@ -119,7 +132,7 @@ pub fn lift_statement(
     context: Option<&EnclosingContext>,
     local_types: &syn::Generics,
 ) -> syn::Result<LiftedFormulaFn> {
-    lift_inner(name, params, body, context, Some(local_types))
+    lift_inner(name, params, body, context, Some(local_types), false)
 }
 
 /// A statement's closure, with the type parameters it leaves to locals declared before it.
@@ -147,6 +160,10 @@ impl Parse for ClosureWithLocalTypes {
 /// it (`resolve_closure_local_args`). The `n`-th `_` gets the prefix and `n`, a declared `P` the
 /// prefix and `P`, which cannot start with a digit.
 const ELIDED_CLOSURE_LOCAL_PREFIX: &str = "__ThrustClosureOf_";
+
+/// The name of the type parameter that stands for the value type of a `ghost!` that leaves it to
+/// inference; the analyzer recognizes it by this name (`GHOST_VALUE_HOLE` in `basic_block.rs`).
+pub const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
 
 /// A type parameter left to a local: its name in the item, its bounds, and the placeholder the
 /// reference instantiates it with.
@@ -348,20 +365,29 @@ fn closure_local_types(
     Ok(holes)
 }
 
-/// [`lift`] and [`lift_statement`]; `local_types` is given by the latter.
+/// [`lift`], [`lift_statement`] and [`lift_open_value`]; `local_types` is given by the second,
+/// `open_value` by the third.
 fn lift_inner(
     name: &syn::Ident,
     params: &[FnArg],
     body: &syn::Expr,
     context: Option<&EnclosingContext>,
     local_types: Option<&syn::Generics>,
+    open_value: bool,
 ) -> syn::Result<LiftedFormulaFn> {
     let mut params = params.to_vec();
     let mut body = body.clone();
-    let closure_locals = match local_types {
+    let mut closure_locals = match local_types {
         Some(local_types) => closure_local_types(&mut params, &mut body, local_types, context)?,
         None => Vec::new(),
     };
+    if open_value {
+        closure_locals.push(ClosureLocalType {
+            ident: syn::Ident::new(GHOST_VALUE_HOLE, proc_macro2::Span::call_site()),
+            bounds: vec![syn::parse_quote!(crate::thrust_models::GhostValueHole)],
+            placeholder: syn::parse_quote!(crate::thrust_models::GhostValuePlaceholder),
+        });
+    }
 
     let mut def_params: Vec<TokenStream2> = Vec::new();
     let mut turbofish_args: Vec<TokenStream2> = Vec::new();

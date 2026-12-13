@@ -94,12 +94,26 @@ fn expand_ghost(
     context: Option<&EnclosingContext>,
     form: Form,
 ) -> syn::Result<syn::Expr> {
-    let syn::ReturnType::Type(_, value_ty) = &closure.output else {
+    let written_ty = match &closure.output {
+        syn::ReturnType::Type(_, value_ty) => Some((**value_ty).clone()),
+        syn::ReturnType::Default => None,
+    };
+    if written_ty.is_none() && matches!(form, Form::Witness) {
         return Err(syn::Error::new_spanned(
             closure,
-            "ghost expression must have an explicit type, e.g. `|x: i64| -> Seq<Int> { .. }`",
+            "choose expression must have an explicit type, e.g. `|x: i64| -> Seq<Int> { .. }`",
         ));
-    };
+    }
+    // Left out, the value's type is a hole the analyzer fills with the marker's value type, which
+    // rustc infers from where the `Ghost<_>` is used.
+    let value_ty: syn::Type = written_ty.clone().unwrap_or_else(|| {
+        let hole = syn::Ident::new(
+            formula_fn_lifting::GHOST_VALUE_HOLE,
+            proc_macro2::Span::call_site(),
+        );
+        syn::parse_quote!(#hole)
+    });
+    let value_ty = &value_ty;
 
     // Synthetic, so that a term may name a live variable called `result`; mixed-site, so that the
     // user's tokens cannot name it.
@@ -121,13 +135,20 @@ fn expand_ghost(
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format_ident!("{}_{}", form.item_prefix(), id);
-    let LiftedFormulaFn { item, reference } =
-        formula_fn_lifting::lift(&name, &params, &body, context)?;
+    let LiftedFormulaFn { item, reference } = if written_ty.is_some() {
+        formula_fn_lifting::lift(&name, &params, &body, context)?
+    } else {
+        formula_fn_lifting::lift_open_value(&name, &params, &body, context)?
+    };
     let marker = form.marker();
+    let marker_value_ty: syn::Type = match &written_ty {
+        Some(ty) => ty.clone(),
+        None => syn::parse_quote!(_),
+    };
 
     Ok(syn::parse_quote!({
         #item
 
-        crate::thrust_models::#marker::<_, #value_ty>(#reference)
+        crate::thrust_models::#marker::<_, #marker_value_ty>(#reference)
     }))
 }

@@ -130,7 +130,47 @@ pub fn formula_marker_call<'tcx>(
     let formula_def_id = formula_def_id
         .as_local()
         .expect("marker formula function must be local");
+    let generic_args = match marker {
+        FormulaMarker::Ghost => fill_ghost_value_hole(
+            ctx,
+            formula_def_id.to_def_id(),
+            generic_args,
+            marker_args.type_at(1),
+        ),
+        FormulaMarker::Choose | FormulaMarker::Assert | FormulaMarker::Assume => generic_args,
+    };
     Some((marker, formula_def_id, generic_args))
+}
+
+/// The name of the type parameter of a `ghost!` formula function that stands for a value type the
+/// `ghost!` leaves to inference (`thrust_macros::formula_fn_lifting::GHOST_VALUE_HOLE`).
+const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
+
+/// `generic_args` of the formula function `formula_def_id` of a `ghost!`, with the type parameter
+/// standing for a value type left to inference replaced by the model of `value_ty`, the value type
+/// of the marker as rustc inferred it: the type `-> value_ty` lowers the value parameter to.
+fn fill_ghost_value_hole<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    formula_def_id: DefId,
+    generic_args: mir_ty::GenericArgsRef<'tcx>,
+    value_ty: mir_ty::Ty<'tcx>,
+) -> mir_ty::GenericArgsRef<'tcx> {
+    let tcx = ctx.tcx();
+    let Some(hole) = tcx
+        .generics_of(formula_def_id)
+        .own_params
+        .iter()
+        .find(|param| param.name.as_str() == GHOST_VALUE_HOLE)
+    else {
+        return generic_args;
+    };
+    let model_ty = ctx
+        .def_ids()
+        .model_ty()
+        .expect("a ghost value has a model type");
+    let mut args = generic_args.to_vec();
+    args[hole.index as usize] = mir_ty::Ty::new_projection(tcx, model_ty, [value_ty]).into();
+    tcx.mk_args(&args)
 }
 
 /// The prefix of the name of a type parameter a formula function declares for a closure type its
