@@ -218,35 +218,19 @@ impl<'a> FormulaFnTypeLowering<'a> {
     /// (`I: Iterator<Item = &'a T>`): the predicate would shadow the `Model` impl of the concrete
     /// type, and `<&'a T as Model>::Ty` would stop normalizing. One the host's where clause
     /// already bounds, or `existing` has, is skipped too.
+    ///
+    /// Limits: an equality a supertrait of a bound fixes (`trait T: Iterator<Item = u32>`) is not
+    /// seen, and a bound is matched by the associated type's name, whatever the trait; only
+    /// two-segment paths and `<P as Trait>::Assoc` are projections, so a longer path or one with
+    /// generic arguments (a GAT) is left alone.
     pub fn model_where_predicates_for_projections(
         &self,
         projections: &[syn::TypePath],
         existing: &[syn::WherePredicate],
     ) -> Vec<syn::WherePredicate> {
-        let mut host_generics = vec![&self.sig.generics];
-        if let Some(outer_context) = &self.outer_context {
-            host_generics.push(outer_context.generics());
-        }
-        let params: Vec<&syn::Ident> = host_generics
-            .iter()
-            .flat_map(|generics| generics.type_params().map(|tp| &tp.ident))
-            .filter(|param| !self.closure_type_params.contains(*param))
-            .collect();
-
-        let mut stated: HashSet<String> = existing
-            .iter()
-            .map(|pred| pred.to_token_stream().to_string())
-            .collect();
-        for generics in &host_generics {
-            if let Some(where_clause) = &generics.where_clause {
-                stated.extend(
-                    where_clause
-                        .predicates
-                        .iter()
-                        .map(|pred| pred.to_token_stream().to_string()),
-                );
-            }
-        }
+        let host_generics = self.host_generics();
+        let params = self.host_type_params(&host_generics);
+        let mut stated = stated_predicates(&host_generics, existing);
 
         let mut predicates = Vec::new();
         for projection in projections {
@@ -265,6 +249,24 @@ impl<'a> FormulaFnTypeLowering<'a> {
             }
         }
         predicates
+    }
+
+    /// The generics of the host: the function's and, in an impl or a trait, the outer item's.
+    fn host_generics(&self) -> Vec<&'a syn::Generics> {
+        let mut host_generics = vec![&self.sig.generics];
+        if let Some(outer_context) = self.outer_context {
+            host_generics.push(outer_context.generics());
+        }
+        host_generics
+    }
+
+    /// The type parameters of `host_generics` that are not closure types.
+    fn host_type_params<'g>(&self, host_generics: &[&'g syn::Generics]) -> Vec<&'g syn::Ident> {
+        host_generics
+            .iter()
+            .flat_map(|generics| generics.type_params().map(|tp| &tp.ident))
+            .filter(|param| !self.closure_type_params.contains(*param))
+            .collect()
     }
 
     fn lower_closure_type_params_in_ty(&self, ty: &syn::Type) -> syn::Type {
@@ -415,12 +417,33 @@ fn is_str_ref(ty: &syn::Type) -> bool {
         && matches!(&*reference.elem, syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("str"))
 }
 
+/// The where predicates already written on the host, and `existing`, as token strings.
+fn stated_predicates(
+    host_generics: &[&syn::Generics],
+    existing: &[syn::WherePredicate],
+) -> HashSet<String> {
+    let host = host_generics
+        .iter()
+        .filter_map(|generics| generics.where_clause.as_ref())
+        .flat_map(|where_clause| &where_clause.predicates);
+    existing
+        .iter()
+        .chain(host)
+        .map(|pred| pred.to_token_stream().to_string())
+        .collect()
+}
+
 /// The type parameter and the associated type of `projection` (`P::Assoc` or
-/// `<P as Trait>::Assoc`) when `P` is one of `params`.
+/// `<P as Trait>::Assoc`) when `P` is one of `params`. `<P as Model>::Ty` is a model type, which
+/// needs no model of its own. A path of other than two segments (`P::Assoc::More`, one with
+/// generic arguments) is not taken for a projection.
 fn host_projection<'a>(
     projection: &'a syn::TypePath,
     params: &[&syn::Ident],
 ) -> Option<(&'a syn::Ident, &'a syn::Ident)> {
+    if projection.qself.is_some() && is_model_ty_projection(&projection.path) {
+        return None;
+    }
     let assoc = &projection.path.segments.last()?.ident;
     let param = match &projection.qself {
         Some(qself) => match &*qself.ty {
@@ -434,7 +457,8 @@ fn host_projection<'a>(
 }
 
 /// Whether a bound of `param` in `generics` (inline or in the where clause) gives `assoc` a
-/// definition, as `Iterator<Item = X>` does.
+/// definition, as `Iterator<Item = X>` does. The bound is matched by the name of the associated
+/// type, whatever the trait; a supertrait of the bound that fixes it is not followed.
 fn bound_fixes_assoc(generics: &syn::Generics, param: &syn::Ident, assoc: &syn::Ident) -> bool {
     let inline = generics
         .type_params()
@@ -467,7 +491,8 @@ fn bound_fixes_assoc(generics: &syn::Generics, param: &syn::Ident, assoc: &syn::
 }
 
 /// The type paths written in `tokens`, a spec macro's argument parsed as an expression (a
-/// closure parameter's type, a cast, a turbofish); empty when it does not parse as one.
+/// closure parameter's type, a cast, a turbofish); empty when it does not parse as one. A macro
+/// nested in the expression is not entered.
 pub fn type_paths_in_tokens(tokens: &TokenStream2) -> Vec<syn::TypePath> {
     struct Collect(Vec<syn::TypePath>);
     impl<'ast> syn::visit::Visit<'ast> for Collect {
@@ -481,4 +506,92 @@ pub fn type_paths_in_tokens(tokens: &TokenStream2) -> Vec<syn::TypePath> {
         collect.visit_expr(&expr);
     }
     collect.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ty_path(source: &str) -> syn::TypePath {
+        syn::parse_str(source).unwrap()
+    }
+
+    fn generics(source: &str) -> syn::Generics {
+        let item: syn::ItemFn = syn::parse_str(source).unwrap();
+        item.sig.generics
+    }
+
+    fn ident(name: &str) -> syn::Ident {
+        syn::Ident::new(name, proc_macro2::Span::call_site())
+    }
+
+    #[test]
+    fn host_projection_takes_the_two_forms() {
+        let i = ident("I");
+        let params = [&i];
+        let short = ty_path("I::Item");
+        let qualified = ty_path("<I as Iterator>::Item");
+        assert_eq!(host_projection(&short, &params).unwrap().1, "Item");
+        assert_eq!(host_projection(&qualified, &params).unwrap().1, "Item");
+    }
+
+    #[test]
+    fn host_projection_leaves_other_paths_alone() {
+        let i = ident("I");
+        let params = [&i];
+        assert!(host_projection(&ty_path("J::Item"), &params).is_none());
+        assert!(host_projection(&ty_path("I"), &params).is_none());
+        assert!(host_projection(&ty_path("I::A::B"), &params).is_none());
+    }
+
+    #[test]
+    fn host_projection_leaves_model_ty_alone() {
+        let i = ident("I");
+        let params = [&i];
+        let model_ty = ty_path("<I as crate::thrust_models::Model>::Ty");
+        assert!(host_projection(&model_ty, &params).is_none());
+    }
+
+    #[test]
+    fn equality_bound_fixes_the_associated_type() {
+        let inline = generics("fn f<'a, T, I: Iterator<Item = &'a T>>() {}");
+        let in_where = generics("fn f<'a, T, I>() where I: IteratorSpec<Item = &'a T> {}");
+        let (i, item, other) = (ident("I"), ident("Item"), ident("Other"));
+        assert!(bound_fixes_assoc(&inline, &i, &item));
+        assert!(bound_fixes_assoc(&in_where, &i, &item));
+        assert!(!bound_fixes_assoc(&inline, &i, &other));
+        assert!(!bound_fixes_assoc(&inline, &ident("T"), &item));
+    }
+
+    #[test]
+    fn bound_without_equality_fixes_nothing() {
+        let plain = generics("fn f<I: Iterator>() where I: Clone {}");
+        assert!(!bound_fixes_assoc(&plain, &ident("I"), &ident("Item")));
+    }
+
+    #[test]
+    fn supertrait_equality_is_not_followed() {
+        // `trait Tr: Iterator<Item = u32>` is not visible from the host's own bounds.
+        let via_trait = generics("fn f<I: Tr>() {}");
+        assert!(!bound_fixes_assoc(&via_trait, &ident("I"), &ident("Item")));
+    }
+
+    #[test]
+    fn type_paths_in_tokens_reads_closure_parameter_types() {
+        let tokens: TokenStream2 = quote!(|res: Option<I::Item>| res == None);
+        let paths: Vec<String> = type_paths_in_tokens(&tokens)
+            .iter()
+            .map(|tp| tp.to_token_stream().to_string().replace(' ', ""))
+            .collect();
+        assert!(paths.contains(&"Option<I::Item>".to_string()));
+        assert!(paths.contains(&"I::Item".to_string()));
+    }
+
+    #[test]
+    fn type_paths_in_tokens_ignores_value_paths_and_unparsable_input() {
+        let value: TokenStream2 = quote!(I::inv(iter));
+        assert!(type_paths_in_tokens(&value).is_empty());
+        let not_an_expression: TokenStream2 = quote!(a, b; c);
+        assert!(type_paths_in_tokens(&not_an_expression).is_empty());
+    }
 }
