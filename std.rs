@@ -2656,9 +2656,7 @@ fn _extern_spec_slice_iter_mut<T>(slice: &mut [T]) -> core::slice::IterMut<'_, T
 #[thrust::crate_types_only]
 #[thrust_macros::context]
 #[thrust::def::iterator_spec]
-trait IteratorSpec: std::iter::Iterator + thrust_models::Model
-where
-    Self::Item: thrust_models::Model,
+trait IteratorSpec: std::iter::Iterator<Item: thrust_models::Model> + thrust_models::Model
 {
     #[thrust_macros::predicate]
     fn inv(self) -> bool;
@@ -3678,6 +3676,7 @@ fn _extern_spec_iterator_take<I>(it: I, n: usize) -> core::iter::Take<I>
 impl<'a, I, T> IteratorSpec for core::iter::Cloned<I>
 where
     I: IteratorSpec<Item = &'a T>,
+    &'a T: thrust_models::Model<Ty = &'a <T as thrust_models::Model>::Ty>,
     T: thrust_models::Model + Clone + 'a,
 {
     #[thrust_macros::predicate]
@@ -3721,6 +3720,7 @@ where
 impl<'a, I, T> TrustedRandomAccessNoCoerceSpec for core::iter::Cloned<I>
 where
     I: TrustedRandomAccessNoCoerceSpec<Item = &'a T>,
+    &'a T: thrust_models::Model<Ty = &'a <T as thrust_models::Model>::Ty>,
     T: thrust_models::Model + Clone + 'a,
 {
     #[thrust_macros::logic]
@@ -3737,6 +3737,7 @@ where
 impl<'a, I, T> TrustedRandomAccessSpec for core::iter::Cloned<I>
 where
     I: TrustedRandomAccessSpec<Item = &'a T>,
+    &'a T: thrust_models::Model<Ty = &'a <T as thrust_models::Model>::Ty>,
     T: thrust_models::Model + Clone + 'a,
 {
 }
@@ -3755,6 +3756,7 @@ fn _extern_spec_iterator_cloned<'a, I, T>(it: I) -> core::iter::Cloned<I>
 impl<'a, I, T> IteratorSpec for core::iter::Copied<I>
 where
     I: IteratorSpec<Item = &'a T>,
+    &'a T: thrust_models::Model<Ty = &'a <T as thrust_models::Model>::Ty>,
     T: thrust_models::Model + Copy + 'a,
 {
     #[thrust_macros::predicate]
@@ -3798,6 +3800,7 @@ where
 impl<'a, I, T> TrustedRandomAccessNoCoerceSpec for core::iter::Copied<I>
 where
     I: TrustedRandomAccessNoCoerceSpec<Item = &'a T>,
+    &'a T: thrust_models::Model<Ty = &'a <T as thrust_models::Model>::Ty>,
     T: thrust_models::Model + Copy + 'a,
 {
     #[thrust_macros::logic]
@@ -3814,6 +3817,7 @@ where
 impl<'a, I, T> TrustedRandomAccessSpec for core::iter::Copied<I>
 where
     I: TrustedRandomAccessSpec<Item = &'a T>,
+    &'a T: thrust_models::Model<Ty = &'a <T as thrust_models::Model>::Ty>,
     T: thrust_models::Model + Copy + 'a,
 {
 }
