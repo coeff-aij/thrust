@@ -10,8 +10,12 @@
 //! );
 //! ```
 //!
-//! Rust attributes cannot sit on a closure expression, so the clauses are written
-//! inside the macro. The expansion prepends `#[thrust::formula_fn]` companions and
+//! The clauses are written inside the macro, or as attributes on the closure expression
+//! (`#[thrust_macros::requires(..)] #[thrust_macros::ensures(..)] #[thrust_macros::captures(..)]
+//! |x: i32| -> i32 { .. }`; the driver enables `stmt_expr_attributes` and `proc_macro_hygiene`).
+//! An attribute form is rewritten into the `closure!` call with the same clauses
+//! ([`attributes_to_macro`]), so there is one expansion. The expansion prepends
+//! `#[thrust::formula_fn]` companions and
 //! `#[thrust::requires_path]` / `#[thrust::ensures_path]` path statements to the
 //! closure body — the markers the plugin already reads for named `fn` specs (see
 //! `spec.rs`). Each clause is optional (an omitted one leaves that side inferred)
@@ -373,4 +377,172 @@ fn conjoin(preds: Vec<TokenStream2>) -> Option<TokenStream2> {
             quote!((#pred))
         })
         .reduce(|acc, pred| quote!(#acc && #pred))
+}
+
+/// The attributes that give a closure expression a clause, by the name they are written with and
+/// the clause of `closure!` they stand for (`hist_inv` is the name of a function-like macro, so
+/// its attribute is `closure_hist_inv`).
+const CLAUSE_ATTRIBUTES: [(&str, &str); 4] = [
+    ("requires", "requires"),
+    ("ensures", "ensures"),
+    ("captures", "captures"),
+    ("closure_hist_inv", "hist_inv"),
+];
+
+/// The clause an attribute on a closure expression stands for, or `None` for another attribute:
+/// `thrust_macros::requires` or a bare `requires`, which is taken to be ours.
+fn clause_of_attribute(attr: &syn::Attribute) -> Option<&'static str> {
+    let path = attr.path();
+    let name = match path.segments.len() {
+        1 if path.leading_colon.is_none() => &path.segments[0].ident,
+        2 if path.segments[0].ident == "thrust_macros" => &path.segments[1].ident,
+        _ => return None,
+    };
+    CLAUSE_ATTRIBUTES
+        .iter()
+        .find(|(written, _)| name == written)
+        .map(|(_, clause)| *clause)
+}
+
+/// The `closure!` call a closure expression carrying clause attributes stands for, or `None`
+/// when it carries none. The clauses keep the order they are written in. Another attribute on
+/// such a closure is an error: it would move onto the call and mean something else there.
+pub fn attributes_to_macro(closure: &syn::ExprClosure) -> syn::Result<Option<syn::Expr>> {
+    let mut clauses = Vec::new();
+    let mut others = Vec::new();
+    for attr in &closure.attrs {
+        match clause_of_attribute(attr) {
+            Some(clause) => {
+                let tokens = &attr.meta.require_list()?.tokens;
+                let clause = quote::format_ident!("{}", clause);
+                clauses.push(quote!(#clause(#tokens),));
+            }
+            None => others.push(attr),
+        }
+    }
+    if clauses.is_empty() {
+        return Ok(None);
+    }
+    if let Some(other) = others.first() {
+        return Err(syn::Error::new_spanned(
+            other,
+            "a closure with a contract attribute cannot carry other attributes; put them on the \
+             closure's body or on the statement around it",
+        ));
+    }
+    let mut bare = closure.clone();
+    bare.attrs.clear();
+    Ok(Some(syn::parse_quote!(
+        ::thrust_macros::closure!(#(#clauses)* #bare)
+    )))
+}
+
+/// What a clause attribute is written on.
+pub enum Subject {
+    Closure(syn::ExprClosure),
+    Other,
+}
+
+/// Whether `item`, the tokens an attribute macro is given, is a closure expression (with the
+/// attributes written below the macro's own). A syntax error in a closure is reported as one.
+pub fn parse_subject(item: TokenStream) -> syn::Result<Subject> {
+    use syn::parse::Parser as _;
+    let parse = |input: ParseStream| -> syn::Result<Subject> {
+        let attrs = input.call(syn::Attribute::parse_outer)?;
+        let starts_closure = input.peek(syn::Token![|])
+            || input.peek(syn::Token![move])
+            || input.peek(syn::Token![static])
+            || input.peek(syn::Token![async])
+                && (input.peek2(syn::Token![|]) || input.peek2(syn::Token![move]));
+        if !starts_closure {
+            input.parse::<TokenStream2>()?;
+            return Ok(Subject::Other);
+        }
+        let mut closure: syn::ExprClosure = input.parse()?;
+        closure.attrs = attrs;
+        // Where the closure is an argument followed by another, rustc hands over the comma too;
+        // the expansion replaces the closure only, as the comma stays in the call's tokens.
+        input.parse::<Option<syn::Token![,]>>()?;
+        Ok(Subject::Closure(closure))
+    };
+    parse.parse(item)
+}
+
+/// Expands the clause attribute `name(attr)` written on `closure`, the outermost of its
+/// attributes, into the `closure!` call.
+pub fn expand_attribute(
+    name: &str,
+    attr: TokenStream,
+    mut closure: syn::ExprClosure,
+) -> TokenStream {
+    let name = quote::format_ident!("{}", name);
+    let attr = TokenStream2::from(attr);
+    closure
+        .attrs
+        .insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
+    match attributes_to_macro(&closure) {
+        Ok(Some(call)) => call.into_token_stream().into(),
+        Ok(None) => error(&format!("`{name}` is not a closure clause"), None),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// A compile error at the attribute, with the parse error of what it is written on if any.
+pub fn error(message: &str, detail: Option<syn::Error>) -> TokenStream {
+    let detail = detail.map(|e| format!(": {e}")).unwrap_or_default();
+    syn::Error::new(proc_macro2::Span::call_site(), format!("{message}{detail}"))
+        .to_compile_error()
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lowered(src: &str) -> syn::Result<Option<String>> {
+        let syn::Expr::Closure(closure) = syn::parse_str::<syn::Expr>(src).unwrap() else {
+            panic!("not a closure: {src}");
+        };
+        Ok(attributes_to_macro(&closure)?.map(|call| call.into_token_stream().to_string()))
+    }
+
+    #[test]
+    fn clauses_keep_their_order_and_duplicates() {
+        let call = lowered(
+            "#[thrust_macros::requires(a)] #[thrust_macros::ensures(b)] \
+             #[thrust_macros::requires(c)] |x: i32| -> i32 { x }",
+        )
+        .unwrap()
+        .unwrap();
+        let expected: syn::Expr = syn::parse_quote!(::thrust_macros::closure!(
+            requires(a),
+            ensures(b),
+            requires(c),
+            |x: i32| -> i32 { x }
+        ));
+        assert_eq!(call, expected.into_token_stream().to_string());
+    }
+
+    #[test]
+    fn closure_hist_inv_is_the_hist_inv_clause() {
+        let call = lowered("#[thrust_macros::closure_hist_inv(true)] |x: i32| x")
+            .unwrap()
+            .unwrap();
+        assert!(call.contains("hist_inv (true)"), "{call}");
+    }
+
+    #[test]
+    fn a_bare_name_is_ours_and_another_path_is_not() {
+        assert!(lowered("#[requires(true)] |x: i32| x").unwrap().is_some());
+        assert!(lowered("#[other::requires(true)] |x: i32| x")
+            .unwrap()
+            .is_none());
+        assert!(lowered("|x: i32| x").unwrap().is_none());
+    }
+
+    #[test]
+    fn another_attribute_is_an_error() {
+        let err = lowered("#[inline] #[thrust_macros::requires(true)] |x: i32| x").unwrap_err();
+        assert!(err.to_string().contains("other attributes"), "{err}");
+    }
 }
