@@ -448,8 +448,28 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
         };
+        translator.reject_clause_captures();
         translator.build_env_from_params();
         translator
+    }
+
+    /// Rejects a clause closure ([`Self::signature`]) that captures a variable: the clause
+    /// named a variable of the closure's scope that `captures(..)` does not restate, so the
+    /// clause would read it where the closure is defined rather than as the closure holds it.
+    fn reject_clause_captures(&self) {
+        if !self.tcx.is_closure_like(self.local_def_id.to_def_id()) {
+            return;
+        }
+        if let Some(capture) = self.tcx.closure_captures(self.local_def_id).first() {
+            let name = capture.var_ident;
+            self.tcx.dcx().span_fatal(
+                capture.get_path_span(self.tcx),
+                format!(
+                    "the closure's contract names `{name}`, which the closure captures: restate \
+                     it with its type in `captures({name}: ..)`"
+                ),
+            );
+        }
     }
 
     /// Makes this the translation of the `requires` or `ensures` of `contract_of`, whose formula
@@ -1015,6 +1035,40 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// The translation, with the `pre!` receivers it recorded, its quantifier bodies' included.
+    /// The signature of the formula: a formula function's, or that of the clause closure of a
+    /// `closure!` contract that leaves the closure's types to inference, its arguments untupled
+    /// as Creusot reads a closure's (`creusot/src/translation/specification.rs`,
+    /// `inputs_and_output`). A closure's types are over the generics of its typeck root, which
+    /// its own arguments start with.
+    fn signature(&self) -> mir_ty::EarlyBinder<'tcx, mir_ty::PolyFnSig<'tcx>> {
+        let def_id = self.local_def_id.to_def_id();
+        if !self.tcx.is_closure_like(def_id) {
+            return self.tcx.fn_sig(def_id);
+        }
+        let closure_ty = self.tcx.type_of(def_id).instantiate_identity();
+        let mir_ty::TyKind::Closure(_, closure_args) = closure_ty.kind() else {
+            panic!("a formula closure has a closure type: {closure_ty:?}");
+        };
+        let sig = self
+            .tcx
+            .signature_unclosure(closure_args.as_closure().sig(), rustc_hir::Safety::Safe);
+        mir_ty::EarlyBinder::bind(sig)
+    }
+
+    /// The names of the formula's parameters: a clause closure's from its patterns, as
+    /// `fn_arg_idents` gives a function's.
+    fn param_idents(&self) -> Vec<Option<rustc_span::symbol::Ident>> {
+        let def_id = self.local_def_id.to_def_id();
+        if !self.tcx.is_closure_like(def_id) {
+            return self.tcx.fn_arg_idents(def_id).to_vec();
+        }
+        self.body
+            .params
+            .iter()
+            .map(|param| param.pat.simple_ident())
+            .collect()
+    }
+
     pub fn into_formula_fn(self) -> FormulaFn<'tcx> {
         let (body, witnessed, exists) = if self.is_logic(self.local_def_id.to_def_id()) {
             (
@@ -1029,7 +1083,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 self.exists_call_parts(self.body.value),
             )
         };
-        let fn_sig = self.tcx.fn_sig(self.local_def_id.to_def_id());
+        let fn_sig = self.signature();
         let binder = if self.generic_args.is_empty() {
             fn_sig.skip_binder()
         } else {
@@ -1037,12 +1091,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         };
         let ret = binder.skip_binder().output();
         let params = binder.skip_binder().inputs().to_vec();
-        let param_idents = self
-            .tcx
-            .fn_arg_idents(self.local_def_id.to_def_id())
-            .iter()
-            .copied()
-            .collect();
+        let param_idents = IndexVec::from_raw(self.param_idents());
         FormulaFn {
             params: IndexVec::from_raw(params),
             param_idents,

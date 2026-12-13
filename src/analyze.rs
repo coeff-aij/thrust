@@ -97,6 +97,63 @@ fn fn_operand<'tcx>(
     }))
 }
 
+/// The statements of a body that may carry a contract marker: those of its block, and those of
+/// the labelled block its block ends with, where the clauses of a `closure!` contract that
+/// leaves the closure's types to inference sit (`thrust-macros/src/closure.rs`,
+/// `append_dead_clauses`).
+pub fn contract_stmts<'tcx>(
+    body: &'tcx rustc_hir::Expr<'tcx>,
+) -> impl Iterator<Item = &'tcx rustc_hir::Stmt<'tcx>> {
+    let rustc_hir::ExprKind::Block(block, _) = body.kind else {
+        return [].iter().chain([].iter());
+    };
+    let labelled = match block.expr.map(|tail| tail.kind) {
+        Some(rustc_hir::ExprKind::Block(inner, Some(_))) => inner.stmts,
+        _ => &[],
+    };
+    block.stmts.iter().chain(labelled.iter())
+}
+
+/// The clause closure of a `closure!` contract that leaves the closure's types to inference:
+/// the last argument of the helper call the marked statement is
+/// (`thrust-macros/src/closure.rs`, `inferred_clauses`).
+pub fn inferred_clause_closure<'tcx>(
+    expr: &'tcx rustc_hir::Expr<'tcx>,
+) -> Option<&'tcx rustc_hir::Expr<'tcx>> {
+    let rustc_hir::ExprKind::Call(_, [.., clause]) = expr.kind else {
+        return None;
+    };
+    matches!(clause.kind, rustc_hir::ExprKind::Closure(_)).then_some(clause)
+}
+
+/// The MIR of `local_def_id`, with the body of a formula closure (the clause of a `closure!`
+/// contract that leaves the closure's types to inference) replaced by `unreachable`. Such a
+/// closure is read from its HIR ([`annot_fn`]) and never runs, but rustc borrow checks it together
+/// with the function it is written in, where a formula function's own borrow check is skipped
+/// ([`mir_borrowck_skip_formula_fn`]). Creusot empties its specification closures the same way
+/// (`creusot/src/cleanup_spec_closures.rs`).
+pub fn mir_built_erase_formula_closure(
+    tcx: rustc_middle::ty::TyCtxt<'_>,
+    local_def_id: LocalDefId,
+) -> &rustc_data_structures::steal::Steal<mir::Body<'_>> {
+    let built = (rustc_interface::DEFAULT_QUERY_PROVIDERS.queries.mir_built)(tcx, local_def_id);
+    let def_id = local_def_id.to_def_id();
+    if !tcx.is_closure_like(def_id)
+        || !analyze::annot::has_thrust_attr(tcx, def_id, &analyze::annot::formula_fn_path())
+    {
+        return built;
+    }
+    let mut body = built.steal();
+    let unreachable = mir::Terminator {
+        source_info: mir::SourceInfo::outermost(body.span),
+        kind: mir::TerminatorKind::Unreachable,
+    };
+    let mut blocks = rustc_index::IndexVec::new();
+    blocks.push(mir::BasicBlockData::new(Some(unreachable), false));
+    *body.basic_blocks_mut() = blocks;
+    tcx.alloc_steal_mir(body)
+}
+
 pub fn mir_borrowck_skip_formula_fn(
     tcx: rustc_middle::ty::TyCtxt<'_>,
     local_def_id: rustc_span::def_id::LocalDefId,
@@ -3664,10 +3721,7 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let body = self.tcx.hir_maybe_body_owned_by(local_def_id)?;
 
-        let rustc_hir::ExprKind::Block(block, _) = body.value.kind else {
-            return None;
-        };
-        for stmt in block.stmts {
+        for stmt in contract_stmts(body.value) {
             if self
                 .tcx
                 .hir_attrs(stmt.hir_id)
@@ -3683,6 +3737,14 @@ impl<'tcx> Analyzer<'tcx> {
                 );
                 continue;
             };
+            let typeck = self.tcx.typeck(local_def_id);
+            if let Some(clause) = inferred_clause_closure(expr) {
+                let mir_ty::TyKind::Closure(def_id, args) = *typeck.node_type(clause.hir_id).kind()
+                else {
+                    unreachable!("a closure expression has a closure type");
+                };
+                return Some((def_id, args));
+            }
             let rustc_hir::ExprKind::Path(qpath) = expr.kind else {
                 self.tcx.dcx().span_err(
                     expr.span,
@@ -3690,7 +3752,6 @@ impl<'tcx> Analyzer<'tcx> {
                 );
                 continue;
             };
-            let typeck = self.tcx.typeck(local_def_id);
             let rustc_hir::def::Res::Def(_, def_id) = typeck.qpath_res(&qpath, expr.hir_id) else {
                 self.tcx.dcx().span_err(
                     expr.span,

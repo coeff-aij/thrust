@@ -38,6 +38,7 @@ mod report;
 pub mod spec_style;
 
 pub use analyze::mir_borrowck_skip_formula_fn;
+pub use analyze::mir_built_erase_formula_closure;
 pub use analyze::Analyzer;
 pub use chc::debug::SpanFieldsLayer;
 
