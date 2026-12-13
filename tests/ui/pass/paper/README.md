@@ -1,7 +1,7 @@
 # The paper's program examples
 
 Each test is a program printed in the Thrust paper (thrust-research, `fse2027/paper/sections/`),
-named after its figure label. The comment at the top of each test lists what differs from the
+named after its figure (the table below gives each label). The comment at the top of each test lists what differs from the
 printed text: what the paper abbreviates (attribute paths, `#[thrust_macros::context]`, `Model`
 impls and derives, imports, a `main`, definitions printed in another figure) and, where the
 printed text is not valid Rust or Thrust, the closest change that makes it so. No test adds a
