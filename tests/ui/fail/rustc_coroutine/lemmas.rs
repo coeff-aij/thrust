@@ -37,10 +37,10 @@ fn split(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) {
 // false: L6 (the induction on `k`) one too large, false at `k == 0`, `permutation_split_le` and
 // `every_index_occurs` below. Only the twins are selected, one part per goal, so each is refuted
 // on its own; the pass root checks the lemmas they call.
-#[thrust_macros::lemma] //~ ERROR: Unsat
+#[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
 #[thrust_macros::ensures(lemmas::cnt_lt::<u32>(s, k, b) + lemmas::cnt_ge::<u32>(s, k, b) == k + 1)]
-fn l6_off_by_one(s: Ghost<IndexVec<u32, u32>>, k: usize, b: usize) {
+fn l6_off_by_one(s: Ghost<IndexVec<u32, u32>>, k: usize, b: usize) { //~ ERROR: Unsat
     if k > 0 {
         l6_off_by_one(s, k - 1, b);
     }
@@ -57,7 +57,7 @@ fn split_le_off_by_one(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) { //~ E
 }
 
 // `every_index_occurs` reaching one index further, false at `m == n`, as every index is below `n`.
-#[thrust_macros::lemma] //~ ERROR: Unsat
+#[thrust_macros::lemma]
 #[thrust_macros::variant(m)]
 #[thrust_macros::requires(
     m <= n
@@ -67,7 +67,7 @@ fn split_le_off_by_one(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) { //~ E
 #[thrust_macros::ensures(
     forall(|i: Int| !(0 <= i && i <= m) || exists(|j: Int| 0 <= j && j < n && <u32 as Idx>::index_logic(s[j]) == i))
 )]
-fn occurs_one_more(s: Ghost<IndexVec<u32, u32>>, n: usize, m: usize) {
+fn occurs_one_more(s: Ghost<IndexVec<u32, u32>>, n: usize, m: usize) { //~ ERROR: Unsat
     if m > 0 {
         occurs_one_more(s, n, m - 1);
         lemmas::index_occurs(s, n, m - 1);
