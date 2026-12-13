@@ -8,7 +8,7 @@ fn expect_str(g: Ghost<&str>) {
 }
 
 fn f(s: &str) {
-    expect_str(thrust_macros::ghost!(|s: &str| s)); //~ ERROR: the term of this `ghost!` has the model type
+    expect_str(thrust_macros::ghost!(|s: &str| s)); //~ ERROR: this `ghost!` has no written value type
 }
 
 fn main() {}

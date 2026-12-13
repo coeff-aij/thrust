@@ -366,14 +366,14 @@ fn closure_local_types(
 }
 
 /// [`lift`], [`lift_statement`] and [`lift_with_inferred_value`]; `local_types` is given by the second,
-/// `open_value` by the third.
+/// `inferred_value` by the third.
 fn lift_inner(
     name: &syn::Ident,
     params: &[FnArg],
     body: &syn::Expr,
     context: Option<&EnclosingContext>,
     local_types: Option<&syn::Generics>,
-    open_value: bool,
+    inferred_value: bool,
 ) -> syn::Result<LiftedFormulaFn> {
     let mut params = params.to_vec();
     let mut body = body.clone();
@@ -404,7 +404,7 @@ fn lift_inner(
     // The hole stands for the value type, which the first parameter's type lowers to its model
     // as it does a written one.
     let value_hole = syn::Ident::new(GHOST_VALUE_HOLE, proc_macro2::Span::call_site());
-    if open_value {
+    if inferred_value {
         def_params.push(value_hole.to_token_stream());
         turbofish_args.push(quote!(crate::thrust_models::GhostValuePlaceholder));
     }
@@ -423,7 +423,7 @@ fn lift_inner(
     type_lowering.add_closure_type_params(closure_locals.iter().map(|hole| hole.ident.clone()));
 
     def_wheres.extend(type_lowering.model_where_predicates());
-    if open_value {
+    if inferred_value {
         def_wheres.push(syn::parse_quote!(#value_hole: crate::thrust_models::Model));
     }
     for hole in closure_locals.iter().filter(|hole| !hole.bounds.is_empty()) {

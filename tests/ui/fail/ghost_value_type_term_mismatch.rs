@@ -10,5 +10,5 @@ fn expect_seq(g: Ghost<Seq<Int>>) {
 }
 
 fn main() {
-    expect_seq(thrust_macros::ghost!(|x: i64| x)); //~ ERROR: the term of this `ghost!` has the model type
+    expect_seq(thrust_macros::ghost!(|x: i64| x)); //~ ERROR: this `ghost!` has no written value type
 }

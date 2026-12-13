@@ -1446,11 +1446,22 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
         use rustc_trait_selection::traits::{Obligation, ObligationCause};
 
+        // At the analyzed item's bounds (`T: Model<Ty = Int>` makes the model of `T` an `Int`).
+        let typing_env = analyze::predicate_typing_env(
+            self.tcx,
+            self.type_builder.owner_fn_id(),
+            self.def_ids.model_ty(),
+        );
+        let normalize = |ty| {
+            self.tcx
+                .try_normalize_erasing_regions(typing_env, ty)
+                .unwrap_or(ty)
+        };
+        let (value_ty, term_ty) = (normalize(value_ty), normalize(term_ty));
         if value_ty == term_ty {
             return;
         }
         if let Some(log_eq) = self.def_ids.log_eq() {
-            let typing_env = mir_ty::TypingEnv::fully_monomorphized();
             let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
             let trait_ref = mir_ty::TraitRef::new(self.tcx, log_eq, [value_ty, term_ty]);
             let obligation =
@@ -1462,9 +1473,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         self.tcx.dcx().span_fatal(
             span,
             format!(
-                "the term of this `ghost!` has the model type `{term_ty}`, but the value it is \
-                 used as has `{value_ty}`; write the value's type (`-> T`) or make the term the \
-                 type it is used at"
+                "this `ghost!` has no written value type, and the model type of its term, \
+                 `{term_ty}`, is not that of the value it is used as, `{value_ty}`; write the \
+                 value's type (`-> T`) or make the term the type it is used at"
             ),
         );
     }

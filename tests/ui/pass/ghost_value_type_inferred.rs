@@ -26,6 +26,16 @@ fn generic<T: Copy>(a: T) {
     expect_same(thrust_macros::ghost!(|a: T| a), a);
 }
 
+// The value's type is a type parameter whose model the bound fixes: it normalizes to `Int`, as for a
+// written `-> T`.
+fn expect_int<T: thrust_models::Model<Ty = Int>>(g: Ghost<T>) {
+    let _ = g;
+}
+
+fn bounded<T: thrust_models::Model<Ty = Int>>(k: i64) {
+    expect_int::<T>(thrust_macros::ghost!(|k: i64| k));
+}
+
 struct Counter {
     count: i64,
     seen: Ghost<Seq<Int>>,
