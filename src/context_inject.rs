@@ -1,4 +1,4 @@
-//! Puts `#[::thrust_macros::context]` on the items of a user's source file that need it, before
+//! Puts `#[thrust_macros::context]` on the items of a user's source file that need it, before
 //! rustc parses the file, so that the user does not write the attribute.
 //!
 //! The rewrite is text insertion at the start of an item's first line, so line numbers do not move.
@@ -101,7 +101,7 @@ fn insert_at(text: &str, starts: &BTreeSet<(usize, usize)>) -> String {
     lines.concat()
 }
 
-const ATTRIBUTE: &str = "#[::thrust_macros::context] ";
+const ATTRIBUTE: &str = "#[thrust_macros::context] ";
 
 /// Appends the attribute after the code of `line`, unless the line may hold a comment (or the end
 /// of a block comment); returns whether it did.

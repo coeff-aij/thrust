@@ -7,6 +7,7 @@ impl thrust_models::Model for Meter {
     type Ty = Self;
 }
 
+#[thrust_macros::context]
 trait Double {
     #[thrust_macros::predicate]
     fn is_double(self, doubled: Self) -> bool;
@@ -15,6 +16,7 @@ trait Double {
     fn double(&mut self);
 }
 
+#[thrust_macros::context]
 impl Double for Meter {
     #[thrust_macros::predicate]
     fn is_double(self, doubled: Self) -> bool {
