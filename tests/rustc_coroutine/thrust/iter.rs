@@ -557,9 +557,6 @@ where
     T: thrust_models::Model,
     E: thrust_models::Model,
     J: IteratorSpec + Iterator<Item = Result<T, E>>,
-    // `IteratorSpec` implies `Item: Model`; with `Item` fixed to `Result<T, E>` that bound would
-    // hide the `Model` impl of `Result`, so its model is stated.
-    Result<T, E>: thrust_models::Model<Ty = Result<<T as thrust_models::Model>::Ty, <E as thrust_models::Model>::Ty>>,
 {
     let mut v: Vec<T> = Vec::new();
     for x in it {
