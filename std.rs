@@ -2639,38 +2639,12 @@ fn _extern_spec_slice_iter<T>(slice: &[T]) -> core::slice::Iter<'_, T>
 #[thrust_macros::ensures(
     result.0 == *slice && result.1 == !slice && result.2 == 0
         && (!slice).len() == (*slice).len()
+        && <core::slice::IterMut<'_, T> as IteratorSpec>::inv(result)
 )]
 fn _extern_spec_slice_iter_mut<T>(slice: &mut [T]) -> core::slice::IterMut<'_, T>
     where T: thrust_models::Model
 {
     <[T]>::iter_mut(slice)
-}
-
-// `slice::IterMut` gets its own `next` rather than one through `IteratorSpec`: the two state the
-// same step, and this one keeps the preserved sequences and the cursor's step as conjuncts of each
-// case, where the clauses show them. The element handed out is the `Mut` pair of the current and
-// final sequences at the cursor. The tail the loop has not reached yet keeps its prophecy
-// unconstrained, so dropping the iterator early leaves the caller unable to say the untouched
-// elements are unchanged; running it to exhaustion is what the specification supports.
-#[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(
-    ((*it).2 < (*it).0.len()
-        && result == Some(thrust_models::model::Mut::new(
-            (*it).0[(*it).2],
-            (*it).1[(*it).2],
-        ))
-        && (!it).0 == (*it).0
-        && (!it).1 == (*it).1
-        && (!it).2 == (*it).2 + 1)
-    || ((*it).2 >= (*it).0.len() && result == None && !it == *it)
-)]
-fn _extern_spec_slice_iter_mut_next<'a, T>(
-    it: &mut core::slice::IterMut<'a, T>,
-) -> Option<&'a mut T>
-    where T: thrust_models::Model + 'a
-{
-    <core::slice::IterMut<'a, T> as std::iter::Iterator>::next(it)
 }
 
 // `next` is specified once, through the predicates of `IteratorSpec`; a type gets a `next` by
@@ -3122,6 +3096,91 @@ where
 
 
 impl<'a, T> TrustedRandomAccessSpec for core::slice::Iter<'a, T>
+where
+    T: thrust_models::Model,
+{
+}
+
+// creusot-std's `IterMut` (Creusot 3620de437, creusot-std/src/std/slice.rs) over the model
+// `(cur, fin, cursor)`: Creusot's `produces`, `self@.to_mut_seq() == visited.concat(tl@.to_mut_seq())`,
+// keeps the two sequences and hands out the `Mut` pairs of the positions the cursor passes;
+// `completed` is Creusot's `resolve(self) && (*self@)@ == Seq::empty()`, the cursor at the end;
+// `inv` keeps the cursor in range and the final sequence as long as the current one, which
+// Creusot's `view` of `IterMut` ensures. The tail the cursor has not reached keeps its prophecy
+// unconstrained, so dropping the iterator early leaves the caller unable to say the untouched
+// elements are unchanged; running it to `completed` is what the specification supports.
+#[thrust_macros::context]
+impl<'a, T> IteratorSpec for core::slice::IterMut<'a, T>
+where
+    T: thrust_models::Model,
+{
+    #[cfg(not(thrust_int_range))]
+    #[thrust_macros::predicate]
+    fn inv(self) -> bool {
+        self.2 <= self.0.len() && self.1.len() == self.0.len()
+    }
+
+    // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
+    #[cfg(thrust_int_range)]
+    #[thrust_macros::predicate]
+    fn inv(self) -> bool {
+        self.2 <= self.0.len() && self.1.len() == self.0.len() && self.0.len() <= <usize>::MAX
+    }
+
+    #[thrust_macros::predicate]
+    fn produces(self, visited: Vec<&'a mut T>, o: Self) -> bool {
+        self.0 == o.0
+            && self.1 == o.1
+            && self.2 <= o.2
+            && o.2 <= self.0.len()
+            && visited.len() == o.2 - self.2
+            && thrust_models::forall(|i: thrust_models::model::Int|
+                !(0 <= i && i < visited.len())
+                    || visited[i] == thrust_models::model::Mut::new(
+                        self.0[self.2 + i],
+                        self.1[self.2 + i],
+                    ))
+    }
+
+    #[thrust_macros::predicate]
+    fn completed(&mut self) -> bool {
+        (*self).2 >= (*self).0.len() && *self == !self
+    }
+
+    fn produces_refl(a: &Self) {}
+
+    fn produces_trans(
+        a: &Self,
+        ab: thrust_models::model::Seq<<Self::Item as thrust_models::Model>::Ty>,
+        b: &Self,
+        bc: thrust_models::model::Seq<<Self::Item as thrust_models::Model>::Ty>,
+        c: &Self,
+    ) {
+    }
+}
+
+// std's are for every `T` (core/src/slice/iter.rs), as `Iter`'s.
+#[thrust_macros::context]
+impl<'a, T> TrustedRandomAccessNoCoerceSpec for core::slice::IterMut<'a, T>
+where
+    T: thrust_models::Model,
+{
+    #[thrust_macros::logic]
+    fn size(self) -> thrust_models::model::Int {
+        if self.2 < self.0.len() {
+            // A sum takes the sort of its first operand: `int_lit::<Int>(0)` makes it `Int`.
+            thrust_models::model::int_lit::<thrust_models::model::Int>(0) + self.0.len() - self.2
+        } else {
+            0
+        }
+    }
+
+    fn size_nonneg(a: &Self) {}
+
+    fn size_produces(a: &Self, s: thrust_models::model::Seq<<Self::Item as thrust_models::Model>::Ty>, b: &Self) {}
+}
+
+impl<'a, T> TrustedRandomAccessSpec for core::slice::IterMut<'a, T>
 where
     T: thrust_models::Model,
 {
@@ -5020,6 +5079,7 @@ where
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::slice::IterMut<'a, T>) -> bool {
         it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
+            && <core::slice::IterMut<'a, T> as IteratorSpec>::inv(it)
     }
 }
 
@@ -5042,6 +5102,7 @@ where
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::slice::IterMut<'a, T>) -> bool {
         it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
+            && <core::slice::IterMut<'a, T> as IteratorSpec>::inv(it)
     }
 }
 
@@ -5053,17 +5114,6 @@ where
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::option::IntoIter<T>) -> bool {
         it == self
-    }
-}
-
-#[thrust_macros::context]
-impl<'a, T> IntoIteratorSpec for core::slice::IterMut<'a, T>
-where
-    T: thrust_models::Model,
-{
-    #[thrust_macros::predicate]
-    fn into_iter_is(self, it: Self) -> bool {
-        self == it
     }
 }
 
