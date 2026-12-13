@@ -27,8 +27,8 @@ use thrust_models::{exists, forall, Ghost};
 
 // Of `n` distinct indices, at least `n - b` are at least `b`.
 #[thrust_macros::lemma]
-#[thrust_macros::requires(b <= n && lemmas::distinct::<u32>(s, n))]
-#[thrust_macros::ensures(lemmas::cnt_ge::<u32>(s, n, b) >= n - b)]
+#[thrust_macros::requires(b <= n && lemmas::distinct::<IndexVec<u32, u32>>(s, n))]
+#[thrust_macros::ensures(lemmas::cnt_ge::<IndexVec<u32, u32>>(s, n, b) >= n - b)]
 fn split(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) {
     lemmas::permutation_split(s, n, b);
 }
@@ -39,7 +39,7 @@ fn split(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) {
 // on its own; the pass root checks the lemmas they call.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(lemmas::cnt_lt::<u32>(s, k, b) + lemmas::cnt_ge::<u32>(s, k, b) == k + 1)]
+#[thrust_macros::ensures(lemmas::cnt_lt::<IndexVec<u32, u32>>(s, k, b) + lemmas::cnt_ge::<IndexVec<u32, u32>>(s, k, b) == k + 1)]
 fn l6_off_by_one(s: Ghost<IndexVec<u32, u32>>, k: usize, b: usize) { //~ ERROR: Unsat
     if k > 0 {
         l6_off_by_one(s, k - 1, b);
@@ -48,9 +48,9 @@ fn l6_off_by_one(s: Ghost<IndexVec<u32, u32>>, k: usize, b: usize) { //~ ERROR: 
 
 // `permutation_split_le` one too strong, false at `b == n`.
 #[thrust_macros::lemma]
-#[thrust_macros::requires(b <= n && lemmas::distinct::<u32>(s, n))]
+#[thrust_macros::requires(b <= n && lemmas::distinct::<IndexVec<u32, u32>>(s, n))]
 #[thrust_macros::requires(forall(|p: USize, i: USize| 0 <= p && p < n && <u32 as Idx>::index_is(s[p], i) ==> i < n))]
-#[thrust_macros::ensures(lemmas::cnt_ge::<u32>(s, n, b) + 1 <= n - b)]
+#[thrust_macros::ensures(lemmas::cnt_ge::<IndexVec<u32, u32>>(s, n, b) + 1 <= n - b)]
 fn split_le_off_by_one(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) { //~ ERROR: Unsat
     lemmas::below_at_least(s, n, b);
     lemmas::l6(s, n, b);
@@ -61,7 +61,7 @@ fn split_le_off_by_one(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) { //~ E
 #[thrust_macros::variant(m)]
 #[thrust_macros::requires(
     m <= n
-        && lemmas::distinct::<u32>(s, n)
+        && lemmas::distinct::<IndexVec<u32, u32>>(s, n)
         && forall(|j: Int| !(0 <= j && j < n) || <u32 as Idx>::index_logic(s[j]) < n)
 )]
 #[thrust_macros::ensures(
