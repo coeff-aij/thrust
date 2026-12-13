@@ -1,4 +1,3 @@
-//@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@no-rustfix
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
@@ -36,7 +35,7 @@ use thrust_models::forall;
         && forall(|j: Int| !(0 <= j && j < m)
             || (0 <= f[j] && f[j] < k && (*a)[<u32 as rustc_index::Idx>::index_logic((*fields)[f[j]])] == *e)))
     || m <= counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k)))]
-fn map_bound_unordered(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize) {
+fn map_bound_unordered(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize) { //~ ERROR: Unsat
     if k > 0 {
         map_bound_unordered(fields, a, e, k - 1);
     }
@@ -48,7 +47,7 @@ fn map_bound_unordered(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &
 #[thrust_macros::lemma]
 #[thrust_macros::requires(forall(|p: Int| !(0 <= p && p < k) || <u32 as rustc_index::Idx>::index_logic((*fields)[p]) < n))]
 #[thrust_macros::ensures(counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k) <= counts::class_cnt::<u32, u32>(*a, n, *e))]
-fn acc_bound_repeated(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize, n: usize) {}
+fn acc_bound_repeated(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize, n: usize) {} //~ ERROR: Unsat
 
 // The fail twin of `acc_bound` with all its premises kept, two entries of class `e`, and a
 // conclusion one too strong: refuted only by a model where the premises hold together, the
@@ -59,7 +58,7 @@ fn acc_bound_repeated(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u
 #[thrust_macros::requires(k == 2 && forall(|p: Int| !(0 <= p && p < k)
     || (*a)[<u32 as rustc_index::Idx>::index_logic((*fields)[p])] == *e))]
 #[thrust_macros::ensures(counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k) + 1 <= counts::class_cnt::<u32, u32>(*a, n, *e))]
-fn acc_bound_strict(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize, n: usize) {}
+fn acc_bound_strict(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize, n: usize) {} //~ ERROR: Unsat
 
 // The fail twin of `filter_yields_below` with its premise kept and a conclusion one too strong,
 // without a proof: refuted only by a run of the filter that yields an entry whose index is
@@ -71,7 +70,7 @@ fn acc_bound_strict(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32
     !(<Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::produces(*it, v, o) && 0 <= j && j < v.len())
         || L::index_logic(*v[j]) + 1 < n))]
 #[thrust_macros::lemma]
-fn filter_yields_below_strict<'a, L, P>(it: &Filter<core::slice::Iter<'a, L>, P>, n: usize)
+fn filter_yields_below_strict<'a, L, P>(it: &Filter<core::slice::Iter<'a, L>, P>, n: usize) //~ ERROR: Unsat
 where
     L: rustc_index::Idx + thrust_models::Model,
     P: Fn(&&'a L) -> bool,
