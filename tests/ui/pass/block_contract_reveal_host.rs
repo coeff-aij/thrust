@@ -20,6 +20,7 @@ fn small(x: i64) -> bool {
     x < 5
 }
 
+#[thrust_macros::context]
 #[thrust::reveal]
 #[thrust_macros::requires(true)]
 fn host() -> i64 {

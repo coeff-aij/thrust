@@ -4,6 +4,7 @@ fn g(a: i64) -> i64 {
     a * 100
 }
 
+#[thrust_macros::context]
 #[thrust_macros::ensures(result == 100)]
 fn host() -> i64 {
     let g: fn(i64) -> i64 = |a| a + 1;

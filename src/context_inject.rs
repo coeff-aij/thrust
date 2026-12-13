@@ -9,7 +9,7 @@
 //! - it is an `impl` or `trait` with a method carrying a specification attribute (the attribute
 //!   stamps the enclosing header on its methods), or with a method that needs it;
 //! - it is a function whose body has a `for` loop opening with `invariant!` or
-//!   `partial_invariant!`, a `block_contract!`, or a specification macro whose tokens name a
+//!   `partial_invariant!`, a `block_contract!` (in a generic function or a method), or a specification macro whose tokens name a
 //!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`.
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
@@ -213,7 +213,7 @@ fn generic_names(generics: &syn::Generics, extra: &[&str]) -> Vec<String> {
 }
 
 /// Whether a function with these attributes and this body needs the attribute: the body asks for
-/// it (a loop invariant, a `block_contract!`, a formula naming a generic), or it holds a formula
+/// it (a loop invariant, a `block_contract!` in a generic or associated function, a formula naming a generic), or it holds a formula
 /// macro, which the attribute gives `Model` bounds, and its own specification names a generic and
 /// relies on them.
 fn needs_context(attrs: &[syn::Attribute], body: &syn::Block, generics: &[String]) -> bool {
@@ -260,7 +260,9 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         let formula = FORMULA_MACROS.contains(&name.as_str());
         let hoisted = HOISTED_MACROS.contains(&name.as_str());
         self.has_formula |= formula;
-        if hoisted || (formula && self.names_generic(mac.tokens.clone())) {
+        if (hoisted && !self.generics.is_empty())
+            || (formula && self.names_generic(mac.tokens.clone()))
+        {
             self.found = true;
         }
     }

@@ -11,6 +11,7 @@ macro_rules! local_g {
     };
 }
 
+#[thrust_macros::context]
 fn host(x: i64) -> i64 {
     local_g!();
     thrust_macros::block_contract!(

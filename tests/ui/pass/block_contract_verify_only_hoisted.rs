@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_VERIFY_ONLY=host
+#[thrust_macros::context]
 #[thrust_macros::requires(x == 0)]
 #[thrust_macros::ensures(result == 1)]
 fn host(mut x: i64) -> i64 {

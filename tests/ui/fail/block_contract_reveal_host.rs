@@ -18,6 +18,7 @@ fn small(x: i64) -> bool {
     x < 5
 }
 
+#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 fn host() -> i64 {
     thrust_macros::block_contract!(

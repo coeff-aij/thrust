@@ -6,6 +6,7 @@ fn foo(a: i64) -> i64 {
     a + 10
 }
 
+#[thrust_macros::context]
 #[thrust_macros::ensures(result == 11)]
 fn host() -> i64 {
     let k = 1i64;
