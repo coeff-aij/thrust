@@ -27,6 +27,7 @@ mod smtlib2;
 mod solver;
 mod standalone;
 mod unbox;
+mod visit;
 
 pub use candidate_atoms::{conjuncts, instances, CandidateAtoms, CandidateAtomsMode, HeadTerms};
 pub use clause_builder::{ClauseBuilder, Var};
@@ -36,6 +37,7 @@ pub use dedup::dedup_pred_args;
 pub use flatten::flatten_recursive_pred_args;
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
 pub use unbox::{unbox, unbox_formula, unbox_sort};
+pub(crate) use visit::{walk_atom, walk_body, walk_clause, walk_sort, walk_term, VisitMut};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///
@@ -980,19 +982,30 @@ fn payload_equality<V: Clone>(
 /// The user-defined predicates and functions a rewrite replaces, by the symbol replacing each.
 pub type UserDefinedRenaming = HashMap<UserDefinedPred, UserDefinedPred>;
 
-impl<V> Term<V> {
-    /// Replaces the user-defined functions `renaming` maps, in this term and its subterms.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Term::UserDefinedFn(symbol, _, _) = self {
-            if let Some(to) = renaming.get(symbol) {
+/// Replaces the user-defined predicates and functions a renaming maps.
+struct RenameUserDefined<'a>(&'a UserDefinedRenaming);
+
+impl<V> VisitMut<V> for RenameUserDefined<'_> {
+    fn visit_atom(&mut self, atom: &mut Atom<V>) {
+        if let Pred::UserDefined(symbol) = &mut atom.pred {
+            if let Some(to) = self.0.get(symbol) {
                 *symbol = to.clone();
             }
         }
-        for t in self.subterms_mut() {
-            t.rename_user_defined(renaming);
-        }
+        walk_atom(self, atom);
     }
 
+    fn visit_term(&mut self, term: &mut Term<V>) {
+        if let Term::UserDefinedFn(symbol, _, _) = term {
+            if let Some(to) = self.0.get(symbol) {
+                *symbol = to.clone();
+            }
+        }
+        walk_term(self, term);
+    }
+}
+
+impl<V> Term<V> {
     fn pretty_atom<'b, 'a, D>(
         &'b self,
         allocator: &'a D,
@@ -2317,21 +2330,6 @@ where
 }
 
 impl<V> Atom<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Pred::UserDefined(symbol) = &mut self.pred {
-            if let Some(to) = renaming.get(symbol) {
-                *symbol = to.clone();
-            }
-        }
-        if let Some(guard) = &mut self.guard {
-            guard.rename_user_defined(renaming);
-        }
-        self.args
-            .iter_mut()
-            .for_each(|t| t.rename_user_defined(renaming));
-    }
-
     pub fn new(pred: Pred, args: Vec<Term<V>>) -> Self {
         Atom {
             guard: None,
@@ -2545,16 +2543,6 @@ where
 }
 
 impl<V> Formula<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Formula::Atom(atom) = self {
-            atom.rename_user_defined(renaming);
-        }
-        for f in self.subformulas_mut() {
-            f.rename_user_defined(renaming);
-        }
-    }
-
     /// The immediate subformulas of this formula, in order. An atom has none, though its guard
     /// is a formula.
     pub fn subformulas(&self) -> Vec<&Formula<V>> {
@@ -2985,14 +2973,6 @@ impl<V> From<Formula<V>> for Body<V> {
 }
 
 impl<V> Body<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        self.atoms
-            .iter_mut()
-            .for_each(|a| a.rename_user_defined(renaming));
-        self.formula.rename_user_defined(renaming);
-    }
-
     pub fn new(atoms: Vec<Atom<V>>, formula: Formula<V>) -> Self {
         Body { atoms, formula }
     }
@@ -3168,12 +3148,6 @@ where
 }
 
 impl Clause {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        self.head.rename_user_defined(renaming);
-        self.body.rename_user_defined(renaming);
-    }
-
     pub fn is_nop(&self) -> bool {
         self.head.is_top() || self.body.is_bottom()
     }
@@ -3262,8 +3236,10 @@ impl UserDefinedPredBody {
     /// is left as written.
     fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
         match self {
-            UserDefinedPredBody::Formula(formula) => formula.rename_user_defined(renaming),
-            UserDefinedPredBody::Term(_, term) => term.rename_user_defined(renaming),
+            UserDefinedPredBody::Formula(formula) => {
+                RenameUserDefined(renaming).visit_formula(formula)
+            }
+            UserDefinedPredBody::Term(_, term) => RenameUserDefined(renaming).visit_term(term),
             UserDefinedPredBody::Raw(_) | UserDefinedPredBody::Derived => {}
         }
     }
@@ -3583,7 +3559,7 @@ impl System {
             .extend(copies.iter().map(|c| c.symbol.clone()));
         self.user_defined_pred_defs.extend(copies);
         for &id in ids {
-            self.clauses[id].rename_user_defined(&renaming);
+            walk_clause(&mut RenameUserDefined(&renaming), &mut self.clauses[id]);
         }
     }
 
