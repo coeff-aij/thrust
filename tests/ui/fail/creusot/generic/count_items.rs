@@ -8,7 +8,7 @@
 // sequence. Each concrete loop is a call at one instance; its property is implied by the
 // instance's `IteratorSpec` through `count_items`'s contract alone. Each client keeps Creusot's
 // preconditions and postcondition; `count_items` itself needs no length bound. `enumerate_range`
-// is not here: its property is about the pairs, not the count.
+// is not here: its property is about the pairs, not the count. `sum_range` returns the count as a `usize` where Creusot returns `isize` (`as isize` makes the goal time out at 60 s); the property `result == n` is over the same mathematical integers.
 // Fail twin: `sum_range` claims `result == n + 1`.
 use thrust_models::model::{Int, Mut, Seq};
 use thrust_models::{exists, FnParam, Ghost, Model};
@@ -47,7 +47,7 @@ pub fn vec_iter<T: Model>(vec: &Vec<T>) -> usize {
 #[thrust_macros::context]
 #[thrust_macros::requires(n >= 0)]
 #[thrust_macros::ensures(result == n + 1)]
-pub fn sum_range(n: isize) -> isize {
-    count_items(0..n) as isize
+pub fn sum_range(n: isize) -> usize {
+    count_items(0..n)
 }
 
