@@ -64,4 +64,4 @@ at the reference by a placeholder that meets its bound, replaced by the analyzer
 ## Next step (update at each commit)
 
 
-Implemented; the new ui tests pass. Next: emission diff (thrust-research scripts/emission_diff.py), fmt, clippy, full skip-coar test, README, push and draft PR.
+Implemented; new ui tests pass; README done. Next: build base (worktree ghost-optional-base, origin/develop) and candidate, emission diff, fmt, clippy, skip-coar test, push, draft PR.
