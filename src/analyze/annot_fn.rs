@@ -1432,6 +1432,54 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         (self.expr_ty(expr), self.to_term(expr))
     }
 
+    /// The value of a `ghost!` that leaves its value type to inference is compared with its term
+    /// at the types the formula is translated for, as rustc compares them for a written type: they
+    /// are one type, or the pair `LogEq` relates (two integers, a model and the type it is the
+    /// model of). Otherwise the term would be equated with a value of another sort.
+    fn check_inferred_ghost_value(
+        &self,
+        span: rustc_span::Span,
+        value_ty: mir_ty::Ty<'tcx>,
+        term_ty: mir_ty::Ty<'tcx>,
+    ) {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+        use rustc_trait_selection::traits::{Obligation, ObligationCause};
+
+        // At the analyzed item's bounds (`T: Model<Ty = Int>` makes the model of `T` an `Int`).
+        let typing_env = analyze::predicate_typing_env(
+            self.tcx,
+            self.type_builder.owner_fn_id(),
+            self.def_ids.model_ty(),
+        );
+        let normalize = |ty| {
+            self.tcx
+                .try_normalize_erasing_regions(typing_env, ty)
+                .unwrap_or(ty)
+        };
+        let (value_ty, term_ty) = (normalize(value_ty), normalize(term_ty));
+        if value_ty == term_ty {
+            return;
+        }
+        if let Some(log_eq) = self.def_ids.log_eq() {
+            let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
+            let trait_ref = mir_ty::TraitRef::new(self.tcx, log_eq, [value_ty, term_ty]);
+            let obligation =
+                Obligation::new(self.tcx, ObligationCause::dummy(), param_env, trait_ref);
+            if infcx.predicate_must_hold_modulo_regions(&obligation) {
+                return;
+            }
+        }
+        self.tcx.dcx().span_fatal(
+            span,
+            format!(
+                "this `ghost!` has no written value type, and the model type of its term, \
+                 `{term_ty}`, is not that of the value it is used as, `{value_ty}`; write the \
+                 value's type (`-> T`) or make the term the type it is used at"
+            ),
+        );
+    }
+
     /// A specification's `lhs == rhs` or `lhs != rhs` (`op`), the only place these atoms are
     /// built, from the operands' types (at the instance the formula is translated for, so a
     /// generic contract is checked at each type it is used at) and terms. It stops at an operand holding a value without
@@ -3032,13 +3080,17 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
             ExprKind::MethodCall(method, receiver, args, _) => {
                 if let Some((lhs, rhs)) = self.log_eq_args(receiver) {
-                    let binop = match method.ident.as_str() {
-                        "log_eq" => AmbiguousBinOp::Eq,
-                        "log_ne" => AmbiguousBinOp::Ne,
+                    let (binop, inferred_value) = match method.ident.as_str() {
+                        "log_eq" => (AmbiguousBinOp::Eq, false),
+                        "log_ne" => (AmbiguousBinOp::Ne, false),
+                        "log_eq_open" => (AmbiguousBinOp::Eq, true),
                         name => panic!("unknown method of log_eq_args: {name}"),
                     };
                     let (lhs_ty, lhs) = self.log_eq_operand(lhs);
                     let (rhs_ty, rhs) = self.log_eq_operand(rhs);
+                    if inferred_value {
+                        self.check_inferred_ghost_value(hir.span, lhs_ty, rhs_ty);
+                    }
                     let (Some(lhs_term), Some(rhs_term)) =
                         (lhs.clone().into_term(), rhs.clone().into_term())
                     else {

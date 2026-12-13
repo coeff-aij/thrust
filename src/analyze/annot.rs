@@ -110,6 +110,7 @@ thrust_paths! {
     forall_path = "forall";
     implies_path = "implies";
     log_eq_args_path = "log_eq_args";
+    log_eq_path = "log_eq";
     invariant_marker_path = "invariant_marker";
     partial_invariant_marker_path = "partial_invariant_marker";
     for_loop_history_marker_path = "for_loop_history_marker";
