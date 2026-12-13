@@ -29,7 +29,7 @@ impl Model for Slot {
 }
 
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result % 2 == 0)]
+#[thrust_macros::ensures(true)]
 fn value(s: Slot) -> i64 {
     match s {
         Slot::Empty => 0,

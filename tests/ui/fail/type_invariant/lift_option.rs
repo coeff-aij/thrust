@@ -18,7 +18,7 @@ impl Invariant for Even {
 }
 
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result % 2 == 0)]
+#[thrust_macros::ensures(true)]
 fn get(o: Option<Even>) -> i64 {
     match o {
         Some(e) => e.0,
