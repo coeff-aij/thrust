@@ -1464,7 +1464,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// does not analyze can run ([`analyze::unanalyzed_entry`]): a function or method entered
     /// so is checked under its precondition holding of every argument, unless the entering
     /// contract names it with `pre!`. A closure is not fixed: the entering contract states its
-    /// `pre!`, which the analyzed call discharges.
+    /// `pre!`, which the analyzed call discharges. A function that no other code of the crate
+    /// names is fixed so too ([`Self::uncalled_entries`]).
     fn fix_entered_preconditions(&mut self) {
         let entries = self.unanalyzed_entries();
         for (callee, from, ty) in &entries.escaping_fn_ptrs {
@@ -1497,6 +1498,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .then(|| self.ctx.receiver_invariant(*callee))
                 .flatten();
             let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, receiver);
+            self.ctx.extend_clauses(clauses);
+        }
+        for def_id in self.uncalled_entries() {
+            let instance = mir_ty::Instance::mono(self.tcx, def_id);
+            let Some(fn_ty) = self.ctx.entered_inferred_fn_ty(instance) else {
+                continue;
+            };
+            tracing::debug!(%instance, "named by no other code of the crate");
+            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, None);
             self.ctx.extend_clauses(clauses);
         }
     }
@@ -1572,6 +1582,78 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         });
         self.ctx
             .unanalyzed_entries(roots, trusted_roots, |def_id| self.is_analyzed(def_id))
+    }
+
+    /// The crate functions that no other code of the crate names and whose precondition is
+    /// inferred, checked as entries ([`Self::fix_entered_preconditions`]): Creusot, Verus and
+    /// Prusti check every function, one without a `requires` for every argument, and the
+    /// precondition of such a function would otherwise be derived by no clause, its body left
+    /// unchecked. Only a plain function or an inherent method without type or const parameters is
+    /// one: a closure is not fixed (the module documentation of [`analyze::unanalyzed_entry`]), a
+    /// generic function and a trait method or a trait impl's method are reached through instances
+    /// and trait calls the scan does not resolve, and the entry function is required of every
+    /// argument already ([`Self::assert_callable_entry`]). A function outside `THRUST_VERIFY_ONLY`,
+    /// one Thrust does not analyze, and a lemma variant's wrapper, which carries a specification,
+    /// are not entries.
+    fn uncalled_entries(&self) -> Vec<rustc_span::def_id::DefId> {
+        let mentioned = self.fns_mentioned_by_others();
+        let entry_fn = self.tcx.entry_fn(()).map(|(def_id, _)| def_id);
+        let wrapper_path = analyze::annot::lemma_variant_wrapper_path();
+        self.tcx
+            .mir_keys(())
+            .iter()
+            .copied()
+            .filter(|local| !self.is_outside_selection(*local))
+            .map(LocalDefId::to_def_id)
+            .filter(|def_id| {
+                self.is_analyzed(*def_id)
+                    && !self.tcx.is_closure_like(*def_id)
+                    && Some(*def_id) != entry_fn
+                    && !mentioned.contains(def_id)
+                    && !self.is_trait_or_trait_impl_method(*def_id)
+                    && !self
+                        .tcx
+                        .generics_of(*def_id)
+                        .requires_monomorphization(self.tcx)
+                    && !analyze::annot::has_thrust_attr(self.tcx, *def_id, &wrapper_path)
+            })
+            .collect()
+    }
+
+    /// Whether `def_id` is a trait's method or a method of a trait impl.
+    fn is_trait_or_trait_impl_method(&self, def_id: rustc_span::def_id::DefId) -> bool {
+        self.tcx.trait_of_assoc(def_id).is_some()
+            || self
+                .tcx
+                .impl_of_assoc(def_id)
+                .is_some_and(|impl_did| self.tcx.trait_id_of_impl(impl_did).is_some())
+    }
+
+    /// The crate functions whose function item the MIR of another function, closure, constant or
+    /// static of the crate names: called, reified into a function pointer, or passed as a value.
+    /// A function's own body and its closures do not count, so a function that only calls itself
+    /// is named by no other code.
+    fn fns_mentioned_by_others(&self) -> HashSet<rustc_span::def_id::DefId> {
+        use rustc_middle::mir::visit::Visitor as _;
+        let mut mentioned = HashSet::new();
+        for &local in self.tcx.mir_keys(()) {
+            let def_id = local.to_def_id();
+            let body = if self.tcx.def_kind(def_id).is_fn_like() {
+                if !self.tcx.is_mir_available(def_id) {
+                    continue;
+                }
+                self.tcx.optimized_mir(def_id)
+            } else if self.tcx.hir_body_const_context(local).is_some() {
+                self.tcx.mir_for_ctfe(def_id)
+            } else {
+                continue;
+            };
+            let mut named = NamedFnItems::default();
+            named.visit_body(body);
+            let root = self.tcx.typeck_root_def_id(def_id);
+            mentioned.extend(named.0.into_iter().filter(|callee| *callee != root));
+        }
+        mentioned
     }
 
     /// Records every `#[thrust::law]` function declared in a local trait.
@@ -1706,4 +1788,31 @@ fn is_narrower_local_spec<'tcx>(
         .iter()
         .filter(|(clause, _)| clause.as_projection_clause().is_some())
         .any(|(clause, _)| !target_projections.contains(&tcx.erase_regions(*clause)))
+}
+
+/// The local function items a MIR body names, in the types of its locals and of its constants.
+#[derive(Default)]
+struct NamedFnItems(HashSet<rustc_span::def_id::DefId>);
+
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for NamedFnItems {
+    fn visit_ty(&mut self, ty: mir_ty::Ty<'tcx>, _: rustc_middle::mir::visit::TyContext) {
+        for arg in ty.walk() {
+            if let Some(mir_ty::FnDef(def_id, _)) = arg.as_type().map(|ty| *ty.kind()) {
+                if def_id.is_local() {
+                    self.0.insert(def_id);
+                }
+            }
+        }
+    }
+
+    fn visit_const_operand(
+        &mut self,
+        constant: &rustc_middle::mir::ConstOperand<'tcx>,
+        location: rustc_middle::mir::Location,
+    ) {
+        self.visit_ty(
+            constant.const_.ty(),
+            rustc_middle::mir::visit::TyContext::Location(location),
+        );
+    }
 }

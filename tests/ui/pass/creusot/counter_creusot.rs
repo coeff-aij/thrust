@@ -255,7 +255,6 @@ impl<'a> Iterator for core::slice::Iter<'a, u32> {
 }
 
 #[thrust_macros::context]
-#[thrust::callable]
 pub fn counter(v: Vec<u32>) {
     let mut cnt: usize = 0;
     // Creusot's closure (line 46) has no written contract: Creusot takes it from the body

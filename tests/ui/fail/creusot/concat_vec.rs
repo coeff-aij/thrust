@@ -12,7 +12,6 @@ use thrust_models::model::Seq;
 use thrust_models::{Ghost, Model};
 
 #[thrust_macros::context]
-#[thrust::callable]
 fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) {
     let old1 = thrust_macros::ghost!(|v1: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v1 });
     let old2 = thrust_macros::ghost!(|v2: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v2 });
