@@ -5,7 +5,7 @@
 // THRUST_EMIT_ALL_CLAUSES: PCSat exceeds the wrapper's memory on the query without the clauses
 // pruning leaves out and answers the whole one; remove it once the solver answers the pruned query.
 
-use thrust_models::model::{Int, Seq};
+use thrust_models::model::Seq;
 use thrust_models::{forall, Ghost, Model};
 
 
