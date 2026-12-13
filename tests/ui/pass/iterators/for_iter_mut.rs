@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A `for` over `v.iter_mut()` whose invariant names the iterator `iter` alone: `slice::IterMut`
-// has no `IteratorSpec`, so the loop is desugared without `iter_old` and `produced`.
+// A `for` over `v.iter_mut()` whose invariant names the iterator `iter` alone, so the loop is
+// desugared without `iter_old` and `produced`.
 use thrust_models::{forall, model::Int};
 #[thrust_macros::context]
 #[thrust_macros::requires(true)]
