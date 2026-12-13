@@ -64,4 +64,4 @@ at the reference by a placeholder that meets its bound, replaced by the analyzer
 ## Next step (update at each commit)
 
 
-Implemented; new ui tests pass; README done. Next: build base (worktree ghost-optional-base, origin/develop) and candidate, emission diff, fmt, clippy, skip-coar test, push, draft PR.
+Audit fixes done (term-type check in annot_fn, no blanket LogEq impl, tests). Remaining: CI green, audit.
