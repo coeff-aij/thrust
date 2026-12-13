@@ -377,17 +377,10 @@ fn lift_inner(
 ) -> syn::Result<LiftedFormulaFn> {
     let mut params = params.to_vec();
     let mut body = body.clone();
-    let mut closure_locals = match local_types {
+    let closure_locals = match local_types {
         Some(local_types) => closure_local_types(&mut params, &mut body, local_types, context)?,
         None => Vec::new(),
     };
-    if open_value {
-        closure_locals.push(ClosureLocalType {
-            ident: syn::Ident::new(GHOST_VALUE_HOLE, proc_macro2::Span::call_site()),
-            bounds: vec![syn::parse_quote!(crate::thrust_models::GhostValueHole)],
-            placeholder: syn::parse_quote!(crate::thrust_models::GhostValuePlaceholder),
-        });
-    }
 
     let mut def_params: Vec<TokenStream2> = Vec::new();
     let mut turbofish_args: Vec<TokenStream2> = Vec::new();
@@ -408,6 +401,15 @@ fn lift_inner(
         turbofish_args.push(hole.placeholder.to_token_stream());
     }
 
+    // The hole stands for the value type, which the first parameter's type lowers to its model
+    // as it does a written one; the model of the placeholder meets `GhostValueHole`, which is what
+    // lets the body's `==` type-check.
+    let value_hole = syn::Ident::new(GHOST_VALUE_HOLE, proc_macro2::Span::call_site());
+    if open_value {
+        def_params.push(value_hole.to_token_stream());
+        turbofish_args.push(quote!(crate::thrust_models::GhostValuePlaceholder));
+    }
+
     let mut def_wheres: Vec<WherePredicate> = context
         .into_iter()
         .flat_map(EnclosingContext::where_predicates)
@@ -422,6 +424,12 @@ fn lift_inner(
     type_lowering.add_closure_type_params(closure_locals.iter().map(|hole| hole.ident.clone()));
 
     def_wheres.extend(type_lowering.model_where_predicates());
+    if open_value {
+        def_wheres.push(syn::parse_quote!(#value_hole: crate::thrust_models::Model));
+        def_wheres.push(syn::parse_quote!(
+            <#value_hole as crate::thrust_models::Model>::Ty: crate::thrust_models::GhostValueHole
+        ));
+    }
     for hole in closure_locals.iter().filter(|hole| !hole.bounds.is_empty()) {
         let ident = &hole.ident;
         let bounds = &hole.bounds;

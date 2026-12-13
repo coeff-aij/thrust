@@ -8,7 +8,7 @@ use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
 #[thrust_macros::requires(g.len() == n)]
-fn expect_len(g: Ghost<Seq<Int>>, n: Int) {
+fn expect_len(g: Ghost<Seq<Int>>, n: usize) {
     let _ = g;
 }
 
@@ -48,6 +48,6 @@ impl Counter {
 }
 
 fn main() {
-    concrete(&vec![1, 2]);
+    concrete(&Vec::new());
     generic(3_i64);
 }

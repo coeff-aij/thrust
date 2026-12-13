@@ -1104,9 +1104,9 @@ mod thrust_models {
     impl<I: ?Sized, T: ?Sized, U: ?Sized> LogEq<U> for model::Array<I, T> where U: Model<Ty = Self> {}
     impl<T: ?Sized, U: ?Sized> LogEq<U> for Ghost<T> where T: Model, U: Model<Ty = <T as Model>::Ty> {}
 
-    /// The type parameter of the formula function of a `ghost!` that leaves its value type to
-    /// inference (`__ThrustGhostValue`) is bounded by this, so that the body's `==` between the value
-    /// and the term type-checks for it. The analyzer replaces the parameter with the model of the
+    /// The model of the type parameter of the formula function of a `ghost!` that leaves its value
+    /// type to inference (`__ThrustGhostValue`) is bounded by this, so that the body's `==` between
+    /// the value and the term type-checks for it. The analyzer replaces the parameter with the
     /// marker's value type, so no real type is compared through this impl.
     #[doc(hidden)]
     #[marker]
@@ -1118,6 +1118,10 @@ mod thrust_models {
     pub struct GhostValuePlaceholder;
 
     impl GhostValueHole for GhostValuePlaceholder {}
+
+    impl Model for GhostValuePlaceholder {
+        type Ty = GhostValuePlaceholder;
+    }
 
     impl<T: GhostValueHole, U: ?Sized> LogEq<U> for T {}
 

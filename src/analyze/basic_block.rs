@@ -147,8 +147,8 @@ pub fn formula_marker_call<'tcx>(
 const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
 
 /// `generic_args` of the formula function `formula_def_id` of a `ghost!`, with the type parameter
-/// standing for a value type left to inference replaced by the model of `value_ty`, the value type
-/// of the marker as rustc inferred it: the type `-> value_ty` lowers the value parameter to.
+/// standing for a value type left to inference replaced by `value_ty`, the value type of the
+/// marker as rustc inferred it: the type `-> value_ty` would have written.
 fn fill_ghost_value_hole<'tcx>(
     ctx: &analyze::Analyzer<'tcx>,
     formula_def_id: DefId,
@@ -164,12 +164,8 @@ fn fill_ghost_value_hole<'tcx>(
     else {
         return generic_args;
     };
-    let model_ty = ctx
-        .def_ids()
-        .model_ty()
-        .expect("a ghost value has a model type");
     let mut args = generic_args.to_vec();
-    args[hole.index as usize] = mir_ty::Ty::new_projection(tcx, model_ty, [value_ty]).into();
+    args[hole.index as usize] = value_ty.into();
     tcx.mk_args(&args)
 }
 
