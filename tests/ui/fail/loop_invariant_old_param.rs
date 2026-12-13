@@ -26,10 +26,8 @@ impl Counter {
     #[thrust_macros::ensures((!self).value >= (*self).value)]
     fn climb(&mut self) {
         while rand() {
-            thrust_macros::invariant!(
-                |self: &mut Counter, old!(self): &mut Self|
-                    (*self).value >= (*old!(self)).value && !self == !old!(self)
-            );
+            thrust_macros::invariant!(|self: &mut Counter, old!(self): &mut Self|
+                (*self).value >= (*old!(self)).value && !self == !old!(self));
             self.value += 1;
         }
     }
@@ -41,9 +39,8 @@ impl Counter {
 fn push_two(mut v: Vec<i64>) -> Vec<i64> {
     let mut i = 0_i64;
     while i < 2 {
-        thrust_macros::invariant!(
-            |i: i64, v: Vec<i64>, old!(v): Vec<i64>| v.len() == old!(v).len() + i && i <= 2
-        );
+        thrust_macros::invariant!(|i: i64, v: Vec<i64>, old!(v): Vec<i64>|
+            v.len() == old!(v).len() + i && i <= 2);
         v.push(i);
         i += 1;
     }

@@ -31,9 +31,9 @@ impl BitMatrix {
     fn wf(self) -> bool {
         thrust_models::exists(|rw: Int| {
             self.words.len() == self.num_rows * rw
-                && 64 * rw >= self.num_columns
-                && 64 * rw < self.num_columns + 64
-        }) && 0 <= *self.col_bound && *self.col_bound <= self.num_columns
+            && 64 * rw >= self.num_columns && 64 * rw < self.num_columns + 64
+        })
+        && 0 <= *self.col_bound && *self.col_bound <= self.num_columns
     }
 
     #[thrust::trusted]
@@ -52,22 +52,30 @@ impl BitMatrix {
     // rustc's `insert`, its bit arithmetic trusted: it asserts both indices in range.
     #[thrust::trusted]
     #[thrust_macros::requires(row < (*self).num_rows && column < (*self).num_columns)]
-    #[thrust_macros::ensures((!self).num_rows == (*self).num_rows && (!self).num_columns == (*self).num_columns)]
+    #[thrust_macros::ensures(
+        (!self).num_rows == (*self).num_rows && (!self).num_columns == (*self).num_columns
+    )]
     #[thrust_macros::ensures(BitMatrix::wf(*self) ==> BitMatrix::wf(!self))]
-    #[thrust_macros::ensures(*(!self).col_bound == *(*self).col_bound || *(!self).col_bound == column + 1)]
-    #[thrust_macros::ensures(*(*self).col_bound <= *(!self).col_bound && column < *(!self).col_bound)]
+    #[thrust_macros::ensures(
+        *(!self).col_bound == *(*self).col_bound || *(!self).col_bound == column + 1
+    )]
+    #[thrust_macros::ensures(
+        *(*self).col_bound <= *(!self).col_bound && column < *(!self).col_bound
+    )]
     fn insert(&mut self, row: usize, column: usize) -> bool {
         unimplemented!()
     }
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires((*variant_fields).len() > 0
-    && (*storage_conflicts).num_rows <= (*local_layouts).len()
-    && *(*storage_conflicts).col_bound <= (*storage_conflicts).num_rows
+#[thrust_macros::requires(
+    (*variant_fields).len() > 0
+    && (*storage_conflicts).num_rows <= (*local_layouts).len() && *(*storage_conflicts).col_bound
+        <= (*storage_conflicts).num_rows
     && BitMatrix::wf(*storage_conflicts)
-    && thrust_models::forall(|v: Int| thrust_models::forall(|f: Int|
-        (0 <= v && v < (*variant_fields).len() && 0 <= f && f < (*variant_fields)[v].len())
+    && thrust_models::forall(|v: Int|
+        thrust_models::forall(|f: Int|
+            (0 <= v && v < (*variant_fields).len() && 0 <= f && f < (*variant_fields)[v].len())
             ==> (*variant_fields)[v][f] < (*local_layouts).len()))
     && thrust_models::forall(|k: Int|
         (0 <= k && k < (*local_layouts).len()) ==> k <= 4294967040usize)
@@ -75,7 +83,8 @@ impl BitMatrix {
     && prefix_layouts.len() + 1 + (*local_layouts).len() <= 4294967040usize
     && thrust_models::forall(|v: Int|
         (0 <= v && v < (*variant_fields).len()) ==> (*variant_fields)[v].len() <= 4294967040usize)
-    && prefix_layouts.len() + 1 + (*local_layouts).len() <= 4294967295usize)]
+    && prefix_layouts.len() + 1 + (*local_layouts).len() <= 4294967295usize
+)]
 #[thrust_macros::ensures(true)]
 fn layout(
     local_layouts: &Vec<u64>,

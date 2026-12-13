@@ -23,7 +23,8 @@ trait Iterator {
     // preserved by `next`. `produces` is monotone under `next`, which is what makes
     // the guard inductive.
     #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
-    #[thrust_macros::ensures(forall(|s, i| Self::produces_seeded(!self, s, i) ==> Self::produces_seeded(*self, s, i)))]
+    #[thrust_macros::ensures(forall(|s, i|
+        Self::produces_seeded(!self, s, i) ==> Self::produces_seeded(*self, s, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     #[thrust_macros::predicate]
@@ -79,9 +80,9 @@ impl Iterator for Range {
         // self.start < self.end && self.end == dist.end && self.start == item
         // && self.start + 1 == dist.start
         self.start < self.end
-            && self.end == dist.end
-            && self.start == item
-            && self.start + 1 == dist.start
+        && self.end == dist.end
+        && self.start == item
+        && self.start + 1 == dist.start
     }
 
     #[thrust_macros::predicate]
@@ -130,16 +131,15 @@ impl Iterator for Inc {
     fn step(self, item: Self::Item, dist: Self) -> bool {
         exists(|i: Int|
             self.iter.start < self.iter.end
-                && self.iter.end == dist.iter.end
-                && self.iter.start == i
-                && self.iter.start + 1 == dist.iter.start
-                && item == i + 1)
+            && self.iter.end == dist.iter.end
+            && self.iter.start == i
+            && self.iter.start + 1 == dist.iter.start
+            && item == i + 1)
     }
 
     #[thrust_macros::predicate]
     fn produces(self, item: Self::Item) -> bool {
-        exists(|j: Int|
-            self.iter.start <= j && j < self.iter.end && item == j + 1)
+        exists(|j: Int| self.iter.start <= j && j < self.iter.end && item == j + 1)
     }
 
     #[thrust_macros::predicate]

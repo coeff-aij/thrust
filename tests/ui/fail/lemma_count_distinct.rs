@@ -10,11 +10,7 @@ use thrust_models::model::Int;
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
 fn occ(x: usize, s: &[usize], k: usize) -> usize {
-    if k <= 0 {
-        0
-    } else {
-        occ(x, s, k - 1) + if s[k - 1] == x { 1 } else { 0 }
-    }
+    if k <= 0 { 0 } else { occ(x, s, k - 1) + if s[k - 1] == x { 1 } else { 0 } }
 }
 
 #[thrust_macros::predicate]

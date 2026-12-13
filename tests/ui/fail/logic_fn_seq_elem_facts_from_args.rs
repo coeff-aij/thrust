@@ -30,11 +30,7 @@ mod layouts {
     #[thrust_macros::logic]
     #[thrust::opaque]
     pub fn repeat(x: Layout, n: i64) -> Layout {
-        if n <= 0 {
-            x
-        } else {
-            repeat(x, n - 1)
-        }
+        if n <= 0 { x } else { repeat(x, n - 1) }
     }
 }
 

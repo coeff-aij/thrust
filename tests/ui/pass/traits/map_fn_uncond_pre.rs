@@ -60,8 +60,7 @@ where
         // reachability-conditioned form is what made the `FnMut` invariant
         // non-inductive.
         I::invariant(self.iter)
-            && forall(|i: <<I as Iterator>::Item as Model>::Ty|
-                thrust_macros::pre!((self.func)(i)))
+        && forall(|i: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!((self.func)(i)))
     }
 
     #[thrust_macros::predicate]
@@ -76,9 +75,9 @@ where
         // pre!(self.func(i)) && post!(self.func(i), item) && self.func == dist.func
         exists(|i: <<I as Iterator>::Item as Model>::Ty|
             I::step(self.iter, i, dist.iter)
-                && thrust_macros::pre!((self.func)(i))
-                && thrust_macros::post!((self.func)(i), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(i))
+            && thrust_macros::post!((self.func)(i), item)
+            && self.func == dist.func)
     }
 }
 

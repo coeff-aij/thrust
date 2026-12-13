@@ -13,7 +13,9 @@ struct Lin;
 impl Model for Lin { type Ty = (); }
 impl Score for Lin {
     #[thrust_macros::logic]
-    fn score(x: i32) -> i32 { x }
+    fn score(x: i32) -> i32 {
+        x
+    }
     fn eval(x: i32) -> i32 { x }
 }
 #[thrust_macros::ensures(result == T::score(x))]

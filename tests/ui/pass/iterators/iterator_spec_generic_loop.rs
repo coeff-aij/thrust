@@ -8,8 +8,8 @@
 // iterator produced until it was completed.
 use thrust_models::{exists, FnParam, Model, model::Mut};
 #[thrust_macros::requires(I::inv(iter))]
-#[thrust_macros::ensures(exists(|last: I::Ty| exists(|fin: I::Ty|
-    I::produces(iter, result, last) && I::completed(Mut::new(last, fin)))))]
+#[thrust_macros::ensures(exists(|last: I::Ty|
+    exists(|fin: I::Ty| I::produces(iter, result, last) && I::completed(Mut::new(last, fin)))))]
 fn collect<I: IteratorSpec>(iter: I) -> Vec<I::Item>
 where
     I::Item: Model,

@@ -44,8 +44,8 @@ where
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         exists(|s: Seq<&'a <T as Model>::Ty>| {
             I::produces(self.iter, s, o.iter)
-                && visited.len() == s.len()
-                && forall(|i: Int| !(0 <= i && i < s.len()) || s[i] == &visited[i])
+            && visited.len() == s.len()
+            && forall(|i: Int| !(0 <= i && i < s.len()) || s[i] == &visited[i])
         })
     }
 

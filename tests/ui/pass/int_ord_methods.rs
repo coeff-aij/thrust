@@ -14,7 +14,11 @@ fn min(a: i32, b: i32) -> i32 {
 }
 
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures((a < b ==> result == Some(std::cmp::Ordering::Less)) && (a == b ==> result == Some(std::cmp::Ordering::Equal)) && (a > b ==> result == Some(std::cmp::Ordering::Greater)))]
+#[thrust_macros::ensures(
+    (a < b ==> result == Some(std::cmp::Ordering::Less))
+    && (a == b ==> result == Some(std::cmp::Ordering::Equal))
+    && (a > b ==> result == Some(std::cmp::Ordering::Greater))
+)]
 fn partial_cmp(a: i32, b: i32) -> Option<std::cmp::Ordering> {
     a.partial_cmp(&b)
 }

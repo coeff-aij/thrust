@@ -98,22 +98,22 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64, Ghost<Seq<Int>>) -> i64> Iterat
         // tuple's own FIELDS (an `Array Int Int` and an `Int` length) and
         // reconstruct the tuple inline via the `tuple<...>` constructor.
         I::invariant(self.0)
-            && forall(|e: Int| thrust_macros::pre!((self.1)(e, self.2)))
-            && forall(|h: Seq<Int>|
-                forall(|e1: Int|
-                    forall(|e2: Int|
-                        forall(|b: Int|
-                            !(thrust_macros::pre!((self.1)(e1, h))
-                                && thrust_macros::post!((self.1)(e1, h), b))
-                                || thrust_macros::pre!((self.1)(e2, h.push(e1)))))))
+        && forall(|e: Int| thrust_macros::pre!((self.1)(e, self.2)))
+        && forall(|h: Seq<Int>|
+            forall(|e1: Int|
+                forall(|e2: Int|
+                    forall(|b: Int|
+                        !(thrust_macros::pre!((self.1)(e1, h))
+                            && thrust_macros::post!((self.1)(e1, h), b))
+                        || thrust_macros::pre!((self.1)(e2, h.push(e1)))))))
     }
 
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         // self.iter.completed() && *self.func == !self.func && *self.produced == !self.produced
         I::completed(Mut::new((*self).0, (!self).0))
-            && (*self).1 == (!self).1
-            && (*self).2 == (!self).2
+        && (*self).1 == (!self).1
+        && (*self).2 == (!self).2
     }
 
     #[thrust_macros::predicate]
@@ -123,10 +123,10 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64, Ghost<Seq<Int>>) -> i64> Iterat
         // self.1 == dist.1 && dist.2 == self.2.push(i)
         exists(|i: Int|
             I::step(self.0, i, dist.0)
-                && thrust_macros::pre!((self.1)(i, self.2))
-                && thrust_macros::post!((self.1)(i, self.2), item)
-                && self.1 == dist.1
-                && dist.2 == self.2.push(i))
+            && thrust_macros::pre!((self.1)(i, self.2))
+            && thrust_macros::post!((self.1)(i, self.2), item)
+            && self.1 == dist.1
+            && dist.2 == self.2.push(i))
     }
 }
 

@@ -29,7 +29,9 @@ impl Model for X { type Ty = Self; }
 impl Ident for X {
     #[thrust_macros::logic]
     #[thrust::opaque]
-    fn id(n: usize) -> usize { n }
+    fn id(n: usize) -> usize {
+        n
+    }
 
     #[thrust::reveal]
     #[thrust_macros::lemma]

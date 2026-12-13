@@ -12,31 +12,19 @@ use thrust_models::model::{Int, UInt};
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
 fn occ(x: usize, s: &[usize], k: usize) -> usize {
-    if k <= 0 {
-        0
-    } else {
-        occ(x, s, k - 1) + if s[k - 1] == x { 1 } else { 0 }
-    }
+    if k <= 0 { 0 } else { occ(x, s, k - 1) + if s[k - 1] == x { 1 } else { 0 } }
 }
 
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
 fn cnt_lt(s: &[usize], k: usize, b: usize) -> usize {
-    if k <= 0 {
-        0
-    } else {
-        cnt_lt(s, k - 1, b) + if s[k - 1] < b { 1 } else { 0 }
-    }
+    if k <= 0 { 0 } else { cnt_lt(s, k - 1, b) + if s[k - 1] < b { 1 } else { 0 } }
 }
 
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
 fn cnt_ge(s: &[usize], k: usize, b: usize) -> usize {
-    if k <= 0 {
-        0
-    } else {
-        cnt_ge(s, k - 1, b) + if s[k - 1] >= b { 1 } else { 0 }
-    }
+    if k <= 0 { 0 } else { cnt_ge(s, k - 1, b) + if s[k - 1] >= b { 1 } else { 0 } }
 }
 
 #[thrust_macros::predicate]
@@ -127,9 +115,7 @@ fn l4_all(s: &[usize], k: usize) {
 
 #[thrust_macros::predicate]
 fn distinct_below(s: &[usize], n: usize) -> bool {
-    n == s.len()
-        && distinct(s, n)
-        && forall(|i: Int| !(0 <= i && i < n) || (0 <= s[i] && s[i] < n))
+    n == s.len() && distinct(s, n) && forall(|i: Int| !(0 <= i && i < n) || (0 <= s[i] && s[i] < n))
 }
 
 #[thrust_macros::lemma]

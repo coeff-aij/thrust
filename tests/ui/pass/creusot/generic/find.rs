@@ -47,7 +47,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -84,18 +85,21 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
 // `find` over any iterator: the predicate may be called on every item in every state, and a
 // returned item is one on which some call of it returned `true`.
 #[thrust_macros::requires(I::invariant(iter))]
-#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x))))]
-#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty| result == Some(v) ==> exists(|c: Closure<P>, d: Closure<P>| thrust_macros::post!(Mut::new(c, d)(v), true))))]
+#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c(x))))]
+#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty|
+    result == Some(v)
+    ==> exists(|c: Closure<P>, d: Closure<P>| thrust_macros::post!(Mut::new(c, d)(v), true))))]
 fn find<I, P>(iter: I, mut p: P) -> Option<I::Item>
 where
     I: Iterator + Model,
@@ -106,10 +110,10 @@ where
 {
     let mut it = iter;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: I|
-            I::invariant(it) && forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x)))
-        );
+        thrust_macros::invariant!(|it: I|
+            I::invariant(it)
+            && forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+                thrust_macros::pre!(c(x))));
         if p(x) {
             return Some(x);
         }

@@ -39,12 +39,9 @@ impl IteratorSpec for Up {
 
     #[thrust_macros::predicate]
     fn produces(self, visited: Vec<usize>, o: Self) -> bool {
-        self.n <= o.n
-            && o.n <= 3
-            && visited.len() == o.n - self.n
-            && forall(|i: Int| {
-                !(0 <= i && i < visited.len()) || visited[i] == self.n + i
-            })
+        self.n <= o.n && o.n <= 3
+        && visited.len() == o.n - self.n
+        && forall(|i: Int| { !(0 <= i && i < visited.len()) || visited[i] == self.n + i })
     }
 
     #[thrust_macros::predicate]
@@ -65,14 +62,14 @@ impl IteratorSpec for Up {
 
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(
-    exists(|prod: Seq<<usize as Model>::Ty>,
-                           done: <I as Model>::Ty,
-                           fin: <I as Model>::Ty|
-        I::produces(it, prod, done)
-            && I::completed(Mut::new(done, fin))
-            && result == seq_sum(prod, prod.len()))
-)]
+#[thrust_macros::ensures(exists(|
+    prod: Seq<<usize as Model>::Ty>,
+    done: <I as Model>::Ty,
+    fin: <I as Model>::Ty
+|
+    I::produces(it, prod, done)
+    && I::completed(Mut::new(done, fin))
+    && result == seq_sum(prod, prod.len())))]
 fn _extern_spec_usize_sum<I>(it: I) -> usize
 where
     I: IteratorSpec<Item = usize>,

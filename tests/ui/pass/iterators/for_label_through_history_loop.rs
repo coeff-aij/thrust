@@ -15,7 +15,12 @@ fn f(n: i64) -> i64 {
     'rows: for _i in 0..n {
         for _m in 0..1i64 {
             for _j in 0..2i64 {
-                thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>, c: i64, n: FnParam<i64>|
+                thrust_macros::invariant!(|
+                    iter: Range<i64>,
+                    iter!('rows): Range<i64>,
+                    c: i64,
+                    n: FnParam<i64>
+                |
                     c >= 0 && 1 <= iter!('rows).start && iter!('rows).end == n.at_entry());
                 c += 1;
             }

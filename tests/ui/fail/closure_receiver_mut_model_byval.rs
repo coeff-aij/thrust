@@ -8,9 +8,7 @@ use thrust_models::{
 };
 
 #[thrust_macros::ensures(exists(|g, h, i: Int|
-  thrust_macros::post!(Mut::new(f, g)(), i)
-  && thrust_macros::post!(Mut::new(g, h)(), result)
-))]
+    thrust_macros::post!(Mut::new(f, g)(), i) && thrust_macros::post!(Mut::new(g, h)(), result)))]
 fn call_twice<F: FnMut() -> i64>(mut f: F) -> i64 {
     f();
     f()

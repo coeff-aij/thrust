@@ -17,11 +17,11 @@ impl PartialOrdSpec for P {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {
         (self.a < other.a && ord == Some(std::cmp::Ordering::Less))
-            || (self.a > other.a && ord == Some(std::cmp::Ordering::Greater))
-            || (self.a == other.a
-                && ((self.b < other.b && ord == Some(std::cmp::Ordering::Less))
-                    || (self.b == other.b && ord == Some(std::cmp::Ordering::Equal))
-                    || (self.b > other.b && ord == Some(std::cmp::Ordering::Greater))))
+        || (self.a > other.a && ord == Some(std::cmp::Ordering::Greater))
+        || (self.a == other.a
+            && ((self.b < other.b && ord == Some(std::cmp::Ordering::Less))
+                || (self.b == other.b && ord == Some(std::cmp::Ordering::Equal))
+                || (self.b > other.b && ord == Some(std::cmp::Ordering::Greater))))
     }
 
     fn compares_functional(

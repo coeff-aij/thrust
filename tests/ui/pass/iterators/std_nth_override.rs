@@ -37,11 +37,9 @@ impl IteratorSpec for Up {
 
     #[thrust_macros::predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
-        self.n <= o.n
-            && o.n <= 10
-            && visited.len() == o.n - self.n
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.n + i)
+        self.n <= o.n && o.n <= 10
+        && visited.len() == o.n - self.n
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.n + i)
     }
 
     #[thrust_macros::predicate]

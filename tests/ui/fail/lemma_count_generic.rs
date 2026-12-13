@@ -121,7 +121,8 @@ where
 
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(forall(|i: Int| !(0 <= i && i < k) || I::index_logic(s[i]) != I::index_logic(x)))]
+#[thrust_macros::requires(forall(|i: Int|
+    !(0 <= i && i < k) || I::index_logic(s[i]) != I::index_logic(x)))]
 #[thrust_macros::ensures(occ::<I>(I::index_logic(x), s, k) == 0)]
 fn absent<I: Idx>(x: I, s: &[I], k: usize)
 where
@@ -203,8 +204,8 @@ where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     n == s.len()
-        && distinct::<I>(s, n)
-        && forall(|i: Int| !(0 <= i && i < n) || I::index_logic(s[i]) < n)
+    && distinct::<I>(s, n)
+    && forall(|i: Int| !(0 <= i && i < n) || I::index_logic(s[i]) < n)
 }
 
 #[thrust_macros::lemma]
@@ -220,9 +221,7 @@ where
 }
 
 #[thrust_macros::requires(
-    b < n
-        && distinct_below::<I>(s, n)
-        && forall(|j: UInt| !(j < n) || I::can_new(j))
+    b < n && distinct_below::<I>(s, n) && forall(|j: UInt| !(j < n) || I::can_new(j))
 )]
 fn last_high<I: Idx>(s: &[I], n: usize, b: usize) -> I
 where
@@ -234,10 +233,10 @@ where
     while t < n {
         thrust_macros::invariant!(|s: &[I], n: usize, b: usize, t: usize, high: Vec<I>| {
             t <= n
-                && b < n
-                && distinct_below::<I>(s, n)
-                && forall(|j: UInt| !(j < n) || I::can_new(j))
-                && high.len() == cnt_ge::<I>(s, t, b)
+            && b < n
+            && distinct_below::<I>(s, n)
+            && forall(|j: UInt| !(j < n) || I::can_new(j))
+            && high.len() == cnt_ge::<I>(s, t, b)
         });
         let i = s[t];
         if let Some(j) = i.index().checked_sub(b) {

@@ -55,8 +55,7 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         // the inner iterator may still produce. No iterator state is bound, which
         // is what keeps the call-site discharge tractable.
         I::invariant(self.iter)
-            && forall(|ze: Int|
-                !I::produces(self.iter, ze) || thrust_macros::pre!((self.func)(ze)))
+        && forall(|ze: Int| !I::produces(self.iter, ze) || thrust_macros::pre!((self.func)(ze)))
     }
 
     #[thrust_macros::predicate]
@@ -72,9 +71,9 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         // && self.func == dist.func
         exists(|zi: Int|
             I::step(self.iter, zi, dist.iter)
-                && thrust_macros::pre!((self.func)(zi))
-                && thrust_macros::post!((self.func)(zi), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(zi))
+            && thrust_macros::post!((self.func)(zi), item)
+            && self.func == dist.func)
     }
 
     #[thrust_macros::predicate]
@@ -83,8 +82,8 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         //     && pre!(self.func(j)) && post!(self.func(j), item))
         exists(|zj: Int|
             I::produces(self.iter, zj)
-                && thrust_macros::pre!((self.func)(zj))
-                && thrust_macros::post!((self.func)(zj), item))
+            && thrust_macros::pre!((self.func)(zj))
+            && thrust_macros::post!((self.func)(zj), item))
     }
 }
 

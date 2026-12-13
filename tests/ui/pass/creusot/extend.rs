@@ -47,7 +47,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -85,8 +86,10 @@ where
     <A as Model>::Ty: Model<Ty = <A as Model>::Ty>,
 {
     #[thrust_macros::requires(I::invariant(*iter))]
-    #[thrust_macros::ensures(exists(|pre: <I as Model>::Ty| exists(|s: Seq<<A as Model>::Ty>|
-        I::produces(*iter, s, pre) && I::completed(Mut::new(pre, !iter))
+    #[thrust_macros::ensures(exists(|pre: <I as Model>::Ty|
+        exists(|s: Seq<<A as Model>::Ty>|
+            I::produces(*iter, s, pre)
+            && I::completed(Mut::new(pre, !iter))
             && (!self).len() == (*self).len() + s.len()
             && forall(|k: Int| 0 <= k && k < (*self).len() ==> (!self)[k] == (*self)[k])
             && forall(|k: Int| 0 <= k && k < s.len() ==> (!self)[(*self).len() + k] == s[k]))))]
@@ -107,17 +110,27 @@ impl Extend<u32> for Vec<u32> {
         // sequence.
         let mut pushed = thrust_macros::ghost!(|| -> Seq<<u32 as Model>::Ty> { Seq::empty() });
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(
-                |it: &mut I, v: &mut Vec<u32>, pushed: Ghost<Seq<<u32 as Model>::Ty>>, iter: FnParam<&mut I>, self: FnParam<&mut Vec<u32>>|
+            thrust_macros::invariant!(|
+                it: &mut I,
+                v: &mut Vec<u32>,
+                pushed: Ghost<Seq<<u32 as Model>::Ty>>,
+                iter: FnParam<&mut I>,
+                self: FnParam<&mut Vec<u32>>
+            |
                 !it == !iter.at_entry()
-                    && !v == !self.at_entry()
-                    && I::invariant(*it)
-                    && I::produces(*iter.at_entry(), pushed, *it)
-                    && (*v).len() == (*self.at_entry()).len() + pushed.len()
-                    && forall(|k: Int| 0 <= k && k < (*self.at_entry()).len() ==> (*v)[k] == (*self.at_entry())[k])
-                    && forall(|k: Int| 0 <= k && k < pushed.len() ==> (*v)[(*self.at_entry()).len() + k] == pushed[k])
-            );
-            let next = thrust_macros::ghost!(|pushed: Ghost<Seq<<u32 as Model>::Ty>>, x: u32| -> Seq<<u32 as Model>::Ty> { pushed.push(x) });
+                && !v == !self.at_entry()
+                && I::invariant(*it)
+                && I::produces(*iter.at_entry(), pushed, *it)
+                && (*v).len() == (*self.at_entry()).len() + pushed.len()
+                && forall(|k: Int|
+                    0 <= k && k < (*self.at_entry()).len() ==> (*v)[k] == (*self.at_entry())[k])
+                && forall(|k: Int|
+                    0 <= k && k < pushed.len()
+                    ==> (*v)[(*self.at_entry()).len() + k] == pushed[k]));
+            let next = thrust_macros::ghost!(|
+                pushed: Ghost<Seq<<u32 as Model>::Ty>>,
+                x: u32
+            | -> Seq<<u32 as Model>::Ty> { pushed.push(x) });
             v.push(x);
             pushed = next;
         }
@@ -127,8 +140,8 @@ impl Extend<u32> for Vec<u32> {
 // Creusot: `proof_assert! { (@v1).ext_eq((@oldv1).concat(@oldv2)) }`, with `v1` returned.
 #[thrust_macros::ensures(
     result.len() == v1.len() + v2.len()
-        && forall(|k: Int| 0 <= k && k < v1.len() ==> result[k] == v1[k])
-        && forall(|k: Int| 0 <= k && k < v2.len() ==> result[v1.len() + k] == v2[k])
+    && forall(|k: Int| 0 <= k && k < v1.len() ==> result[k] == v1[k])
+    && forall(|k: Int| 0 <= k && k < v2.len() ==> result[v1.len() + k] == v2[k])
 )]
 fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) -> Vec<u32> {
     let mut it = v2.into_iter();

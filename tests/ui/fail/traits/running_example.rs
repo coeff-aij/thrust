@@ -66,7 +66,8 @@ where
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
-            && forall(|i: <I::Item as Model>::Ty| !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+        && forall(|i: <I::Item as Model>::Ty|
+            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
     }
 
     #[thrust_macros::predicate]
@@ -78,17 +79,18 @@ where
     fn step(self, item: Self::Item, dist: Self) -> bool {
         exists(|i: <I::Item as Model>::Ty| {
             I::step(self.iter, i, dist.iter)
-                && thrust_macros::pre!((self.func)(i))
-                && thrust_macros::post!((self.func)(i), item)
-        }) && self.func == dist.func
+            && thrust_macros::pre!((self.func)(i))
+            && thrust_macros::post!((self.func)(i), item)
+        })
+        && self.func == dist.func
     }
 
     #[thrust_macros::predicate]
     fn produces(self, item: Self::Item) -> bool {
         exists(|j: <I::Item as Model>::Ty| {
             I::produces(self.iter, j)
-                && thrust_macros::pre!((self.func)(j))
-                && thrust_macros::post!((self.func)(j), item)
+            && thrust_macros::pre!((self.func)(j))
+            && thrust_macros::post!((self.func)(j), item)
         })
     }
 }
@@ -129,9 +131,9 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         self.start < self.end
-            && item == self.start
-            && dist.start == self.start + 1
-            && dist.end == self.end
+        && item == self.start
+        && dist.start == self.start + 1
+        && dist.end == self.end
     }
 
     #[thrust_macros::predicate]
@@ -150,10 +152,8 @@ where
     let mut n = 0;
     let b = it;
     while let Some(_) = b.next() {
-        thrust_macros::invariant!(
-            |b: &mut I, n: usize, it: FnParam<&mut I>|
-            I::invariant(*b) && !b == !it.at_entry()
-        );
+        thrust_macros::invariant!(|b: &mut I, n: usize, it: FnParam<&mut I>|
+            I::invariant(*b) && !b == !it.at_entry());
         n += 1;
     }
     n

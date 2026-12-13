@@ -37,7 +37,8 @@ where <F as Model>::Ty: Model<Ty = <F as Model>::Ty>,
 #[thrust_macros::context]
 #[thrust_macros::requires(deref_graph::<F>())]
 #[thrust_macros::requires(w == sum_of::<F>(*s, (*s).len()))]
-#[thrust_macros::requires(exists(|d: &u64| thrust_macros::post!(<F as core::ops::Deref>::deref(x), d) && *d == wx))]
+#[thrust_macros::requires(exists(|d: &u64|
+    thrust_macros::post!(<F as core::ops::Deref>::deref(x), d) && *d == wx))]
 #[thrust_macros::ensures(w + wx == sum_of::<F>((*s).push(*x), (*s).len() + 1))]
 fn weight_push<F: Weighted>(s: &Vec<F>, x: &F, wx: i64, w: i64)
 where <F as Model>::Ty: Model<Ty = <F as Model>::Ty>,

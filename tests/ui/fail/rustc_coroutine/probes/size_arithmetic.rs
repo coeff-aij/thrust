@@ -82,8 +82,11 @@ fn pow2_pos(q: u64) {
 #[thrust_macros::lemma]
 #[thrust_macros::variant(q)]
 #[thrust_macros::requires(q < 64)]
-#[thrust_macros::ensures(pow2(q)
-    == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())]
+#[thrust_macros::ensures(
+    pow2(q)
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(q) & BitVec::from_int(63))).to_int()
+)]
 fn shl_is_pow2(q: u64) {
     if q > 0 {
         shl_is_pow2(q - 1);
@@ -93,8 +96,11 @@ fn shl_is_pow2(q: u64) {
 /// `Align::bytes`: `1 << pow2`, the shift amount masked to the width.
 #[thrust_macros::requires(a.pow2 < 64)]
 #[thrust_macros::ensures(forall(|q: USize| q == a.pow2 ==> result == pow2(q)))]
-#[thrust_macros::ensures(result
-    == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(a.pow2) & BitVec::from_int(63))).to_int())]
+#[thrust_macros::ensures(
+    result
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(a.pow2) & BitVec::from_int(63))).to_int()
+)]
 fn align_bytes(a: Align) -> u64 {
     thrust_macros::use_lemma!(shl_is_pow2(a.pow2 as u64));
     1 << a.pow2
@@ -104,17 +110,26 @@ fn align_bytes(a: Align) -> u64 {
 /// lies in `[x, x + m]`.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(q < 64)]
-#[thrust_macros::requires(m + 1
-    == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())]
-#[thrust_macros::ensures(x + m <= u64::MAX
-    ==> (x <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
-        && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int() <= x + m))]
+#[thrust_macros::requires(
+    m + 1
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(q) & BitVec::from_int(63))).to_int()
+)]
+#[thrust_macros::ensures(
+    x + m <= u64::MAX
+    ==> (x
+    <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int(
+    
+    ) && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        <= x + m)
+)]
 fn round_up(x: u64, m: u64, q: u64) {}
 
 /// `Size::align_to`: the least multiple of the alignment at or above `x`, when `x` plus the
 /// alignment's mask does not wrap.
 #[thrust_macros::requires(a.pow2 < 64)]
-#[thrust_macros::ensures(forall(|q: USize| q == a.pow2 && x.raw + pow2(q) - 1 <= u64::MAX
+#[thrust_macros::ensures(forall(|q: USize|
+    q == a.pow2 && x.raw + pow2(q) - 1 <= u64::MAX
     ==> (x.raw <= result.raw && result.raw < x.raw + pow2(q))))]
 #[thrust_macros::ensures(forall(|q: USize| q == a.pow2 && q <= 29 ==> pow2(q) <= 536870912))]
 fn align_to(x: Size, a: Align) -> Size {
@@ -151,8 +166,8 @@ fn dl_wf(dl: TargetDataLayout) -> bool {
     (dl.default_address_space_pointer_spec.pointer_size.raw == 2
         || dl.default_address_space_pointer_spec.pointer_size.raw == 4
         || dl.default_address_space_pointer_spec.pointer_size.raw == 8)
-        && dl.aggregate_align.pow2 <= 29
-        && dl.i8_align.pow2 <= 29
+    && dl.aggregate_align.pow2 <= 29
+    && dl.i8_align.pow2 <= 29
 }
 
 /// `Niche::wf_in` of a niche of the primitive `value`: what `Niche::available` requires of the
@@ -160,7 +175,8 @@ fn dl_wf(dl: TargetDataLayout) -> bool {
 #[thrust_macros::predicate]
 #[thrust::opaque]
 fn niche_wf(value: Primitive, dl: TargetDataLayout) -> bool {
-    forall(|a: rustc_abi::AddressSpace| !(value == Primitive::Pointer(a))
+    forall(|a: rustc_abi::AddressSpace|
+        !(value == Primitive::Pointer(a))
         || (TargetDataLayout::pointer_space_ok(dl, a)
             && forall(|m: Size| !TargetDataLayout::pointer_size_is(dl, a, m) || m.raw * 8 <= 128)))
 }
@@ -168,7 +184,8 @@ fn niche_wf(value: Primitive, dl: TargetDataLayout) -> bool {
 /// `niche_wf`'s definition, in the form `Niche::available`'s `requires` states it.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(niche_wf(value, *dl))]
-#[thrust_macros::ensures(forall(|a: rustc_abi::AddressSpace| value == Primitive::Pointer(a)
+#[thrust_macros::ensures(forall(|a: rustc_abi::AddressSpace|
+    value == Primitive::Pointer(a)
     ==> (TargetDataLayout::pointer_space_ok(*dl, a)
         && forall(|m: Size| TargetDataLayout::pointer_size_is(*dl, a, m) ==> m.raw * 8 <= 128))))]
 #[thrust::reveal(niche_wf)]
@@ -189,8 +206,8 @@ fn obj_size_bound(dl: &TargetDataLayout) -> u64 {
 
 /// `Size::checked_add`: the sum when it is below the object size bound.
 #[thrust_macros::requires(dl_wf(*dl))]
-#[thrust_macros::ensures(forall(|z: Size| result == Some(z)
-    ==> (z.raw == this.raw + offset.raw && z.raw < obj_bound(*dl))))]
+#[thrust_macros::ensures(forall(|z: Size|
+    result == Some(z) ==> (z.raw == this.raw + offset.raw && z.raw < obj_bound(*dl))))]
 #[thrust_macros::ensures(result == None ==> this.raw + offset.raw >= obj_bound(*dl))]
 fn checked_add(this: Size, offset: Size, dl: &TargetDataLayout) -> Option<Size> {
     let bytes = this.bytes().checked_add(offset.bytes())?;
@@ -254,10 +271,11 @@ impl thrust_models::Model for NicheBias {
 #[thrust::opaque]
 fn field_wf(f: FieldLayout, dl: TargetDataLayout) -> bool {
     f.align.abi.pow2 <= 29
-        && f.size.raw < obj_bound(dl)
-        && forall(|n: Niche, s: Size| !(f.largest_niche == Some(n))
-            || (niche_wf(n.value, dl)
-                && (!Primitive::size_in(n.value, dl, s) || n.offset.raw + s.raw <= f.size.raw)))
+    && f.size.raw < obj_bound(dl)
+    && forall(|n: Niche, s: Size|
+        !(f.largest_niche == Some(n))
+        || (niche_wf(n.value, dl)
+            && (!Primitive::size_in(n.value, dl, s) || n.offset.raw + s.raw <= f.size.raw)))
 }
 
 #[thrust_macros::predicate]
@@ -273,9 +291,10 @@ fn fields_wf(fields: &[FieldLayout], dl: TargetDataLayout) -> bool {
 #[thrust::opaque]
 fn weights(fields: &[FieldLayout], ts: Seq<Int>) -> bool {
     ts.len() == (*fields).len()
-        && forall(|i: Int, q: USize| !(0 <= i && i < ts.len() && q == (*fields)[i].align.abi.pow2)
-            || ts[i] == pow2(q) * 2 + (*fields)[i].size.raw)
-        && forall(|i: Int| !(0 <= i && i < ts.len()) || 0 <= (*fields)[i].size.raw)
+    && forall(|i: Int, q: USize|
+        !(0 <= i && i < ts.len() && q == (*fields)[i].align.abi.pow2)
+        || ts[i] == pow2(q) * 2 + (*fields)[i].size.raw)
+    && forall(|i: Int| !(0 <= i && i < ts.len()) || 0 <= (*fields)[i].size.raw)
 }
 
 /// The weights' partial sums grow with the number of fields summed.
@@ -294,7 +313,8 @@ fn sum_first_mono(fields: &[FieldLayout], ts: Ghost<Seq<Int>>, k: usize, n: usiz
 /// The weight of field `k`: the step the offset loop's bound takes there, within the total.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(weights(fields, ts) && k < (*fields).len())]
-#[thrust_macros::ensures(forall(|qf: USize| qf == (*fields)[k].align.abi.pow2
+#[thrust_macros::ensures(forall(|qf: USize|
+    qf == (*fields)[k].align.abi.pow2
     ==> (sum_first(ts, k + 1) == sum_first(ts, k) + pow2(qf) * 2 + (*fields)[k].size.raw
         && sum_first(ts, k + 1) <= sum_first(ts, ts.len()))))]
 #[thrust::reveal(weights)]
@@ -315,11 +335,12 @@ fn field_at(fields: &[FieldLayout], dl: &TargetDataLayout, k: usize) {}
 #[thrust::opaque]
 fn prefix_weighs(kind: StructKind, dl: TargetDataLayout, p: Int) -> bool {
     (forall(|ps: Size, pa: Align| kind != StructKind::Prefixed(ps, pa)) && p == 0)
-        || exists(|ps: Size, pa: Align, q: USize| kind == StructKind::Prefixed(ps, pa)
-            && q == pa.pow2
-            && pa.pow2 <= 29
-            && ps.raw < obj_bound(dl)
-            && p == pow2(q) * 2 + ps.raw)
+    || exists(|ps: Size, pa: Align, q: USize|
+        kind == StructKind::Prefixed(ps, pa)
+        && q == pa.pow2
+        && pa.pow2 <= 29
+        && ps.raw < obj_bound(dl)
+        && p == pow2(q) * 2 + ps.raw)
 }
 
 /// `r` is the `repr` alignment's bytes, 0 without one (layout.rs's `weighs`); the alignment is
@@ -328,14 +349,16 @@ fn prefix_weighs(kind: StructKind, dl: TargetDataLayout, p: Int) -> bool {
 #[thrust::opaque]
 fn repr_weighs(repr: ReprOptions, r: Int) -> bool {
     ((repr.align == None && r == 0)
-        || exists(|ra: Align, q: USize| repr.align == Some(ra) && q == ra.pow2 && ra.pow2 <= 29 && r == pow2(q)))
+        || exists(|ra: Align, q: USize|
+            repr.align == Some(ra) && q == ra.pow2 && ra.pow2 <= 29 && r == pow2(q)))
 }
 
 /// `s` bounds every order of the fields: their weight, the prefix's, the `repr` alignment and
 /// the aggregate and `i8` alignments of `dl` (layout.rs's `weighs`).
 #[thrust_macros::predicate]
 fn weighs(ts: Seq<Int>, p: Int, r: Int, dl: TargetDataLayout, s: Int) -> bool {
-    exists(|qa: USize, qi: USize| qa == dl.aggregate_align.pow2
+    exists(|qa: USize, qi: USize|
+        qa == dl.aggregate_align.pow2
         && qi == dl.i8_align.pow2
         && s == sum_first(ts, ts.len()) + p + r + pow2(qa) + pow2(qi))
 }
@@ -344,8 +367,10 @@ fn weighs(ts: Seq<Int>, p: Int, r: Int, dl: TargetDataLayout, s: Int) -> bool {
 #[thrust_macros::predicate]
 #[thrust::opaque]
 fn niche_ends_by(niche: Option<Niche>, dl: TargetDataLayout, end: Size) -> bool {
-    forall(|n: Niche, s: Size| !(niche == Some(n))
-        || (niche_wf(n.value, dl) && (!Primitive::size_in(n.value, dl, s) || n.offset.raw + s.raw <= end.raw)))
+    forall(|n: Niche, s: Size|
+        !(niche == Some(n))
+        || (niche_wf(n.value, dl)
+            && (!Primitive::size_in(n.value, dl, s) || n.offset.raw + s.raw <= end.raw)))
 }
 
 /// No niche ends by any end.
@@ -372,17 +397,26 @@ fn niche_ends_past(niche: &Option<Niche>, dl: &TargetDataLayout, end: Size, len:
 /// end. Its offset before the move is at most the field's size.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(field_wf(*f, *dl) && (*f).largest_niche == Some(n))]
-#[thrust_macros::ensures(n.offset.raw <= (*f).size.raw && (*f).size.raw < obj_bound(*dl) && niche_wf(n.value, *dl))]
-#[thrust_macros::ensures(niche_ends_by(Some(Niche { offset: Size { raw: n.offset.raw + offset.raw }, value: n.value, valid_range: n.valid_range }),
-    *dl, Size { raw: offset.raw + (*f).size.raw }))]
+#[thrust_macros::ensures(
+    n.offset.raw <= (*f).size.raw && (*f).size.raw < obj_bound(*dl) && niche_wf(n.value, *dl)
+)]
+#[thrust_macros::ensures(
+    niche_ends_by(
+        Some(
+            Niche { offset: Size { raw: n.offset.raw + offset.raw }, value: n.value, valid_range: n.valid_range }
+        ),
+        *dl,
+        Size { raw: offset.raw + (*f).size.raw }
+    )
+)]
 #[thrust::reveal(niche_ends_by, field_wf)]
 fn field_niche_placed(f: &FieldLayout, n: Niche, dl: &TargetDataLayout, offset: Size) {} //~ ERROR: Unsat
 
 /// The field's alignment, lowered to `pack` if there is one.
 #[thrust_macros::requires((*field_align).abi.pow2 <= 29)]
 #[thrust_macros::ensures(result.abi.pow2 <= (*field_align).abi.pow2)]
-#[thrust_macros::ensures(forall(|q: USize, qf: USize| !(q == result.abi.pow2 && qf == (*field_align).abi.pow2)
-    || pow2(q) <= pow2(qf)))]
+#[thrust_macros::ensures(forall(|q: USize, qf: USize|
+    !(q == result.abi.pow2 && qf == (*field_align).abi.pow2) || pow2(q) <= pow2(qf)))]
 fn packed_align(field_align: &AbiAlign, pack: Option<Align>) -> AbiAlign {
     if let Some(pack) = pack {
         let packed = field_align.min(AbiAlign::new(pack));
@@ -395,9 +429,13 @@ fn packed_align(field_align: &AbiAlign, pack: Option<Align>) -> AbiAlign {
 
 /// The niche choice of the offset loop for `field` placed at `offset`: the chosen niche ends by
 /// the field's end.
-#[thrust_macros::requires(dl_wf(*dl) && field_wf(*field, *dl) && offset.raw <= 4611686018964258816u64)]
+#[thrust_macros::requires(
+    dl_wf(*dl) && field_wf(*field, *dl) && offset.raw <= 4611686018964258816u64
+)]
 #[thrust_macros::requires(niche_ends_by(*largest_niche, *dl, offset))]
-#[thrust_macros::ensures(niche_ends_by(!largest_niche, *dl, Size { raw: offset.raw + (*field).size.raw }))]
+#[thrust_macros::ensures(
+    niche_ends_by(!largest_niche, *dl, Size { raw: offset.raw + (*field).size.raw })
+)]
 fn offer_niche(
     largest_niche: &mut Option<Niche>,
     largest_niche_available: &mut u128,
@@ -431,11 +469,18 @@ fn offer_niche(
 #[thrust_macros::requires((*align).pow2 <= 29 && (*offset).raw <= 4611686018427387904u64)]
 #[thrust_macros::requires(niche_ends_by(*largest_niche, *dl, *offset))]
 #[thrust_macros::ensures((!align).pow2 <= 29)]
-#[thrust_macros::ensures(result == Ok(()) ==> ((!offset).raw < obj_bound(*dl) && niche_ends_by(!largest_niche, *dl, !offset)))]
-#[thrust_macros::ensures(forall(|q: USize, q2: USize, qf: USize| !(result == Ok(())
-        && q == (*align).pow2 && q2 == (!align).pow2 && qf == (*field).align.abi.pow2)
+#[thrust_macros::ensures(
+    result == Ok(())
+    ==> ((!offset).raw < obj_bound(*dl) && niche_ends_by(!largest_niche, *dl, !offset))
+)]
+#[thrust_macros::ensures(forall(|q: USize, q2: USize, qf: USize|
+    !(result == Ok(())
+        && q == (*align).pow2
+        && q2 == (!align).pow2
+        && qf == (*field).align.abi.pow2)
     || (!offset).raw + pow2(q2) < (*offset).raw + pow2(q) + pow2(qf) * 2 + (*field).size.raw))]
-#[thrust_macros::ensures(forall(|qf: USize| !(result == Err(LayoutError::SizeOverflow) && qf == (*field).align.abi.pow2)
+#[thrust_macros::ensures(forall(|qf: USize|
+    !(result == Err(LayoutError::SizeOverflow) && qf == (*field).align.abi.pow2)
     || (*offset).raw + pow2(qf) + (*field).size.raw > obj_bound(*dl)))]
 #[thrust::reveal(field_wf)]
 fn place_field(
@@ -466,8 +511,8 @@ fn place_field(
 #[thrust_macros::requires(dl_wf(*dl) && prefix_weighs(kind, *dl, p))]
 #[thrust_macros::requires(*align == (*dl).i8_align || *align == (*dl).aggregate_align)]
 #[thrust_macros::ensures((!align).pow2 <= 29 && result.raw <= 4611686018427387904u64)]
-#[thrust_macros::ensures(forall(|q2: USize, qa: USize, qi: USize| !(q2 == (!align).pow2
-        && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2)
+#[thrust_macros::ensures(forall(|q2: USize, qa: USize, qi: USize|
+    !(q2 == (!align).pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2)
     || result.raw + pow2(q2) <= p + pow2(qa) + pow2(qi)))]
 #[thrust::reveal(dl_wf, prefix_weighs)]
 fn place_prefix(
@@ -497,11 +542,14 @@ fn place_prefix(
 /// the `repr` alignment's bytes `r`, and the chosen niche lies within it.
 #[thrust_macros::requires(dl_wf(*dl) && align.pow2 <= 29 && offset.raw <= 4611686018427387904u64)]
 #[thrust_macros::requires(repr_weighs(*repr, r) && niche_ends_by(largest_niche, *dl, offset))]
-#[thrust_macros::ensures(forall(|l: Placed, q: USize, q2: USize| !(result == Ok(l) && q == align.pow2 && q2 == l.align.pow2)
+#[thrust_macros::ensures(forall(|l: Placed, q: USize, q2: USize|
+    !(result == Ok(l) && q == align.pow2 && q2 == l.align.pow2)
     || (l.size.raw < offset.raw + pow2(q) + r && pow2(q2) <= pow2(q) + r)))]
-#[thrust_macros::ensures(forall(|q: USize| !(result == Err(LayoutError::SizeOverflow) && q == align.pow2)
+#[thrust_macros::ensures(forall(|q: USize|
+    !(result == Err(LayoutError::SizeOverflow) && q == align.pow2)
     || offset.raw + pow2(q) + r > obj_bound(*dl)))]
-#[thrust_macros::ensures(forall(|l: Placed| !(result == Ok(l)) || niche_ends_by(l.largest_niche, *dl, l.size)))]
+#[thrust_macros::ensures(forall(|l: Placed|
+    !(result == Ok(l)) || niche_ends_by(l.largest_niche, *dl, l.size)))]
 #[thrust::reveal(repr_weighs)]
 fn finish(
     offset: Size,
@@ -536,12 +584,16 @@ fn finish(
 /// change the offset (the unsized checks, `max_repr_align`, `offsets[i]`) are left out. The
 /// weights `ts`, `p` and `r` are ghosts for the witnesses of layout.rs's `weighs`.
 #[thrust_macros::requires(dl_wf(*dl) && fields_wf(fields, *dl))]
-#[thrust_macros::requires(weights(fields, ts) && prefix_weighs(kind, *dl, p) && repr_weighs(*repr, r))]
-#[thrust_macros::ensures(forall(|l: Placed, s: Int, q: USize| result == Ok(l)
-    && weighs(ts, p, r, *dl, s) && q == l.align.pow2 ==> (l.size.raw < s && pow2(q) <= s)))]
-#[thrust_macros::ensures(forall(|s: Int| weighs(ts, p, r, *dl, s) && s < obj_bound(*dl)
-    ==> result != Err(LayoutError::SizeOverflow)))]
-#[thrust_macros::ensures(forall(|l: Placed| result == Ok(l) ==> niche_ends_by(l.largest_niche, *dl, l.size)))]
+#[thrust_macros::requires(
+    weights(fields, ts) && prefix_weighs(kind, *dl, p) && repr_weighs(*repr, r)
+)]
+#[thrust_macros::ensures(forall(|l: Placed, s: Int, q: USize|
+    result == Ok(l) && weighs(ts, p, r, *dl, s) && q == l.align.pow2
+    ==> (l.size.raw < s && pow2(q) <= s)))]
+#[thrust_macros::ensures(forall(|s: Int|
+    weighs(ts, p, r, *dl, s) && s < obj_bound(*dl) ==> result != Err(LayoutError::SizeOverflow)))]
+#[thrust_macros::ensures(forall(|l: Placed|
+    result == Ok(l) ==> niche_ends_by(l.largest_niche, *dl, l.size)))]
 fn univariant_size(
     fields: &[FieldLayout],
     repr: &ReprOptions,
@@ -564,19 +616,32 @@ fn univariant_size(
     thrust_macros::use_lemma!(no_niche_ends(dl, offset));
     let mut k = 0;
     while k < fields.len() {
-        thrust_macros::invariant!(|k: usize, offset: Size, align: Align, largest_niche: Option<Niche>,
-            fields: &[FieldLayout], repr: &ReprOptions, dl: &TargetDataLayout, pack: Option<Align>,
-            ts: FnParam<Ghost<Seq<Int>>>, p: FnParam<Ghost<Int>>, r: FnParam<Ghost<Int>>|
-            dl_wf(*dl) && fields_wf(fields, *dl)
-                && weights(fields, ts.at_entry()) && repr_weighs(*repr, r.at_entry())
-                && pack == (*repr).pack
-                && 0 <= k && k <= (*fields).len()
-                && align.pow2 <= 29
-                && offset.raw <= 4611686018427387904u64
-                && forall(|q: USize, qa: USize, qi: USize| !(q == align.pow2
-                    && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2)
-                    || offset.raw + pow2(q) <= p.at_entry() + pow2(qa) + pow2(qi) + sum_first(ts.at_entry(), k))
-                && niche_ends_by(largest_niche, *dl, offset));
+        thrust_macros::invariant!(|
+            k: usize,
+            offset: Size,
+            align: Align,
+            largest_niche: Option<Niche>,
+            fields: &[FieldLayout],
+            repr: &ReprOptions,
+            dl: &TargetDataLayout,
+            pack: Option<Align>,
+            ts: FnParam<Ghost<Seq<Int>>>,
+            p: FnParam<Ghost<Int>>,
+            r: FnParam<Ghost<Int>>
+        |
+            dl_wf(*dl)
+            && fields_wf(fields, *dl)
+            && weights(fields, ts.at_entry())
+            && repr_weighs(*repr, r.at_entry())
+            && pack == (*repr).pack
+            && 0 <= k && k <= (*fields).len()
+            && align.pow2 <= 29
+            && offset.raw <= 4611686018427387904u64
+            && forall(|q: USize, qa: USize, qi: USize|
+                !(q == align.pow2 && qa == (*dl).aggregate_align.pow2 && qi == (*dl).i8_align.pow2)
+                || (offset.raw + pow2(q)
+                    <= p.at_entry() + pow2(qa) + pow2(qi) + sum_first(ts.at_entry(), k)))
+            && niche_ends_by(largest_niche, *dl, offset));
         thrust_macros::use_lemma!(weight_step(fields, ts, k));
         thrust_macros::use_lemma!(field_at(fields, dl, k));
         place_field(

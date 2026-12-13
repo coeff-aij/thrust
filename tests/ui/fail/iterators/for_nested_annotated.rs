@@ -10,7 +10,11 @@ use thrust_models::Ghost;
 fn f(v: &Vec<i64>) {
     for _i in 0..2i64 {
         for x in v.iter() {
-            thrust_macros::invariant!(|iter: core::slice::Iter<'_, i64>, iter_old: Ghost<core::slice::Iter<'_, i64>>| true);
+            thrust_macros::invariant!(|
+                iter: core::slice::Iter<'_, i64>,
+                iter_old: Ghost<core::slice::Iter<'_, i64>>
+            |
+                true);
             let _ = x;
             assert!(*x > 0);
         }

@@ -74,11 +74,11 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         // `define-fun`s the monomorphised version got, and the intermediate states
         // are bound at `a0` instead of field by field at `Int`.
         I::invariant(self.iter)
-            && forall(|zm: <I as Model>::Ty|
-                forall(|ze: Int|
-                    forall(|zn: <I as Model>::Ty|
-                        !(I::reaches(self.iter, zm) && I::step(zm, ze, zn))
-                            || thrust_macros::pre!((self.func)(ze)))))
+        && forall(|zm: <I as Model>::Ty|
+            forall(|ze: Int|
+                forall(|zn: <I as Model>::Ty|
+                    !(I::reaches(self.iter, zm) && I::step(zm, ze, zn))
+                    || thrust_macros::pre!((self.func)(ze)))))
     }
 
     #[thrust_macros::predicate]
@@ -94,9 +94,9 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         // && self.func == dist.func
         exists(|zi: Int|
             I::step(self.iter, zi, dist.iter)
-                && thrust_macros::pre!((self.func)(zi))
-                && thrust_macros::post!((self.func)(zi), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(zi))
+            && thrust_macros::post!((self.func)(zi), item)
+            && self.func == dist.func)
     }
 
     #[thrust_macros::predicate]

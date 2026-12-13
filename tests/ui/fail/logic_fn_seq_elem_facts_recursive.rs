@@ -9,11 +9,7 @@ use thrust_models::model::{Seq, UInt};
 #[thrust_macros::variant(n)]
 #[thrust_macros::logic]
 fn bad(s: Seq<UInt>, n: i64, x: u64) -> Seq<UInt> {
-    if n <= 0 {
-        s.push(x - 1)
-    } else {
-        bad(s, n - 1, x)
-    }
+    if n <= 0 { s.push(x - 1) } else { bad(s, n - 1, x) }
 }
 
 #[thrust_macros::ensures(forall(|s: Seq<UInt>| bad(s, n, x).len() >= 0))]

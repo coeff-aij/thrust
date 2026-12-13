@@ -6,8 +6,9 @@ use thrust_models::forall;
 
 #[thrust_macros::requires((*v).len() > 0)]
 #[thrust_macros::requires((*v)[0].len() > 0)]
-#[thrust_macros::requires(forall(|i: thrust_models::model::Int| forall(|j: thrust_models::model::Int|
-    (0 <= i && i < (*v).len() && 0 <= j && j < (*v)[i].len()) ==> (*v)[i][j] >= 0)))]
+#[thrust_macros::requires(forall(|i: thrust_models::model::Int|
+    forall(|j: thrust_models::model::Int|
+        (0 <= i && i < (*v).len() && 0 <= j && j < (*v)[i].len()) ==> (*v)[i][j] >= 0)))]
 #[thrust_macros::ensures(true)]
 #[thrust_macros::context]
 fn test(v: &Vec<Vec<i64>>) {

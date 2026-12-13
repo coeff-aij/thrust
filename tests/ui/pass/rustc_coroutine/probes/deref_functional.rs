@@ -47,7 +47,7 @@ fn deref_functional<'a, F: Deref<Target = &'a LayoutData> + Copy>() -> bool {
     forall(|x: F, d1: &&LayoutData, d2: &&LayoutData|
         !(thrust_macros::post!(<F as Deref>::deref(&x), d1)
             && thrust_macros::post!(<F as Deref>::deref(&x), d2))
-            || **d1 == **d2)
+        || **d1 == **d2)
 }
 
 #[thrust_macros::predicate]

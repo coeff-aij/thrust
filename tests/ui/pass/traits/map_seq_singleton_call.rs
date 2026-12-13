@@ -32,8 +32,9 @@ where
     #[thrust_macros::ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
     // The produced item as a one-element sequence. The literal's element type is the adapter's
     // `Item` projection, which has to resolve at every instantiation of this contract.
-    #[thrust_macros::ensures(forall(|i| forall(|s: Seq<<Self::Item as Model>::Ty>|
-        result == Some(i) && s == Seq::singleton(i) ==> s.len() == 1 && s[0] == i)))]
+    #[thrust_macros::ensures(forall(|i|
+        forall(|s: Seq<<Self::Item as Model>::Ty>|
+            result == Some(i) && s == Seq::singleton(i) ==> s.len() == 1 && s[0] == i)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     #[thrust_macros::predicate]
@@ -80,8 +81,8 @@ where
         // self.iter.invariant() &&
         // forall(|i: I::Item| self.iter.produces(i) ==> pre!(self.func(i)))
         I::invariant(self.iter)
-            && forall(|i: <<I as Iterator>::Item as Model>::Ty|
-                !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+        && forall(|i: <<I as Iterator>::Item as Model>::Ty|
+            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
     }
 
     #[thrust_macros::predicate]
@@ -97,9 +98,9 @@ where
         // && self.func == dist.func
         exists(|i: <<I as Iterator>::Item as Model>::Ty|
             I::step(self.iter, i, dist.iter)
-                && thrust_macros::pre!((self.func)(i))
-                && thrust_macros::post!((self.func)(i), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(i))
+            && thrust_macros::post!((self.func)(i), item)
+            && self.func == dist.func)
     }
 
     #[thrust_macros::predicate]
@@ -108,8 +109,8 @@ where
         //     && pre!(self.func(j)) && post!(self.func(j), item))
         exists(|j: <<I as Iterator>::Item as Model>::Ty|
             I::produces(self.iter, j)
-                && thrust_macros::pre!((self.func)(j))
-                && thrust_macros::post!((self.func)(j), item))
+            && thrust_macros::pre!((self.func)(j))
+            && thrust_macros::post!((self.func)(j), item))
     }
 }
 
@@ -152,9 +153,9 @@ impl Iterator for Range {
         // self.start < self.end && self.end == dist.end && self.start == item
         // && self.start + 1 == dist.start
         self.start < self.end
-            && self.end == dist.end
-            && self.start == item
-            && self.start + 1 == dist.start
+        && self.end == dist.end
+        && self.start == item
+        && self.start + 1 == dist.start
     }
 
     #[thrust_macros::predicate]

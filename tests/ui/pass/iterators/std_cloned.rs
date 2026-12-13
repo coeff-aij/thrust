@@ -12,9 +12,15 @@ use thrust_models::{forall, Ghost};
 #[thrust_macros::ensures(true)]
 fn all_pos_cloned(v: &Vec<i64>) {
     for x in v.iter().cloned() {
-        thrust_macros::invariant!(|iter: core::iter::Cloned<core::slice::Iter<'_, i64>>, iter_old: Ghost<core::iter::Cloned<core::slice::Iter<'_, i64>>>, produced: Ghost<Seq<Int>>, v: FnParam<&Vec<i64>>|
-            iter_old.0 == *v.at_entry() && iter_old.1 == 0
-                && forall(|i: Int| !(0 <= i && i < iter_old.0.len()) || iter_old.0[i] > 0));
+        thrust_macros::invariant!(|
+            iter: core::iter::Cloned<core::slice::Iter<'_, i64>>,
+            iter_old: Ghost<core::iter::Cloned<core::slice::Iter<'_, i64>>>,
+            produced: Ghost<Seq<Int>>,
+            v: FnParam<&Vec<i64>>
+        |
+            iter_old.0 == *v.at_entry()
+            && iter_old.1 == 0
+            && forall(|i: Int| !(0 <= i && i < iter_old.0.len()) || iter_old.0[i] > 0));
         assert!(x > 0);
     }
 }

@@ -28,7 +28,9 @@ fn is_unsized(kind: Kind) -> bool {
 }
 
 #[thrust_macros::requires(is_unsized(shape.kind) ==> shape.len > 0)]
-#[thrust_macros::requires(matches!(shape, Shape { kind: Kind::Prefixed { .. }, .. }) ==> shape.len > 1)]
+#[thrust_macros::requires(
+    matches!(shape, Shape { kind: Kind::Prefixed { .. }, .. }) ==> shape.len > 1
+)]
 fn min_len(shape: Shape) -> i64 {
     match shape.kind {
         Kind::Sized => 0,

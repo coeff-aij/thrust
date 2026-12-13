@@ -18,7 +18,12 @@ impl Model for Range {
 
 impl Range {
     #[thrust_macros::ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> (*self).start < (*self).end && i == (*self).start && (!self).start == i + 1 && (!self).end == (*self).end))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i)
+        ==> ((*self).start < (*self).end
+            && i == (*self).start
+            && (!self).start == i + 1
+            && (!self).end == (*self).end)))]
     fn next(&mut self) -> Option<isize> {
         if self.start < self.end {
             let item = self.start;

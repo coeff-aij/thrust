@@ -54,8 +54,8 @@ impl Iterator for Range {
     fn completed(&mut self) -> bool {
         // !(*self.start < *self.end) && *self == !self
         !((*self).start < (*self).end)
-            && (*self).start == (!self).start
-            && (*self).end == (!self).end
+        && (*self).start == (!self).start
+        && (*self).end == (!self).end
     }
 
     #[thrust_macros::predicate]
@@ -63,9 +63,9 @@ impl Iterator for Range {
         // self.start < self.end && self.end == dist.end && self.start == item
         // && self.start + 1 == dist.start
         self.start < self.end
-            && self.end == dist.end
-            && self.start == item
-            && self.start + 1 == dist.start
+        && self.end == dist.end
+        && self.start == item
+        && self.start + 1 == dist.start
     }
 }
 
@@ -99,9 +99,8 @@ impl<F: Fn(i64) -> i64> Iterator for Map<F> {
         // `reaches`-then-`step` amounts to once the inner iterator is a concrete
         // `Range`, so every bound variable here ranges over `Int`.
         Range::invariant(self.iter)
-            && forall(|e: Int|
-                !(self.iter.start <= e && e < self.iter.end)
-                    || thrust_macros::pre!((self.func)(e)))
+        && forall(|e: Int|
+            !(self.iter.start <= e && e < self.iter.end) || thrust_macros::pre!((self.func)(e)))
     }
 
     #[thrust_macros::predicate]
@@ -116,9 +115,9 @@ impl<F: Fn(i64) -> i64> Iterator for Map<F> {
         // pre!(self.func(i)) && post!(self.func(i), item) && self.func == dist.func
         exists(|i: Int|
             Range::step(self.iter, i, dist.iter)
-                && thrust_macros::pre!((self.func)(i))
-                && thrust_macros::post!((self.func)(i), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(i))
+            && thrust_macros::post!((self.func)(i), item)
+            && self.func == dist.func)
     }
 }
 

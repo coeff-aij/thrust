@@ -22,12 +22,14 @@ fn record_bounded(r: &mut Recorder, n: i64) {
     let rr = r;
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |rr: &mut Recorder, r: FnParam<&mut Recorder>, i: i64, n: i64|
-            0 <= i && i <= n && (*rr).1.len() == i && !rr == !r.at_entry()
-                && forall(|k: Int| 0 <= k && k < (*rr).1.len() ==> (*rr).1[k] < n)
-        );
-        rr.hist = thrust_macros::ghost!(|rr: &mut Recorder, i: i64| -> Seq<Int> { (*rr).1.push(i) });
+        thrust_macros::invariant!(|rr: &mut Recorder, r: FnParam<&mut Recorder>, i: i64, n: i64|
+            0 <= i && i <= n
+            && (*rr).1.len() == i
+            && !rr == !r.at_entry()
+            && forall(|k: Int| 0 <= k && k < (*rr).1.len() ==> (*rr).1[k] < n));
+        rr.hist = thrust_macros::ghost!(|rr: &mut Recorder, i: i64| -> Seq<Int> {
+            (*rr).1.push(i)
+        });
         rr.count += 1;
         i += 1;
     }

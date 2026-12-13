@@ -13,9 +13,7 @@ fn take(g: Ghost<Option<Option<UIntN<64>>>>) {
 #[thrust::callable]
 fn f(x: usize) {
     if x == 0 {
-        let g = thrust_macros::ghost!(|x: usize| -> Option<Option<UIntN<64>>> {
-            Some(Some(x))
-        });
+        let g = thrust_macros::ghost!(|x: usize| -> Option<Option<UIntN<64>>> { Some(Some(x)) });
         take(g);
         assert!(x == 0);
     }

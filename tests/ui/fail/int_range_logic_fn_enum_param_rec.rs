@@ -20,11 +20,7 @@ impl Model for E {
 #[thrust_macros::logic]
 #[thrust_macros::variant(n)]
 fn cnt(e: E, n: usize) -> usize {
-    if n <= 0 {
-        0
-    } else {
-        cnt(e, n - 1) + 18446744073709551615usize
-    }
+    if n <= 0 { 0 } else { cnt(e, n - 1) + 18446744073709551615usize }
 }
 
 #[thrust_macros::ensures(result == cnt(e, n))]

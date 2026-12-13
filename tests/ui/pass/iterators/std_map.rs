@@ -12,16 +12,21 @@
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::forall;
 
-#[thrust_macros::requires(forall(|c: Closure<F>, x: Int| !(0 <= x && x < 1000) || thrust_macros::pre!(c(x))))]
-#[thrust_macros::requires(forall(|c: Closure<F>, d: Closure<F>, x: Int, y: Int| !thrust_macros::post!(Mut::new(c, d)(x), y) || y == x * 2))]
+#[thrust_macros::requires(forall(|c: Closure<F>, x: Int|
+    !(0 <= x && x < 1000) || thrust_macros::pre!(c(x))))]
+#[thrust_macros::requires(forall(|c: Closure<F>, d: Closure<F>, x: Int, y: Int|
+    !thrust_macros::post!(Mut::new(c, d)(x), y) || y == x * 2))]
 #[thrust_macros::ensures(result == 10)]
 fn count_nonneg<F: FnMut(i64) -> i64>(f: F) -> i64 {
     let mut n = 0;
     for y in (0..10).map(f) {
         thrust_macros::invariant!(|iter: core::iter::Map<core::ops::Range<i64>, F>, n: i64|
             <core::iter::Map<core::ops::Range<i64>, F> as IteratorSpec>::inv(iter)
-                && iter.0.end == 10 && 0 <= iter.0.start && iter.0.start <= 10 && n == iter.0.start
-                && forall(|c: Closure<F>, d: Closure<F>, x: Int, y: Int| !thrust_macros::post!(Mut::new(c, d)(x), y) || y == x * 2));
+            && iter.0.end == 10
+            && 0 <= iter.0.start && iter.0.start <= 10
+            && n == iter.0.start
+            && forall(|c: Closure<F>, d: Closure<F>, x: Int, y: Int|
+                !thrust_macros::post!(Mut::new(c, d)(x), y) || y == x * 2));
         if y >= 0 {
             n += 1;
         }

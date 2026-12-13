@@ -48,7 +48,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -85,10 +86,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -115,8 +116,13 @@ impl<B> ControlFlow<B> {
 // called on every item in every state, and a `Break` result is one some call of it returned from a
 // state reachable from `f`.
 #[thrust_macros::requires(I::invariant(*iter))]
-#[thrust_macros::requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c((), x))))]
-#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty| result == ControlFlow::Break(v) ==> exists(|c: Closure<F>, d: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::hist_inv!(f, c) && thrust_macros::post!(Mut::new(c, d)((), x), ControlFlow::Break(v)))))]
+#[thrust_macros::requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c((), x))))]
+#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty|
+    result == ControlFlow::Break(v)
+    ==> exists(|c: Closure<F>, d: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+        thrust_macros::hist_inv!(f, c)
+        && thrust_macros::post!(Mut::new(c, d)((), x), ControlFlow::Break(v)))))]
 fn try_fold<I, F>(iter: &mut I, init: (), f: F) -> ControlFlow<I::Item>
 where
     I: Iterator + Model,
@@ -128,12 +134,11 @@ where
     let it = iter;
     let mut g = f;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: &mut I, g: F, f: FnParam<F>|
+        thrust_macros::invariant!(|it: &mut I, g: F, f: FnParam<F>|
             I::invariant(*it)
-                && thrust_macros::hist_inv!(f.at_entry(), g)
-                && forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c((), x)))
-        );
+            && thrust_macros::hist_inv!(f.at_entry(), g)
+            && forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+                thrust_macros::pre!(c((), x))));
         match g(init, x) {
             ControlFlow::Continue(()) => {}
             ControlFlow::Break(b) => return ControlFlow::Break(b),
@@ -145,8 +150,12 @@ where
 // std's `find`: `check` breaks with an item exactly when the predicate accepts it.
 #[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(*iter))]
-#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x))))]
-#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty| result == Some(v) ==> exists(|c: Closure<P>, d: Closure<P>| thrust_macros::hist_inv!(predicate, c) && thrust_macros::post!(Mut::new(c, d)(v), false))))]
+#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c(x))))]
+#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty|
+    result == Some(v)
+    ==> exists(|c: Closure<P>, d: Closure<P>|
+        thrust_macros::hist_inv!(predicate, c) && thrust_macros::post!(Mut::new(c, d)(v), false))))]
 fn find<I, P>(iter: &mut I, mut predicate: P) -> Option<I::Item>
 where
     I: Iterator + Model,

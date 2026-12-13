@@ -20,9 +20,7 @@ fn repeat<T: A>(x: &mut T, n: u64) {
     let b = x;
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |b: &mut T, x: FnParam<&mut T>| T::p(*b) && !b == !x.at_entry()
-        );
+        thrust_macros::invariant!(|b: &mut T, x: FnParam<&mut T>| T::p(*b) && !b == !x.at_entry());
         b.f();
         i += 1;
     }

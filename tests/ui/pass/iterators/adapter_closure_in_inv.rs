@@ -38,7 +38,7 @@ impl<P: Fn(&i64) -> bool> IteratorSpec for Keep<P> {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.0 <= self.1
-            && forall(|x: Int| !(self.0 <= x && x < self.1) || thrust_macros::pre!(self.2(&x)))
+        && forall(|x: Int| !(self.0 <= x && x < self.1) || thrust_macros::pre!(self.2(&x)))
     }
 
     #[thrust_macros::predicate]

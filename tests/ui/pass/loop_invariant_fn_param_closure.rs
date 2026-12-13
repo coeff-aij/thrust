@@ -20,12 +20,10 @@ where
     let mut acc = 0_i64;
     let mut i = 0_i64;
     while i < n {
-        thrust_macros::invariant!(
-            |i: i64, acc: i64, n: i64, f: FnParam<F>|
+        thrust_macros::invariant!(|i: i64, acc: i64, n: i64, f: FnParam<F>|
             ((n > 0) ==> i <= n)
-                && ((i > 0) ==> thrust_macros::post!(f.at_entry()(i - 1), acc))
-                && forall(|x: i64| thrust_macros::pre!(f.at_entry()(x)))
-        );
+            && ((i > 0) ==> thrust_macros::post!(f.at_entry()(i - 1), acc))
+            && forall(|x: i64| thrust_macros::pre!(f.at_entry()(x))));
         acc = f(i);
         i += 1;
     }
@@ -41,10 +39,7 @@ where
     let _ = &mut f;
     let mut i = 0_i64;
     while i < 10 {
-        thrust_macros::invariant!(
-            |i: i64, f: FnParam<F>|
-            f.at_entry() == f.at_entry() && i <= 10
-        );
+        thrust_macros::invariant!(|i: i64, f: FnParam<F>| f.at_entry() == f.at_entry() && i <= 10);
         i += 1;
     }
     assert!(i == 10);

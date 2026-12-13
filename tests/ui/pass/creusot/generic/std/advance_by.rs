@@ -16,19 +16,34 @@ use thrust_models::{exists, forall, Ghost, Model};
 
 #[thrust_macros::requires(I::inv(*it))]
 #[thrust_macros::ensures(I::inv(!it))]
-#[thrust_macros::ensures(result == Ok(()) ==> exists(|s: Seq<<I::Item as Model>::Ty>| s.len() == n && I::produces(*it, s, !it)))]
-#[thrust_macros::ensures(forall(|k: <usize as Model>::Ty| result == Err(k) ==> (0 < k && k <= n
-    && exists(|s: Seq<<I::Item as Model>::Ty>, mid: <I as Model>::Ty|
-        s.len() == n - k && I::produces(*it, s, mid) && I::completed(Mut::new(mid, !it))))))]
+#[thrust_macros::ensures(
+    result == Ok(())
+    ==> exists(|s: Seq<<I::Item as Model>::Ty>| s.len() == n && I::produces(*it, s, !it))
+)]
+#[thrust_macros::ensures(forall(|k: <usize as Model>::Ty|
+    result == Err(k)
+    ==> (0 < k && k <= n
+        && exists(|s: Seq<<I::Item as Model>::Ty>, mid: <I as Model>::Ty|
+            s.len() == n - k && I::produces(*it, s, mid) && I::completed(Mut::new(mid, !it))))))]
 fn advance_by<I: IteratorSpec>(it: &mut I, n: usize) -> Result<(), usize>
 where
     I::Item: Model,
 {
     let old_it = thrust_macros::ghost!(|it: &mut I| -> I { *it });
     for i in 0..n {
-        thrust_macros::partial_invariant!(|iter: core::ops::Range<usize>, iter_old: Ghost<core::ops::Range<usize>>, produced: Ghost<Seq<<usize as Model>::Ty>>, it: &mut I, old_it: Ghost<I>, n: usize|
-            iter_old.start == 0 && iter_old.end == n && I::inv(*it)
-                && exists(|s: Seq<<I::Item as Model>::Ty>| s.len() == produced.len() && I::produces(old_it, s, *it)));
+        thrust_macros::partial_invariant!(|
+            iter: core::ops::Range<usize>,
+            iter_old: Ghost<core::ops::Range<usize>>,
+            produced: Ghost<Seq<<usize as Model>::Ty>>,
+            it: &mut I,
+            old_it: Ghost<I>,
+            n: usize
+        |
+            iter_old.start == 0
+            && iter_old.end == n
+            && I::inv(*it)
+            && exists(|s: Seq<<I::Item as Model>::Ty>|
+                s.len() == produced.len() && I::produces(old_it, s, *it)));
         if it.next().is_none() {
             return Err(n - i);
         }

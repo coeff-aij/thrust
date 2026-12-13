@@ -49,20 +49,19 @@ where
         loop {
             // The inner states reached so far form a chain of `step`s from the entry state to the
             // current one; `n` counts the items still to drain.
-            thrust_macros::invariant!(
-                |s: &mut Skip<I>, n: usize, self: FnParam<&mut Skip<I>>|
-                    !s == !self.at_entry()
-                        && (*s).1 == 0
-                        && I::invariant((*s).0)
-                        && 0 <= n
-                        && n <= (*self.at_entry()).1
-                        && exists(|t: Seq<<I as Model>::Ty>|
-                            t.len() == (*self.at_entry()).1 - n + 1
-                                && t[0] == (*self.at_entry()).0
-                                && t[t.len() - 1] == (*s).0
-                                && forall(|k: Int| (0 <= k && k < t.len() - 1) ==>
-                                    exists(|i: <<I as Iterator>::Item as Model>::Ty| I::step(t[k], i, t[k + 1]))))
-            );
+            thrust_macros::invariant!(|s: &mut Skip<I>, n: usize, self: FnParam<&mut Skip<I>>|
+                !s == !self.at_entry()
+                && (*s).1 == 0
+                && I::invariant((*s).0)
+                && 0 <= n && n <= (*self.at_entry()).1
+                && exists(|t: Seq<<I as Model>::Ty>|
+                    t.len() == (*self.at_entry()).1 - n + 1
+                    && t[0] == (*self.at_entry()).0
+                    && t[t.len() - 1] == (*s).0
+                    && forall(|k: Int|
+                        (0 <= k && k < t.len() - 1)
+                        ==> exists(|i: <<I as Iterator>::Item as Model>::Ty|
+                            I::step(t[k], i, t[k + 1])))));
             let r = s.iter.next();
             if n == 0 {
                 return r;
@@ -88,15 +87,15 @@ where
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         (!self).1 == 0
-            && exists(|iters: Array<Int, <I as Model>::Ty>| exists(|m: Int|
-                0 <= m
-                    && m <= (*self).1
-                    && iters[0] == (*self).0
-                    && forall(|k: Int|
-                        !(0 <= k && k < m)
-                            || exists(|i: <<I as Iterator>::Item as Model>::Ty|
-                                I::step(iters[k], i, iters[k + 1])))
-                    && I::completed(Mut::new(iters[m], (!self).0))))
+        && exists(|iters: Array<Int, <I as Model>::Ty>|
+            exists(|m: Int|
+                0 <= m && m <= (*self).1
+                && iters[0] == (*self).0
+                && forall(|k: Int|
+                    !(0 <= k && k < m)
+                    || exists(|i: <<I as Iterator>::Item as Model>::Ty|
+                        I::step(iters[k], i, iters[k + 1])))
+                && I::completed(Mut::new(iters[m], (!self).0))))
     }
 
     // dist.n == 0
@@ -106,13 +105,13 @@ where
     #[thrust_macros::predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         dist.1 == 0
-            && exists(|iters: Array<Int, <I as Model>::Ty>|
-                iters[0] == self.0
-                    && forall(|k: Int|
-                        !(0 <= k && k < self.1)
-                            || exists(|i: <<I as Iterator>::Item as Model>::Ty|
-                                I::step(iters[k], i, iters[k + 1])))
-                    && I::step(iters[self.1], item, dist.0))
+        && exists(|iters: Array<Int, <I as Model>::Ty>|
+            iters[0] == self.0
+            && forall(|k: Int|
+                !(0 <= k && k < self.1)
+                || exists(|i: <<I as Iterator>::Item as Model>::Ty|
+                    I::step(iters[k], i, iters[k + 1])))
+            && I::step(iters[self.1], item, dist.0))
     }
 }
 

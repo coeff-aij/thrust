@@ -13,9 +13,8 @@ fn count<T>(v: Vec<T>) -> usize
     let mut it = v.into_iter();
     let mut n = 0;
     while let Some(_x) = it.next() {
-        thrust_macros::invariant!(
-            |it: std::vec::IntoIter<T>, n: usize, v: FnParam<Vec<T>>|
-                it.0 == v.at_entry() && n == it.1 && it.1 <= it.0.len());
+        thrust_macros::invariant!(|it: std::vec::IntoIter<T>, n: usize, v: FnParam<Vec<T>>|
+            it.0 == v.at_entry() && n == it.1 && it.1 <= it.0.len());
         n = n + 1;
     }
     n

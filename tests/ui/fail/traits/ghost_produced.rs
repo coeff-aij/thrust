@@ -43,24 +43,21 @@ where
 }
 
 #[thrust_macros::requires(I::invariant((*r).0) && (*r).1.len() == 0)]
-#[thrust_macros::ensures(
-    forall(|k: Int| 0 <= k && k < (!r).1.len() ==> I::item_ok((!r).1[k]))
-)]
+#[thrust_macros::ensures(forall(|k: Int| 0 <= k && k < (!r).1.len() ==> I::item_ok((!r).1[k])))]
 fn drain<I: Iterator + Model>(r: &mut Run<I>)
 where
     I::Item: Model,
 {
     let rr = r;
     while let Some(x) = rr.iter.next() {
-        thrust_macros::invariant!(
-            |rr: &mut Run<I>, r: FnParam<&mut Run<I>>|
+        thrust_macros::invariant!(|rr: &mut Run<I>, r: FnParam<&mut Run<I>>|
             I::invariant((*rr).0)
-                && !rr == !r.at_entry()
-                && forall(|k: Int| 0 <= k && k < (*rr).1.len() ==> I::item_ok((*rr).1[k]))
-        );
-        rr.produced = thrust_macros::ghost!(
-            |rr: &mut Run<I>, x: I::Item| -> Seq<<I::Item as Model>::Ty> { (*rr).1.push(x) }
-        );
+            && !rr == !r.at_entry()
+            && forall(|k: Int| 0 <= k && k < (*rr).1.len() ==> I::item_ok((*rr).1[k])));
+        rr.produced = thrust_macros::ghost!(|
+            rr: &mut Run<I>,
+            x: I::Item
+        | -> Seq<<I::Item as Model>::Ty> { (*rr).1.push(x) });
     }
 }
 

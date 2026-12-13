@@ -18,10 +18,8 @@ fn target<T: A>(a: &mut T, x: i64) -> i64 {
     let mut v = x;
     let mut i = 0;
     while i < 3 {
-        thrust_macros::invariant!(
-            |b: &mut T, v: i64, a: FnParam<&mut T>|
-            T::p(*b, v) && !b == !a.at_entry()
-        );
+        thrust_macros::invariant!(|b: &mut T, v: i64, a: FnParam<&mut T>|
+            T::p(*b, v) && !b == !a.at_entry());
         v = b.f(v) + 1;
         i += 1;
     }

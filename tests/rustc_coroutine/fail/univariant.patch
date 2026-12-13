@@ -19,7 +19,7 @@
  // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`). The predicates the
  // contracts pass on unchanged are `#[thrust::opaque]`, so the solver reads them through the
  // contracts instead of unfolding them; so is `layout_pre`, which `univariant`'s body reveals, and
-@@ -27,16 +28,16 @@
+@@ -27,7 +28,8 @@
  use rustc_abi::{HasDataLayout, LayoutCalculator, LayoutData, ReprOptions, StructKind};
  use rustc_index::{Idx, IndexSlice};
  
@@ -29,9 +29,12 @@
  #[thrust_macros::context]
  #[thrust_macros::requires(
      LayoutCalculator::<Cx>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind)
-         && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, fields, repr, kind)
--        && LayoutCalculator::<Cx>::deref_functional::<FieldIdx, VariantIdx, F>()
-         && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
+@@ -37,11 +39,10 @@
+         repr,
+         kind
+     )
+-    && LayoutCalculator::<Cx>::deref_functional::<FieldIdx, VariantIdx, F>()
+     && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
  )]
  #[thrust_macros::ensures(true)]
 -fn drive<

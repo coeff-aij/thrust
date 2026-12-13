@@ -32,8 +32,10 @@ impl<I: Idx, T> IndexVec<I, T> {
     // `IndexSlice`; that path is the part of stage 2 that waits on generic
     // slices, so the element read is spelled out on `IndexVec` here.
     #[inline]
-    #[thrust_macros::requires(forall(|i: USize| <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
-    #[thrust_macros::ensures(forall(|i: USize| <I as Idx>::index_is(index, i) ==> *result == (*self)[i]))]
+    #[thrust_macros::requires(forall(|i: USize|
+        <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
+    #[thrust_macros::ensures(forall(|i: USize|
+        <I as Idx>::index_is(index, i) ==> *result == (*self)[i]))]
     fn at(&self, index: I) -> &T {
         &self.raw[index.index()]
     }
@@ -63,15 +65,15 @@ fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> {
     let mut v: IndexVec<usize, i64> = IndexVec::new();
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |v: IndexVec<usize, i64>,
-             i: usize,
-             n: thrust_models::FnParam<usize>,
-             elem: thrust_models::FnParam<i64>|
-                v.len() == i
-                    && i <= n.at_entry()
-                    && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry())
-        );
+        thrust_macros::invariant!(|
+            v: IndexVec<usize, i64>,
+            i: usize,
+            n: thrust_models::FnParam<usize>,
+            elem: thrust_models::FnParam<i64>
+        |
+            v.len() == i
+            && i <= n.at_entry()
+            && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry()));
         v.push(elem);
         i += 1;
     }
@@ -98,8 +100,12 @@ fn two_members() -> DenseBitSet<usize> {
 
 // Every column a row of a matrix yields is below its column bound, given that no bit is set at
 // or past it.
-#[thrust_macros::requires(BitMatrix::<usize, usize>::wf(*m) && 0 < (*m).num_rows && *(*m).col_bound == 5
-    && BitMatrix::<usize, usize>::cols_below(*m, *(*m).col_bound))]
+#[thrust_macros::requires(
+    BitMatrix::<usize, usize>::wf(*m)
+    && 0 < (*m).num_rows
+    && *(*m).col_bound == 5
+    && BitMatrix::<usize, usize>::cols_below(*m, *(*m).col_bound)
+)]
 #[thrust_macros::ensures(true)]
 fn column_bound(m: &BitMatrix<usize, usize>) {
     let mut it = m.iter(0);
@@ -146,10 +152,7 @@ fn drive_iterators() {
 
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
-    (*result).len() == 3
-        && (*result)[0] == 10
-        && (*result)[1] == 20
-        && (*result)[2] == 30
+    (*result).len() == 3 && (*result)[0] == 10 && (*result)[1] == 20 && (*result)[2] == 30
 )]
 fn words() -> &'static [u64] {
     &[10, 20, 30]

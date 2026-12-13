@@ -12,9 +12,17 @@ use thrust_models::Ghost;
 fn sum(n: i64) -> i64 {
     let mut s = 0;
     for i in 0..n {
-        thrust_macros::invariant!(|iter: core::ops::Range<i64>, iter_old: Ghost<core::ops::Range<i64>>, produced: Ghost<Seq<Int>>, s: i64, n: FnParam<i64>|
-            0 <= n.at_entry() && iter_old.start == 0 && iter_old.end == n.at_entry()
-                && 2 * s == produced.len() * (produced.len() - 1));
+        thrust_macros::invariant!(|
+            iter: core::ops::Range<i64>,
+            iter_old: Ghost<core::ops::Range<i64>>,
+            produced: Ghost<Seq<Int>>,
+            s: i64,
+            n: FnParam<i64>
+        |
+            0 <= n.at_entry()
+            && iter_old.start == 0
+            && iter_old.end == n.at_entry()
+            && 2 * s == produced.len() * (produced.len() - 1));
         s += i + 1;
     }
     s

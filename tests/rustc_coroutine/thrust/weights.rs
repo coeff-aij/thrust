@@ -19,7 +19,9 @@ use crate::rustc_index::{Idx, IndexVec};
 #[thrust_macros::variant(k)]
 #[thrust_macros::requires(k <= old.len() && k <= new.len())]
 #[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || new[j] == old[j]))]
-#[thrust_macros::ensures(weight_at::<IndexVec<u32, I>>(ts, new, k) == weight_at::<IndexVec<u32, I>>(ts, old, k))]
+#[thrust_macros::ensures(
+    weight_at::<IndexVec<u32, I>>(ts, new, k) == weight_at::<IndexVec<u32, I>>(ts, old, k)
+)]
 pub fn weight_at_common_prefix<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, old: Ghost<IndexVec<u32, I>>, new: Ghost<IndexVec<u32, I>>, k: usize) {
     if k > 0 {
         weight_at_common_prefix(ts, old, new, k - 1);

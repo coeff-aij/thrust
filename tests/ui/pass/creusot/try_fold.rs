@@ -46,7 +46,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -83,10 +84,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -98,10 +99,8 @@ fn try_fold(start: isize, end: isize, bound: isize) -> Option<isize> {
     let mut it = Range { start, end };
     let mut acc: isize = 0;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: Range, acc: isize, bound: isize|
-            it.start >= 0 && acc >= 0 && acc <= bound
-        );
+        thrust_macros::invariant!(|it: Range, acc: isize, bound: isize|
+            it.start >= 0 && acc >= 0 && acc <= bound);
         if acc + x > bound {
             return None;
         }

@@ -16,7 +16,9 @@ trait Le {
     fn le_trans(a: &Self, b: &Self, c: &Self);
 }
 impl Le for V {
-    #[predicate] fn le(self, o: Self) -> bool { self.v != o.v }
+    #[predicate] fn le(self, o: Self) -> bool {
+        self.v != o.v
+    }
     fn le_trans(a: &V, b: &V, c: &V) {}
 }
 

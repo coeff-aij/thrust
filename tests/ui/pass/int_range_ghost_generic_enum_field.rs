@@ -22,9 +22,7 @@ fn take(g: Ghost<W<UIntN<8>>>) {
 #[thrust::callable]
 fn f(x: usize, y: u8) {
     if x == 0 {
-        let g = thrust_macros::ghost!(|x: usize, y: u8| -> W<UIntN<8>> {
-            W::A(y, x)
-        });
+        let g = thrust_macros::ghost!(|x: usize, y: u8| -> W<UIntN<8>> { W::A(y, x) });
         take(g);
         // Keeps `y` live up to the ghost term, which reads it.
         let z = y;

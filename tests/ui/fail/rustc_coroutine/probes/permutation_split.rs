@@ -37,8 +37,8 @@ where
     #[thrust_macros::law]
     #[thrust_macros::ensures(
         Self::index_logic(*a) >= 0
-            && Self::index_is(*a, Self::index_logic(*a))
-            && forall(|i: USize| Self::index_is(*a, i) ==> i == Self::index_logic(*a))
+        && Self::index_is(*a, Self::index_logic(*a))
+        && forall(|i: USize| Self::index_is(*a, i) ==> i == Self::index_logic(*a))
     )]
     fn index_logic_is(a: &Self);
 }
@@ -103,11 +103,9 @@ where
 
 // `distinct` from the memory order's injectivity as `arbitrary_of` states it.
 #[thrust_macros::lemma]
-#[thrust_macros::requires(
-    forall(|k: USize, k2: USize, i: USize|
-        !(0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && I::index_is(s[k], i))
-            || !I::index_is(s[k2], i))
-)]
+#[thrust_macros::requires(forall(|k: USize, k2: USize, i: USize|
+    !(0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && I::index_is(s[k], i))
+    || !I::index_is(s[k2], i)))]
 #[thrust_macros::ensures(distinct::<Vec<I>>(s, n))]
 fn distinct_of_injective<I: Idx>(s: Ghost<Vec<I>>, n: usize)
 where
@@ -119,19 +117,21 @@ where
 // returned with its length.
 #[thrust_macros::requires(
     in_memory_order.len() == n
-        && b_start <= n
-        && forall(|k: USize| !(0 <= k && k <= n) || FieldIdx::can_new(k))
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < n && FieldIdx::index_is(in_memory_order[k], i)) || i < n)
-        && forall(|k: USize, k2: USize, i: USize|
-            !(0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2)
-                && FieldIdx::index_is(in_memory_order[k], i))
-                || !FieldIdx::index_is(in_memory_order[k2], i))
+    && b_start <= n
+    && forall(|k: USize| !(0 <= k && k <= n) || FieldIdx::can_new(k))
+    && forall(|k: USize, i: USize|
+        !(0 <= k && k < n && FieldIdx::index_is(in_memory_order[k], i)) || i < n)
+    && forall(|k: USize, k2: USize, i: USize|
+        !(0 <= k && k < n
+            && 0 <= k2 && k2 < n
+            && !(k == k2)
+            && FieldIdx::index_is(in_memory_order[k], i))
+        || !FieldIdx::index_is(in_memory_order[k2], i))
 )]
 #[thrust_macros::ensures(
     result.len() >= n - b_start + 1
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < result.len() && FieldIdx::index_is(result[k], i)) || i < result.len())
+    && forall(|k: USize, i: USize|
+        !(0 <= k && k < result.len() && FieldIdx::index_is(result[k], i)) || i < result.len())
 )]
 fn split<FieldIdx: Idx>(in_memory_order: Vec<FieldIdx>, n: usize, b_start: usize) -> Vec<FieldIdx>
 where
@@ -144,30 +144,30 @@ where
     let mut in_memory_order_a = Vec::<FieldIdx>::new();
     let mut in_memory_order_b = Vec::<FieldIdx>::new();
     for i in in_memory_order {
-        thrust_macros::invariant!(
-            |iter: std::vec::IntoIter<FieldIdx>,
-             iter_old: Ghost<std::vec::IntoIter<FieldIdx>>,
-             produced: Ghost<Seq<<FieldIdx as Model>::Ty>>,
-             order: Ghost<Vec<FieldIdx>>,
-             in_memory_order_a: Vec<FieldIdx>,
-             in_memory_order_b: Vec<FieldIdx>,
-             n: usize,
-             b_start: usize| {
-                iter_old.0 == order
-                    && iter_old.1 == 0
-                    && order.len() == n
-                    && b_start <= n
-                    && forall(|k: USize| !(0 <= k && k <= n) || FieldIdx::can_new(k))
-                    && forall(|k: USize, i: USize|
-                        !(0 <= k && k < n && FieldIdx::index_is(order[k], i)) || i < n)
-                    && distinct::<Vec<FieldIdx>>(order, n)
-                    && in_memory_order_a.len() + in_memory_order_b.len() == produced.len()
-                    && in_memory_order_b.len() == cnt_ge::<Vec<FieldIdx>>(order, produced.len(), b_start)
-                    && forall(|k: USize|
-                        !(0 <= k && k < in_memory_order_b.len())
-                            || FieldIdx::index_logic(in_memory_order_b[k]) < n - b_start)
-            }
-        );
+        thrust_macros::invariant!(|
+            iter: std::vec::IntoIter<FieldIdx>,
+            iter_old: Ghost<std::vec::IntoIter<FieldIdx>>,
+            produced: Ghost<Seq<<FieldIdx as Model>::Ty>>,
+            order: Ghost<Vec<FieldIdx>>,
+            in_memory_order_a: Vec<FieldIdx>,
+            in_memory_order_b: Vec<FieldIdx>,
+            n: usize,
+            b_start: usize
+        | {
+            iter_old.0 == order
+            && iter_old.1 == 0
+            && order.len() == n
+            && b_start <= n
+            && forall(|k: USize| !(0 <= k && k <= n) || FieldIdx::can_new(k))
+            && forall(|k: USize, i: USize|
+                !(0 <= k && k < n && FieldIdx::index_is(order[k], i)) || i < n)
+            && distinct::<Vec<FieldIdx>>(order, n)
+            && in_memory_order_a.len() + in_memory_order_b.len() == produced.len()
+            && in_memory_order_b.len() == cnt_ge::<Vec<FieldIdx>>(order, produced.len(), b_start)
+            && forall(|k: USize|
+                !(0 <= k && k < in_memory_order_b.len())
+                || FieldIdx::index_logic(in_memory_order_b[k]) < n - b_start)
+        });
         if let Some(j) = i.index().checked_sub(b_start) {
             in_memory_order_b.push(FieldIdx::new(j));
         } else {

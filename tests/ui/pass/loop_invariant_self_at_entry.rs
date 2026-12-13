@@ -28,10 +28,8 @@ impl Counter {
     fn climb(&mut self) {
         let s = self;
         while rand() {
-            thrust_macros::invariant!(
-                |s: &mut Counter, self: FnParam<&mut Self>|
-                    (*s).value >= (*self.at_entry()).value && !s == !self.at_entry()
-            );
+            thrust_macros::invariant!(|s: &mut Counter, self: FnParam<&mut Self>|
+                (*s).value >= (*self.at_entry()).value && !s == !self.at_entry());
             s.value += 1;
         }
     }

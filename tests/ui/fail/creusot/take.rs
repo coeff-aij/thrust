@@ -34,9 +34,9 @@ where
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         ((*self).n == 0 && (*self).iter == (!self).iter && (*self).n == (!self).n)
-            || ((*self).n > 0
-                && (*self).n == (!self).n + 1
-                && I::completed(Mut::new((*self).iter, (!self).iter)))
+        || ((*self).n > 0
+            && (*self).n == (!self).n + 1
+            && I::completed(Mut::new((*self).iter, (!self).iter)))
     }
 
     #[thrust_macros::predicate]

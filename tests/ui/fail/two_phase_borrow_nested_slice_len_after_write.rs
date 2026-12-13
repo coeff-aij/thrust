@@ -13,7 +13,9 @@ impl Bump for i64 {
     }
 }
 
-#[thrust_macros::requires(i < (*s).len() && j < (*s).len() && i != j && 0 < (*(*s)[i]).len() && 0 < (*b).len())]
+#[thrust_macros::requires(
+    i < (*s).len() && j < (*s).len() && i != j && 0 < (*(*s)[i]).len() && 0 < (*b).len()
+)]
 #[thrust_macros::ensures(true)]
 fn go<'a>(s: &mut [&'a mut [i64]], b: &'a mut [i64], i: usize, j: usize) {
     let n = s.len() as i64;

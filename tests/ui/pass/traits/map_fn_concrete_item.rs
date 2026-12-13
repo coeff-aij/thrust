@@ -69,9 +69,9 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         // pre!(self.func(i)) && post!(self.func(i), item) && self.func == dist.func
         exists(|i: Int|
             I::step(self.iter, i, dist.iter)
-                && thrust_macros::pre!((self.func)(i))
-                && thrust_macros::post!((self.func)(i), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(i))
+            && thrust_macros::post!((self.func)(i), item)
+            && self.func == dist.func)
     }
 }
 

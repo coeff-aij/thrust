@@ -20,11 +20,22 @@ fn f(n: i64) -> i64 {
         thrust_macros::invariant!(|iter: Range<i64>, produced: Ghost<Seq<Int>>, c: i64|
             c == 2 * produced.len());
         for _j in 0..2i64 {
-            thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>, iter_old!('rows): Ghost<Range<i64>>, produced!('rows): Ghost<Seq<Int>>, c: i64|
-                0 <= iter.start && iter.start <= 2 && iter.end == 2
-                    && <Range<i64> as IteratorSpec>::produces(iter_old!('rows), produced!('rows), iter!('rows))
-                    && produced!('rows).len() == 0
-                    && c == 2 * (produced!('rows).len() - 1) + iter.start);
+            thrust_macros::invariant!(|
+                iter: Range<i64>,
+                iter!('rows): Range<i64>,
+                iter_old!('rows): Ghost<Range<i64>>,
+                produced!('rows): Ghost<Seq<Int>>,
+                c: i64
+            |
+                0 <= iter.start && iter.start <= 2
+                && iter.end == 2
+                && <Range<i64> as IteratorSpec>::produces(
+                    iter_old!('rows),
+                    produced!('rows),
+                    iter!('rows)
+                )
+                && produced!('rows).len() == 0
+                && c == 2 * (produced!('rows).len() - 1) + iter.start);
             c += 1;
         }
     }

@@ -289,28 +289,67 @@ mod std_transcriptions {
         fn iterator_try_fold(it: &mut I, init: B, mut f: F) -> Option<B> {
             let mut accum = init;
             let mut gs = thrust_macros::ghost!(|| -> Vec<I::Item> { Seq::empty() });
-            let mut gaccs = thrust_macros::ghost!(|accum: B| -> Seq<<B as thrust_models::Model>::Ty> { Seq::singleton(accum) });
+            let mut gaccs = thrust_macros::ghost!(|
+                accum: B
+            | -> Seq<<B as thrust_models::Model>::Ty> { Seq::singleton(accum) });
             let mut gfs = thrust_macros::ghost!(|f: F| -> Seq<Closure<F>> { Seq::singleton(f) });
             while let Some(x) = it.next() {
-                thrust_macros::invariant!(
-                    |it: &mut I, accum: B, f: F, gs: Ghost<Vec<I::Item>>, gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>, gfs: Ghost<Seq<Closure<F>>>, old!(it): &mut I, old!(init): B, old!(f): F|
+                thrust_macros::invariant!(|
+                    it: &mut I,
+                    accum: B,
+                    f: F,
+                    gs: Ghost<Vec<I::Item>>,
+                    gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>,
+                    gfs: Ghost<Seq<Closure<F>>>,
+                    old!(it): &mut I,
+                    old!(init): B,
+                    old!(f): F
+                |
                     !it == !old!(it)
-                        && I::inv(*it)
-                        && crate::_iter_spec_try_fold_chain::<I, B, F>(*old!(it), old!(init), old!(f), gs, *it, gaccs, gfs)
-                        && gaccs[gs.len()] == accum
-                        && gfs[gs.len()] == f
-                        && forall(|s: Seq<<I::Item as thrust_models::Model>::Ty>, it1: <I as thrust_models::Model>::Ty,
-                                   accs: Seq<<B as thrust_models::Model>::Ty>, fs: Seq<Closure<F>>,
-                                   x: <I::Item as thrust_models::Model>::Ty, it2: <I as thrust_models::Model>::Ty|
-                            (crate::_iter_spec_try_fold_chain::<I, B, F>(*old!(it), old!(init), old!(f), s, it1, accs, fs)
-                                && I::produces(it1, Seq::singleton(x), it2))
-                                ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
-                );
+                    && I::inv(*it)
+                    && crate::_iter_spec_try_fold_chain::<I, B, F>(
+                        *old!(it),
+                        old!(init),
+                        old!(f),
+                        gs,
+                        *it,
+                        gaccs,
+                        gfs
+                    )
+                    && gaccs[gs.len()] == accum
+                    && gfs[gs.len()] == f
+                    && forall(|
+                        s: Seq<<I::Item as thrust_models::Model>::Ty>,
+                        it1: <I as thrust_models::Model>::Ty,
+                        accs: Seq<<B as thrust_models::Model>::Ty>,
+                        fs: Seq<Closure<F>>,
+                        x: <I::Item as thrust_models::Model>::Ty,
+                        it2: <I as thrust_models::Model>::Ty
+                    |
+                        (crate::_iter_spec_try_fold_chain::<I, B, F>(
+                                *old!(it),
+                                old!(init),
+                                old!(f),
+                                s,
+                                it1,
+                                accs,
+                                fs
+                            )
+                            && I::produces(it1, Seq::singleton(x), it2))
+                        ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x))));
                 let gx = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
                 accum = f(accum, x)?;
-                gs = thrust_macros::ghost!(|gs: Ghost<Vec<I::Item>>, gx: Ghost<I::Item>| -> Vec<I::Item> { gs.push(gx) });
-                gaccs = thrust_macros::ghost!(|gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>, accum: B| -> Seq<<B as thrust_models::Model>::Ty> { gaccs.push(accum) });
-                gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> { gfs.push(f) });
+                gs = thrust_macros::ghost!(|
+                    gs: Ghost<Vec<I::Item>>,
+                    gx: Ghost<I::Item>
+                | -> Vec<I::Item> { gs.push(gx) });
+                gaccs = thrust_macros::ghost!(|
+                    gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>,
+                    accum: B
+                | -> Seq<<B as thrust_models::Model>::Ty> { gaccs.push(accum) });
+                gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> {
+                    gfs.push(f)
+                });
             }
             try { accum }
         }
@@ -329,28 +368,67 @@ mod std_transcriptions {
         fn iterator_try_fold(it: &mut I, init: B, mut f: F) -> ControlFlow<C, B> {
             let mut accum = init;
             let mut gs = thrust_macros::ghost!(|| -> Vec<I::Item> { Seq::empty() });
-            let mut gaccs = thrust_macros::ghost!(|accum: B| -> Seq<<B as thrust_models::Model>::Ty> { Seq::singleton(accum) });
+            let mut gaccs = thrust_macros::ghost!(|
+                accum: B
+            | -> Seq<<B as thrust_models::Model>::Ty> { Seq::singleton(accum) });
             let mut gfs = thrust_macros::ghost!(|f: F| -> Seq<Closure<F>> { Seq::singleton(f) });
             while let Some(x) = it.next() {
-                thrust_macros::invariant!(
-                    |it: &mut I, accum: B, f: F, gs: Ghost<Vec<I::Item>>, gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>, gfs: Ghost<Seq<Closure<F>>>, old!(it): &mut I, old!(init): B, old!(f): F|
+                thrust_macros::invariant!(|
+                    it: &mut I,
+                    accum: B,
+                    f: F,
+                    gs: Ghost<Vec<I::Item>>,
+                    gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>,
+                    gfs: Ghost<Seq<Closure<F>>>,
+                    old!(it): &mut I,
+                    old!(init): B,
+                    old!(f): F
+                |
                     !it == !old!(it)
-                        && I::inv(*it)
-                        && crate::_iter_spec_try_fold_control_flow_chain::<I, B, C, F>(*old!(it), old!(init), old!(f), gs, *it, gaccs, gfs)
-                        && gaccs[gs.len()] == accum
-                        && gfs[gs.len()] == f
-                        && forall(|s: Seq<<I::Item as thrust_models::Model>::Ty>, it1: <I as thrust_models::Model>::Ty,
-                                   accs: Seq<<B as thrust_models::Model>::Ty>, fs: Seq<Closure<F>>,
-                                   x: <I::Item as thrust_models::Model>::Ty, it2: <I as thrust_models::Model>::Ty|
-                            (crate::_iter_spec_try_fold_control_flow_chain::<I, B, C, F>(*old!(it), old!(init), old!(f), s, it1, accs, fs)
-                                && I::produces(it1, Seq::singleton(x), it2))
-                                ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
-                );
+                    && I::inv(*it)
+                    && crate::_iter_spec_try_fold_control_flow_chain::<I, B, C, F>(
+                        *old!(it),
+                        old!(init),
+                        old!(f),
+                        gs,
+                        *it,
+                        gaccs,
+                        gfs
+                    )
+                    && gaccs[gs.len()] == accum
+                    && gfs[gs.len()] == f
+                    && forall(|
+                        s: Seq<<I::Item as thrust_models::Model>::Ty>,
+                        it1: <I as thrust_models::Model>::Ty,
+                        accs: Seq<<B as thrust_models::Model>::Ty>,
+                        fs: Seq<Closure<F>>,
+                        x: <I::Item as thrust_models::Model>::Ty,
+                        it2: <I as thrust_models::Model>::Ty
+                    |
+                        (crate::_iter_spec_try_fold_control_flow_chain::<I, B, C, F>(
+                                *old!(it),
+                                old!(init),
+                                old!(f),
+                                s,
+                                it1,
+                                accs,
+                                fs
+                            )
+                            && I::produces(it1, Seq::singleton(x), it2))
+                        ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x))));
                 let gx = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
                 accum = f(accum, x)?;
-                gs = thrust_macros::ghost!(|gs: Ghost<Vec<I::Item>>, gx: Ghost<I::Item>| -> Vec<I::Item> { gs.push(gx) });
-                gaccs = thrust_macros::ghost!(|gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>, accum: B| -> Seq<<B as thrust_models::Model>::Ty> { gaccs.push(accum) });
-                gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> { gfs.push(f) });
+                gs = thrust_macros::ghost!(|
+                    gs: Ghost<Vec<I::Item>>,
+                    gx: Ghost<I::Item>
+                | -> Vec<I::Item> { gs.push(gx) });
+                gaccs = thrust_macros::ghost!(|
+                    gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>,
+                    accum: B
+                | -> Seq<<B as thrust_models::Model>::Ty> { gaccs.push(accum) });
+                gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> {
+                    gfs.push(f)
+                });
             }
             try { accum }
         }
@@ -368,27 +446,66 @@ mod std_transcriptions {
         fn iterator_fold(mut it: I, init: B, mut f: F) -> B {
             let mut accum = init;
             let mut gs = thrust_macros::ghost!(|| -> Vec<I::Item> { Seq::empty() });
-            let mut gaccs = thrust_macros::ghost!(|accum: B| -> Seq<<B as thrust_models::Model>::Ty> { Seq::singleton(accum) });
+            let mut gaccs = thrust_macros::ghost!(|
+                accum: B
+            | -> Seq<<B as thrust_models::Model>::Ty> { Seq::singleton(accum) });
             let mut gfs = thrust_macros::ghost!(|f: F| -> Seq<Closure<F>> { Seq::singleton(f) });
             while let Some(x) = it.next() {
-                thrust_macros::invariant!(
-                    |it: I, accum: B, f: F, gs: Ghost<Vec<I::Item>>, gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>, gfs: Ghost<Seq<Closure<F>>>, old!(it): I, old!(init): B, old!(f): F|
+                thrust_macros::invariant!(|
+                    it: I,
+                    accum: B,
+                    f: F,
+                    gs: Ghost<Vec<I::Item>>,
+                    gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>,
+                    gfs: Ghost<Seq<Closure<F>>>,
+                    old!(it): I,
+                    old!(init): B,
+                    old!(f): F
+                |
                     I::inv(it)
-                        && crate::_iter_spec_fold_chain::<I, B, F>(old!(it), old!(init), old!(f), gs, it, gaccs, gfs)
-                        && gaccs[gs.len()] == accum
-                        && gfs[gs.len()] == f
-                        && forall(|s: Seq<<I::Item as thrust_models::Model>::Ty>, it1: <I as thrust_models::Model>::Ty,
-                                   accs: Seq<<B as thrust_models::Model>::Ty>, fs: Seq<Closure<F>>,
-                                   x: <I::Item as thrust_models::Model>::Ty, it2: <I as thrust_models::Model>::Ty|
-                            (crate::_iter_spec_fold_chain::<I, B, F>(old!(it), old!(init), old!(f), s, it1, accs, fs)
-                                && I::produces(it1, Seq::singleton(x), it2))
-                                ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
-                );
+                    && crate::_iter_spec_fold_chain::<I, B, F>(
+                        old!(it),
+                        old!(init),
+                        old!(f),
+                        gs,
+                        it,
+                        gaccs,
+                        gfs
+                    )
+                    && gaccs[gs.len()] == accum
+                    && gfs[gs.len()] == f
+                    && forall(|
+                        s: Seq<<I::Item as thrust_models::Model>::Ty>,
+                        it1: <I as thrust_models::Model>::Ty,
+                        accs: Seq<<B as thrust_models::Model>::Ty>,
+                        fs: Seq<Closure<F>>,
+                        x: <I::Item as thrust_models::Model>::Ty,
+                        it2: <I as thrust_models::Model>::Ty
+                    |
+                        (crate::_iter_spec_fold_chain::<I, B, F>(
+                                old!(it),
+                                old!(init),
+                                old!(f),
+                                s,
+                                it1,
+                                accs,
+                                fs
+                            )
+                            && I::produces(it1, Seq::singleton(x), it2))
+                        ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x))));
                 let gx = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
                 accum = f(accum, x);
-                gs = thrust_macros::ghost!(|gs: Ghost<Vec<I::Item>>, gx: Ghost<I::Item>| -> Vec<I::Item> { gs.push(gx) });
-                gaccs = thrust_macros::ghost!(|gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>, accum: B| -> Seq<<B as thrust_models::Model>::Ty> { gaccs.push(accum) });
-                gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> { gfs.push(f) });
+                gs = thrust_macros::ghost!(|
+                    gs: Ghost<Vec<I::Item>>,
+                    gx: Ghost<I::Item>
+                | -> Vec<I::Item> { gs.push(gx) });
+                gaccs = thrust_macros::ghost!(|
+                    gaccs: Ghost<Seq<<B as thrust_models::Model>::Ty>>,
+                    accum: B
+                | -> Seq<<B as thrust_models::Model>::Ty> { gaccs.push(accum) });
+                gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> {
+                    gfs.push(f)
+                });
             }
             accum
         }
@@ -405,27 +522,50 @@ mod std_transcriptions {
         // The ghosts `s` and `fs` are the items taken and the predicate's states before each.
         fn iterator_find(it: &mut I, mut predicate: P) -> Option<I::Item> {
             let mut s = thrust_macros::ghost!(|| -> Vec<I::Item> { Seq::empty() });
-            let mut fs = thrust_macros::ghost!(|predicate: P| -> Seq<Closure<P>> { Seq::singleton(predicate) });
+            let mut fs = thrust_macros::ghost!(|predicate: P| -> Seq<Closure<P>> {
+                Seq::singleton(predicate)
+            });
             while let Some(x) = it.next() {
-                thrust_macros::invariant!(
-                    |it: &mut I, predicate: P, s: Ghost<Vec<I::Item>>, fs: Ghost<Seq<Closure<P>>>, old!(it): &mut I, old!(predicate): P|
+                thrust_macros::invariant!(|
+                    it: &mut I,
+                    predicate: P,
+                    s: Ghost<Vec<I::Item>>,
+                    fs: Ghost<Seq<Closure<P>>>,
+                    old!(it): &mut I,
+                    old!(predicate): P
+                |
                     !it == !old!(it)
-                        && I::inv(*it)
-                        && crate::_iter_spec_find_chain::<I, P>(*old!(it), old!(predicate), s, *it, fs)
-                        && fs[s.len()] == predicate
-                        && forall(|s: Seq<<I::Item as thrust_models::Model>::Ty>, it1: <I as thrust_models::Model>::Ty,
-                                   fs: Seq<Closure<P>>, x: <I::Item as thrust_models::Model>::Ty,
-                                   it2: <I as thrust_models::Model>::Ty|
-                            (crate::_iter_spec_find_chain::<I, P>(*old!(it), old!(predicate), s, it1, fs)
-                                && I::produces(it1, Seq::singleton(x), it2))
-                                ==> thrust_macros::pre!(fs[s.len()](&x)))
-                );
+                    && I::inv(*it)
+                    && crate::_iter_spec_find_chain::<I, P>(*old!(it), old!(predicate), s, *it, fs)
+                    && fs[s.len()] == predicate
+                    && forall(|
+                        s: Seq<<I::Item as thrust_models::Model>::Ty>,
+                        it1: <I as thrust_models::Model>::Ty,
+                        fs: Seq<Closure<P>>,
+                        x: <I::Item as thrust_models::Model>::Ty,
+                        it2: <I as thrust_models::Model>::Ty
+                    |
+                        (crate::_iter_spec_find_chain::<I, P>(
+                                *old!(it),
+                                old!(predicate),
+                                s,
+                                it1,
+                                fs
+                            )
+                            && I::produces(it1, Seq::singleton(x), it2))
+                        ==> thrust_macros::pre!(fs[s.len()](&x))));
                 let gx = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
                 if predicate(&x) {
                     return Some(x);
                 }
-                s = thrust_macros::ghost!(|s: Ghost<Vec<I::Item>>, gx: Ghost<I::Item>| -> Vec<I::Item> { s.push(gx) });
-                fs = thrust_macros::ghost!(|fs: Ghost<Seq<Closure<P>>>, predicate: P| -> Seq<Closure<P>> { fs.push(predicate) });
+                s = thrust_macros::ghost!(|
+                    s: Ghost<Vec<I::Item>>,
+                    gx: Ghost<I::Item>
+                | -> Vec<I::Item> { s.push(gx) });
+                fs = thrust_macros::ghost!(|
+                    fs: Ghost<Seq<Closure<P>>>,
+                    predicate: P
+                | -> Seq<Closure<P>> { fs.push(predicate) });
             }
             None
         }
@@ -444,25 +584,53 @@ mod std_transcriptions {
             let mut s = thrust_macros::ghost!(|| -> Vec<I::Item> { Seq::empty() });
             let mut fs = thrust_macros::ghost!(|f: F| -> Seq<Closure<F>> { Seq::singleton(f) });
             while let Some(x) = it.next() {
-                thrust_macros::invariant!(
-                    |it: &mut I, f: F, s: Ghost<Vec<I::Item>>, fs: Ghost<Seq<Closure<F>>>, old!(it): &mut I, old!(f): F|
+                thrust_macros::invariant!(|
+                    it: &mut I,
+                    f: F,
+                    s: Ghost<Vec<I::Item>>,
+                    fs: Ghost<Seq<Closure<F>>>,
+                    old!(it): &mut I,
+                    old!(f): F
+                |
                     !it == !old!(it)
-                        && I::inv(*it)
-                        && crate::_iter_spec_short_circuit_chain::<I, F>(*old!(it), old!(f), s, *it, fs, false)
-                        && fs[s.len()] == f
-                        && forall(|s: Seq<<I::Item as Model>::Ty>, it1: <I as Model>::Ty,
-                                   fs: Seq<Closure<F>>, x: <I::Item as Model>::Ty,
-                                   it2: <I as Model>::Ty|
-                            (crate::_iter_spec_short_circuit_chain::<I, F>(*old!(it), old!(f), s, it1, fs, false)
-                                && I::produces(it1, Seq::singleton(x), it2))
-                                ==> thrust_macros::pre!(fs[s.len()](x)))
-                );
+                    && I::inv(*it)
+                    && crate::_iter_spec_short_circuit_chain::<I, F>(
+                        *old!(it),
+                        old!(f),
+                        s,
+                        *it,
+                        fs,
+                        false
+                    )
+                    && fs[s.len()] == f
+                    && forall(|
+                        s: Seq<<I::Item as Model>::Ty>,
+                        it1: <I as Model>::Ty,
+                        fs: Seq<Closure<F>>,
+                        x: <I::Item as Model>::Ty,
+                        it2: <I as Model>::Ty
+                    |
+                        (crate::_iter_spec_short_circuit_chain::<I, F>(
+                                *old!(it),
+                                old!(f),
+                                s,
+                                it1,
+                                fs,
+                                false
+                            )
+                            && I::produces(it1, Seq::singleton(x), it2))
+                        ==> thrust_macros::pre!(fs[s.len()](x))));
                 let gx = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
                 if !f(x) {
                     return false;
                 }
-                s = thrust_macros::ghost!(|s: Ghost<Vec<I::Item>>, gx: Ghost<I::Item>| -> Vec<I::Item> { s.push(gx) });
-                fs = thrust_macros::ghost!(|fs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> { fs.push(f) });
+                s = thrust_macros::ghost!(|
+                    s: Ghost<Vec<I::Item>>,
+                    gx: Ghost<I::Item>
+                | -> Vec<I::Item> { s.push(gx) });
+                fs = thrust_macros::ghost!(|fs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> {
+                    fs.push(f)
+                });
             }
             true
         }
@@ -474,25 +642,53 @@ mod std_transcriptions {
             let mut s = thrust_macros::ghost!(|| -> Vec<I::Item> { Seq::empty() });
             let mut fs = thrust_macros::ghost!(|f: F| -> Seq<Closure<F>> { Seq::singleton(f) });
             while let Some(x) = it.next() {
-                thrust_macros::invariant!(
-                    |it: &mut I, f: F, s: Ghost<Vec<I::Item>>, fs: Ghost<Seq<Closure<F>>>, old!(it): &mut I, old!(f): F|
+                thrust_macros::invariant!(|
+                    it: &mut I,
+                    f: F,
+                    s: Ghost<Vec<I::Item>>,
+                    fs: Ghost<Seq<Closure<F>>>,
+                    old!(it): &mut I,
+                    old!(f): F
+                |
                     !it == !old!(it)
-                        && I::inv(*it)
-                        && crate::_iter_spec_short_circuit_chain::<I, F>(*old!(it), old!(f), s, *it, fs, true)
-                        && fs[s.len()] == f
-                        && forall(|s: Seq<<I::Item as Model>::Ty>, it1: <I as Model>::Ty,
-                                   fs: Seq<Closure<F>>, x: <I::Item as Model>::Ty,
-                                   it2: <I as Model>::Ty|
-                            (crate::_iter_spec_short_circuit_chain::<I, F>(*old!(it), old!(f), s, it1, fs, true)
-                                && I::produces(it1, Seq::singleton(x), it2))
-                                ==> thrust_macros::pre!(fs[s.len()](x)))
-                );
+                    && I::inv(*it)
+                    && crate::_iter_spec_short_circuit_chain::<I, F>(
+                        *old!(it),
+                        old!(f),
+                        s,
+                        *it,
+                        fs,
+                        true
+                    )
+                    && fs[s.len()] == f
+                    && forall(|
+                        s: Seq<<I::Item as Model>::Ty>,
+                        it1: <I as Model>::Ty,
+                        fs: Seq<Closure<F>>,
+                        x: <I::Item as Model>::Ty,
+                        it2: <I as Model>::Ty
+                    |
+                        (crate::_iter_spec_short_circuit_chain::<I, F>(
+                                *old!(it),
+                                old!(f),
+                                s,
+                                it1,
+                                fs,
+                                true
+                            )
+                            && I::produces(it1, Seq::singleton(x), it2))
+                        ==> thrust_macros::pre!(fs[s.len()](x))));
                 let gx = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
                 if f(x) {
                     return true;
                 }
-                s = thrust_macros::ghost!(|s: Ghost<Vec<I::Item>>, gx: Ghost<I::Item>| -> Vec<I::Item> { s.push(gx) });
-                fs = thrust_macros::ghost!(|fs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> { fs.push(f) });
+                s = thrust_macros::ghost!(|
+                    s: Ghost<Vec<I::Item>>,
+                    gx: Ghost<I::Item>
+                | -> Vec<I::Item> { s.push(gx) });
+                fs = thrust_macros::ghost!(|fs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> {
+                    fs.push(f)
+                });
             }
             false
         }

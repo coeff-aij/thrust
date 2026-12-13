@@ -17,8 +17,8 @@ impl PartialOrdSpec for Size {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {
         (self.raw < other.raw && ord == Some(std::cmp::Ordering::Less))
-            || (self.raw == other.raw && ord == Some(std::cmp::Ordering::Equal))
-            || (self.raw > other.raw && ord == Some(std::cmp::Ordering::Greater))
+        || (self.raw == other.raw && ord == Some(std::cmp::Ordering::Equal))
+        || (self.raw > other.raw && ord == Some(std::cmp::Ordering::Greater))
     }
 
     fn compares_functional(
@@ -31,7 +31,9 @@ impl PartialOrdSpec for Size {
 }
 
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result.raw > a.raw && result.raw >= b.raw && (result.raw == a.raw || result.raw == b.raw))]
+#[thrust_macros::ensures(
+    result.raw > a.raw && result.raw >= b.raw && (result.raw == a.raw || result.raw == b.raw)
+)]
 fn larger(a: Size, b: Size) -> Size {
     a.max(b)
 }

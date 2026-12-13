@@ -16,7 +16,11 @@ use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, FnParam, Ghost, Model};
 
 #[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(exists(|prod: Seq<<I::Item as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
+#[thrust_macros::ensures(exists(|
+    prod: Seq<<I::Item as Model>::Ty>,
+    done: <I as Model>::Ty,
+    fin: <I as Model>::Ty
+|
     I::produces(it, prod, done) && I::completed(Mut::new(done, fin)) && result == prod.len()))]
 pub fn count_items<I: IteratorSpec>(it: I) -> usize
 where
@@ -24,7 +28,13 @@ where
 {
     let mut i = 0;
     for _ in it {
-        thrust_macros::invariant!(|iter: I, iter_old: Ghost<I>, produced: Ghost<Seq<<I::Item as Model>::Ty>>, i: usize, it: FnParam<I>|
+        thrust_macros::invariant!(|
+            iter: I,
+            iter_old: Ghost<I>,
+            produced: Ghost<Seq<<I::Item as Model>::Ty>>,
+            i: usize,
+            it: FnParam<I>
+        |
             iter_old == it.at_entry() && i == produced.len());
         i += 1;
     }

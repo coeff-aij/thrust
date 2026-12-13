@@ -22,23 +22,17 @@ trait Iterator {
 
     
     #[thrust_macros::requires(
-        Self::invariant(self) &&
-        forall(|it: <Self as Model>::Ty|
-        forall(|item|
-            Self::step(self, item, it)
-            ==> thrust_macros::pre!(f(init, item))
-        ))
+        Self::invariant(self)
+        && forall(|it: <Self as Model>::Ty|
+            forall(|item| Self::step(self, item, it) ==> thrust_macros::pre!(f(init, item))))
     )]
     #[thrust_macros::ensures(
-        exists(|it: <Self as Model>::Ty|
-            Self::completed(Mut::new(self, it)) && result == init
-        ) ||
-        exists(|it: <Self as Model>::Ty|
-        exists(|item|
-            Self::step(self, item, it) &&
-            thrust_macros::pre!(f(init, item)) &&
-            thrust_macros::post!(f(init, item), result)
-        ))
+        exists(|it: <Self as Model>::Ty| Self::completed(Mut::new(self, it)) && result == init)
+        || exists(|it: <Self as Model>::Ty|
+            exists(|item|
+                Self::step(self, item, it)
+                && thrust_macros::pre!(f(init, item))
+                && thrust_macros::post!(f(init, item), result)))
     )]
     fn fold<B, F>(mut self, init: B, f: F) -> B
     where

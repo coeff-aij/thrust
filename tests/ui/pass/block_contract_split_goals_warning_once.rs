@@ -6,7 +6,9 @@
 // host's `#[thrust::reveal]`, and the host is generic and instantiated twice.
     #[thrust_macros::predicate]
     #[thrust::opaque]
-    pub fn big(x: i64) -> bool { x > 10 }
+    pub fn big(x: i64) -> bool {
+        x > 10
+    }
 
     #[thrust::split_goals]
     #[thrust::reveal]

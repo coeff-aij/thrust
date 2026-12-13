@@ -48,11 +48,9 @@ impl IteratorSpec for Counter {
     #[thrust_macros::predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.1 == o.1
-            && self.0 <= o.0
-            && o.0 <= o.1
-            && visited.len() == o.0 - self.0
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.0 + i)
+        && self.0 <= o.0 && o.0 <= o.1
+        && visited.len() == o.0 - self.0
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.0 + i)
     }
 
     #[thrust_macros::predicate]

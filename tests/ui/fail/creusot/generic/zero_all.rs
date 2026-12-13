@@ -12,20 +12,32 @@ use thrust_models::model::{Int, Mut, Seq, UInt};
 use thrust_models::{exists, forall, FnParam, Ghost, Model};
 
 #[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(exists(|prod: Seq<Mut<UInt>>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
-    I::produces(it, prod, done) && I::completed(Mut::new(done, fin))
-        && forall(|i: Int| 0 <= i && i < prod.len() ==> !prod[i] == 0)))]
+#[thrust_macros::ensures(exists(|
+    prod: Seq<Mut<UInt>>,
+    done: <I as Model>::Ty,
+    fin: <I as Model>::Ty
+|
+    I::produces(it, prod, done)
+    && I::completed(Mut::new(done, fin))
+    && forall(|i: Int| 0 <= i && i < prod.len() ==> !prod[i] == 0)))]
 pub fn zero_all<'a, I: IteratorSpec<Item = &'a mut usize>>(it: I) {
     for x in it {
-        thrust_macros::invariant!(|iter: I, iter_old: Ghost<I>, produced: Ghost<Seq<Mut<UInt>>>, it: FnParam<I>|
+        thrust_macros::invariant!(|
+            iter: I,
+            iter_old: Ghost<I>,
+            produced: Ghost<Seq<Mut<UInt>>>,
+            it: FnParam<I>
+        |
             iter_old == it.at_entry()
-                && forall(|i: Int| 0 <= i && i < produced.len() ==> !produced[i] == 0));
+            && forall(|i: Int| 0 <= i && i < produced.len() ==> !produced[i] == 0));
         *x = 1;
     }
 }
 
 #[thrust_macros::context]
-#[thrust_macros::ensures((!v).len() == (*v).len() && forall(|i: Int| 0 <= i && i < (*v).len() ==> (!v)[i] == 0))]
+#[thrust_macros::ensures(
+    (!v).len() == (*v).len() && forall(|i: Int| 0 <= i && i < (*v).len() ==> (!v)[i] == 0)
+)]
 pub fn all_zero(v: &mut Vec<usize>) {
     zero_all(v.iter_mut())
 }

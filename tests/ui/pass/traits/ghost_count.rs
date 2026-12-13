@@ -48,13 +48,12 @@ where
     let rr = r;
     let mut acc = 0;
     while let Some(x) = rr.iter.next() {
-        thrust_macros::invariant!(
-            |rr: &mut Run<I>, r: FnParam<&mut Run<I>>, acc: i64|
-            I::invariant((*rr).0) && !rr == !r.at_entry() && acc == (*rr).1.len()
-        );
-        rr.items = thrust_macros::ghost!(
-            |rr: &mut Run<I>, x: I::Item| -> Seq<<I::Item as Model>::Ty> { (*rr).1.push(x) }
-        );
+        thrust_macros::invariant!(|rr: &mut Run<I>, r: FnParam<&mut Run<I>>, acc: i64|
+            I::invariant((*rr).0) && !rr == !r.at_entry() && acc == (*rr).1.len());
+        rr.items = thrust_macros::ghost!(|
+            rr: &mut Run<I>,
+            x: I::Item
+        | -> Seq<<I::Item as Model>::Ty> { (*rr).1.push(x) });
         acc += 1;
     }
     acc

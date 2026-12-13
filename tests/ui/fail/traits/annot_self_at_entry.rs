@@ -35,10 +35,8 @@ where
     fn spin(&mut self) {
         let s = self;
         while rand() {
-            thrust_macros::invariant!(
-                |s: &mut Wrap<I>, self: FnParam<&mut Self>|
-                    *s == *self.at_entry() && !s == !self.at_entry()
-            );
+            thrust_macros::invariant!(|s: &mut Wrap<I>, self: FnParam<&mut Self>|
+                *s == *self.at_entry() && !s == !self.at_entry());
             s.n += 1;
         }
     }

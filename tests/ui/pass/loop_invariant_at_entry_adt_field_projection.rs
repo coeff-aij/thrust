@@ -34,15 +34,12 @@ fn walk_upto(w: &mut Walk, n: i64) {
     let ww = w;
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |ww: &mut Walk, w: FnParam<&mut Walk>, i: i64, n: i64|
-            0 <= i
-                && i <= n
-                && (*ww).1.len() == i
-                && (*ww).0 == (*w.at_entry()).0
-                && (*w.at_entry()).0.lo == 3
-                && (*w.at_entry()).0.hi == 9
-        );
+        thrust_macros::invariant!(|ww: &mut Walk, w: FnParam<&mut Walk>, i: i64, n: i64|
+            0 <= i && i <= n
+            && (*ww).1.len() == i
+            && (*ww).0 == (*w.at_entry()).0
+            && (*w.at_entry()).0.lo == 3
+            && (*w.at_entry()).0.hi == 9);
         ww.seen = thrust_macros::ghost!(|ww: &mut Walk, i: i64| -> Seq<Int> { (*ww).1.push(i) });
         i += 1;
     }

@@ -45,11 +45,9 @@ impl IteratorSpec for Countdown {
 
     #[thrust_macros::predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
-        o.n <= self.n
-            && 0 <= o.n
-            && visited.len() == self.n - o.n
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.n - i)
+        o.n <= self.n && 0 <= o.n
+        && visited.len() == self.n - o.n
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.n - i)
     }
 
     #[thrust_macros::predicate]

@@ -5,11 +5,7 @@
 #[thrust_macros::logic] //~ ERROR: a predicate or logic function is called from a function or variant it calls
 #[thrust_macros::variant(bad(x, y))]
 fn bad(x: i64, y: i64) -> i64 {
-    if x == y {
-        bad(y, x) + 1
-    } else {
-        0
-    }
+    if x == y { bad(y, x) + 1 } else { 0 }
 }
 
 #[thrust_macros::requires(x == y)]

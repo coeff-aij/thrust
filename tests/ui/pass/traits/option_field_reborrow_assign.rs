@@ -29,9 +29,7 @@ where
     #[thrust_macros::predicate]
     fn p(self) -> bool {
         // self.iter == None || exists(|i| self.iter == Some(i) && I::p(i))
-        self.iter == None
-            || exists(|i: <I as Model>::Ty|
-                self.iter == Some(i) && I::p(i))
+        self.iter == None || exists(|i: <I as Model>::Ty| self.iter == Some(i) && I::p(i))
     }
 
     fn g(&mut self) {}

@@ -33,13 +33,15 @@ fn iter_through_deref(n: i64) {
 
 fn iter_old_without_ghost(n: i64) {
     for _ in 0..n {
-        thrust_macros::invariant!(|iter: Range<i64>, iter_old: Range<i64>| iter_old.start <= iter.start); //~ ERROR: mismatched types
+        thrust_macros::invariant!(|iter: Range<i64>, iter_old: Range<i64>|
+            iter_old.start <= iter.start); //~ ERROR: mismatched types
     }
 }
 
 fn produced_of_other_items(n: i64) {
     for _ in 0..n {
-        thrust_macros::invariant!(|iter: Range<i64>, produced: Ghost<Seq<bool>>| produced.len() >= 0); //~ ERROR: mismatched types
+        thrust_macros::invariant!(|iter: Range<i64>, produced: Ghost<Seq<bool>>|
+            produced.len() >= 0); //~ ERROR: mismatched types
     }
 }
 

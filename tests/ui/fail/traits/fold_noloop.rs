@@ -22,24 +22,21 @@ trait Iterator {
 
     
     #[thrust_macros::requires(
-        Self::invariant(self) &&
-        forall(|it: <Self as Model>::Ty|
-        forall(|item|
-            Self::step(self, item, it)
-            ==> forall(|f_final: Closure<F>| thrust_macros::pre!(Mut::new(f, f_final)(init, item)))
-        ))
+        Self::invariant(self)
+        && forall(|it: <Self as Model>::Ty|
+            forall(|item|
+                Self::step(self, item, it)
+                ==> forall(|f_final: Closure<F>|
+                    thrust_macros::pre!(Mut::new(f, f_final)(init, item)))))
     )]
     #[thrust_macros::ensures(
-        exists(|it: <Self as Model>::Ty|
-            Self::completed(Mut::new(self, it)) && result == init
-        ) ||
-        exists(|it: <Self as Model>::Ty|
-        exists(|item|
-        exists(|f_final: Closure<F>|
-            Self::step(self, item, it) &&
-            thrust_macros::pre!(Mut::new(f, f_final)(init, item)) &&
-            thrust_macros::post!(Mut::new(f, f_final)(init, item), result)
-        )))
+        exists(|it: <Self as Model>::Ty| Self::completed(Mut::new(self, it)) && result == init)
+        || exists(|it: <Self as Model>::Ty|
+            exists(|item|
+                exists(|f_final: Closure<F>|
+                    Self::step(self, item, it)
+                    && thrust_macros::pre!(Mut::new(f, f_final)(init, item))
+                    && thrust_macros::post!(Mut::new(f, f_final)(init, item), result))))
     )]
     fn fold<B, F>(mut self, init: B, mut f: F) -> B
     where

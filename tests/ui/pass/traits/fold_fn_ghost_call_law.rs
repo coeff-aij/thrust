@@ -35,19 +35,17 @@ impl<I: Iterator<Item = i64> + Model> Model for Run<I> {
 
 #[thrust_macros::requires(
     I::invariant((*r).0)
-        && (*r).1.len() == 0
-        && (*r).2.len() == 1
-        && (*r).2[0] == init
-        && forall(|a: Int| forall(|x: Int| thrust_macros::pre!(f(a, x))))
+    && (*r).1.len() == 0
+    && (*r).2.len() == 1
+    && (*r).2[0] == init
+    && forall(|a: Int| forall(|x: Int| thrust_macros::pre!(f(a, x))))
 )]
 #[thrust_macros::ensures(
     result == (!r).2[(!r).1.len()]
-        && (!r).2.len() == (!r).1.len() + 1
-        && (!r).2[0] == init
-        && forall(|k: Int|
-            0 <= k && k < (!r).1.len()
-                ==> thrust_macros::post!(f((!r).2[k], (!r).1[k]), (!r).2[k + 1])
-        )
+    && (!r).2.len() == (!r).1.len() + 1
+    && (!r).2[0] == init
+    && forall(|k: Int|
+        0 <= k && k < (!r).1.len() ==> thrust_macros::post!(f((!r).2[k], (!r).1[k]), (!r).2[k + 1]))
 )]
 fn fold<I: Iterator<Item = i64> + Model, F: Fn(i64, i64) -> i64>(
     r: &mut Run<I>,
@@ -59,24 +57,30 @@ fn fold<I: Iterator<Item = i64> + Model, F: Fn(i64, i64) -> i64>(
     let mut acc = init;
     let mut cnt = 0;
     while let Some(x) = rr.iter.next() {
-        thrust_macros::invariant!(
-            |rr: &mut Run<I>, r: FnParam<&mut Run<I>>, f: F, acc: i64, cnt: i32, init: FnParam<i64>|
+        thrust_macros::invariant!(|
+            rr: &mut Run<I>,
+            r: FnParam<&mut Run<I>>,
+            f: F,
+            acc: i64,
+            cnt: i32,
+            init: FnParam<i64>
+        |
             I::invariant((*rr).0)
-                && !rr == !r.at_entry()
-                && 0 <= cnt
-                && (*rr).1.len() == cnt
-                && (*rr).2.len() == (*rr).1.len() + 1
-                && acc == (*rr).2[(*rr).1.len()]
-                && (*rr).2[0] == init.at_entry()
-                && forall(|a: Int| forall(|x: Int| thrust_macros::pre!(f(a, x))))
-                && forall(|k: Int|
-                    0 <= k && k < (*rr).1.len()
-                        ==> thrust_macros::post!(f((*rr).2[k], (*rr).1[k]), (*rr).2[k + 1])
-                )
-        );
+            && !rr == !r.at_entry()
+            && 0 <= cnt
+            && (*rr).1.len() == cnt
+            && (*rr).2.len() == (*rr).1.len() + 1
+            && acc == (*rr).2[(*rr).1.len()]
+            && (*rr).2[0] == init.at_entry()
+            && forall(|a: Int| forall(|x: Int| thrust_macros::pre!(f(a, x))))
+            && forall(|k: Int|
+                0 <= k && k < (*rr).1.len()
+                ==> thrust_macros::post!(f((*rr).2[k], (*rr).1[k]), (*rr).2[k + 1])));
         rr.items = thrust_macros::ghost!(|rr: &mut Run<I>, x: i64| -> Seq<Int> { (*rr).1.push(x) });
         acc = f(acc, x);
-        rr.accs = thrust_macros::ghost!(|rr: &mut Run<I>, acc: i64| -> Seq<Int> { (*rr).2.push(acc) });
+        rr.accs = thrust_macros::ghost!(|rr: &mut Run<I>, acc: i64| -> Seq<Int> {
+            (*rr).2.push(acc)
+        });
         cnt += 1;
     }
     acc
@@ -117,9 +121,7 @@ impl Iterator for Range {
 
     #[thrust_macros::predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
-        self.end == dist.end
-            && self.start == item
-            && self.start + 1 == dist.start
+        self.end == dist.end && self.start == item && self.start + 1 == dist.start
     }
 }
 
@@ -130,14 +132,13 @@ impl Iterator for Range {
 #[thrust_macros::context]
 #[thrust_macros::requires(
     Range::invariant((*r).0)
-        && (*r).0.start == 0 && (*r).0.end == 3
-        && (*r).1.len() == 0
-        && (*r).2.len() == 1
-        && (*r).2[0] == 0
+    && (*r).0.start == 0
+    && (*r).0.end == 3
+    && (*r).1.len() == 0
+    && (*r).2.len() == 1
+    && (*r).2[0] == 0
 )]
-#[thrust_macros::ensures(
-    result == (!r).2[(!r).1.len()] && (!r).2.len() == (!r).1.len() + 1
-)]
+#[thrust_macros::ensures(result == (!r).2[(!r).1.len()] && (!r).2.len() == (!r).1.len() + 1)]
 fn sum_range(r: &mut Run<Range>) -> i64 {
     let f = thrust_macros::closure!(
         requires(true),
@@ -155,7 +156,7 @@ fn sum_range(r: &mut Run<Range>) -> i64 {
 #[thrust_macros::context]
 #[thrust_macros::requires(
     (*r).2.len() == (*r).1.len() + 1
-        && forall(|k: Int| 0 <= k && k < (*r).1.len() ==> (*r).2[k + 1] >= (*r).2[k])
+    && forall(|k: Int| 0 <= k && k < (*r).1.len() ==> (*r).2[k + 1] >= (*r).2[k])
 )]
 #[thrust_macros::ensures((*r).2[(*r).1.len()] >= (*r).2[0])]
 fn monotone_chain<I: Iterator<Item = i64> + Model>(r: &Run<I>) {}
@@ -165,10 +166,11 @@ fn monotone_chain<I: Iterator<Item = i64> + Model>(r: &Run<I>) {}
 #[thrust_macros::context]
 #[thrust_macros::requires(
     Range::invariant((*r).0)
-        && (*r).0.start == 0 && (*r).0.end == 3
-        && (*r).1.len() == 0
-        && (*r).2.len() == 1
-        && (*r).2[0] == 0
+    && (*r).0.start == 0
+    && (*r).0.end == 3
+    && (*r).1.len() == 0
+    && (*r).2.len() == 1
+    && (*r).2[0] == 0
 )]
 #[thrust_macros::ensures(result >= 0)]
 fn sum_range_nonneg(r: &mut Run<Range>) -> i64 {

@@ -22,8 +22,8 @@ impl thrust_models::Model for LayoutData {
 
 #[thrust::trusted]
 #[thrust_macros::requires(forall(|i: usize, d: &&LayoutData|
-    !(0 <= i && i < (*fields).len()
-        && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)) || (**d).niche >= 0))]
+    !(0 <= i && i < (*fields).len() && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d))
+    || (**d).niche >= 0))]
 #[thrust_macros::ensures(true)]
 fn univariant<'a, F: Deref<Target = &'a LayoutData> + Copy>(fields: &Vec<F>) -> i64 {
     unimplemented!()
@@ -34,7 +34,7 @@ fn univariant<'a, F: Deref<Target = &'a LayoutData> + Copy>(fields: &Vec<F>) -> 
 #[thrust_macros::requires(forall(|s: i64| thrust_macros::pre!(tag_to_layout(s))))]
 #[thrust_macros::requires(forall(|s: i64, f: F, d: &&LayoutData|
     !(thrust_macros::post!(tag_to_layout(s), f) && thrust_macros::post!(<F as Deref>::deref(&f), d))
-        || (**d).niche >= 0))]
+    || (**d).niche >= 0))]
 #[thrust_macros::ensures(true)]
 fn layout<'a, F: Deref<Target = &'a LayoutData> + Copy, T: Fn(i64) -> F>(local: F, tag_to_layout: T) -> i64 {
     let mut fields = Vec::new();

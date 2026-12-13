@@ -23,8 +23,8 @@ impl thrust_models::Model for LayoutData {
 
 #[thrust::trusted]
 #[thrust_macros::requires(forall(|i: usize, d: &&LayoutData|
-    !(0 <= i && i < (*fields).len()
-        && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)) || (**d).niche >= 0))]
+    !(0 <= i && i < (*fields).len() && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d))
+    || (**d).niche >= 0))]
 #[thrust_macros::ensures(true)]
 fn univariant<'a, F: Deref<Target = &'a LayoutData> + Copy>(fields: &Vec<F>) -> i64 {
     unimplemented!()

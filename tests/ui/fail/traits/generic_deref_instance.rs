@@ -28,7 +28,8 @@ fn _extern_spec_wrapper_deref(w: &Wrapper) -> &u64 {
     <Wrapper as Deref>::deref(w)
 }
 
-#[thrust_macros::requires(forall(|r: &u64| thrust_macros::post!(<F as Deref>::deref(&x), r) ==> *r > 0))]
+#[thrust_macros::requires(forall(|r: &u64|
+    thrust_macros::post!(<F as Deref>::deref(&x), r) ==> *r > 0))]
 #[thrust_macros::ensures(result > 0)]
 fn read<F: Deref<Target = u64> + Copy>(x: F) -> u64 {
     *x

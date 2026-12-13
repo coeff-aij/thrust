@@ -9,11 +9,7 @@ mod sums {
     #[thrust_macros::logic]
     #[thrust::opaque]
     pub fn tri(n: i64) -> i64 {
-        if n <= 0 {
-            0
-        } else {
-            n + tri(n - 1)
-        }
+        if n <= 0 { 0 } else { n + tri(n - 1) }
     }
 
     #[thrust::reveal]

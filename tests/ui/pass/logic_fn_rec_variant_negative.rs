@@ -6,11 +6,7 @@
 #[thrust_macros::variant(hi - lo - 1)]
 #[thrust_macros::logic]
 fn range_sum(lo: i64, hi: i64) -> i64 {
-    if lo >= hi {
-        0
-    } else {
-        lo + range_sum(lo + 1, hi)
-    }
+    if lo >= hi { 0 } else { lo + range_sum(lo + 1, hi) }
 }
 
 #[thrust_macros::ensures(result == range_sum(lo, hi))]

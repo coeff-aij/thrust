@@ -15,7 +15,9 @@ impl Check for i64 {
     }
 }
 
-#[thrust_macros::requires(i < (*s).len() && j < (*s).len() && 0 < (*(*s)[i]).len() && (*(*s)[i])[0] == 5 && 0 < (*b).len())]
+#[thrust_macros::requires(
+    i < (*s).len() && j < (*s).len() && 0 < (*(*s)[i]).len() && (*(*s)[i])[0] == 5 && 0 < (*b).len()
+)]
 #[thrust_macros::ensures(true)]
 fn go<'a>(s: &mut [&'a mut [i64]], b: &'a mut [i64], i: usize, j: usize) {
     s[i][0].check({

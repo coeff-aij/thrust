@@ -46,7 +46,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -88,9 +89,9 @@ where
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         ((*self).n == 0 && (*self).iter == (!self).iter && (*self).n == (!self).n)
-            || ((*self).n > 0
-                && (*self).n == (!self).n + 1
-                && I::completed(Mut::new((*self).iter, (!self).iter)))
+        || ((*self).n > 0
+            && (*self).n == (!self).n + 1
+            && I::completed(Mut::new((*self).iter, (!self).iter)))
     }
 
     #[thrust_macros::predicate]

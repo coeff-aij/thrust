@@ -11,7 +11,8 @@ trait Iter {
     #[thrust_macros::predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> (Self::produces(*self, i) || Self::produces(!self, i))))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> (Self::produces(*self, i) || Self::produces(!self, i))))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 

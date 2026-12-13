@@ -46,13 +46,15 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     // `collect` delegates to `from_iter`; `self` in the ensures is the entry value.
     #[thrust_macros::requires(Self::invariant(self))]
-    #[thrust_macros::ensures(exists(|pre: <Self as Model>::Ty| exists(|fin: <Self as Model>::Ty|
-        Self::produces(self, result, pre) && Self::completed(Mut::new(pre, fin)))))]
+    #[thrust_macros::ensures(exists(|pre: <Self as Model>::Ty|
+        exists(|fin: <Self as Model>::Ty|
+            Self::produces(self, result, pre) && Self::completed(Mut::new(pre, fin)))))]
     fn collect<B: FromIterator<Self::Item>>(self) -> B
     where
         Self: Sized,
@@ -96,10 +98,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -111,8 +113,9 @@ where
     <A as Model>::Ty: Model<Ty = <A as Model>::Ty>,
 {
     #[thrust_macros::requires(I::invariant(iter))]
-    #[thrust_macros::ensures(exists(|pre: <I as Model>::Ty| exists(|fin: <I as Model>::Ty|
-        I::produces(iter, result, pre) && I::completed(Mut::new(pre, fin)))))]
+    #[thrust_macros::ensures(exists(|pre: <I as Model>::Ty|
+        exists(|fin: <I as Model>::Ty|
+            I::produces(iter, result, pre) && I::completed(Mut::new(pre, fin)))))]
     fn from_iter<I: Iterator<Item = A> + Model>(iter: I) -> Self
     where
         <I as Model>::Ty: Model<Ty = <I as Model>::Ty>;
@@ -130,17 +133,18 @@ where
         I::produces_refl(&it);
         let v: Vec<T> = Vec::new();
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(
-                |it: I, v: Vec<T>, iter: FnParam<I>|
-                I::invariant(it) && I::produces(iter.at_entry(), v, it)
-            );
+            thrust_macros::invariant!(|it: I, v: Vec<T>, iter: FnParam<I>|
+                I::invariant(it) && I::produces(iter.at_entry(), v, it));
         }
         v
     }
 }
 
 #[thrust_macros::requires(start <= end)]
-#[thrust_macros::ensures(result.len() == end - start && forall(|k: Int| 0 <= k && k < result.len() ==> result[k] == start + k))]
+#[thrust_macros::ensures(
+    result.len() == end - start
+    && forall(|k: Int| 0 <= k && k < result.len() ==> result[k] == start + k)
+)]
 fn collect_range(start: u32, end: u32) -> Vec<u32> {
     let r = Range { start, end };
     r.collect::<Vec<u32>>()

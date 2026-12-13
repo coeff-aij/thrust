@@ -16,7 +16,11 @@ use thrust_models::Ghost;
 fn drain() {
     let mut it = 0..3i64;
     for _x in it.by_ref() {
-        thrust_macros::partial_invariant!(|iter: &mut core::ops::Range<i64>, iter_old: Ghost<&mut core::ops::Range<i64>>, produced: Ghost<Seq<Int>>|
+        thrust_macros::partial_invariant!(|
+            iter: &mut core::ops::Range<i64>,
+            iter_old: Ghost<&mut core::ops::Range<i64>>,
+            produced: Ghost<Seq<Int>>
+        |
             (*iter_old).start == 0 && (*iter_old).end == 3);
     }
     assert!(it.start == 2);

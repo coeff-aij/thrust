@@ -27,7 +27,7 @@ impl Model for LayoutData {
 
 #[thrust_macros::requires(forall(|f: F, r: &&LayoutData, n: Niche|
     thrust_macros::post!(<F as Deref>::deref(&f), r) && (**r).largest_niche == Some(n)
-        ==> n.start >= n.end))]
+    ==> n.start >= n.end))]
 #[thrust_macros::ensures(true)]
 fn niche_len<'a, F: Deref<Target = &'a LayoutData> + Copy>(field: F) -> u64 {
     match field.largest_niche {

@@ -52,7 +52,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -79,14 +80,12 @@ impl<T> Wrapped<T> {
 // Rewrite (rewrites.md R8): `collect` with a verified body, in place of `Iterator::collect` into
 // the collection: the collection is what the iterator produced before it completed.
 #[thrust_macros::requires(J::invariant(iter))]
-#[thrust_macros::ensures(
-    exists(|visited: Seq<<T as thrust_models::Model>::Ty>,
-           mid: <J as thrust_models::Model>::Ty,
-           fin: <J as thrust_models::Model>::Ty|
-        J::produces(iter, visited, mid)
-            && J::completed(Mut::new(mid, fin))
-            && result == visited)
-)]
+#[thrust_macros::ensures(exists(|
+    visited: Seq<<T as thrust_models::Model>::Ty>,
+    mid: <J as thrust_models::Model>::Ty,
+    fin: <J as thrust_models::Model>::Ty
+|
+    J::produces(iter, visited, mid) && J::completed(Mut::new(mid, fin)) && result == visited))]
 fn collect_wrapped<T, J>(iter: J) -> Wrapped<T>
 where
     T: thrust_models::Model,
@@ -96,10 +95,8 @@ where
     J::produces_refl(&it);
     let mut v: Vec<T> = Vec::new();
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: J, v: Vec<T>, iter: thrust_models::FnParam<J>|
-                J::invariant(it) && J::produces(iter.at_entry(), v, it)
-        );
+        thrust_macros::invariant!(|it: J, v: Vec<T>, iter: thrust_models::FnParam<J>|
+            J::invariant(it) && J::produces(iter.at_entry(), v, it));
         v.push(x);
     }
     Wrapped::from_raw(v)
@@ -130,10 +127,9 @@ impl<'a, T: thrust_models::Model> Iterator for SliceIter<'a, T>
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool {
         self.0 == o.0
-            && self.1 <= o.1
-            && o.1 <= self.0.len()
-            && visited.len() == o.1 - self.1
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
+        && self.1 <= o.1 && o.1 <= self.0.len()
+        && visited.len() == o.1 - self.1
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
     }
 
     #[thrust_macros::predicate]
@@ -150,8 +146,9 @@ impl<'a, T: thrust_models::Model> SliceIter<'a, T>
     #[thrust_macros::requires(<Self as Iterator>::invariant(*self))]
     #[thrust_macros::ensures(
         <Self as Iterator>::invariant(!self)
-            && (result == None ==> <Self as Iterator>::completed(self))
-            && forall(|x: <&'a T as thrust_models::Model>::Ty| result == Some(x) ==> <Self as Iterator>::produces(*self, Seq::singleton(x), !self))
+        && (result == None ==> <Self as Iterator>::completed(self))
+        && forall(|x: <&'a T as thrust_models::Model>::Ty|
+            result == Some(x) ==> <Self as Iterator>::produces(*self, Seq::singleton(x), !self))
     )]
     fn next_item(&mut self) -> Option<&'a T> {
         None

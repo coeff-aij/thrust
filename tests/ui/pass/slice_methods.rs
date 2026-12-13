@@ -6,10 +6,10 @@
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
     (*result).len() == 4
-        && (*result)[0] == 10
-        && (*result)[1] == 20
-        && (*result)[2] == 30
-        && (*result)[3] == 40
+    && (*result)[0] == 10
+    && (*result)[1] == 20
+    && (*result)[2] == 30
+    && (*result)[3] == 40
 )]
 fn slice() -> &'static [i32] {
     unimplemented!()

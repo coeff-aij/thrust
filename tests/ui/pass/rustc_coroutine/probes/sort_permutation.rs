@@ -106,21 +106,25 @@ impl Model for NicheBias {
 // maxima rustc computes over `fields_excluding_tail` before the sort.
 #[thrust_macros::requires(
     in_memory_order.len() == (*fields).len()
-        && (kind != StructKind::MaybeUnsized || (*fields).len() > 0)
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < in_memory_order.len() && FieldIdx::index_is(in_memory_order[k], i)) || i == k)
-        && forall(|i: USize, n: Niche|
-            !(0 <= i && i < (*fields).len() && (*fields)[i].largest_niche == Some(n))
-                || n.offset + n.size <= (*fields)[i].size)
+    && (kind != StructKind::MaybeUnsized || (*fields).len() > 0)
+    && forall(|k: USize, i: USize|
+        !(0 <= k && k < in_memory_order.len() && FieldIdx::index_is(in_memory_order[k], i))
+        || i == k)
+    && forall(|i: USize, n: Niche|
+        !(0 <= i && i < (*fields).len() && (*fields)[i].largest_niche == Some(n))
+        || n.offset + n.size <= (*fields)[i].size)
 )]
 #[thrust_macros::ensures(
     result.len() == (*fields).len()
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < result.len() && FieldIdx::index_is(result[k], i)) || (0 <= i && i < result.len()))
-        && forall(|k: USize, k2: USize, i: USize|
-            !(0 <= k && k < result.len() && 0 <= k2 && k2 < result.len() && !(k == k2)
-                && FieldIdx::index_is(result[k], i))
-                || !FieldIdx::index_is(result[k2], i))
+    && forall(|k: USize, i: USize|
+        !(0 <= k && k < result.len() && FieldIdx::index_is(result[k], i))
+        || (0 <= i && i < result.len()))
+    && forall(|k: USize, k2: USize, i: USize|
+        !(0 <= k && k < result.len()
+            && 0 <= k2 && k2 < result.len()
+            && !(k == k2)
+            && FieldIdx::index_is(result[k], i))
+        || !FieldIdx::index_is(result[k2], i))
 )]
 fn memory_order<FieldIdx: Idx + Model<Ty: PartialEq>>(
     fields: &Vec<FieldLayout>,
@@ -239,17 +243,18 @@ where
 #[thrust_macros::context]
 #[thrust_macros::requires(
     in_memory_order.len() == (*fields).len()
-        && (*fields).len() <= 4294967295usize
-        && (kind != StructKind::MaybeUnsized || (*fields).len() > 0)
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < in_memory_order.len() && FieldIdx::index_is(in_memory_order[k], i)) || i == k)
-        && forall(|i: USize, n: Niche|
-            !(0 <= i && i < (*fields).len() && (*fields)[i].largest_niche == Some(n))
-                || n.offset + n.size <= (*fields)[i].size)
+    && (*fields).len() <= 4294967295usize
+    && (kind != StructKind::MaybeUnsized || (*fields).len() > 0)
+    && forall(|k: USize, i: USize|
+        !(0 <= k && k < in_memory_order.len() && FieldIdx::index_is(in_memory_order[k], i))
+        || i == k)
+    && forall(|i: USize, n: Niche|
+        !(0 <= i && i < (*fields).len() && (*fields)[i].largest_niche == Some(n))
+        || n.offset + n.size <= (*fields)[i].size)
 )]
 #[thrust_macros::ensures(
     result.len() == (*fields).len()
-        && forall(|k: USize| !(0 <= k && k < result.len()) || result[k] < result.len())
+    && forall(|k: USize| !(0 <= k && k < result.len()) || result[k] < result.len())
 )]
 fn memory_index<FieldIdx: Idx + Model<Ty: PartialEq>>(
     fields: &Vec<FieldLayout>,

@@ -16,5 +16,10 @@ fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) {
     let old1 = thrust_macros::ghost!(|v1: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v1 });
     let old2 = thrust_macros::ghost!(|v2: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v2 });
     v1.extend(v2.into_iter());
-    thrust_macros::proof_assert!(|v1: Vec<u32>, old1: Ghost<Seq<<u32 as Model>::Ty>>, old2: Ghost<Seq<<u32 as Model>::Ty>>| v1 == old1.concat(old2));
+    thrust_macros::proof_assert!(|
+        v1: Vec<u32>,
+        old1: Ghost<Seq<<u32 as Model>::Ty>>,
+        old2: Ghost<Seq<<u32 as Model>::Ty>>
+    |
+        v1 == old1.concat(old2));
 }

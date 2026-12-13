@@ -40,20 +40,19 @@ trait Iterator {
 
     #[thrust_macros::requires(
         Self::invariant(self)
-            && (*h).0.len() == 0
-            && (*h).1.len() == 1
-            && (*h).1[0] == init
-            && forall(|a: <B as Model>::Ty| forall(|x: <Self::Item as Model>::Ty|
-                Self::produces(self, x) ==> thrust_macros::pre!(f(a, x))
-            ))
+        && (*h).0.len() == 0
+        && (*h).1.len() == 1
+        && (*h).1[0] == init
+        && forall(|a: <B as Model>::Ty|
+            forall(|x: <Self::Item as Model>::Ty|
+                Self::produces(self, x) ==> thrust_macros::pre!(f(a, x))))
     )]
     #[thrust_macros::ensures(
         result == (!h).1[(!h).0.len()]
-            && (!h).1.len() == (!h).0.len() + 1
-            && forall(|k: Int|
-                0 <= k && k < (!h).0.len()
-                    ==> thrust_macros::post!(f((!h).1[k], (!h).0[k]), (!h).1[k + 1])
-            )
+        && (!h).1.len() == (!h).0.len() + 1
+        && forall(|k: Int|
+            0 <= k && k < (!h).0.len()
+            ==> thrust_macros::post!(f((!h).1[k], (!h).0[k]), (!h).1[k + 1]))
     )]
     fn fold<B, F>(self, h: &mut History<Self::Item, B>, init: B, f: F) -> B
     where
@@ -67,36 +66,34 @@ trait Iterator {
         let mut acc = init;
         let mut cnt = 0;
         while let Some(x) = self_.next() {
-            thrust_macros::invariant!(
-                |self_: Self,
-                 hh: &mut History<Self::Item, B>,
-                 h: FnParam<&mut History<Self::Item, B>>,
-                 f: F,
-                 acc: B,
-                 cnt: i32|
+            thrust_macros::invariant!(|
+                self_: Self,
+                hh: &mut History<Self::Item, B>,
+                h: FnParam<&mut History<Self::Item, B>>,
+                f: F,
+                acc: B,
+                cnt: i32
+            |
                 Self::invariant(self_)
-                    && !hh == !h.at_entry()
-                    && 0 <= cnt
-                    && (*hh).0.len() == cnt
-                    && (*hh).1.len() == (*hh).0.len() + 1
-                    && acc == (*hh).1[(*hh).0.len()]
-                    && forall(|a: <B as Model>::Ty| forall(|x: <Self::Item as Model>::Ty|
-                        Self::produces(self_, x) ==> thrust_macros::pre!(f(a, x))
-                    ))
-                    && forall(|k: Int|
-                        0 <= k && k < (*hh).0.len()
-                            ==> thrust_macros::post!(f((*hh).1[k], (*hh).0[k]), (*hh).1[k + 1])
-                    )
-            );
-            hh.items = thrust_macros::ghost!(
-                |hh: &mut History<Self::Item, B>, x: Self::Item|
-                    -> Seq<<Self::Item as Model>::Ty> { (*hh).0.push(x) }
-            );
-            hh.accs = thrust_macros::ghost!(
-                |hh: &mut History<Self::Item, B>, acc: B| -> Seq<<B as Model>::Ty> {
-                    (*hh).1.push(acc)
-                }
-            );
+                && !hh == !h.at_entry()
+                && 0 <= cnt
+                && (*hh).0.len() == cnt
+                && (*hh).1.len() == (*hh).0.len() + 1
+                && acc == (*hh).1[(*hh).0.len()]
+                && forall(|a: <B as Model>::Ty|
+                    forall(|x: <Self::Item as Model>::Ty|
+                        Self::produces(self_, x) ==> thrust_macros::pre!(f(a, x))))
+                && forall(|k: Int|
+                    0 <= k && k < (*hh).0.len()
+                    ==> thrust_macros::post!(f((*hh).1[k], (*hh).0[k]), (*hh).1[k + 1])));
+            hh.items = thrust_macros::ghost!(|
+                hh: &mut History<Self::Item, B>,
+                x: Self::Item
+            | -> Seq<<Self::Item as Model>::Ty> { (*hh).0.push(x) });
+            hh.accs = thrust_macros::ghost!(|
+                hh: &mut History<Self::Item, B>,
+                acc: B
+            | -> Seq<<B as Model>::Ty> { (*hh).1.push(acc) });
             acc = f(acc, x);
             cnt += 1;
         }

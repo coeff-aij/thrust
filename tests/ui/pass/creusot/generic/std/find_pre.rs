@@ -49,7 +49,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -86,10 +87,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -117,17 +118,24 @@ impl<B> ControlFlow<B> {
 // completed; `Break(v)` means it produced some items and then `x`, on which a call of the closure
 // from a state reachable from `f` returned `Break(v)`.
 #[thrust_macros::requires(I::invariant(*iter))]
-#[thrust_macros::requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c((), x))))]
+#[thrust_macros::requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c((), x))))]
 #[thrust_macros::ensures(I::invariant(!iter))]
 #[thrust_macros::ensures(
     (result == ControlFlow::Continue(())
         && exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, mid: <I as Model>::Ty|
             I::produces(*iter, s, mid) && I::completed(Mut::new(mid, !iter))))
-    || exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, x: <<I as Iterator>::Item as Model>::Ty, v: <<I as Iterator>::Item as Model>::Ty|
+    || exists(|
+        s: Seq<<<I as Iterator>::Item as Model>::Ty>,
+        x: <<I as Iterator>::Item as Model>::Ty,
+        v: <<I as Iterator>::Item as Model>::Ty
+    |
         result == ControlFlow::Break(v)
-            && I::produces(*iter, s.push(x), !iter)
-            && exists(|c: Closure<F>, d: Closure<F>|
-                thrust_macros::hist_inv!(f, c) && thrust_macros::post!(Mut::new(c, d)((), x), ControlFlow::Break(v)))))]
+        && I::produces(*iter, s.push(x), !iter)
+        && exists(|c: Closure<F>, d: Closure<F>|
+            thrust_macros::hist_inv!(f, c)
+            && thrust_macros::post!(Mut::new(c, d)((), x), ControlFlow::Break(v))))
+)]
 fn try_fold<I, F>(iter: &mut I, init: (), f: F) -> ControlFlow<I::Item>
 where
     I: Iterator + Model,
@@ -140,29 +148,40 @@ where
     let mut g = f;
     I::produces_refl(it);
     // The items `it` produced so far.
-    let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { Seq::empty() });
+    let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+        Seq::empty()
+    });
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: &mut I, g: F, gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, f: FnParam<F>, iter: FnParam<&mut I>|
+        thrust_macros::invariant!(|
+            it: &mut I,
+            g: F,
+            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+            f: FnParam<F>,
+            iter: FnParam<&mut I>
+        |
             !it == !iter.at_entry()
-                && I::invariant(*it)
-                && I::produces(*iter.at_entry(), gs, *it)
-                && thrust_macros::hist_inv!(f.at_entry(), g)
-                && forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c((), x)))
-        );
+            && I::invariant(*it)
+            && I::produces(*iter.at_entry(), gs, *it)
+            && thrust_macros::hist_inv!(f.at_entry(), g)
+            && forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+                thrust_macros::pre!(c((), x))));
         let gx = thrust_macros::ghost!(|x: <I as Iterator>::Item| -> <I as Iterator>::Item { x });
         match g(init, x) {
             ControlFlow::Continue(()) => {}
             ControlFlow::Break(b) => return ControlFlow::Break(b),
         }
-        gs = thrust_macros::ghost!(|gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, gx: Ghost<<I as Iterator>::Item>| -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
+        gs = thrust_macros::ghost!(|
+            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+            gx: Ghost<<I as Iterator>::Item>
+        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
     }
     ControlFlow::Continue(())
 }
 
 // std's `find`, without its postcondition.
 #[thrust_macros::requires(I::invariant(*iter))]
-#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x))))]
+#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c(x))))]
 fn find<I, P>(iter: &mut I, mut predicate: P) -> Option<I::Item>
 where
     I: Iterator + Model,

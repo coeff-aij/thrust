@@ -28,9 +28,9 @@ impl<T: Model> Iterator for Once<T> {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         (visited == Seq::empty() && self == o)
-            || exists(|e: <T as Model>::Ty| {
-                self.0 == Some(e) && visited == Seq::singleton(e) && o.0 == None
-            })
+        || exists(|e: <T as Model>::Ty| {
+            self.0 == Some(e) && visited == Seq::singleton(e) && o.0 == None
+        })
     }
 
     fn next(&mut self) -> Option<T> {

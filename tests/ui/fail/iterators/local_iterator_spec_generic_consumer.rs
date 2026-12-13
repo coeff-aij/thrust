@@ -37,11 +37,9 @@ impl IteratorSpec for Counter {
     #[thrust_macros::predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.end == o.end
-            && self.cur <= o.cur
-            && o.cur <= o.end
-            && visited.len() == o.cur - self.cur
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
+        && self.cur <= o.cur && o.cur <= o.end
+        && visited.len() == o.cur - self.cur
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
     }
 
     #[thrust_macros::predicate]
@@ -62,8 +60,8 @@ impl IteratorSpec for Counter {
 }
 
 #[thrust_macros::requires(I::inv(iter))]
-#[thrust_macros::ensures(exists(|last: I::Ty| exists(|fin: I::Ty|
-    I::produces(iter, result, last) && I::completed(Mut::new(last, fin)))))]
+#[thrust_macros::ensures(exists(|last: I::Ty|
+    exists(|fin: I::Ty| I::produces(iter, result, last) && I::completed(Mut::new(last, fin)))))]
 fn collect<I: IteratorSpec>(iter: I) -> Vec<I::Item>
 where
     I::Item: Model,

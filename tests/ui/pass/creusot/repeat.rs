@@ -31,10 +31,10 @@ impl<A: Clone + Model> Iterator for Repeat<A> {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self == o
-            && forall(|i: Int| {
-                !(0 <= i && i < visited.len())
-                    || thrust_macros::post!(<A as Clone>::clone(&self.element), visited[i])
-            })
+        && forall(|i: Int| {
+            !(0 <= i && i < visited.len())
+            || thrust_macros::post!(<A as Clone>::clone(&self.element), visited[i])
+        })
     }
 
     fn next(&mut self) -> Option<A> {

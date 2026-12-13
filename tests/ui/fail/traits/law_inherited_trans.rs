@@ -47,7 +47,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -89,14 +90,16 @@ where
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         ((*self).n == 0 && (*self).iter == (!self).iter && (*self).n == (!self).n)
-            || ((*self).n > 0
-                && (*self).n == (!self).n + 1
-                && I::completed(Mut::new((*self).iter, (!self).iter)))
+        || ((*self).n > 0
+            && (*self).n == (!self).n + 1
+            && I::completed(Mut::new((*self).iter, (!self).iter)))
     }
 
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
-        visited.len() <= 1 && self.n == o.n + visited.len() && I::produces(self.iter, visited, o.iter)
+        visited.len() <= 1
+        && self.n == o.n + visited.len()
+        && I::produces(self.iter, visited, o.iter)
     }
 }
 
@@ -133,10 +136,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 

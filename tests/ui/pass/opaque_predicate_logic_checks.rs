@@ -17,11 +17,7 @@ mod m {
     #[thrust_macros::logic]
     #[thrust::opaque]
     pub fn f(k: i64) -> i64 {
-        if same(k) > 0 {
-            f(k - 1)
-        } else {
-            0
-        }
+        if same(k) > 0 { f(k - 1) } else { 0 }
     }
 }
 

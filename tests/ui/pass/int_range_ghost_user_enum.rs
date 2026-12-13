@@ -22,9 +22,7 @@ fn take(g: Ghost<E>) {
 #[thrust::callable]
 fn f(x: usize) {
     if x == 0 {
-        let g = thrust_macros::ghost!(|x: usize| -> E {
-            E::A(x)
-        });
+        let g = thrust_macros::ghost!(|x: usize| -> E { E::A(x) });
         take(g);
         assert!(x == 0);
     }

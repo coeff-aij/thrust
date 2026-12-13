@@ -18,8 +18,9 @@ mod common;
 pub use common::Iterator;
 
 #[thrust_macros::requires(I::invariant(it))]
-#[thrust_macros::ensures(exists(|done: <I as Model>::Ty| exists(|fin: <I as Model>::Ty|
-    I::produces(it, result, done) && I::completed(Mut::new(done, fin)))))]
+#[thrust_macros::ensures(exists(|done: <I as Model>::Ty|
+    exists(|fin: <I as Model>::Ty|
+        I::produces(it, result, done) && I::completed(Mut::new(done, fin)))))]
 pub fn collect<I: Iterator>(it: I) -> Vec<I::Item>
 where
     I::Item: Model,
@@ -40,5 +41,6 @@ where
     I::produces(it, prod, fin) ==> forall(|i: Int| 0 <= i && i < prod.len() ==> prod[i] == i)))]
 pub fn collect_example<I: Iterator<Item = u32>>(it: I) {
     let v: Vec<u32> = collect(it);
-    thrust_macros::proof_assert!(|v: Vec<u32>| forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i));
+    thrust_macros::proof_assert!(|v: Vec<u32>|
+        forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i));
 }

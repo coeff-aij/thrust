@@ -8,21 +8,13 @@
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
 fn occ(x: usize, s: &[usize], k: usize) -> usize {
-    if k <= 0 {
-        0
-    } else {
-        occ(x, s, k - 1) + if s[k - 1] == x { 1 } else { 0 }
-    }
+    if k <= 0 { 0 } else { occ(x, s, k - 1) + if s[k - 1] == x { 1 } else { 0 } }
 }
 
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
 fn cnt_lt(s: &[usize], k: usize, b: usize) -> usize {
-    if k <= 0 {
-        0
-    } else {
-        cnt_lt(s, k - 1, b) + if s[k - 1] < b { 1 } else { 0 }
-    }
+    if k <= 0 { 0 } else { cnt_lt(s, k - 1, b) + if s[k - 1] < b { 1 } else { 0 } }
 }
 
 #[thrust_macros::lemma]

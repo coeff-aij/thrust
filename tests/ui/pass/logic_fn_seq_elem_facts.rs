@@ -29,9 +29,11 @@ fn same(x: Layout) -> Layout {
     x
 }
 
-#[thrust_macros::ensures(*result == same(*l)
+#[thrust_macros::ensures(
+    *result == same(*l)
     && forall(|s: Seq<Pair>, i: Int|
-        !(s == (*result).sizes && 0 <= i && i < s.len()) || s[i].0 >= 0))]
+        !(s == (*result).sizes && 0 <= i && i < s.len()) || s[i].0 >= 0)
+)]
 fn get(l: &Layout) -> &Layout {
     l
 }

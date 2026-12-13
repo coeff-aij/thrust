@@ -32,8 +32,10 @@ use thrust_models::forall;
 #[thrust_macros::variant(k)]
 #[thrust_macros::ensures(forall(|m: Int, f: Array<Int, Int>|
     !(0 <= m
-        && forall(|j: Int| !(0 <= j && j < m)
-            || (0 <= f[j] && f[j] < k && (*a)[<u32 as rustc_index::Idx>::index_logic((*fields)[f[j]])] == *e)))
+        && forall(|j: Int|
+            !(0 <= j && j < m)
+            || (0 <= f[j] && f[j] < k
+                && (*a)[<u32 as rustc_index::Idx>::index_logic((*fields)[f[j]])] == *e)))
     || m <= counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k)))]
 fn map_bound_unordered(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize) { //~ ERROR: Unsat
     if k > 0 {
@@ -45,8 +47,12 @@ fn map_bound_unordered(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &
 // name distinct locals (property 2c), and without a proof, so that only the definitions of the
 // counts refute it (two entries naming one local of class `e`: k = 2, n = 1).
 #[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|p: Int| !(0 <= p && p < k) || <u32 as rustc_index::Idx>::index_logic((*fields)[p]) < n))]
-#[thrust_macros::ensures(counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k) <= counts::class_cnt::<u32, u32>(*a, n, *e))]
+#[thrust_macros::requires(forall(|p: Int|
+    !(0 <= p && p < k) || <u32 as rustc_index::Idx>::index_logic((*fields)[p]) < n))]
+#[thrust_macros::ensures(
+    counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k)
+        <= counts::class_cnt::<u32, u32>(*a, n, *e)
+)]
 fn acc_bound_repeated(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize, n: usize) {} //~ ERROR: Unsat
 
 // The fail twin of `acc_bound` with all its premises kept, two entries of class `e`, and a
@@ -54,10 +60,17 @@ fn acc_bound_repeated(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u
 // distinctness premise included, and the counts are evaluated (k = n = 2).
 #[thrust_macros::lemma]
 #[thrust_macros::requires(counts::acc_distinct::<u32, u32, u32, u32>(*fields, *a, *e, k))]
-#[thrust_macros::requires(forall(|p: Int| !(0 <= p && p < k) || <u32 as rustc_index::Idx>::index_logic((*fields)[p]) < n))]
-#[thrust_macros::requires(k == 2 && forall(|p: Int| !(0 <= p && p < k)
-    || (*a)[<u32 as rustc_index::Idx>::index_logic((*fields)[p])] == *e))]
-#[thrust_macros::ensures(counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k) + 1 <= counts::class_cnt::<u32, u32>(*a, n, *e))]
+#[thrust_macros::requires(forall(|p: Int|
+    !(0 <= p && p < k) || <u32 as rustc_index::Idx>::index_logic((*fields)[p]) < n))]
+#[thrust_macros::requires(
+    k == 2
+    && forall(|p: Int|
+        !(0 <= p && p < k) || (*a)[<u32 as rustc_index::Idx>::index_logic((*fields)[p])] == *e)
+)]
+#[thrust_macros::ensures(
+    counts::acc_cnt::<u32, u32, u32, u32>(*fields, *a, *e, k) + 1
+        <= counts::class_cnt::<u32, u32>(*a, n, *e)
+)]
 fn acc_bound_strict(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32, k: usize, n: usize) {} //~ ERROR: Unsat
 
 // The fail twin of `filter_yields_below` with its premise kept and a conclusion one too strong,
@@ -66,9 +79,14 @@ fn acc_bound_strict(fields: &IndexVec<u32, u32>, a: &IndexVec<u32, u32>, e: &u32
 #[thrust_macros::context]
 #[thrust_macros::requires(forall(|p: Int, i: case_study::USize|
     !((*it).0.1 <= p && p < (*it).0.0.len() && L::index_is((*it).0.0[p], i)) || i < n))]
-#[thrust_macros::ensures(forall(|v: Seq<&<L as thrust_models::Model>::Ty>, o: <Filter<core::slice::Iter<'a, L>, P> as thrust_models::Model>::Ty, j: Int|
-    !(<Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::produces(*it, v, o) && 0 <= j && j < v.len())
-        || L::index_logic(*v[j]) + 1 < n))]
+#[thrust_macros::ensures(forall(|
+    v: Seq<&<L as thrust_models::Model>::Ty>,
+    o: <Filter<core::slice::Iter<'a, L>, P> as thrust_models::Model>::Ty,
+    j: Int
+|
+    !(<Filter<core::slice::Iter<'a, L>, P> as IteratorSpec>::produces(*it, v, o)
+        && 0 <= j && j < v.len())
+    || L::index_logic(*v[j]) + 1 < n))]
 #[thrust_macros::lemma]
 fn filter_yields_below_strict<'a, L, P>(it: &Filter<core::slice::Iter<'a, L>, P>, n: usize) //~ ERROR: Unsat
 where

@@ -44,7 +44,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -116,17 +117,20 @@ where
     // Creusot's `match self.iter`, with `other.inner()` read as "`other.iter` is `Ok(k)` or `Err(k)`".
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
-        exists(|g: Ghost<<I as Model>::Ty>| self.iter == Err(g) && visited == Seq::empty() && o.iter == self.iter)
-            || exists(|i: <I as Model>::Ty| exists(|k: <I as Model>::Ty|
+        exists(|g: Ghost<<I as Model>::Ty>|
+            self.iter == Err(g) && visited == Seq::empty() && o.iter == self.iter)
+        || exists(|i: <I as Model>::Ty|
+            exists(|k: <I as Model>::Ty|
                 self.iter == Ok(i)
-                    && (o.iter == Ok(k) || exists(|gk: Ghost<<I as Model>::Ty>| o.iter == Err(gk) && *gk == k))
-                    && I::produces(i, visited, k)))
+                && (o.iter == Ok(k)
+                    || exists(|gk: Ghost<<I as Model>::Ty>| o.iter == Err(gk) && *gk == k))
+                && I::produces(i, visited, k)))
     }
 
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
         exists(|i: <I as Model>::Ty| self.iter == Ok(i) && I::invariant(i))
-            || exists(|g: Ghost<<I as Model>::Ty>| self.iter == Err(g) && I::invariant(*g))
+        || exists(|g: Ghost<<I as Model>::Ty>| self.iter == Err(g) && I::invariant(*g))
     }
 }
 

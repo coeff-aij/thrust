@@ -16,7 +16,11 @@ fn make() -> Vec<i64> {
 #[thrust_macros::ensures(true)]
 fn f() {
     for x in make().iter() {
-        thrust_macros::invariant!(|iter: core::slice::Iter<'_, i64>, iter_old: Ghost<core::slice::Iter<'_, i64>>| true);
+        thrust_macros::invariant!(|
+            iter: core::slice::Iter<'_, i64>,
+            iter_old: Ghost<core::slice::Iter<'_, i64>>
+        |
+            true);
         let _ = x;
         assert!(*x == 2);
     }

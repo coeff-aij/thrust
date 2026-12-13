@@ -10,7 +10,7 @@ use thrust_models::{forall, model::{Closure, Mut}};
     !(thrust_macros::hist_inv!(func, f1)
         && thrust_macros::pre!(f1(e))
         && thrust_macros::post!(Mut::new(f1, f2)(e), b))
-        || thrust_macros::pre!(f2(e - 1))))]
+    || thrust_macros::pre!(f2(e - 1))))]
 fn needs_precondition_preserved<F: FnMut(i64) -> i64>(func: F) {}
 
 fn main() {

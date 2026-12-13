@@ -89,7 +89,8 @@ fn binder_facts(x: i64) {
 fn in_closure(a: usize) -> bool {
     let check = |b: usize| {
         thrust_macros::use_lemma!(forall(|m: usize| dbl_mono(b, m)));
-        thrust_macros::proof_assert!(|b: usize| forall(|k: UInt| 0 <= k && b < k ==> dbl(b) < dbl(k)));
+        thrust_macros::proof_assert!(|b: usize|
+            forall(|k: UInt| 0 <= k && b < k ==> dbl(b) < dbl(k)));
         true
     };
     check(a)

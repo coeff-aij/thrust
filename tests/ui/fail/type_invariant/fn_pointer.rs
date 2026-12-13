@@ -8,7 +8,9 @@ struct Even(i64);
 impl Model for Even { type Ty = Self; }
 impl Invariant for Even {
     #[thrust_macros::predicate]
-    fn invariant(self) -> bool { self.0 % 2 == 0 }
+    fn invariant(self) -> bool {
+        self.0 % 2 == 0
+    }
 }
 fn check(e: Even) { assert!(e.0 % 2 == 0); }
 fn call(f: fn(Even), x: i64) { f(Even(x)) }

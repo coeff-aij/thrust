@@ -21,11 +21,11 @@ fn record_upto(r: &mut Recorder, n: i64) {
     let rr = r;
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |rr: &mut Recorder, r: FnParam<&mut Recorder>, i: i64, n: i64|
-            0 <= i && i <= n && (*rr).1.len() == i && !rr == !r.at_entry()
-        );
-        rr.hist = thrust_macros::ghost!(|rr: &mut Recorder, i: i64| -> Seq<Int> { (*rr).1.push(i) });
+        thrust_macros::invariant!(|rr: &mut Recorder, r: FnParam<&mut Recorder>, i: i64, n: i64|
+            0 <= i && i <= n && (*rr).1.len() == i && !rr == !r.at_entry());
+        rr.hist = thrust_macros::ghost!(|rr: &mut Recorder, i: i64| -> Seq<Int> {
+            (*rr).1.push(i)
+        });
         rr.count += 1;
         i += 1;
     }

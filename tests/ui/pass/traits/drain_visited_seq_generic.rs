@@ -20,9 +20,13 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
-    #[thrust_macros::ensures(forall(|a: <Self as Model>::Ty| forall(|s: Seq<<Self::Item as Model>::Ty>| forall(|i|
-        result == Some(i) && Self::produces(a, s, *self) ==> Self::produces(a, s.push(i), !self)))))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|a: <Self as Model>::Ty|
+        forall(|s: Seq<<Self::Item as Model>::Ty>|
+            forall(|i|
+                result == Some(i) && Self::produces(a, s, *self)
+                ==> Self::produces(a, s.push(i), !self)))))]
     fn next(&mut self) -> Option<Self::Item>;
 
     // What a generic caller needs when `next` reports exhaustion. `completed` is abstract
@@ -31,7 +35,9 @@ where
     // legitimately write to itself on the exhausted path -- but every history that led to the
     // iterator still leads to the one it hands back.
     #[thrust_macros::requires(Self::completed(Mut::new(cur, fin)))]
-    #[thrust_macros::ensures(forall(|b: <Self as Model>::Ty| forall(|s: Seq<<Self::Item as Model>::Ty>| Self::produces(b, s, cur) ==> Self::produces(b, s, fin))))]
+    #[thrust_macros::ensures(forall(|b: <Self as Model>::Ty|
+        forall(|s: Seq<<Self::Item as Model>::Ty>|
+            Self::produces(b, s, cur) ==> Self::produces(b, s, fin))))]
     fn exhaustion_preserves_produces(
         cur: Ghost<<Self as Model>::Ty>,
         fin: Ghost<<Self as Model>::Ty>,
@@ -88,12 +94,10 @@ impl Iterator for Range {
         // && visited.len() == o.start - self.start
         // && forall i. 0 <= i < visited.len() ==> visited[i] == self.start + i
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|zi: Int|
-                !(0 <= zi && zi < visited.len())
-                    || visited[zi] == self.start + zi)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|zi: Int| !(0 <= zi && zi < visited.len()) || visited[zi] == self.start + zi)
     }
 }
 
@@ -121,7 +125,11 @@ where
 }
 
 #[thrust_macros::requires(
-    I::invariant((*r).0) && (*r).1.len() == 1 && (*r).1[0] == (*r).0 && (*r).2.len() == 0 && I::produces((*r).1[0], (*r).2, (*r).0)
+    I::invariant((*r).0)
+    && (*r).1.len() == 1
+    && (*r).1[0] == (*r).0
+    && (*r).2.len() == 0
+    && I::produces((*r).1[0], (*r).2, (*r).0)
 )]
 #[thrust_macros::ensures((!r).1 == (*r).1 && I::produces((!r).1[0], (!r).2, (!r).0))]
 fn drain<I: Iterator + Model>(r: &mut Run<I>)
@@ -132,22 +140,21 @@ where
 {
     let rr = r;
     loop {
-        thrust_macros::invariant!(
-            |rr: &mut Run<I>, r: FnParam<&mut Run<I>>|
+        thrust_macros::invariant!(|rr: &mut Run<I>, r: FnParam<&mut Run<I>>|
             I::invariant((*rr).0)
-                && !rr == !r.at_entry()
-                && (*rr).1 == (*r.at_entry()).1
-                && I::produces((*rr).1[0], (*rr).2, (*rr).0)
-        );
+            && !rr == !r.at_entry()
+            && (*rr).1 == (*r.at_entry()).1
+            && I::produces((*rr).1[0], (*rr).2, (*rr).0));
         let pre = thrust_macros::ghost!(|rr: &mut Run<I>| -> <I as Model>::Ty { (*rr).0 });
         // The snapshot is taken before the match so that `rr` is still live on the exit arm.
         let outcome = rr.iter.next();
         let post = thrust_macros::ghost!(|rr: &mut Run<I>| -> <I as Model>::Ty { (*rr).0 });
         match outcome {
             Some(x) => {
-                rr.produced = thrust_macros::ghost!(
-                    |rr: &mut Run<I>, x: I::Item| -> Seq<<I::Item as Model>::Ty> { (*rr).2.push(x) }
-                );
+                rr.produced = thrust_macros::ghost!(|
+                    rr: &mut Run<I>,
+                    x: I::Item
+                | -> Seq<<I::Item as Model>::Ty> { (*rr).2.push(x) });
             }
             None => {
                 I::exhaustion_preserves_produces(pre, post);

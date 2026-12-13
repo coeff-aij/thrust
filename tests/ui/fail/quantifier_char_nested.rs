@@ -9,7 +9,9 @@ type O9 = Option<Option<Option<Option<Option<Option<Option<Option<Option<char>>>
 
 fn main() {
     let x = 0i64;
-    thrust_macros::assume!(|x: i64| x == 0 && forall(|o: O9| o != Some(Some(Some(Some(Some(Some(Some(Some(Some(char::MAX)))))))))));
+    thrust_macros::assume!(|x: i64|
+        x == 0
+        && forall(|o: O9| o != Some(Some(Some(Some(Some(Some(Some(Some(Some(char::MAX)))))))))));
     //~^ ERROR: cannot all be given their code points
     assert!(x == 1);
 }

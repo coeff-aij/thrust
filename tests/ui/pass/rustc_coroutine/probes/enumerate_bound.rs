@@ -59,7 +59,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     // Creusot's `enumerate` (creusot-std/src/std/iter.rs) without its two requirements, which are
@@ -111,10 +112,10 @@ where
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool {
         visited.len() == o.1 - self.1
-            && exists(|s: Seq<<I::Item as thrust_models::Model>::Ty>|
-                I::produces(self.0, s, o.0)
-                    && s.len() == visited.len()
-                    && forall(|i: USize| !(0 <= i && i < s.len()) || visited[i] == (self.1 + i, s[i])))
+        && exists(|s: Seq<<I::Item as thrust_models::Model>::Ty>|
+            I::produces(self.0, s, o.0)
+            && s.len() == visited.len()
+            && forall(|i: USize| !(0 <= i && i < s.len()) || visited[i] == (self.1 + i, s[i])))
     }
 
     #[thrust_macros::predicate]
@@ -168,9 +169,9 @@ impl Iterator for BitIter {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool {
         self.0 == o.0
-            && o.1 == self.1 + visited.len()
-            && o.1 <= self.0
-            && forall(|i: USize| !(0 <= i && i < visited.len()) || visited[i] < self.0)
+        && o.1 == self.1 + visited.len()
+        && o.1 <= self.0
+        && forall(|i: USize| !(0 <= i && i < visited.len()) || visited[i] < self.0)
     }
 
     #[thrust_macros::predicate]
@@ -186,8 +187,9 @@ impl BitIter {
     #[thrust_macros::requires(<Self as Iterator>::invariant(*self))]
     #[thrust_macros::ensures(
         <Self as Iterator>::invariant(!self)
-            && (result == None ==> <Self as Iterator>::completed(self))
-            && forall(|x: <usize as thrust_models::Model>::Ty| result == Some(x) ==> <Self as Iterator>::produces(*self, Seq::singleton(x), !self))
+        && (result == None ==> <Self as Iterator>::completed(self))
+        && forall(|x: <usize as thrust_models::Model>::Ty|
+            result == Some(x) ==> <Self as Iterator>::produces(*self, Seq::singleton(x), !self))
     )]
     fn next_bit(&mut self) -> Option<usize> {
         None

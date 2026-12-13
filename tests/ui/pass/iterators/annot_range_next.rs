@@ -53,17 +53,15 @@ impl Iterator for Range {
         // (tuple_proj<Int-Int>.0 self) is equivalent to self.start
         // !(*self.start < *self.end) && *self == !self is written as following:
         !((*self).start < (*self).end)
-            && (*self).start == (!self).start
-            && (*self).end == (!self).end
+        && (*self).start == (!self).start
+        && (*self).end == (!self).end
     }
 
     #[thrust_macros::predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // self.end == dist.end && self.start == item && self.start + 1 == dist.start
         // is written as following:
-        self.end == dist.end
-            && self.start == item
-            && self.start + 1 == dist.start
+        self.end == dist.end && self.start == item && self.start + 1 == dist.start
     }
 }
 

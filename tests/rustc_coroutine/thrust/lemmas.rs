@@ -38,7 +38,8 @@ impl<I: Idx + thrust_models::Model> IndexSeq for IndexVec<u32, I> {
 /// are at least `b`.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(b <= n && distinct::<IndexVec<u32, I>>(s, n))]
-#[thrust_macros::requires(forall(|p: USize, i: USize| 0 <= p && p < n && <I as Idx>::index_is(s[p], i) ==> i < n))]
+#[thrust_macros::requires(forall(|p: USize, i: USize|
+    0 <= p && p < n && <I as Idx>::index_is(s[p], i) ==> i < n))]
 #[thrust_macros::ensures(cnt_ge::<IndexVec<u32, I>>(s, n, b) <= n - b)]
 pub fn permutation_split_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize, b: usize) {
     below_at_least(s, n, b);
@@ -47,10 +48,9 @@ pub fn permutation_split_le<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32
 
 /// `distinct` from injectivity stated by `index_is`, as univariant's `arbitrary_of` states it.
 #[thrust_macros::lemma]
-#[thrust_macros::requires(
-    forall(|k: USize, k2: USize, i: USize|
-        0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && <I as Idx>::index_is(s[k], i) ==> !<I as Idx>::index_is(s[k2], i))
-)]
+#[thrust_macros::requires(forall(|k: USize, k2: USize, i: USize|
+    0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && <I as Idx>::index_is(s[k], i)
+    ==> !<I as Idx>::index_is(s[k2], i)))]
 #[thrust_macros::ensures(distinct::<IndexVec<u32, I>>(s, n))]
 pub fn distinct_of_injective<I: Idx + thrust_models::Model>(s: Ghost<IndexVec<u32, I>>, n: usize) {
 }

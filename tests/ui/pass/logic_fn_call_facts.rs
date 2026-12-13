@@ -8,11 +8,7 @@
 #[thrust_macros::logic]
 #[thrust_macros::variant(n)]
 fn cnt(n: usize) -> usize {
-    if n <= 0 {
-        0
-    } else {
-        cnt(n - 1) + 1
-    }
+    if n <= 0 { 0 } else { cnt(n - 1) + 1 }
 }
 
 #[thrust_macros::logic]

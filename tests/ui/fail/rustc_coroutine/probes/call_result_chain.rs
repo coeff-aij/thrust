@@ -34,9 +34,11 @@ use rustc_abi::{
     TargetDataLayout,
 };
 
-#[thrust_macros::requires((*dl).default_address_space_pointer_spec.pointer_size.raw == 2
+#[thrust_macros::requires(
+    (*dl).default_address_space_pointer_spec.pointer_size.raw == 2
     || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
-    || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8)]
+    || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8
+)]
 #[thrust_macros::ensures(true)]
 fn place_field(
     offset: Size,
@@ -61,10 +63,12 @@ fn place_field(
     Ok((offset, align, max_repr_align))
 }
 
-#[thrust_macros::requires(C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+#[thrust_macros::requires(
+    C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
     || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
     || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
-    || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 16)]
+    || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 16
+)]
 #[thrust_macros::ensures(true)]
 fn place_fields<C: HasDataLayout>(
     calc: &LayoutCalculator<C>,
@@ -82,7 +86,8 @@ fn place_fields<C: HasDataLayout>(
     let mut offset = Size::ZERO;
     let mut i = 0;
     while i < fields.len() {
-        thrust_macros::invariant!(|dl: &TargetDataLayout| (*dl).default_address_space_pointer_spec.pointer_size.raw == 2
+        thrust_macros::invariant!(|dl: &TargetDataLayout|
+            (*dl).default_address_space_pointer_spec.pointer_size.raw == 2
             || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
             || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8);
         (offset, align, max_repr_align) =

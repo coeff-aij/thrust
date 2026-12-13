@@ -4,9 +4,7 @@
 
 #[thrust::trusted]
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures(
-    (*result).len() > 0 && (*result)[0] == 10
-)]
+#[thrust_macros::ensures((*result).len() > 0 && (*result)[0] == 10)]
 fn slice() -> &'static mut [i32] {
     unimplemented!()
 }

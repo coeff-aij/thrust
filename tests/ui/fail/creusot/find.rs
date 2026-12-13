@@ -43,7 +43,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -80,10 +81,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -93,20 +94,20 @@ impl Iterator for Range {
 #[thrust_macros::requires(start <= end)]
 #[thrust_macros::ensures(
     forall(|x: Int| result == Some(x) ==> (x >= k && start <= x && x < end))
-        // Fail twin: `end < k` here (not `<=`) is unsat at `end == k`, where `find` still
-        // returns `None` (no item reached `k`). The `x > k` mutation on the other clause, the
-        // form `filter`'s fail twin uses, is unsat too, but PCSat's default and share-args
-        // configurations both time out disproving it (a quantifier over the `Some` payload);
-        // this clause's violation is the one the solver settles quickly, so it is the one kept.
-        && (result == None ==> (end < k || end <= start))
+    // Fail twin: `end < k` here (not `<=`) is unsat at `end == k`, where `find` still
+    // returns `None` (no item reached `k`). The `x > k` mutation on the other clause, the
+    // form `filter`'s fail twin uses, is unsat too, but PCSat's default and share-args
+    // configurations both time out disproving it (a quantifier over the `Some` payload);
+    // this clause's violation is the one the solver settles quickly, so it is the one kept.
+    && (result == None ==> (end < k || end <= start))
 )]
 fn find(start: isize, end: isize, k: isize) -> Option<isize> {
     let mut it = Range { start, end };
     while let Some(x) = it.next() {
         thrust_macros::invariant!(|it: Range, start: FnParam<isize>, end: FnParam<isize>, k: isize|
             it.start >= start.at_entry()
-                && it.end == end.at_entry()
-                && (it.start <= start.at_entry() || it.start <= k));
+            && it.end == end.at_entry()
+            && (it.start <= start.at_entry() || it.start <= k));
         if x >= k {
             return Some(x);
         }

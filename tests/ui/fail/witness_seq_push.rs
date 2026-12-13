@@ -23,8 +23,11 @@ fn sum_first(ts: Seq<Int>, k: UInt) -> Int {
 fn weight<F: core::ops::Deref<Target = u64> + Copy + Model>(s: Seq<<F as Model>::Ty>, w: UInt) -> bool {
     exists(|ts: Seq<Int>|
         ts.len() == s.len()
-            && forall(|i: Int, d: &u64| !(0 <= i && i < s.len() && thrust_macros::post!(<F as core::ops::Deref>::deref(&s[i]), d)) || ts[i] == *d)
-            && w == sum_first(ts, ts.len()))
+        && forall(|i: Int, d: &u64|
+            !(0 <= i && i < s.len()
+                && thrust_macros::post!(<F as core::ops::Deref>::deref(&s[i]), d))
+            || ts[i] == *d)
+        && w == sum_first(ts, ts.len()))
 }
 
 #[thrust_macros::lemma]
@@ -38,7 +41,8 @@ fn sum_first_push(ts: Ghost<Seq<Int>>, x: i64, k: usize) {
 }
 
 #[thrust_macros::requires(weight::<F>(*s, w))]
-#[thrust_macros::requires(forall(|d: &u64| !thrust_macros::post!(<F as core::ops::Deref>::deref(x), d) || *d == wx))]
+#[thrust_macros::requires(forall(|d: &u64|
+    !thrust_macros::post!(<F as core::ops::Deref>::deref(x), d) || *d == wx))]
 #[thrust_macros::ensures(weight::<F>((*s).push(*x), w + wx))]
 fn weight_push<F: core::ops::Deref<Target = u64> + Copy + Model>(s: &Vec<F>, x: &F, wx: i64, w: u64) {
     let ts = thrust_macros::choose!(|s: &Vec<F>, w: u64| -> Seq<Int> { weight::<F>(*s, w) });
