@@ -448,26 +448,10 @@ pub fn body_args<'tcx>(
 /// Whether `def_id` comes from the injected `std.rs`.
 pub fn is_injected_std(tcx: mir_ty::TyCtxt<'_>, def_id: LocalDefId) -> bool {
     let span = tcx.def_span(def_id);
-    if matches!(
+    matches!(
         tcx.sess.source_map().span_to_filename(span),
         rustc_span::FileName::Custom(name) if name == crate::INJECTED_STD_FILE_NAME
-    ) {
-        return true;
-    }
-    // Prototype: under THRUST_CRATE_CONTEXT the crate passes through a proc macro, which gives
-    // the injected items the span of the crate; the `#[allow(warnings)]` the driver puts on each
-    // injected item (or an enclosing one) still identifies them.
-    let mut current = Some(def_id);
-    while let Some(def) = current {
-        if tcx
-            .get_attrs(def.to_def_id(), rustc_span::sym::allow)
-            .any(|attr| format!("{:?}", attr.meta_item_list()).contains("warnings"))
-        {
-            return true;
-        }
-        current = tcx.opt_local_parent(def);
-    }
-    false
+    )
 }
 
 /// Whether `def_id` is `#[thrust::ignored]`, so that its body is not analyzed.
