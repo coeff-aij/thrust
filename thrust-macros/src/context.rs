@@ -545,29 +545,22 @@ fn is_use_lemma(path: &syn::Path) -> bool {
         .is_some_and(|segment| segment.ident == "use_lemma")
 }
 
-/// Whether `tokens` hold a call of `ghost!` or `choose!`, which a `use_lemma!` passes a value made
-/// by to its lemma.
+/// Whether the arguments of a `use_lemma!` hold a macro that takes the context (a `ghost!` that
+/// makes a value of the lemma's, say), by the list [`context_carrying_form`] gives, which the
+/// driver's rule (`context_inject.rs`) uses the names of too.
 fn mentions_formula_macro(tokens: TokenStream2) -> bool {
-    let mut previous_name = false;
-    for tree in tokens {
-        match tree {
-            proc_macro2::TokenTree::Ident(ident) => {
-                previous_name = ident == "ghost" || ident == "choose";
-                continue;
-            }
-            proc_macro2::TokenTree::Punct(punct) if previous_name && punct.as_char() == '!' => {
-                return true;
-            }
-            proc_macro2::TokenTree::Group(group) if mentions_formula_macro(group.stream()) => {
-                return true;
-            }
-            proc_macro2::TokenTree::Group(_)
-            | proc_macro2::TokenTree::Punct(_)
-            | proc_macro2::TokenTree::Literal(_) => {}
+    struct Finder(bool);
+    impl<'ast> syn::visit::Visit<'ast> for Finder {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.0 |= context_carrying_form(&mac.path).is_some();
         }
-        previous_name = false;
     }
-    false
+    let Ok(call) = syn::parse2::<syn::Expr>(tokens) else {
+        return false;
+    };
+    let mut finder = Finder(false);
+    syn::visit::Visit::visit_expr(&mut finder, &call);
+    finder.0
 }
 
 /// A reference to a labelled loop's ghost left in `mac`, a formula macro, once the loops around

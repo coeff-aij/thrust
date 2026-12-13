@@ -220,11 +220,10 @@ pub fn expand_use_lemma_with_context(input: TokenStream) -> TokenStream {
         Ok(parsed) => parsed,
         Err(e) => return e.to_compile_error().into(),
     };
-    let mut call = syn::Expr::Call(call);
-    context.inject_into(&mut call);
-    let syn::Expr::Call(call) = call else {
-        unreachable!("the context rewrites the macros inside a call, not the call itself")
-    };
+    let mut call = call;
+    for arg in &mut call.args {
+        context.inject_into(arg);
+    }
     expand_use_call(call)
 }
 
