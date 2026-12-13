@@ -54,7 +54,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -92,10 +93,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -114,24 +115,37 @@ where
     <B as Model>::Ty: Model<Ty = <B as Model>::Ty>,
 {
     I::produces(iter, s, it)
-        && accs.len() == s.len() + 1
-        && fs.len() == s.len() + 1
-        && accs[0] == init
-        && fs[0] == f
-        && thrust_macros::hist_inv!(f, fs[s.len()])
-        && forall(|k: Int| !(0 <= k && k < s.len())
-            || (thrust_macros::hist_inv!(f, fs[k])
-                && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(accs[k], s[k], s.subsequence(0, k)), Some(accs[k + 1]))))
+    && accs.len() == s.len() + 1
+    && fs.len() == s.len() + 1
+    && accs[0] == init
+    && fs[0] == f
+    && thrust_macros::hist_inv!(f, fs[s.len()])
+    && forall(|k: Int|
+        !(0 <= k && k < s.len())
+        || (thrust_macros::hist_inv!(f, fs[k])
+            && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(accs[k], s[k], s.subsequence(0, k)), Some(accs[k + 1]))))
 }
 
 // The chain extended by one item: the next item `x`, the call's result `r` and the closure's state
 // after it, `g`, pushed onto the three sequences.
 #[thrust_macros::context]
-#[thrust_macros::ensures(forall(|iter: <I as Model>::Ty, init: <B as Model>::Ty, f: Closure<F>, s: Seq<<<I as Iterator>::Item as Model>::Ty>, it: <I as Model>::Ty, accs: Seq<<B as Model>::Ty>, fs: Seq<Closure<F>>, x: <<I as Iterator>::Item as Model>::Ty, it2: <I as Model>::Ty, r: <B as Model>::Ty, g: Closure<F>|
+#[thrust_macros::ensures(forall(|
+    iter: <I as Model>::Ty,
+    init: <B as Model>::Ty,
+    f: Closure<F>,
+    s: Seq<<<I as Iterator>::Item as Model>::Ty>,
+    it: <I as Model>::Ty,
+    accs: Seq<<B as Model>::Ty>,
+    fs: Seq<Closure<F>>,
+    x: <<I as Iterator>::Item as Model>::Ty,
+    it2: <I as Model>::Ty,
+    r: <B as Model>::Ty,
+    g: Closure<F>
+|
     !(try_fold_chain::<I, B, F>(iter, init, f, s, it, accs, fs)
         && I::produces(it, Seq::singleton(x), it2)
         && thrust_macros::post!(Mut::new(fs[s.len()], g)(accs[s.len()], x, s), Some(r)))
-        || try_fold_chain::<I, B, F>(iter, init, f, s.push(x), it2, accs.push(r), fs.push(g))))]
+    || try_fold_chain::<I, B, F>(iter, init, f, s.push(x), it2, accs.push(r), fs.push(g))))]
 fn try_fold_chain_push<I, B, F>()
 where
     I: Iterator + Model,
@@ -146,17 +160,42 @@ where
 
 #[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(*iter))]
-#[thrust_macros::requires(forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, it: <I as Model>::Ty, accs: Seq<<B as Model>::Ty>, fs: Seq<Closure<F>>, x: <<I as Iterator>::Item as Model>::Ty, it2: <I as Model>::Ty|
-    !(try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs) && I::produces(it, Seq::singleton(x), it2))
-        || thrust_macros::pre!(fs[s.len()](accs[s.len()], x, s))))]
-#[thrust_macros::ensures(forall(|r: <B as Model>::Ty| !(result == Some(r)) || exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, it: <I as Model>::Ty, accs: Seq<<B as Model>::Ty>, fs: Seq<Closure<F>>|
-    try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs)
+#[thrust_macros::requires(forall(|
+    s: Seq<<<I as Iterator>::Item as Model>::Ty>,
+    it: <I as Model>::Ty,
+    accs: Seq<<B as Model>::Ty>,
+    fs: Seq<Closure<F>>,
+    x: <<I as Iterator>::Item as Model>::Ty,
+    it2: <I as Model>::Ty
+|
+    !(try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs)
+        && I::produces(it, Seq::singleton(x), it2))
+    || thrust_macros::pre!(fs[s.len()](accs[s.len()], x, s))))]
+#[thrust_macros::ensures(forall(|r: <B as Model>::Ty|
+    !(result == Some(r))
+    || exists(|
+        s: Seq<<<I as Iterator>::Item as Model>::Ty>,
+        it: <I as Model>::Ty,
+        accs: Seq<<B as Model>::Ty>,
+        fs: Seq<Closure<F>>
+    |
+        try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs)
         && accs[s.len()] == r
         && I::completed(Mut::new(it, !iter)))))]
-#[thrust_macros::ensures(!(result == None) || exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, it: <I as Model>::Ty, accs: Seq<<B as Model>::Ty>, fs: Seq<Closure<F>>, x: <<I as Iterator>::Item as Model>::Ty, g: Closure<F>|
-    try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs)
+#[thrust_macros::ensures(
+    !(result == None)
+    || exists(|
+        s: Seq<<<I as Iterator>::Item as Model>::Ty>,
+        it: <I as Model>::Ty,
+        accs: Seq<<B as Model>::Ty>,
+        fs: Seq<Closure<F>>,
+        x: <<I as Iterator>::Item as Model>::Ty,
+        g: Closure<F>
+    |
+        try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs)
         && I::produces(it, Seq::singleton(x), !iter)
-        && thrust_macros::post!(Mut::new(fs[s.len()], g)(accs[s.len()], x, s), None::<<B as Model>::Ty>)))]
+        && thrust_macros::post!(Mut::new(fs[s.len()], g)(accs[s.len()], x, s), None::<<B as Model>::Ty>))
+)]
 fn try_fold<I, B, F>(iter: &mut I, init: B, f: F) -> Option<B>
 where
     I: Iterator + Model,
@@ -172,21 +211,57 @@ where
     let mut g = f;
     I::produces_refl(it);
     // The chain so far: the produced items, the accumulators and the closure states.
-    let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { Seq::empty() });
-    let mut gaccs = thrust_macros::ghost!(|accum: B| -> Seq<<B as Model>::Ty> { Seq::singleton(accum) });
+    let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+        Seq::empty()
+    });
+    let mut gaccs = thrust_macros::ghost!(|accum: B| -> Seq<<B as Model>::Ty> {
+        Seq::singleton(accum)
+    });
     let mut gfs = thrust_macros::ghost!(|g: F| -> Seq<Closure<F>> { Seq::singleton(g) });
     loop {
-        thrust_macros::invariant!(
-            |it: &mut I, accum: B, g: F, gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, gaccs: Ghost<Seq<<B as Model>::Ty>>, gfs: Ghost<Seq<Closure<F>>>, iter: FnParam<&mut I>, init: FnParam<B>, f: FnParam<F>|
+        thrust_macros::invariant!(|
+            it: &mut I,
+            accum: B,
+            g: F,
+            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+            gaccs: Ghost<Seq<<B as Model>::Ty>>,
+            gfs: Ghost<Seq<Closure<F>>>,
+            iter: FnParam<&mut I>,
+            init: FnParam<B>,
+            f: FnParam<F>
+        |
             !it == !iter.at_entry()
-                && I::invariant(*it)
-                && forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>, it1: <I as Model>::Ty, accs: Seq<<B as Model>::Ty>, fs: Seq<Closure<F>>, x: <<I as Iterator>::Item as Model>::Ty, it2: <I as Model>::Ty|
-                    !(try_fold_chain::<I, B, F>(*iter.at_entry(), init.at_entry(), f.at_entry(), s, it1, accs, fs) && I::produces(it1, Seq::singleton(x), it2))
-                        || thrust_macros::pre!(fs[s.len()](accs[s.len()], x, s)))
-                && try_fold_chain::<I, B, F>(*iter.at_entry(), init.at_entry(), f.at_entry(), gs, *it, gaccs, gfs)
-                && gaccs[gs.len()] == accum
-                && gfs[gs.len()] == g
-        );
+            && I::invariant(*it)
+            && forall(|
+                s: Seq<<<I as Iterator>::Item as Model>::Ty>,
+                it1: <I as Model>::Ty,
+                accs: Seq<<B as Model>::Ty>,
+                fs: Seq<Closure<F>>,
+                x: <<I as Iterator>::Item as Model>::Ty,
+                it2: <I as Model>::Ty
+            |
+                !(try_fold_chain::<I, B, F>(
+                        *iter.at_entry(),
+                        init.at_entry(),
+                        f.at_entry(),
+                        s,
+                        it1,
+                        accs,
+                        fs
+                    )
+                    && I::produces(it1, Seq::singleton(x), it2))
+                || thrust_macros::pre!(fs[s.len()](accs[s.len()], x, s)))
+            && try_fold_chain::<I, B, F>(
+                *iter.at_entry(),
+                init.at_entry(),
+                f.at_entry(),
+                gs,
+                *it,
+                gaccs,
+                gfs
+            )
+            && gaccs[gs.len()] == accum
+            && gfs[gs.len()] == g);
         match it.next() {
             None => {
                 // Keeps the chain live at the loop header.
@@ -194,12 +269,23 @@ where
                 return Some(accum);
             }
             Some(x) => {
-                let gx = thrust_macros::ghost!(|x: <I as Iterator>::Item| -> <I as Iterator>::Item { x });
+                let gx = thrust_macros::ghost!(|x: <I as Iterator>::Item| -> <I as Iterator>::Item {
+                    x
+                });
                 accum = g(accum, x, gs)?;
                 try_fold_chain_push::<I, B, F>();
-                let ngs = thrust_macros::ghost!(|gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, gx: Ghost<<I as Iterator>::Item>| -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
-                let ngaccs = thrust_macros::ghost!(|gaccs: Ghost<Seq<<B as Model>::Ty>>, accum: B| -> Seq<<B as Model>::Ty> { gaccs.push(accum) });
-                let ngfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, g: F| -> Seq<Closure<F>> { gfs.push(g) });
+                let ngs = thrust_macros::ghost!(|
+                    gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+                    gx: Ghost<<I as Iterator>::Item>
+                | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
+                let ngaccs = thrust_macros::ghost!(|
+                    gaccs: Ghost<Seq<<B as Model>::Ty>>,
+                    accum: B
+                | -> Seq<<B as Model>::Ty> { gaccs.push(accum) });
+                let ngfs = thrust_macros::ghost!(|
+                    gfs: Ghost<Seq<Closure<F>>>,
+                    g: F
+                | -> Seq<Closure<F>> { gfs.push(g) });
                 // Keeps the previous chain live at the snapshots above.
                 let _live = (&gs, &gaccs, &gfs, &gx);
                 gs = ngs;

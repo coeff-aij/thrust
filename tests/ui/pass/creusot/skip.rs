@@ -43,36 +43,42 @@ where
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         (!self).n == 0
-            && exists(|s: Seq<<Self::Item as Model>::Ty>| exists(|i: <I as Model>::Ty|
+        && exists(|s: Seq<<Self::Item as Model>::Ty>|
+            exists(|i: <I as Model>::Ty|
                 s.len() <= (*self).n
-                    && I::produces((*self).iter, s, i)
-                    && I::completed(Mut::new(i, (!self).iter))))
+                && I::produces((*self).iter, s, i)
+                && I::completed(Mut::new(i, (!self).iter))))
     }
 
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         (visited.len() == 0 && self == o)
-            || (o.n == 0
-                && visited.len() > 0
-                && exists(|s: Seq<<Self::Item as Model>::Ty>|
-                    s.len() == self.n
-                        && I::produces(self.iter, s.concat(visited), o.iter)))
+        || (o.n == 0
+            && visited.len() > 0
+            && exists(|s: Seq<<Self::Item as Model>::Ty>|
+                s.len() == self.n && I::produces(self.iter, s.concat(visited), o.iter)))
     }
 
     fn next(&mut self) -> Option<I::Item> {
         let old_self = thrust_macros::ghost!(|self: &mut Self| -> Self { *self });
         let mut n = std::mem::take(&mut self.n);
-        let mut skipped = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { Seq::empty() });
+        let mut skipped = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+            Seq::empty()
+        });
         loop {
-            thrust_macros::invariant!(
-                |self: &mut Self, n: usize, old_self: Ghost<Self>, skipped: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, old!(self): &mut Self|
-                    skipped.len() + n == old_self.n
-                        && I::produces(old_self.iter, skipped, (*self).iter)
-                        && (*self).n == 0
-                        && I::invariant((*self).iter)
-                        && !self == !old!(self)
-                        && old_self == *old!(self)
-            );
+            thrust_macros::invariant!(|
+                self: &mut Self,
+                n: usize,
+                old_self: Ghost<Self>,
+                skipped: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+                old!(self): &mut Self
+            |
+                skipped.len() + n == old_self.n
+                && I::produces(old_self.iter, skipped, (*self).iter)
+                && (*self).n == 0
+                && I::invariant((*self).iter)
+                && !self == !old!(self)
+                && old_self == *old!(self));
             let r = self.iter.next();
             if n == 0 || r.is_none() {
                 return r;

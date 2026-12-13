@@ -31,9 +31,10 @@ impl<I: Iterator> Iterator for Fuse<I> {
     #[thrust_macros::predicate]
     fn completed(&mut self) -> bool {
         ((*self).iter == None
-            || exists(|i: <I as Model>::Ty| exists(|j: <I as Model>::Ty|
-                (*self).iter == Some(i) && I::completed(Mut::new(i, j)))))
-            && (!self).iter == None
+            || exists(|i: <I as Model>::Ty|
+                exists(|j: <I as Model>::Ty|
+                    (*self).iter == Some(i) && I::completed(Mut::new(i, j)))))
+        && (!self).iter == None
     }
 
     #[thrust_macros::predicate]

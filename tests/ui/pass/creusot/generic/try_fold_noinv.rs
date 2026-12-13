@@ -50,7 +50,8 @@ where
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(Self::invariant(!self))]
     #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[thrust_macros::ensures(forall(|i|
+        result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -88,10 +89,10 @@ impl Iterator for Range {
     #[thrust_macros::predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && (!(visited.len() > 0) || o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
@@ -99,8 +100,17 @@ impl Iterator for Range {
 // every state, and each `Some` it returns there stays in `[0, bound]`, so a `Some` result does too.
 #[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(iter) && 0 <= init && init <= bound)]
-#[thrust_macros::requires(forall(|c: Closure<F>, a: isize, x: <<I as Iterator>::Item as Model>::Ty| (0 <= a && a <= bound) ==> thrust_macros::pre!(c(a, x))))]
-#[thrust_macros::requires(forall(|c: Closure<F>, d: Closure<F>, a: isize, x: <<I as Iterator>::Item as Model>::Ty, s: Int| (0 <= a && a <= bound && thrust_macros::post!(Mut::new(c, d)(a, x), Some(s))) ==> (0 <= s && s <= bound)))]
+#[thrust_macros::requires(forall(|c: Closure<F>, a: isize, x: <<I as Iterator>::Item as Model>::Ty|
+    (0 <= a && a <= bound) ==> thrust_macros::pre!(c(a, x))))]
+#[thrust_macros::requires(forall(|
+    c: Closure<F>,
+    d: Closure<F>,
+    a: isize,
+    x: <<I as Iterator>::Item as Model>::Ty,
+    s: Int
+|
+    (0 <= a && a <= bound && thrust_macros::post!(Mut::new(c, d)(a, x), Some(s)))
+    ==> (0 <= s && s <= bound)))]
 #[thrust_macros::ensures(forall(|s: Int| result == Some(s) ==> (0 <= s && s <= bound)))]
 fn try_fold<I, F>(iter: I, init: isize, bound: isize, mut f: F) -> Option<isize>
 where
