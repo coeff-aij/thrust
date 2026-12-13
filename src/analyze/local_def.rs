@@ -838,9 +838,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
         for site in self.type_invariant_sites(sig) {
-            let Some(pred) = self.type_invariant_pred(site.ty) else {
-                continue;
-            };
             let term = match site.position {
                 InvariantPosition::Param(idx) => {
                     let param_idx = rty::FunctionParamIdx::from_usize(idx);
@@ -868,11 +865,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     }
                 }
             };
-            let atom = type_invariant_atom(&pred, term);
+            let Some(invariant) = self
+                .ctx
+                .type_invariant_formula(site.ty, term, self.owner_fn_id)
+            else {
+                continue;
+            };
             if site.is_required() {
-                requires.push(atom);
+                requires.push(invariant);
             } else {
-                ensures.push(atom);
+                ensures.push(invariant);
             }
         }
         if let Some(last_idx) = fn_ty.params.last_index() {
@@ -956,11 +958,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         sites
             .into_iter()
-            .filter(|site| {
-                self.ctx
-                    .type_invariant_instance(site.ty, self.owner_fn_id)
-                    .is_some()
-            })
+            .filter(|site| self.ctx.has_type_invariant(site.ty, self.owner_fn_id))
             .collect()
     }
 
@@ -999,17 +997,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 own_ty.has_param()
             })
             .map(|site| site.ty)
-    }
-
-    /// The predicate `T::invariant` of std.rs's `Invariant` at `ty`, when its impl resolves in the
-    /// owner's environment.
-    fn type_invariant_pred(&self, ty: mir_ty::Ty<'tcx>) -> Option<chc::Pred> {
-        let instance = self.ctx.type_invariant_instance(ty, self.owner_fn_id)?;
-        Some(
-            self.ctx
-                .predicate_with_args(instance.def_id(), instance.args, self.owner_fn_id)
-                .into(),
-        )
     }
 
     /// The indices of the parameters marked `#[thrust::open_inv]`, of the `arity` parameters of
@@ -3331,10 +3318,6 @@ impl<'tcx> InvariantSite<'tcx> {
         matches!(self.position, InvariantPosition::Param(_))
             && !matches!(self.place, InvariantPlace::MutFinal)
     }
-}
-
-fn type_invariant_atom<V>(pred: &chc::Pred, term: chc::Term<V>) -> chc::Formula<V> {
-    chc::Formula::Atom(chc::Atom::new(pred.clone(), vec![term]))
 }
 
 /// Whether the borrow of the `&mut` parameter `idx` of `def_id` may outlive the call. The borrow

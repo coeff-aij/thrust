@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::DefId;
 
-use crate::analyze;
+use crate::{analyze, chc, rty};
 
 impl<'tcx> analyze::Analyzer<'tcx> {
     /// The impl item of std.rs's `Invariant::invariant` at `ty` in `owner_fn_id`'s environment:
@@ -52,11 +52,175 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         invariant_pred(self.tcx, trait_did)
     }
 
-    /// A type with an invariant ([`Self::type_invariant_instance`]) that `roots` hold once
-    /// normalized (which reveals opaque types): one of them, or a type among their generic
-    /// arguments, references, tuples, arrays, slices, function pointers, and the signatures of
-    /// function items and closures, whose results reach a trait method through
-    /// `FnOnce::Output`. A closure's captures and an ADT's fields are not looked into.
+    /// The invariant of `ty` stated of `value`, the model of a value of `ty`, in `owner_fn_id`'s
+    /// environment; `None` when it is `true`. It is the predicate of `ty`'s `Invariant` impl
+    /// ([`Self::type_invariant_instance`]) conjoined with the invariants of the values `ty` is made
+    /// of, as Creusot's structural invariant (`structural_invariant` in
+    /// `creusot/src/backend/ty_inv.rs`):
+    ///
+    /// - a tuple's elements, and the fields of a struct whose model is itself;
+    /// - an enum's payloads, as `exists f. discr(v) = d => v = C(f) && inv(f)` for each variant
+    ///   `C` with discriminant `d`, the form of the assumed payload facts
+    ///   (`rty::RefinedType::facts`);
+    /// - the content of a `Box`, and the current value behind a reference (not the final value of
+    ///   a `&mut`, which its holder sets).
+    ///
+    /// An ADT whose model is another type (`Vec`, a wrapper whose model is its content's) is not
+    /// looked into: its fields are not parts of its model. Nor is a type met again inside itself,
+    /// nor one nested past [`INVARIANT_NESTING_LIMIT`] (a definition that recurses at other
+    /// arguments), so that the formula stays finite. Every contract states a type's invariant
+    /// through this one function, so a contract assumes exactly what its other end proves.
+    pub fn type_invariant_formula<V: Clone>(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        value: chc::Term<V>,
+        owner_fn_id: DefId,
+    ) -> Option<chc::Formula<V>> {
+        self.crate_type_invariant()?;
+        self.invariant_formula_at(ty, value, owner_fn_id, &mut Vec::new())
+    }
+
+    /// Whether `ty` has an invariant ([`Self::type_invariant_formula`]).
+    pub fn has_type_invariant(&self, ty: mir_ty::Ty<'tcx>, owner_fn_id: DefId) -> bool {
+        self.type_invariant_formula::<chc::TermVarIdx>(ty, chc::Term::Null, owner_fn_id)
+            .is_some()
+    }
+
+    /// [`Self::type_invariant_formula`] at a position inside the types of `enclosing`.
+    fn invariant_formula_at<V: Clone>(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        value: chc::Term<V>,
+        owner_fn_id: DefId,
+        enclosing: &mut Vec<mir_ty::Ty<'tcx>>,
+    ) -> Option<chc::Formula<V>> {
+        let own = self
+            .type_invariant_instance(ty, owner_fn_id)
+            .map(|instance| {
+                let pred = self.predicate_with_args(instance.def_id(), instance.args, owner_fn_id);
+                chc::Formula::Atom(chc::Atom::new(pred.into(), vec![value.clone()]))
+            });
+        if enclosing.contains(&ty) || enclosing.len() >= INVARIANT_NESTING_LIMIT {
+            return own;
+        }
+        enclosing.push(ty);
+        let parts = self.structural_invariant(ty, value, owner_fn_id, enclosing);
+        enclosing.pop();
+        match (own, parts) {
+            (Some(own), Some(parts)) => Some(own.and(parts)),
+            (own, parts) => own.or(parts),
+        }
+    }
+
+    /// The invariants of the values `ty` is made of ([`Self::type_invariant_formula`]).
+    fn structural_invariant<V: Clone>(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        value: chc::Term<V>,
+        owner_fn_id: DefId,
+        enclosing: &mut Vec<mir_ty::Ty<'tcx>>,
+    ) -> Option<chc::Formula<V>> {
+        let tcx = self.tcx;
+        let depth = enclosing.len() - 1;
+        let normalize = |ty: mir_ty::Ty<'tcx>| {
+            let typing_env =
+                analyze::predicate_typing_env(tcx, owner_fn_id, self.def_ids().model_ty());
+            tcx.try_normalize_erasing_regions(typing_env, ty)
+                .unwrap_or(ty)
+        };
+        let mut part = |ty: mir_ty::Ty<'tcx>, value: chc::Term<V>| {
+            self.invariant_formula_at(normalize(ty), value, owner_fn_id, enclosing)
+        };
+        match ty.kind() {
+            mir_ty::TyKind::Tuple(elems) => conjoin(
+                elems
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, elem)| part(elem, value.clone().tuple_proj(idx).box_current())),
+            ),
+            mir_ty::TyKind::Ref(_, inner, mir_ty::Mutability::Not) => {
+                part(*inner, value.box_current())
+            }
+            mir_ty::TyKind::Ref(_, inner, mir_ty::Mutability::Mut) => {
+                part(*inner, value.mut_current())
+            }
+            mir_ty::TyKind::Adt(def, args) if def.is_box() => {
+                part(args.type_at(0), value.box_current())
+            }
+            mir_ty::TyKind::Adt(def, args)
+                if self.lifts_fields(ty, owner_fn_id) && def.is_struct() =>
+            {
+                let fields: Vec<_> = def.all_fields().map(|field| field.ty(tcx, args)).collect();
+                conjoin(
+                    fields.into_iter().enumerate().map(|(idx, field)| {
+                        part(field, value.clone().tuple_proj(idx).box_current())
+                    }),
+                )
+            }
+            mir_ty::TyKind::Adt(def, args)
+                if self.lifts_fields(ty, owner_fn_id) && def.is_enum() =>
+            {
+                let rty::Type::Enum(enum_ty) =
+                    self.type_builder(self.def_ids(), owner_fn_id).build(ty).ty
+                else {
+                    return None;
+                };
+                let enum_def = self.get_or_register_enum_def(def.did());
+                conjoin(
+                    def.variants()
+                        .iter_enumerated()
+                        .map(|(variant_idx, variant)| {
+                            let variant_def = &enum_def.variants[variant_idx];
+                            let mut vars = Vec::new();
+                            let mut payload = Vec::new();
+                            let mut invariants = Vec::new();
+                            for (idx, field) in variant.fields.iter().enumerate() {
+                                let field_ty = normalize(field.ty(tcx, args));
+                                let sort = self
+                                    .type_builder(self.def_ids(), owner_fn_id)
+                                    .build(field_ty)
+                                    .to_sort();
+                                let var = payload_var(depth, idx);
+                                let field_value = chc::Term::UserQuantifiedVar(sort.clone(), var);
+                                vars.push((var, sort));
+                                payload.push(field_value.clone());
+                                invariants.extend(part(field_ty, field_value));
+                            }
+                            let invariant = conjoin(invariants.into_iter().map(Some))?;
+                            let ctor = chc::Term::datatype_ctor(
+                                enum_ty.symbol.clone(),
+                                enum_ty.arg_sorts(),
+                                variant_def.name.clone(),
+                                payload,
+                            );
+                            let is_variant =
+                                chc::Term::datatype_discr(enum_ty.symbol.clone(), value.clone())
+                                    .equal_to(chc::Term::int(variant_def.discr.clone()));
+                            let built = chc::Formula::Atom(value.clone().equal_to(ctor));
+                            Some(chc::Formula::exists(
+                                vars,
+                                chc::Formula::Atom(is_variant).implies(built.and(invariant)),
+                            ))
+                        }),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the fields of the ADT `ty` are parts of its model: its model is itself.
+    fn lifts_fields(&self, ty: mir_ty::Ty<'tcx>, owner_fn_id: DefId) -> bool {
+        self.type_builder(self.def_ids(), owner_fn_id)
+            .resolve_model_ty(ty)
+            == ty
+    }
+
+    /// A type with an invariant ([`Self::has_type_invariant`], which looks into the parts of the
+    /// values it lifts) that `roots` hold once normalized (which reveals opaque types): one of
+    /// them, or a type among their generic arguments, references, tuples, arrays, slices,
+    /// function pointers, and the signatures of function items and closures, whose results reach
+    /// a trait method through `FnOnce::Output`. A closure's captures and the fields of an ADT
+    /// whose model is another type are not looked into.
     fn invariant_type_in(
         &self,
         roots: impl IntoIterator<Item = mir_ty::Ty<'tcx>>,
@@ -82,7 +246,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                     walker.skip_current_subtree();
                     continue;
                 }
-                if self.type_invariant_instance(ty, owner_fn_id).is_some() {
+                if self.has_type_invariant(ty, owner_fn_id) {
                     return Some(ty);
                 }
                 match ty.kind() {
@@ -410,4 +574,27 @@ fn invariant_pred(tcx: TyCtxt<'_>, trait_did: DefId) -> Option<DefId> {
             .next()?
             .def_id,
     )
+}
+
+/// How deep [`analyze::Analyzer::type_invariant_formula`] looks into the values a type is made
+/// of: a definition that recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`) makes
+/// ever new types.
+const INVARIANT_NESTING_LIMIT: usize = 8;
+
+/// The variable of the field `field` of a variant in the invariant of an enum at nesting `depth`
+/// ([`analyze::Analyzer::type_invariant_formula`]). Quantifiers of different depths nest, those of
+/// one depth do not; the identifiers are reserved, as `rty`'s payload variables are.
+fn payload_var(depth: usize, field: usize) -> chc::UserQuantifiedVarId {
+    assert!(
+        depth < 0x100 && field < 0x100,
+        "type invariant nested too deep or too wide"
+    );
+    chc::UserQuantifiedVarId::from_usize(0xFFFD_0000 + (depth << 8) + field)
+}
+
+/// The conjunction of the formulas given, `None` when none is.
+fn conjoin<V>(
+    formulas: impl IntoIterator<Item = Option<chc::Formula<V>>>,
+) -> Option<chc::Formula<V>> {
+    formulas.into_iter().flatten().reduce(chc::Formula::and)
 }

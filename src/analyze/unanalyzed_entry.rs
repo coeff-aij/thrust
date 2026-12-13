@@ -739,10 +739,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             mir_ty::TyKind::Ref(_, inner, mir_ty::Mutability::Not) => (*inner, value.box_current()),
             _ => (receiver.boxed_ty()?, value.box_current()),
         };
-        let instance = self.type_invariant_instance(pointee, def_id)?;
-        let pred =
-            chc::Pred::from(self.predicate_with_args(instance.def_id(), instance.args, def_id));
-        Some(chc::Formula::Atom(chc::Atom::new(pred, vec![current])).into())
+        Some(
+            self.type_invariant_formula(pointee, current, def_id)?
+                .into(),
+        )
     }
 
     /// What an unanalyzed instance that `covered` covers covers in `callee`, unanalyzed too: the
