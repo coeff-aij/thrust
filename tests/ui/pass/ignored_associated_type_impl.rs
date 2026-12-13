@@ -4,6 +4,7 @@
 
 // The twin of `fail/ignored_associated_type_impl.rs`: `It`'s `next` is analyzed.
 
+use thrust_macros::{ensures, requires};
 struct It;
 
 impl Iterator for It {
@@ -24,8 +25,8 @@ impl IntoIterator for Coll {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn first<C: IntoIterator>(c: C) -> bool {
     c.into_iter().next().is_some()
 }

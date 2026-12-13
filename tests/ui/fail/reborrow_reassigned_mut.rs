@@ -3,8 +3,9 @@
 
 // A place that a `&mut` is assigned to is reborrowed for a write through it.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*(!x) == 5)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(*(!x) == 5)]
 fn redirect<'a>(x: &mut &'a mut i32, y: &'a mut i32) {
     *x = y;
     **x = 5;

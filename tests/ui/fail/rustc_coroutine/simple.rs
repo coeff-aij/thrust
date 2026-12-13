@@ -11,6 +11,8 @@
 // drives it. This twin asserts what the `ensures` does not give: that the second offset is 0.
 #![feature(new_range_api)]
 
+use thrust_macros::{context, ensures, requires};
+use thrust_models::Model;
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -25,15 +27,15 @@ use rustc_abi::{FieldsShape, HasDataLayout, LayoutData, Scalar};
 use rustc_index::Idx;
 use thrust_models::forall;
 
-#[thrust_macros::context]
-#[thrust_macros::requires(Scalar::wf_in(a, Cx::dl(*cx)) && Scalar::wf_in(b, Cx::dl(*cx)))]
-#[thrust_macros::requires(forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z)))]
-#[thrust_macros::requires(forall(|k: USize| k == 0usize || k == 1usize ==> <FieldIdx as Idx>::can_new(k)))]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(Scalar::wf_in(a, Cx::dl(*cx)) && Scalar::wf_in(b, Cx::dl(*cx)))]
+#[requires(forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z)))]
+#[requires(forall(|k: USize| k == 0usize || k == 1usize ==> <FieldIdx as Idx>::can_new(k)))]
+#[ensures(true)]
 fn drive< //~ ERROR: Unsat
-    Cx: HasDataLayout + thrust_models::Model<Ty: PartialEq>,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model<Ty: PartialEq>,
+    Cx: HasDataLayout + Model<Ty: PartialEq>,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    VariantIdx: Idx + Model<Ty: PartialEq>,
 >(
     cx: &Cx,
     a: Scalar,

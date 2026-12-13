@@ -13,8 +13,12 @@ impl Model for Range { type Ty = Range; }
 
 impl Range {
     #[ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
-    #[ensures(forall(|i| result == Some(i) ==> (*self).start < (*self).end
-        && i == (*self).start && (!self).start == i + 1 && (!self).end == (*self).end))]
+    #[ensures(forall(|i|
+        result == Some(i)
+        ==> ((*self).start < (*self).end
+            && i == (*self).start
+            && (!self).start == i + 1
+            && (!self).end == (*self).end)))]
     fn next(&mut self) -> Option<i64> {
         if self.start < self.end { let item = self.start; self.start += 1; Some(item) }
         else { None }

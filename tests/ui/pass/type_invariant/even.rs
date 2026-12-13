@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // A type invariant (std.rs's `Invariant`, Creusot's): every function taking an `Even`, or a
 // reference to one, assumes it at entry; every function returning one, or taking a `&mut` to one,
@@ -12,44 +13,44 @@ impl Model for Even {
 }
 
 impl Invariant for Even {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.0 % 2 == 0
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn new_even() -> Even {
     Even(0)
 }
 
 // Breaks the invariant between its entry and its exit.
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn bump(e: &mut Even) {
     e.0 += 1;
     e.0 += 1;
 }
 
 // The invariant is assumed of `*e`.
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result % 2 == 0)]
+#[requires(true)]
+#[ensures(result % 2 == 0)]
 fn get(e: &Even) -> i64 {
     e.0
 }
 
 // Takes an `Even` that may break the invariant and restores it, which its `ensures` states.
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures((!e).0 % 2 == 0)]
+#[requires(true)]
+#[ensures((!e).0 % 2 == 0)]
 fn fix(#[thrust::open_inv] e: &mut Even) {
     if e.0 % 2 != 0 {
         e.0 = 0;
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 #[thrust::open_inv_result]
 fn odd() -> Even {
     Even(1)

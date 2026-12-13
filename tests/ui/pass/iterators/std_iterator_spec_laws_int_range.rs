@@ -14,6 +14,7 @@
 // `produces_refl` and `produces_trans` with an empty body.
 // On fptprove 2493045c3 the `produces_trans` of `Enumerate` and `Zip` time out: their `produces`
 // states the inner iterators' history under an existential, whose witness that build does not find.
+#![allow(thrust::negated_implication, thrust::repeated_formula, reason = "std.rs is included as written; where the driver injects it, the lints skip it")]
 
 include!("../../../../std.rs");
 

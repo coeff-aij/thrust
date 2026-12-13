@@ -4,26 +4,27 @@
 // A trait predicate called at a type parameter is read at the call's arguments, where it is the
 // impl's, whose body states the `pre!`.
 
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 
 trait Guard
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn allows<G: Fn(i32)>(self, g: G, x: i32) -> bool;
 }
 
 impl Guard for i32 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn allows<G: Fn(i32)>(self, g: G, x: i32) -> bool {
         thrust_macros::pre!(g(x))
     }
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(T::allows(t, f, x))]
-#[thrust_macros::ensures(true)]
+#[requires(T::allows(t, f, x))]
+#[ensures(true)]
 fn apply_guarded<T: Guard, F: Fn(i32)>(t: T, f: F, x: i32) {
     f(x)
 }

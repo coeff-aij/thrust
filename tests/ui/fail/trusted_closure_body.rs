@@ -4,8 +4,9 @@
 
 // The pass version with a broken assertion.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result <= 32)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(result <= 32)]
 #[thrust::trusted]
 fn bits(x: u32) -> u32 {
     let count = |y: u32| y.trailing_zeros();

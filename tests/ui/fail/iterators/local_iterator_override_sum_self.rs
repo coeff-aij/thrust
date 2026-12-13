@@ -4,6 +4,7 @@
 // `W<P>`'s `sum`, verified once over `P` and `S`, calls itself at `S = usize`, where it takes
 // std.rs's `sum` contract; its body would have to be checked against that contract inside its own
 // analysis, so Thrust stops.
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct W<P: Model> {
@@ -38,22 +39,19 @@ impl<P: Model> Iterator for W<P> {
 }
 
 impl<P: Model> IteratorSpec for W<P> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.n <= 3
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<usize>, o: Self) -> bool {
-        self.n <= o.n
-            && o.n <= 3
-            && visited.len() == o.n - self.n
-            && forall(|i: Int| {
-                !(0 <= i && i < visited.len()) || visited[i] == self.n + i
-            })
+        self.n <= o.n && o.n <= 3
+        && visited.len() == o.n - self.n
+        && forall(|i: Int| { !(0 <= i && i < visited.len()) || visited[i] == self.n + i })
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).n >= 3 && *self == !self
     }

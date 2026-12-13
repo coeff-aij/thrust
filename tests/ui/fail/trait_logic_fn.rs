@@ -2,6 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{context, ensures, logic, requires};
 use thrust_models::model::Int;
 use thrust_models::Model;
 
@@ -12,10 +13,10 @@ trait Ix: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int;
 
-    #[thrust_macros::ensures(result == Self::ix(self))]
+    #[ensures(result == Self::ix(self))]
     fn index(self) -> i64;
 }
 
@@ -27,7 +28,7 @@ impl Model for A {
 }
 
 impl Ix for A {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int {
         self.0
     }
@@ -45,7 +46,7 @@ impl Model for B {
 }
 
 impl Ix for B {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int {
         self.0 + 1
     }
@@ -55,9 +56,9 @@ impl Ix for B {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::ix(x) <= T::ix(y))]
-#[thrust_macros::ensures(result)]
+#[context]
+#[requires(T::ix(x) <= T::ix(y))]
+#[ensures(result)]
 fn same<T: Ix>(x: T, y: T) -> bool
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,
@@ -65,8 +66,8 @@ where
     x.index() == y.index()
 }
 
-#[thrust_macros::requires(a.0 == a2.0 && b.0 == b2.0)]
-#[thrust_macros::ensures(result)]
+#[requires(a.0 == a2.0 && b.0 == b2.0)]
+#[ensures(result)]
 fn both(a: A, a2: A, b: B, b2: B) -> bool {
     same(a, a2) && same(b, b2)
 }

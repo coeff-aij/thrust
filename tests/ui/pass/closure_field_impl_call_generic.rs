@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::{Model, model::Closure};
 struct Holder<F> {
     func: F,
@@ -11,8 +12,8 @@ impl<F> Model for Holder<F> {
 }
 
 impl<F: Fn(i64) -> i64> Holder<F> {
-    #[thrust_macros::requires(x > 0)]
-    #[thrust_macros::ensures(result > 0)]
+    #[requires(x > 0)]
+    #[ensures(result > 0)]
     fn twice(&self, x: i64) -> i64 {
         x + x
     }
@@ -21,8 +22,8 @@ impl<F: Fn(i64) -> i64> Holder<F> {
 // Here the impl's `F` is filled by another generic function's parameter instead
 // of a concrete closure, so it stays a type parameter -- of `outer`, not of the
 // impl that declared it.
-#[thrust_macros::requires(x > 0)]
-#[thrust_macros::ensures(result > 0)]
+#[requires(x > 0)]
+#[ensures(result > 0)]
 fn outer<G: Fn(i64) -> i64>(g: G, x: i64) -> i64 {
     let h = Holder { func: g };
     h.twice(x)

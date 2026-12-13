@@ -3,6 +3,7 @@
 
 // A name in a formula resolves with Rust's hygiene: the `x` a `macro_rules!` macro binds is not
 // the caller's `x`, which the statement passed to the macro names.
+use thrust_macros::proof_assert;
 macro_rules! with_zero {
     ($s:stmt) => {{
         let x: i64 = 0;
@@ -13,6 +14,6 @@ macro_rules! with_zero {
 
 fn main() {
     let x: i64 = 5;
-    with_zero!(thrust_macros::proof_assert!(|x: i64| x == 5));
+    with_zero!(proof_assert!(|x: i64| x == 5));
     assert!(x == 5);
 }

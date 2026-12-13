@@ -7,6 +7,7 @@
 // whose elements are assumed below `2^64`. If the ghost were introduced without an obligation,
 // the contradiction would verify the `assert!` vacuously; the expected error is the obligation on
 // the term.
+use thrust_macros::ghost;
 use thrust_models::model::{Seq, UIntN};
 use thrust_models::Ghost;
 
@@ -17,7 +18,7 @@ fn take(g: Ghost<Seq<UIntN<64>>>) {
 #[thrust::callable]
 fn f(x: usize) {
     if x == 0 {
-        let g = thrust_macros::ghost!(|x: usize| -> Seq<UIntN<64>> {
+        let g = ghost!(|x: usize| -> Seq<UIntN<64>> {
             Seq::singleton(x + 18446744073709551616u128)
         });
         take(g);

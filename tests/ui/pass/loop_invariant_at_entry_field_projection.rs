@@ -4,6 +4,7 @@
 
 // A loop invariant may name individual fields of a `&mut` parameter's entry state
 // through `at_entry()`, without also asserting a whole-value equality against it.
+use thrust_macros::{context, requires};
 use thrust_models::{FnParam, Model};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
@@ -17,21 +18,20 @@ impl Model for Recorder {
     type Ty = (Int, Seq<Int>);
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires((*r).0 == 7 && (*r).1.len() == 0 && n >= 0)]
+#[context]
+#[requires((*r).0 == 7 && (*r).1.len() == 0 && n >= 0)]
 fn record_upto(r: &mut Recorder, n: i64) {
     let rr = r;
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |rr: &mut Recorder, r: FnParam<&mut Recorder>, i: i64, n: i64|
-            0 <= i
-                && i <= n
-                && (*rr).1.len() == i
-                && (*r.at_entry()).0 == 7
-                && (*r.at_entry()).1.len() == 0
-        );
-        rr.hist = thrust_macros::ghost!(|rr: &mut Recorder, i: i64| -> Seq<Int> { (*rr).1.push(i) });
+        thrust_macros::invariant!(|rr: &mut Recorder, r: FnParam<&mut Recorder>, i: i64, n: i64|
+            0 <= i && i <= n
+            && (*rr).1.len() == i
+            && (*r.at_entry()).0 == 7
+            && (*r.at_entry()).1.len() == 0);
+        rr.hist = thrust_macros::ghost!(|rr: &mut Recorder, i: i64| -> Seq<Int> {
+            (*rr).1.push(i)
+        });
         rr.count += 1;
         i += 1;
     }

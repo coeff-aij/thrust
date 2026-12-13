@@ -4,12 +4,13 @@
 // Twin of `pass/lemma_use_ghost_arg.rs`: the ghost argument is another value than the lemma's second
 // argument, so the lemma's precondition fails at the use.
 
+use thrust_macros::{ensures, lemma, requires};
 use thrust_models::Ghost;
 use thrust_models::Model;
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(g == v)]
-#[thrust_macros::ensures(g == v)]
+#[lemma]
+#[requires(g == v)]
+#[ensures(g == v)]
 fn same_value<T: Copy + Model>(g: Ghost<T>, v: T) {}
 
 fn generic<T: Copy + Model>(a: T, b: T) {

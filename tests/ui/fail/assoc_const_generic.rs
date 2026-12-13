@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
+use thrust_macros::{ensures, requires};
 trait Sides {
     const N: u32;
 }
@@ -12,8 +13,8 @@ impl Sides for Tri {
 }
 
 // Checked once over `S`, at which `S::N` is any `u32`; a caller at `Tri` uses the contract.
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == 3)]
+#[requires(true)]
+#[ensures(result == 3)]
 fn sides<S: Sides>() -> u32 {
     S::N
 }

@@ -4,13 +4,10 @@
 //@rustc-env: THRUST_SOLVER_TIMEOUT_SECS=180
 // The solve time varies 12-110 s from run to run on the same query (the CEGIS path differs between runs), a solver-side variance, so the cap is 180 s.
 
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(
-    (*result).len() == 2
-        && (*result)[0] == 10
-        && (*result)[1] == 20
-)]
+#[requires(true)]
+#[ensures((*result).len() == 2 && (*result)[0] == 10 && (*result)[1] == 20)]
 fn slice() -> &'static mut [i32] {
     unimplemented!()
 }

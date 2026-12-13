@@ -5,12 +5,13 @@
 // std's `find` with a predicate that counts its calls and fails on the second: its `pre!` must
 // hold at the state each call starts from. The closure's contract is written; inferred, PCSat
 // gives no answer within 300 s.
+use thrust_macros::closure;
 fn main() {
     let mut v: Vec<u64> = Vec::new();
     v.push(1); v.push(2); v.push(3);
     let mut n = 0u64;
     let mut it = v.iter();
-    let m = it.find(thrust_macros::closure!(
+    let m = it.find(closure!(
         captures(n: &mut &mut u64),
         requires(*(*n) + 1 <= 1),
         ensures(*(!n) == *(*n) + 1 && !(!n) == !(*n) && !result),

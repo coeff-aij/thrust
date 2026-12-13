@@ -5,6 +5,7 @@
 // The twin of `pass/traits/lemma_forall_trait.rs` without the use at `X`: `id` is opaque, so
 // `id(k) == k` follows only from the impl's lemma.
 
+use thrust_macros::{lemma, logic};
 use thrust_models::forall;
 use thrust_models::model::UInt;
 use thrust_models::Model;
@@ -13,11 +14,11 @@ trait Ident: Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::logic]
+    #[logic]
     fn id(n: usize) -> usize;
 
     // What the trait's own body proves, at a type parameter: its premise.
-    #[thrust_macros::lemma]
+    #[lemma]
     #[thrust_macros::requires(Self::id(n) == n)]
     #[thrust_macros::ensures(Self::id(n) == n)]
     fn id_is_n(n: usize) {}
@@ -27,12 +28,14 @@ struct X;
 impl Model for X { type Ty = Self; }
 
 impl Ident for X {
-    #[thrust_macros::logic]
+    #[logic]
     #[thrust::opaque]
-    fn id(n: usize) -> usize { n }
+    fn id(n: usize) -> usize {
+        n
+    }
 
     #[thrust::reveal]
-    #[thrust_macros::lemma]
+    #[lemma]
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(X::id(n) == n)]
     fn id_is_n(n: usize) {}

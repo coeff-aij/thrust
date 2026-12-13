@@ -4,6 +4,7 @@
 
 // The twin of `pass/quantifier_struct_field_facts.rs`: a struct whose fields are all `0` is a
 // value of the type, so the sum is not always `> 0`.
+use thrust_macros::ensures;
 use thrust_models::forall;
 
 #[derive(Clone, Copy)]
@@ -17,7 +18,7 @@ struct Layout {
     pow2: u64,
 }
 
-#[thrust_macros::ensures(forall(|x: Layout| 2 * x.pow2 + x.size.raw > 0))]
+#[ensures(forall(|x: Layout| 2 * x.pow2 + x.size.raw > 0))]
 fn weights() {}
 
 fn main() {}

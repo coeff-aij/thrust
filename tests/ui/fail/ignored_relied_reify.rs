@@ -4,6 +4,7 @@
 // `h`'s trusted contract, which `main` relies on at `S`, holds only where the code `T` brings
 // meets its specification: verified code takes a function pointer to `h::<S>`, a `#[track_caller]`
 // function reached through a shim, and it runs `S`'s ignored `m`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -23,8 +24,8 @@ impl Tr for S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == true)]
+#[requires(true)]
+#[ensures(result == true)]
 #[track_caller]
 fn h<T: Tr>(a: &T) -> bool {
     a.m()

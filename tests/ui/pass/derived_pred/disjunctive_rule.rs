@@ -4,14 +4,16 @@
 
 // `next`'s `ensures` concludes `produces` of the state before or the state after. Accepted: any
 // relation that makes the clauses hold is a typing of the program.
+use thrust_macros::{context, ensures, predicate};
 use thrust_models::{forall, Model};
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> (Self::produces(*self, i) || Self::produces(!self, i))))]
+    #[ensures(forall(|i|
+        result == Some(i) ==> (Self::produces(*self, i) || Self::produces(!self, i))))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -25,7 +27,7 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Range {
     type Item = isize;
 

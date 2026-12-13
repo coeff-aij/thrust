@@ -8,9 +8,10 @@
 // exactly as it would for a named `&mut` parameter. Without the entry value the
 // invariant cannot say that the receiver is the one it started as, nor tie the two
 // prophecies together, and the postcondition does not follow.
+use thrust_macros::{ensures, requires};
 use thrust_models::{FnParam, Model};
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 #[thrust::trusted]
 fn rand() -> bool {
     unimplemented!()
@@ -30,15 +31,13 @@ impl<I> Wrap<I>
 where
     I: Model,
 {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(!self == *self)]
+    #[requires(true)]
+    #[ensures(!self == *self)]
     fn spin(&mut self) {
         let s = self;
         while rand() {
-            thrust_macros::invariant!(
-                |s: &mut Wrap<I>, self: FnParam<&mut Self>|
-                    *s == *self.at_entry() && !s == !self.at_entry()
-            );
+            thrust_macros::invariant!(|s: &mut Wrap<I>, self: FnParam<&mut Self>|
+                *s == *self.at_entry() && !s == !self.at_entry());
             s.n += 1;
         }
     }

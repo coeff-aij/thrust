@@ -3,9 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/dyn_trait_open_inv.rs`: `bump` ensures `C`'s invariant of its final value.
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -18,7 +19,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

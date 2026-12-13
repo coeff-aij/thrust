@@ -5,6 +5,7 @@
 // The reserved place `*s[i]` is cut by `s[j] = b` with `i == j`; the borrow stays on the old
 // referent, and `s[i]` is `b` afterwards.
 
+use thrust_macros::{ensures, requires};
 trait Bump {
     fn bump(&mut self, k: i64);
 }
@@ -13,8 +14,8 @@ impl Bump for i64 {
         *self = k + 1;
     }
 }
-#[thrust_macros::requires(i < (*s).len() && i == j && *b == 5)]
-#[thrust_macros::ensures(true)]
+#[requires(i < (*s).len() && i == j && *b == 5)]
+#[ensures(true)]
 fn go<'a>(s: &mut [&'a mut i64], b: &'a mut i64, i: usize, j: usize) {
     (*s[i]).bump({ s[j] = b; 10 });
     assert!(*s[i] == 11);

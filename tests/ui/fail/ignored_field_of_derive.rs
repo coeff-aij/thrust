@@ -3,6 +3,7 @@
 
 // `h`'s trusted contract relies on `P`'s derived `eq`, which is not user-trusted and runs the
 // field's ignored `eq`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -25,8 +26,8 @@ impl Model for P {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn h<T: PartialEq + Model>(a: &T) -> bool {
     a == a
 }

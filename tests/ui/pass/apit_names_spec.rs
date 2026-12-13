@@ -2,22 +2,23 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{ensures, impl_trait_names, predicate, requires};
 trait Positive {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn holds(self) -> bool;
 }
 
 impl Positive for i64 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn holds(self) -> bool {
         self > 0
     }
 }
 
 // `T` names the type of the `impl Positive` parameter in the precondition.
-#[thrust_macros::requires(T::holds(*x))]
-#[thrust_macros::ensures(result == n)]
-#[thrust_macros::impl_trait_names(T)]
+#[requires(T::holds(*x))]
+#[ensures(result == n)]
+#[impl_trait_names(T)]
 fn id_if_positive(x: &impl Positive, n: i64) -> i64 {
     n
 }

@@ -4,6 +4,7 @@
 // Creusot's `examples/iterators/09_empty.rs` (3620de437): `Empty` and its `Iterator` impl, with
 // Creusot's code and Thrust's annotations. `resolve(self)` in `completed` is `*self == !self` on the pass side.
 // Fail twin: `completed` is `false`, so `next` returning `None` breaks its contract; `produces` is as on the pass side.
+use thrust_macros::predicate;
 use thrust_models::model::Seq;
 use thrust_models::Model;
 
@@ -20,13 +21,13 @@ impl<T: Model> Model for Empty<T> {
 impl<T: Model> Iterator for Empty<T> {
     type Item = T;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // Unsat: `completed` is false, so `next` returning `None` breaks its contract.
         false
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         visited == Seq::empty() && self == o
     }

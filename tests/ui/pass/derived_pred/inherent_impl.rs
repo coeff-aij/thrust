@@ -4,14 +4,15 @@
 
 // An inherent impl of `Range` concludes `produces` of an item `next` never yields. Accepted, as
 // `client_requires`.
+use thrust_macros::{context, ensures, predicate};
 use thrust_models::{forall, Model};
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -25,7 +26,7 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Range {
     type Item = isize;
 
@@ -41,7 +42,7 @@ impl Iter for Range {
 }
 
 impl Range {
-    #[thrust_macros::ensures(Range::produces(r, i))]
+    #[ensures(Range::produces(r, i))]
     fn claim(r: Range, i: isize) {}
 }
 

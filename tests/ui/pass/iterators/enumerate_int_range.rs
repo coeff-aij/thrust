@@ -5,8 +5,9 @@
 // Under `THRUST_INT_RANGE`, `enumerate` requires that the iterator produce at most `usize::MAX`
 // items, which a slice iterator does: its count stays below the length.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(true)]
 fn f(v: &Vec<i64>) {
     for (i, x) in v.iter().enumerate() {
         assert!(i < v.len());

@@ -7,10 +7,11 @@
 // second inner loop, with no invariant, gets one; the two loops' ghosts do not collide.
 // Fail twin: at the inner head the outer range has stepped, so its `start` is not `0`.
 
+use thrust_macros::{ensures, requires};
 use core::ops::Range;
 
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result >= 0)]
+#[requires(n >= 0)]
+#[ensures(result >= 0)]
 fn f(n: i64) -> i64 {
     let mut c = 0;
     'rows: for _i in 0..n {

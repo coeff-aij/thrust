@@ -5,20 +5,21 @@
 // that applies it: `make` proves `big2(11)`, which holds only by the definition of `big`.
 
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::{ensures, predicate, requires};
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     pub fn big2(x: i64) -> bool {
         big(x)
     }
 
     #[thrust::reveal]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(big2(result))]
+    #[requires(true)]
+    #[ensures(big2(result))]
     pub fn make() -> i64 {
         11
     }

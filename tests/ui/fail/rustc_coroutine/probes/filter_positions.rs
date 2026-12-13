@@ -8,6 +8,9 @@
 // not, so it can run out.
 #![feature(new_range_api)]
 
+use core::slice::Iter;
+use thrust_macros::{context, ensures, lemma, predicate, requires};
+use thrust_models::implies;
 #[path = "../../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -26,35 +29,43 @@ use rustc_index::IndexVec;
 
 // `f` lists in increasing order the positions below `fields.len()` whose entry `flags` accepts,
 // and `m` of them.
-#[thrust_macros::predicate]
+#[predicate]
 fn enumerates(f: Array<Int, Int>, m: USize, fields: &[usize], flags: &[bool]) -> bool {
-    forall(|j: Int| !(0 <= j && j < m) || (0 <= f[j] && f[j] < fields.len()))
-        && forall(|i: Int, j: Int| !(0 <= i && i < j && j < m) || f[i] < f[j])
-        && forall(|k: Int| !(0 <= k && k < fields.len())
-            || ((!exists(|j: Int| 0 <= j && j < m && f[j] == k) || flags[fields[k]])
-                && (exists(|j: Int| 0 <= j && j < m && f[j] == k) || !flags[fields[k]])))
+    forall(|j: Int| implies(0 <= j && j < m, 0 <= f[j] && f[j] < fields.len()))
+    && forall(|i: Int, j: Int| implies(0 <= i && i < j && j < m, f[i] < f[j]))
+    && forall(|k: Int|
+        implies(
+            0 <= k && k < fields.len(),
+            implies(exists(|j: Int| 0 <= j && j < m && f[j] == k), flags[fields[k]])
+            && (exists(|j: Int| 0 <= j && j < m && f[j] == k) || !flags[fields[k]])
+        ))
 }
 
 // The entry, from `collect`'s postcondition: the index map that `Filter::produces` gives
 // enumerates the accepted positions, since `completed` gives the rest of `fields` as rejected.
 // The witnesses are universally quantified here, so the caller instantiates them with those of
 // `collect`'s postcondition.
-#[thrust_macros::context]
-#[thrust_macros::requires((*it).0.0 == *fields && (*it).0.1 == 0)]
-#[thrust_macros::requires(forall(|s: Seq<&USize>, k: Int, r: bool|
-    !(0 <= k && k < s.len() && Filter::<core::slice::Iter<'a, usize>, P>::answers((*it).1, s, k, r))
-        || r == flags[*s[k]]))]
-#[thrust_macros::ensures(forall(|v: Seq<&USize>, mid: <Filter<core::slice::Iter<'a, usize>, P> as thrust_models::Model>::Ty,
-        fin: <Filter<core::slice::Iter<'a, usize>, P> as thrust_models::Model>::Ty, s: Seq<&USize>, f: Array<Int, Int>|
-    !(Filter::<core::slice::Iter<'a, usize>, P>::produces_at(*it, v, mid, s, f)
-        && <Filter<core::slice::Iter<'a, usize>, P> as IteratorSpec>::completed(Mut::new(mid, fin)))
-        || enumerates(f, v.len(), fields, flags)))]
-#[thrust_macros::lemma]
-fn entry_enumerates<'a, P: Fn(&&'a usize) -> bool>(it: &Filter<core::slice::Iter<'a, usize>, P>, fields: &'a [usize], flags: &[bool]) {}
+#[context]
+#[requires((*it).0.0 == *fields && (*it).0.1 == 0)]
+#[requires(forall(|s: Seq<&USize>, k: Int, r: bool|
+    0 <= k && k < s.len() && Filter::<Iter<'a, usize>, P>::answers((*it).1, s, k, r)
+    ==> r == flags[*s[k]]))]
+#[ensures(forall(|
+    v: Seq<&USize>,
+    mid: <Filter<Iter<'a, usize>, P> as thrust_models::Model>::Ty,
+    fin: <Filter<Iter<'a, usize>, P> as thrust_models::Model>::Ty,
+    s: Seq<&USize>,
+    f: Array<Int, Int>
+|
+    (Filter::<Iter<'a, usize>, P>::produces_at(*it, v, mid, s, f)
+        && <Filter<Iter<'a, usize>, P> as IteratorSpec>::completed(Mut::new(mid, fin)))
+    ==> enumerates(f, v.len(), fields, flags)))]
+#[lemma]
+fn entry_enumerates<'a, P: Fn(&&'a usize) -> bool>(it: &Filter<Iter<'a, usize>, P>, fields: &'a [usize], flags: &[bool]) {}
 
-#[thrust_macros::context]
-#[thrust_macros::requires(forall(|k: Int| !(0 <= k && k < fields.len()) || fields[k] < flags.len()))]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(forall(|k: Int| 0 <= k && k < fields.len() ==> fields[k] < flags.len()))]
+#[ensures(true)]
 fn take_per_accepted(fields: &[usize], flags: &[bool]) {
     let filter = Filter::new(
         fields.iter(),
@@ -70,16 +81,21 @@ fn take_per_accepted(fields: &[usize], flags: &[bool]) {
     let mut taken: usize = 0;
     let mut i: usize = 0;
     while i < fields.len() {
-        thrust_macros::invariant!(
-            |i: usize, taken: usize, fields: &[usize], flags: &[bool], accepted: IndexVec<u32, &usize>|
-                forall(|k: Int| !(0 <= k && k < fields.len()) || fields[k] < flags.len())
-                    && i <= fields.len()
-                    && taken <= accepted.len()
-                    && exists(|f: Array<Int, Int>| enumerates(f, accepted.len(), fields, flags))
-                    && forall(|f: Array<Int, Int>| !enumerates(f, accepted.len(), fields, flags)
-                        || ((taken == accepted.len() || f[taken] >= i)
-                            && (taken == 0 || f[taken - 1] < i)))
-        );
+        thrust_macros::invariant!(|
+            i: usize,
+            taken: usize,
+            fields: &[usize],
+            flags: &[bool],
+            accepted: IndexVec<u32, &usize>
+        |
+            forall(|k: Int| 0 <= k && k < fields.len() ==> fields[k] < flags.len())
+            && i <= fields.len()
+            && taken <= accepted.len()
+            && exists(|f: Array<Int, Int>| enumerates(f, accepted.len(), fields, flags))
+            && forall(|f: Array<Int, Int>|
+                enumerates(f, accepted.len(), fields, flags)
+                ==> ((taken == accepted.len() || f[taken] >= i)
+                    && (taken == 0 || f[taken - 1] < i))));
         if flags[fields[i]] || !flags[fields[i]] {
             // In place of `offsets_and_memory_index.next().unwrap()`.
             assert!(taken < accepted.len());

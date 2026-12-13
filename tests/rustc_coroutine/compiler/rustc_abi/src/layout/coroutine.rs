@@ -1,5 +1,20 @@
 // `thrust_eligibility_fail` is set only by the fail twin of the eligibility root (the last loop's block contract).
 #![allow(unexpected_cfgs)]
+#![allow(thrust::repeated_formula, reason = "the repeated formulas are not named by predicates yet: a predicate changes the emitted clauses, so naming them is left to a change checked with the solver")]
+use core::ops::Deref;
+use core::fmt::Debug;
+use core::slice::Iter;
+use counts::{acc_cnt, class_cnt, selection_of};
+use crate::case_study::weights::weight_at;
+use crate::rustc_abi::layout::LayoutCalculatorError;
+use lemmas::{cnt_ge, distinct};
+use std::iter::Zip;
+use std::vec::IntoIter;
+use thrust_macros::{ensures, lemma, logic, predicate, requires};
+use thrust_models::{FnParam, Ghost, Model};
+use thrust_models::model::Mut;
+use weights::weight_first;
+use thrust_models::implies;
 use crate::thrust_models;
 use thrust_models::model::{BitVec, Int, Seq};
 use thrust_models::{exists, forall};
@@ -26,25 +41,30 @@ enum SavedLocalEligibility<VariantIdx, FieldIdx> {
     Ineligible(Option<FieldIdx>),
 }
 
-impl<VariantIdx: thrust_models::Model, FieldIdx: thrust_models::Model> thrust_models::Model
+impl<VariantIdx: Model, FieldIdx: Model> Model
     for SavedLocalEligibility<VariantIdx, FieldIdx>
 {
-    type Ty = SavedLocalEligibility<<VariantIdx as thrust_models::Model>::Ty, <FieldIdx as thrust_models::Model>::Ty>;
+    type Ty = SavedLocalEligibility<<VariantIdx as Model>::Ty, <FieldIdx as Model>::Ty>;
 }
 
 /// The members of the ineligible set below `k` are `Ineligible` (stage 5's property 4), so they
 /// and the locals Assigned to any one variant are at most `k`: the count of `layout()`'s
 /// per-variant closure (stage 7), at every variant. The `counts.rs` root checks it.
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(forall(|l: usize| 0 <= l && l < k
+#[requires(forall(|l: usize|
+    0 <= l && l < k
     ==> (exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(*s, li))
-        ==> exists(|x: Option<<FieldIdx as thrust_models::Model>::Ty>| (*a)[l] == SavedLocalEligibility::Ineligible(x)))))]
-#[thrust_macros::ensures(forall(|v: <VariantIdx as thrust_models::Model>::Ty|
-    ones((*s).1, k)
-        + counts::class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(*a, k, SavedLocalEligibility::Assigned(v))
+        ==> exists(|x: Option<<FieldIdx as Model>::Ty>|
+            (*a)[l] == SavedLocalEligibility::Ineligible(x)))))]
+#[ensures(forall(|v: <VariantIdx as Model>::Ty|
+    ones((*s).1, k) + class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+        *a,
+        k,
+        SavedLocalEligibility::Assigned(v)
+    )
         <= k))]
-fn ones_assigned_disjoint<LocalIdx: Idx + thrust_models::Model, VariantIdx: thrust_models::Model, FieldIdx: thrust_models::Model>(
+fn ones_assigned_disjoint<LocalIdx: Idx + Model, VariantIdx: Model, FieldIdx: Model>(
     s: &DenseBitSet<LocalIdx>,
     a: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     k: usize,
@@ -59,46 +79,60 @@ fn ones_assigned_disjoint<LocalIdx: Idx + thrust_models::Model, VariantIdx: thru
 
 /// One more bit adds the bit at `k`: `mem` and the step of `ones` read the same bit, which is 1
 /// or 0. With the base case, all `ones_assigned_disjoint` reads of the bit arithmetic.
-#[thrust_macros::lemma]
-#[thrust_macros::ensures(forall(|z: USize| z == 0 ==> ones((*s).1, z) == 0))]
-#[thrust_macros::ensures(
+#[lemma]
+#[ensures(forall(|z: USize| z == 0 ==> ones((*s).1, z) == 0))]
+#[ensures(
     (DenseBitSet::<LocalIdx>::mem(*s, k) && ones((*s).1, k + 1) == ones((*s).1, k) + 1)
-        || (!DenseBitSet::<LocalIdx>::mem(*s, k) && ones((*s).1, k + 1) == ones((*s).1, k)))]
+    || (!DenseBitSet::<LocalIdx>::mem(*s, k) && ones((*s).1, k + 1) == ones((*s).1, k))
+)]
 #[thrust::reveal(crate::rustc_index::bit_set::ones, crate::rustc_index::bit_set::bit, crate::rustc_index::bit_set::DenseBitSet::mem)]
-fn ones_step<LocalIdx: Idx + thrust_models::Model>(s: &DenseBitSet<LocalIdx>, k: usize) {}
+fn ones_step<LocalIdx: Idx + Model>(s: &DenseBitSet<LocalIdx>, k: usize) {}
 
 /// The set's count is the number of its bits below its domain size.
-#[thrust_macros::lemma]
-#[thrust_macros::ensures(DenseBitSet::<LocalIdx>::card(*s) == ones((*s).1, (*s).0))]
+#[lemma]
+#[ensures(DenseBitSet::<LocalIdx>::card(*s) == ones((*s).1, (*s).0))]
 #[thrust::reveal(crate::rustc_index::bit_set::DenseBitSet::card)]
-fn card_ones<LocalIdx: Idx + thrust_models::Model>(s: &DenseBitSet<LocalIdx>) {}
+fn card_ones<LocalIdx: Idx + Model>(s: &DenseBitSet<LocalIdx>) {}
 
 /// An index has one value (`Idx`'s law `index_is_unique`), as a fact of `a` that
 /// `split_prefix_fields`' `requires` reads at `layout()`'s tag index.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(<I as Idx>::index_is(*a, n))]
-#[thrust_macros::ensures(forall(|t: USize| <I as Idx>::index_is(*a, t) ==> t == n))]
-fn index_is_only<I: Idx + thrust_models::Model>(a: &I, n: usize) {}
+#[lemma]
+#[requires(<I as Idx>::index_is(*a, n))]
+#[ensures(forall(|t: USize| <I as Idx>::index_is(*a, t) ==> t == n))]
+fn index_is_only<I: Idx + Model>(a: &I, n: usize) {}
 
 /// A bit iterator yields indices below its domain size, and a completed one yields nothing, in the
 /// forms `Map::new` reads: the item of `next_precondition`, the second of two items of
 /// `preservation_inv`, and the iterator `reinitialize` names. With a map closure that requires
 /// the bound, `Map::new`'s precondition over `DenseBitSet::iter` (stage 7's promoted layouts).
 /// `s` only fixes the type parameters; the facts hold of every bit iterator.
-#[thrust_macros::lemma]
-#[thrust_macros::ensures(forall(|it: <BitIter<'a, T> as thrust_models::Model>::Ty, e: <T as thrust_models::Model>::Ty, o: <BitIter<'a, T> as thrust_models::Model>::Ty|
-    !<BitIter<'a, T> as crate::IteratorSpec>::produces(it, thrust_models::model::Seq::singleton(e), o)
-        || <T as Idx>::index_logic(e) < it.4))]
-#[thrust_macros::ensures(forall(|it: <BitIter<'a, T> as thrust_models::Model>::Ty, v: thrust_models::model::Seq<<T as thrust_models::Model>::Ty>,
-        e1: <T as thrust_models::Model>::Ty, e2: <T as thrust_models::Model>::Ty, o: <BitIter<'a, T> as thrust_models::Model>::Ty|
-    !<BitIter<'a, T> as crate::IteratorSpec>::produces(it, v.push(e1).push(e2), o)
-        || <T as Idx>::index_logic(e2) < it.4))]
-#[thrust_macros::ensures(forall(|cur: <BitIter<'a, T> as thrust_models::Model>::Ty, fin: <BitIter<'a, T> as thrust_models::Model>::Ty,
-        v: thrust_models::model::Seq<<T as thrust_models::Model>::Ty>, o: <BitIter<'a, T> as thrust_models::Model>::Ty|
-    !(<BitIter<'a, T> as crate::IteratorSpec>::completed(thrust_models::model::Mut::new(cur, fin))
+#[lemma]
+#[ensures(forall(|
+    it: <BitIter<'a, T> as Model>::Ty,
+    e: <T as Model>::Ty,
+    o: <BitIter<'a, T> as Model>::Ty
+|
+    <BitIter<'a, T> as crate::IteratorSpec>::produces(it, Seq::singleton(e), o)
+    ==> <T as Idx>::index_logic(e) < it.4))]
+#[ensures(forall(|
+    it: <BitIter<'a, T> as Model>::Ty,
+    v: Seq<<T as Model>::Ty>,
+    e1: <T as Model>::Ty,
+    e2: <T as Model>::Ty,
+    o: <BitIter<'a, T> as Model>::Ty
+|
+    <BitIter<'a, T> as crate::IteratorSpec>::produces(it, v.push(e1).push(e2), o)
+    ==> <T as Idx>::index_logic(e2) < it.4))]
+#[ensures(forall(|
+    cur: <BitIter<'a, T> as Model>::Ty,
+    fin: <BitIter<'a, T> as Model>::Ty,
+    v: Seq<<T as Model>::Ty>,
+    o: <BitIter<'a, T> as Model>::Ty
+|
+    (<BitIter<'a, T> as crate::IteratorSpec>::completed(Mut::new(cur, fin))
         && <BitIter<'a, T> as crate::IteratorSpec>::produces(fin, v, o))
-        || v.len() == 0))]
-fn bit_iter_yields_below<'a, T: Idx + thrust_models::Model>(s: &'a DenseBitSet<T>) {}
+    ==> v.len() == 0))]
+fn bit_iter_yields_below<'a, T: Idx + Model>(s: &'a DenseBitSet<T>) {}
 
 // The specification of stage 5 (README.md of the stage files).
 //
@@ -128,10 +162,10 @@ fn bit_iter_yields_below<'a, T: Idx + thrust_models::Model>(s: &'a DenseBitSet<T
 // `invariant!` at the same header states the facts about them; the inner
 // loop's invariants tie the two `variant_fields` together through
 // `iter!('variants).0`.
-#[thrust_macros::requires(
+#[requires(
     forall(|v: usize, f: usize|
-        0 <= v && v < (*variant_fields).len()
-            && 0 <= f && f < (*variant_fields)[v].len() ==> forall(|i: USize|
+        0 <= v && v < (*variant_fields).len() && 0 <= f && f < (*variant_fields)[v].len()
+        ==> forall(|i: USize|
             <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i) ==> i < nb_locals))
     // `count(local_b)` takes a column index as a row, so every set bit's column must be below
     // the number of rows: the panic condition, through the matrix's ghost column bound.
@@ -139,68 +173,85 @@ fn bit_iter_yields_below<'a, T: Idx + thrust_models::Model>(s: &'a DenseBitSet<T
     // `nb_locals` is a `usize`: the domain of `ineligible_locals`, which its iterator needs.
     && nb_locals <= 18446744073709551615usize
     && *(*storage_conflicts).col_bound <= (*storage_conflicts).num_rows
-    && BitMatrix::<LocalIdx, LocalIdx>::cols_below(*storage_conflicts, *(*storage_conflicts).col_bound)
+    && BitMatrix::<LocalIdx, LocalIdx>::cols_below(
+        *storage_conflicts,
+        *(*storage_conflicts).col_bound
+    )
     && BitMatrix::<LocalIdx, LocalIdx>::wf(*storage_conflicts)
     && forall(|k: USize| 0 <= k && k < nb_locals ==> LocalIdx::can_new(k))
     && forall(|n: USize| 0 <= n && n <= nb_locals ==> FieldIdx::can_new(n))
     && forall(|v: USize| 0 <= v && v <= (*variant_fields).len() ==> VariantIdx::can_new(v))
 )]
-#[thrust_macros::ensures(
+#[ensures(
     // `assignments` has one entry per local, and `inel` is a set over the locals, so its
     // iterator yields locals below `nb_locals`.
     result.1.len() == nb_locals
     && result.0.0 == nb_locals
     && DenseBitSet::<LocalIdx>::words_cover_domain(result.0)
     // 1. Unassigned locals never appear in any variant's field list.
-    && forall(|l: usize| 0 <= l && l < nb_locals && result.1[l] == SavedLocalEligibility::Unassigned ==> forall(|v: usize, f: usize|
-            0 <= v && v < (*variant_fields).len()
-                && 0 <= f && f < (*variant_fields)[v].len() ==> !thrust_models::exists(|i: USize|
-                i == l
-                    && <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i))))
+    && forall(|l: usize|
+        0 <= l && l < nb_locals && result.1[l] == SavedLocalEligibility::Unassigned
+        ==> forall(|v: usize, f: usize|
+            0 <= v && v < (*variant_fields).len() && 0 <= f && f < (*variant_fields)[v].len()
+            ==> !exists(|i: USize|
+                i == l && <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i))))
     // 2. An Assigned(v) local appears in variant v's field list.
     && forall(|l: usize, v: usize|
-        0 <= l && l < nb_locals
-            && thrust_models::exists(|vi: <VariantIdx as thrust_models::Model>::Ty|
-                thrust_models::exists(|vn: USize| vn == v && <VariantIdx as Idx>::index_is(vi, vn))
-                    && result.1[l] == SavedLocalEligibility::Assigned(vi)) ==> (v < (*variant_fields).len()
-            && thrust_models::exists(|f: usize|
+        (0 <= l && l < nb_locals
+            && exists(|vi: <VariantIdx as Model>::Ty|
+                exists(|vn: USize| vn == v && <VariantIdx as Idx>::index_is(vi, vn))
+                && result.1[l] == SavedLocalEligibility::Assigned(vi)))
+        ==> (v < (*variant_fields).len()
+            && exists(|f: usize|
                 0 <= f && f < (*variant_fields)[v].len()
-                    && thrust_models::exists(|i: USize|
-                        i == l
-                            && <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i)))))
+                && exists(|i: USize|
+                    i == l && <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i)))))
     // 2b. A local a variant lists is Assigned to that variant if it is Assigned at all, which
     // `layout()`'s `Assigned(_) => unreachable!()` needs.
-    && forall(|l: usize, w: usize, f: usize, vi: <VariantIdx as thrust_models::Model>::Ty|
-        0 <= l && l < nb_locals
+    && forall(|l: usize, w: usize, f: usize, vi: <VariantIdx as Model>::Ty|
+        (0 <= l && l < nb_locals
             && 0 <= w && w < (*variant_fields).len()
             && 0 <= f && f < (*variant_fields)[w].len()
-            && thrust_models::exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
-            && result.1[l] == SavedLocalEligibility::Assigned(vi) ==> forall(|vn: USize| <VariantIdx as Idx>::index_is(vi, vn) ==> vn == w))
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
+            && result.1[l] == SavedLocalEligibility::Assigned(vi))
+        ==> forall(|vn: USize| <VariantIdx as Idx>::index_is(vi, vn) ==> vn == w))
     // 2c. An Assigned local appears at most once in a variant's field list: rustc's pass makes a
     // local it sees a second time ineligible. `layout()` counts a variant's Assigned locals by it.
-    && forall(|l: usize, w: usize, f: usize, g: usize, vi: <VariantIdx as thrust_models::Model>::Ty|
-        0 <= l && l < nb_locals
+    && forall(|l: usize, w: usize, f: usize, g: usize, vi: <VariantIdx as Model>::Ty|
+        (0 <= l && l < nb_locals
             && 0 <= w && w < (*variant_fields).len()
             && 0 <= f && f < (*variant_fields)[w].len()
             && 0 <= g && g < (*variant_fields)[w].len()
-            && thrust_models::exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
-            && thrust_models::exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][g], i))
-            && result.1[l] == SavedLocalEligibility::Assigned(vi) ==> f == g)
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][g], i))
+            && result.1[l] == SavedLocalEligibility::Assigned(vi))
+        ==> f == g)
     // 3. An ineligible local has its promoted field index, below the number of members of
     // `inel` (`DenseBitSet::card`, the position in `inel.iter()`'s enumeration).
-    && forall(|l: usize, x: Option<<FieldIdx as thrust_models::Model>::Ty>|
-        0 <= l && l < nb_locals && result.1[l] == SavedLocalEligibility::Ineligible(x) ==> thrust_models::exists(|k: <FieldIdx as thrust_models::Model>::Ty|
-            x == Some(k) && forall(|i: USize| <FieldIdx as Idx>::index_is(k, i) ==> i < DenseBitSet::<LocalIdx>::card(result.0))))
+    && forall(|l: usize, x: Option<<FieldIdx as Model>::Ty>|
+        0 <= l && l < nb_locals && result.1[l] == SavedLocalEligibility::Ineligible(x)
+        ==> exists(|k: <FieldIdx as Model>::Ty|
+            x == Some(k)
+            && forall(|i: USize|
+                <FieldIdx as Idx>::index_is(k, i) ==> i < DenseBitSet::<LocalIdx>::card(result.0))))
     // 4. Membership in `inel` matches being `Ineligible(_)`, written as an `<==>` via two `==>`.
     // `mem` takes an `Int` (its declared `usize` parameter is lowered to
     // `Int` by `#[thrust_macros::predicate]`, see the note above the
     // `requires`), but real `Vec` indexing needs a literal `usize`; the
     // `exists(|li: Int| li == l && ..)` below is a `usize -> Int` bridge
     // (`Int: PartialEq<T> where T: Model<Ty = Int>`, and `usize` is one).
-    && forall(|l: usize| 0 <= l && l < nb_locals ==> (thrust_models::exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(result.0, li)) ==> thrust_models::exists(|x: Option<<FieldIdx as thrust_models::Model>::Ty>| result.1[l] == SavedLocalEligibility::Ineligible(x))))
-    && forall(|l: usize| 0 <= l && l < nb_locals ==> (thrust_models::exists(|x: Option<<FieldIdx as thrust_models::Model>::Ty>| result.1[l] == SavedLocalEligibility::Ineligible(x)) ==> thrust_models::exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(result.0, li))))
+    && forall(|l: usize|
+        0 <= l && l < nb_locals
+        ==> (exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(result.0, li))
+            ==> exists(|x: Option<<FieldIdx as Model>::Ty>|
+                result.1[l] == SavedLocalEligibility::Ineligible(x))))
+    && forall(|l: usize|
+        0 <= l && l < nb_locals
+        ==> (exists(|x: Option<<FieldIdx as Model>::Ty>|
+                result.1[l] == SavedLocalEligibility::Ineligible(x))
+            ==> exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(result.0, li))))
 )]
-fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
+fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: Idx + Model<Ty: PartialEq>>(
     nb_locals: usize,
     variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
     storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>,
@@ -218,36 +269,90 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
         for local in fields {
             // `variant_index` is the variant at `iter!('variants).1 - 1`, whose fields `iter`
             // walks; property 1 covers the variants before it and its locals before `iter.1`.
-            thrust_macros::invariant!(
-                |assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, ineligible_locals: DenseBitSet<LocalIdx>, iter!('variants): IterEnumerated<VariantIdx, IndexVec<FieldIdx, LocalIdx>>, iter: core::slice::Iter<LocalIdx>, variant_index: VariantIdx, variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>, storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>, nb_locals: thrust_models::FnParam<usize>|
-                locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
-                && iter!('variants).1 >= 0 && iter!('variants).1 <= iter!('variants).0.len() && *iter!('variants).0 == *variant_fields
-                && forall(|v: USize| 0 <= v && v <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(v))
-                && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields)
+            thrust_macros::invariant!(|
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                ineligible_locals: DenseBitSet<LocalIdx>,
+                iter!('variants): IterEnumerated<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
+                iter: Iter<LocalIdx>,
+                variant_index: VariantIdx,
+                variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
+                storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>,
+                nb_locals: FnParam<usize>
+            |
+                locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                )
+                && 0 <= iter!('variants).1 && iter!('variants).1 <= iter!('variants).0.len()
+                && *iter!('variants).0 == *variant_fields
+                && forall(|v: USize|
+                    0 <= v && v <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(v))
+                && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields
+                )
                 && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
                 && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
-                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
-                && iter.1 >= 0 && iter.1 <= iter.0.len()
-                && forall(|k: USize| 0 <= k && k < iter.0.len() ==> forall(|i: USize| <LocalIdx as Idx>::index_is(iter.0[k], i) ==> i < nb_locals.at_entry()))
-                && forall(|i: USize| <VariantIdx as Idx>::index_is(variant_index, i) ==> i < (*variant_fields).len())
-                && forall(|p: USize| <VariantIdx as Idx>::index_is(variant_index, p) ==> p + 1 == iter!('variants).1)
-            );
-            thrust_macros::invariant!(
-                |assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, iter!('variants): IterEnumerated<VariantIdx, IndexVec<FieldIdx, LocalIdx>>, iter: core::slice::Iter<LocalIdx>, variant_index: VariantIdx, variant_fields: thrust_models::FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>, nb_locals: thrust_models::FnParam<usize>|
+                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                )
+                && 0 <= iter.1 && iter.1 <= iter.0.len()
+                && forall(|k: USize|
+                    0 <= k && k < iter.0.len()
+                    ==> forall(|i: USize|
+                        <LocalIdx as Idx>::index_is(iter.0[k], i) ==> i < nb_locals.at_entry()))
+                && forall(|i: USize|
+                    <VariantIdx as Idx>::index_is(variant_index, i) ==> i < (*variant_fields).len())
+                && forall(|p: USize|
+                    <VariantIdx as Idx>::index_is(variant_index, p)
+                    ==> p + 1 == iter!('variants).1));
+            thrust_macros::invariant!(|
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                iter!('variants): IterEnumerated<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
+                iter: Iter<LocalIdx>,
+                variant_index: VariantIdx,
+                variant_fields: FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>,
+                nb_locals: FnParam<usize>
+            |
                 *iter!('variants).0 == *variant_fields.at_entry()
-                && forall(|v: USize, f: USize| 0 <= v && v < (*variant_fields.at_entry()).len() && 0 <= f && f < (*variant_fields.at_entry())[v].len() ==> forall(|i: USize| <LocalIdx as Idx>::index_is((*variant_fields.at_entry())[v][f], i) ==> i < nb_locals.at_entry()))
-                && forall(|p: USize| <VariantIdx as Idx>::index_is(variant_index, p) ==> iter.0 == (*variant_fields.at_entry())[p])
-                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields.at_entry(), nb_locals.at_entry(), iter!('variants).1 - 1)
+                && forall(|v: USize, f: USize|
+                    (0 <= v && v < (*variant_fields.at_entry()).len()
+                        && 0 <= f && f < (*variant_fields.at_entry())[v].len())
+                    ==> forall(|i: USize|
+                        <LocalIdx as Idx>::index_is((*variant_fields.at_entry())[v][f], i)
+                        ==> i < nb_locals.at_entry()))
+                && forall(|p: USize|
+                    <VariantIdx as Idx>::index_is(variant_index, p)
+                    ==> iter.0 == (*variant_fields.at_entry())[p])
+                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields.at_entry(),
+                    nb_locals.at_entry(),
+                    iter!('variants).1 - 1
+                )
                 && forall(|l: USize, k: USize|
-                    0 <= l && l < nb_locals.at_entry() && assignments[l] == SavedLocalEligibility::Unassigned && 0 <= k && k < iter.1 ==> !<LocalIdx as Idx>::index_is(iter.0[k], l))
-                && forall(|l: USize, k: USize, vi: <VariantIdx as thrust_models::Model>::Ty, vn: USize|
-                    0 <= l && l < nb_locals.at_entry() && 0 <= k && k < iter.1 && <LocalIdx as Idx>::index_is(iter.0[k], l)
-                        && assignments[l] == SavedLocalEligibility::Assigned(vi) && <VariantIdx as Idx>::index_is(vi, vn) ==> vn + 1 == iter!('variants).1)
-                && forall(|l: USize, j: USize, k: USize, vi: <VariantIdx as thrust_models::Model>::Ty|
-                    0 <= l && l < nb_locals.at_entry() && 0 <= j && j < iter.1 && 0 <= k && k < iter.1
-                        && <LocalIdx as Idx>::index_is(iter.0[j], l) && <LocalIdx as Idx>::index_is(iter.0[k], l)
-                        && assignments[l] == SavedLocalEligibility::Assigned(vi) ==> j == k)
-            );
+                    (0 <= l && l < nb_locals.at_entry()
+                        && assignments[l] == SavedLocalEligibility::Unassigned
+                        && 0 <= k && k < iter.1)
+                    ==> !<LocalIdx as Idx>::index_is(iter.0[k], l))
+                && forall(|l: USize, k: USize, vi: <VariantIdx as Model>::Ty, vn: USize|
+                    (0 <= l && l < nb_locals.at_entry()
+                        && 0 <= k && k < iter.1
+                        && <LocalIdx as Idx>::index_is(iter.0[k], l)
+                        && assignments[l] == SavedLocalEligibility::Assigned(vi)
+                        && <VariantIdx as Idx>::index_is(vi, vn))
+                    ==> vn + 1 == iter!('variants).1)
+                && forall(|l: USize, j: USize, k: USize, vi: <VariantIdx as Model>::Ty|
+                    (0 <= l && l < nb_locals.at_entry()
+                        && 0 <= j && j < iter.1
+                        && 0 <= k && k < iter.1
+                        && <LocalIdx as Idx>::index_is(iter.0[j], l)
+                        && <LocalIdx as Idx>::index_is(iter.0[k], l)
+                        && assignments[l] == SavedLocalEligibility::Assigned(vi))
+                    ==> j == k));
             match assignments[*local] {
                 Unassigned => {
                     assignments[*local] = Assigned(variant_index);
@@ -272,42 +377,95 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
     'rows: for local_a in storage_conflicts.rows() {
         // The loop only turns locals into `Ineligible(None)` members of `ineligible_locals`, so
         // properties 1, 2 and 4 carry over.
-        thrust_macros::invariant!(
-            |assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, ineligible_locals: DenseBitSet<LocalIdx>, iter: IdxRange<LocalIdx>, storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>, variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>, nb_locals: thrust_models::FnParam<usize>|
-            locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
-            && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields)
+        thrust_macros::invariant!(|
+            assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+            ineligible_locals: DenseBitSet<LocalIdx>,
+            iter: IdxRange<LocalIdx>,
+            storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>,
+            variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
+            nb_locals: FnParam<usize>
+        |
+            locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
+                assignments,
+                ineligible_locals,
+                nb_locals.at_entry()
+            )
+            && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(
+                assignments,
+                variant_fields
+            )
             && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
             && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
-            && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
-            && iter.start >= 0 && iter.end == (*storage_conflicts).num_rows
-        );
-        thrust_macros::invariant!(
-            |assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, variant_fields: thrust_models::FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>, nb_locals: thrust_models::FnParam<usize>|
-            variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields.at_entry(), nb_locals.at_entry(), (*variant_fields.at_entry()).len())
-        );
+            && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
+                assignments,
+                ineligible_locals,
+                nb_locals.at_entry()
+            )
+            && iter.start >= 0
+            && iter.end == (*storage_conflicts).num_rows);
+        thrust_macros::invariant!(|
+            assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+            variant_fields: FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>,
+            nb_locals: FnParam<usize>
+        |
+            variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(
+                assignments,
+                variant_fields.at_entry(),
+                nb_locals.at_entry(),
+                (*variant_fields.at_entry()).len()
+            ));
         let conflicts_a = storage_conflicts.count(local_a);
         if ineligible_locals.contains(local_a) {
             continue;
         }
 
         for local_b in storage_conflicts.iter(local_a) {
-            thrust_macros::invariant!(
-                |assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, ineligible_locals: DenseBitSet<LocalIdx>, iter: BitIter<LocalIdx>, iter!('rows): IdxRange<LocalIdx>, local_a: LocalIdx, storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>, variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>, nb_locals: thrust_models::FnParam<usize>|
-                locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
-                && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields)
+            thrust_macros::invariant!(|
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                ineligible_locals: DenseBitSet<LocalIdx>,
+                iter: BitIter<LocalIdx>,
+                iter!('rows): IdxRange<LocalIdx>,
+                local_a: LocalIdx,
+                storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>,
+                variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
+                nb_locals: FnParam<usize>
+            |
+                locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                )
+                && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields
+                )
                 && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
                 && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
-                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
-                && iter!('rows).start >= 0 && iter!('rows).end == (*storage_conflicts).num_rows
-                && forall(|i: USize| <LocalIdx as Idx>::index_is(local_a, i) ==> i < nb_locals.at_entry())
+                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                )
+                && iter!('rows).start >= 0
+                && iter!('rows).end == (*storage_conflicts).num_rows
+                && forall(|i: USize|
+                    <LocalIdx as Idx>::index_is(local_a, i) ==> i < nb_locals.at_entry())
                 && iter.4 == *(*storage_conflicts).col_bound
-                && 0 <= iter.5 && 0 <= iter.6 && iter.5 + iter.6 <= iter.4
-                && BitIter::<LocalIdx>::tracks_words(iter)
-            );
-            thrust_macros::invariant!(
-                |assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, variant_fields: thrust_models::FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>, nb_locals: thrust_models::FnParam<usize>|
-                variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields.at_entry(), nb_locals.at_entry(), (*variant_fields.at_entry()).len())
-            );
+                && 0 <= iter.5
+                && 0 <= iter.6
+                && iter.5 + iter.6 <= iter.4
+                && BitIter::<LocalIdx>::tracks_words(iter));
+            thrust_macros::invariant!(|
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                variant_fields: FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>,
+                nb_locals: FnParam<usize>
+            |
+                variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields.at_entry(),
+                    nb_locals.at_entry(),
+                    (*variant_fields.at_entry()).len()
+                ));
             if ineligible_locals.contains(local_b) || assignments[local_a] == assignments[local_b] {
                 continue;
             }
@@ -324,20 +482,33 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 |mut ineligible_locals: DenseBitSet<LocalIdx>, mut assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, remove: LocalIdx| -> ()
                 requires(
                     DenseBitSet::<LocalIdx>::words_cover_domain(ineligible_locals)
-                    && forall(|i: USize| <LocalIdx as Idx>::index_is(remove, i) ==> i < ineligible_locals.0 && i < assignments.len())
+                    && forall(|i: USize|
+                        <LocalIdx as Idx>::index_is(remove, i)
+                        ==> i < ineligible_locals.0 && i < assignments.len())
                 ),
                 ensures(
                     ineligible_locals.0 == old!(ineligible_locals).0
                     && DenseBitSet::<LocalIdx>::words_cover_domain(ineligible_locals)
-                    && DenseBitSet::<LocalIdx>::card(ineligible_locals) <= ineligible_locals.0
-                    && DenseBitSet::<LocalIdx>::card(old!(ineligible_locals)) <= DenseBitSet::<LocalIdx>::card(ineligible_locals)
-                    && forall(|i: USize| <LocalIdx as Idx>::index_is(remove, i) ==> DenseBitSet::<LocalIdx>::mem(ineligible_locals, i))
-                    && forall(|i: USize, j: USize| <LocalIdx as Idx>::index_is(remove, i) && 0 <= j && j < old!(ineligible_locals).0 && j != i
-                        ==> (DenseBitSet::<LocalIdx>::mem(ineligible_locals, j) == DenseBitSet::<LocalIdx>::mem(old!(ineligible_locals), j)))
+                    && DenseBitSet::<LocalIdx>::card(ineligible_locals)
+                        <= ineligible_locals.0 && DenseBitSet::<LocalIdx>::card(
+                        old!(ineligible_locals)
+                    )
+                        <= DenseBitSet::<LocalIdx>::card(ineligible_locals)
+                    && forall(|i: USize|
+                        <LocalIdx as Idx>::index_is(remove, i)
+                        ==> DenseBitSet::<LocalIdx>::mem(ineligible_locals, i))
+                    && forall(|i: USize, j: USize|
+                        (<LocalIdx as Idx>::index_is(remove, i)
+                            && 0 <= j && j < old!(ineligible_locals).0
+                            && j != i)
+                        ==> (DenseBitSet::<LocalIdx>::mem(ineligible_locals, j)
+                            == DenseBitSet::<LocalIdx>::mem(old!(ineligible_locals), j)))
                     && assignments.len() == old!(assignments).len()
-                    && forall(|l: USize| 0 <= l && l < assignments.len() && <LocalIdx as Idx>::index_is(remove, l)
+                    && forall(|l: USize|
+                        0 <= l && l < assignments.len() && <LocalIdx as Idx>::index_is(remove, l)
                         ==> assignments[l] == SavedLocalEligibility::Ineligible(None))
-                    && forall(|l: USize| 0 <= l && l < assignments.len() && !<LocalIdx as Idx>::index_is(remove, l)
+                    && forall(|l: USize|
+                        0 <= l && l < assignments.len() && !<LocalIdx as Idx>::index_is(remove, l)
                         ==> assignments[l] == old!(assignments)[l])
                 ),
                 {
@@ -353,19 +524,40 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
         let mut used_variants = DenseBitSet::new_empty(variant_fields.len());
         for assignment in &assignments {
             // Every variant assigned so far is below `used_variants`'s domain, whose words cover it.
-            thrust_macros::invariant!(
-                |used_variants: DenseBitSet<VariantIdx>, iter: core::slice::Iter<SavedLocalEligibility<VariantIdx, FieldIdx>>, assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, ineligible_locals: DenseBitSet<LocalIdx>, variant_fields: thrust_models::FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>, nb_locals: thrust_models::FnParam<usize>|
-                iter.1 >= 0 && iter.1 <= iter.0.len()
+            thrust_macros::invariant!(|
+                used_variants: DenseBitSet<VariantIdx>,
+                iter: Iter<SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                ineligible_locals: DenseBitSet<LocalIdx>,
+                variant_fields: FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>,
+                nb_locals: FnParam<usize>
+            |
+                0 <= iter.1 && iter.1 <= iter.0.len()
                 && iter.0 == assignments
-                && forall(|k: USize, v: <VariantIdx as thrust_models::Model>::Ty, i: USize|
-                    0 <= k && k < assignments.len() && assignments[k] == SavedLocalEligibility::Assigned(v) && <VariantIdx as Idx>::index_is(v, i) ==> i < used_variants.0)
+                && forall(|k: USize, v: <VariantIdx as Model>::Ty, i: USize|
+                    (0 <= k && k < assignments.len()
+                        && assignments[k] == SavedLocalEligibility::Assigned(v)
+                        && <VariantIdx as Idx>::index_is(v, i))
+                    ==> i < used_variants.0)
                 // `insert` requires it of `used_variants`.
                 && DenseBitSet::<VariantIdx>::words_cover_domain(used_variants)
-                && locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
+                && locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                )
                 && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
-                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields.at_entry(), nb_locals.at_entry(), (*variant_fields.at_entry()).len())
-                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(assignments, ineligible_locals, nb_locals.at_entry())
-            );
+                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields.at_entry(),
+                    nb_locals.at_entry(),
+                    (*variant_fields.at_entry()).len()
+                )
+                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                ));
             if let Assigned(idx) = assignment {
                 used_variants.insert(*idx);
             }
@@ -373,16 +565,22 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
         if used_variants.count() < 2 {
             for assignment in assignments.iter_mut() {
                 // `assignments` is the final sequence of the borrow, `Ineligible(None)` below the cursor.
-                thrust_macros::invariant!(
-                    |iter: IterMut<SavedLocalEligibility<VariantIdx, FieldIdx>>, assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, ineligible_locals: DenseBitSet<LocalIdx>, nb_locals: thrust_models::FnParam<usize>|
-                    iter.0.len() == nb_locals.at_entry() && iter.1.len() == nb_locals.at_entry()
+                thrust_macros::invariant!(|
+                    iter: IterMut<SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                    assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                    ineligible_locals: DenseBitSet<LocalIdx>,
+                    nb_locals: FnParam<usize>
+                |
+                    iter.0.len() == nb_locals.at_entry()
+                    && iter.1.len() == nb_locals.at_entry()
                     && 0 <= iter.2 && iter.2 <= iter.0.len()
                     && assignments == iter.1
-                    && forall(|k: USize| 0 <= k && k < iter.2 ==> iter.1[k] == SavedLocalEligibility::Ineligible(None))
+                    && forall(|k: USize|
+                        0 <= k && k < iter.2
+                        ==> iter.1[k] == SavedLocalEligibility::Ineligible(None))
                     && nb_locals.at_entry() <= 18446744073709551615usize
                     && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals.at_entry())
-                    && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
-                );
+                    && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry()));
                 *assignment = Ineligible(None);
             }
             ineligible_locals.insert_all();
@@ -394,31 +592,60 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
             // A member of `ineligible_locals` is either still to come from the iterator and
             // `Ineligible(None)`, or already `Ineligible(Some(k))` with `k` below the number of
             // members; at the end none is still to come, which gives property 3.
-            thrust_macros::invariant!(
-                |assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, iter: Enumerate<BitIter<LocalIdx>>, ineligible_locals: DenseBitSet<LocalIdx>, variant_fields: thrust_models::FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>, nb_locals: thrust_models::FnParam<usize>|
+            thrust_macros::invariant!(|
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                iter: Enumerate<BitIter<LocalIdx>>,
+                ineligible_locals: DenseBitSet<LocalIdx>,
+                variant_fields: FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>,
+                nb_locals: FnParam<usize>
+            |
                 assignments.len() == nb_locals.at_entry()
                 && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals.at_entry())
-                && iter.0.4 == ineligible_locals.0 && iter.1 == iter.0.5
+                && iter.0.4 == ineligible_locals.0
+                && iter.1 == iter.0.5
                 && 0 <= iter.1 && iter.1 <= iter.0.4
-                && 0 <= iter.0.6 && iter.0.5 + iter.0.6 == DenseBitSet::<LocalIdx>::card(ineligible_locals)
+                && 0 <= iter.0.6
+                && iter.0.5 + iter.0.6 == DenseBitSet::<LocalIdx>::card(ineligible_locals)
                 && BitIter::<LocalIdx>::tracks_words(iter.0)
                 && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
-                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(assignments, variant_fields.at_entry(), nb_locals.at_entry(), (*variant_fields.at_entry()).len())
-                && forall(|l: USize, x: Option<<FieldIdx as thrust_models::Model>::Ty>|
-                    0 <= l && l < nb_locals.at_entry() && assignments[l] == SavedLocalEligibility::Ineligible(x) ==> DenseBitSet::<LocalIdx>::mem(ineligible_locals, l))
-                && forall(|l: USize| iter.0.7[l] != 0 ==> DenseBitSet::<LocalIdx>::mem(ineligible_locals, l))
-                && forall(|l: USize| 0 <= l && l < nb_locals.at_entry() && DenseBitSet::<LocalIdx>::mem(ineligible_locals, l) ==> (iter.0.7[l] != 0 && assignments[l] == SavedLocalEligibility::Ineligible(None))
-                    || exists(|k: <FieldIdx as thrust_models::Model>::Ty| assignments[l] == SavedLocalEligibility::Ineligible(Some(k))
-                        && forall(|i: USize| <FieldIdx as Idx>::index_is(k, i) ==> i < DenseBitSet::<LocalIdx>::card(ineligible_locals))))
-            );
+                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields.at_entry(),
+                    nb_locals.at_entry(),
+                    (*variant_fields.at_entry()).len()
+                )
+                && forall(|l: USize, x: Option<<FieldIdx as Model>::Ty>|
+                    (0 <= l && l < nb_locals.at_entry()
+                        && assignments[l] == SavedLocalEligibility::Ineligible(x))
+                    ==> DenseBitSet::<LocalIdx>::mem(ineligible_locals, l))
+                && forall(|l: USize|
+                    iter.0.7[l] != 0 ==> DenseBitSet::<LocalIdx>::mem(ineligible_locals, l))
+                && forall(|l: USize|
+                    (0 <= l && l < nb_locals.at_entry()
+                        && DenseBitSet::<LocalIdx>::mem(ineligible_locals, l))
+                    ==> ((iter.0.7[l] != 0
+                        && assignments[l] == SavedLocalEligibility::Ineligible(None))
+                        || exists(|k: <FieldIdx as Model>::Ty|
+                            assignments[l] == SavedLocalEligibility::Ineligible(Some(k))
+                            && forall(|i: USize|
+                                <FieldIdx as Idx>::index_is(k, i)
+                                ==> i < DenseBitSet::<LocalIdx>::card(ineligible_locals))))));
             // Rewrite (rewrites.md R10): a block contract on rustc's write, which the loop reads
             // in place of the results of `deref_mut` and `index_mut`. The written value is bound
             // first, as the assignment evaluates it before the place.
             let value = Ineligible(Some(FieldIdx::new(idx)));
             thrust_macros::block_contract!(
                 |mut assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, local: LocalIdx, value: SavedLocalEligibility<VariantIdx, FieldIdx>| -> ()
-                requires(forall(|i: USize| <LocalIdx as Idx>::index_is(local, i) ==> i < assignments.len())),
-                ensures(written_at::<VariantIdx, FieldIdx, LocalIdx>(assignments, local, value, old!(assignments))),
+                requires(forall(|i: USize|
+                    <LocalIdx as Idx>::index_is(local, i) ==> i < assignments.len())),
+                ensures(
+                    written_at::<VariantIdx, FieldIdx, LocalIdx>(
+                        assignments,
+                        local,
+                        value,
+                        old!(assignments)
+                    )
+                ),
                 {
                     assignments[local] = value;
                 }
@@ -434,124 +661,165 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
 /// kept. The fail root eligibility.rs (`thrust_eligibility_fail`) defines it as `value` at every
 /// entry, which the write refutes.
 #[cfg(not(thrust_eligibility_fail))]
-#[thrust_macros::predicate]
-fn written_at<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn written_at<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     local: LocalIdx,
     value: SavedLocalEligibility<VariantIdx, FieldIdx>,
     before: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
 ) -> bool {
     assignments.len() == before.len()
-        && forall(|l: USize| !(0 <= l && l < assignments.len() && <LocalIdx as Idx>::index_is(local, l)) || assignments[l] == value)
-        && forall(|l: USize| !(0 <= l && l < assignments.len() && !<LocalIdx as Idx>::index_is(local, l)) || assignments[l] == before[l])
+    && forall(|l: USize|
+        implies(
+            0 <= l && l < assignments.len() && <LocalIdx as Idx>::index_is(local, l),
+            assignments[l] == value
+        ))
+    && forall(|l: USize|
+        implies(
+            0 <= l && l < assignments.len() && !<LocalIdx as Idx>::index_is(local, l),
+            assignments[l] == before[l]
+        ))
 }
 
 #[cfg(thrust_eligibility_fail)]
-#[thrust_macros::predicate]
-fn written_at<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn written_at<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     local: LocalIdx,
     value: SavedLocalEligibility<VariantIdx, FieldIdx>,
     before: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
 ) -> bool {
-    assignments.len() == before.len() && forall(|l: USize| !(0 <= l && l < assignments.len()) || assignments[l] == value)
+    assignments.len() == before.len()
+    && forall(|l: USize| implies(0 <= l && l < assignments.len(), assignments[l] == value))
 }
 
 /// The set `ineligible_locals` is over the `nb_locals` locals, its words cover that domain and its member count is between 0 and the domain (the lengths property 4 reads).
-#[thrust_macros::predicate]
-fn ineligible_set_wf<LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn ineligible_set_wf<LocalIdx: Idx + Model>(
     ineligible_locals: DenseBitSet<LocalIdx>,
     nb_locals: usize,
 ) -> bool {
     ineligible_locals.0 == nb_locals
-        && DenseBitSet::<LocalIdx>::words_cover_domain(ineligible_locals)
-        && 0 <= DenseBitSet::<LocalIdx>::card(ineligible_locals)
-        && DenseBitSet::<LocalIdx>::card(ineligible_locals) <= ineligible_locals.0
+    && DenseBitSet::<LocalIdx>::words_cover_domain(ineligible_locals)
+    && 0 <= DenseBitSet::<LocalIdx>::card(ineligible_locals) && DenseBitSet::<LocalIdx>::card(
+        ineligible_locals
+    )
+        <= ineligible_locals.0
 }
 
 /// `assignments` has one entry per local, `nb_locals` fits a `usize`, and `ineligible_set_wf` (the lengths properties 1 to 4 are stated over).
-#[thrust_macros::predicate]
-fn locals_tracked<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn locals_tracked<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     ineligible_locals: DenseBitSet<LocalIdx>,
     nb_locals: usize,
 ) -> bool {
     assignments.len() == nb_locals
-        && nb_locals <= 18446744073709551615usize
-        && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals)
+    && nb_locals <= 18446744073709551615usize
+    && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals)
 }
 
 /// Every local index below `nb_locals` and every field index up to it can be built (`Idx::can_new`), which `FieldIdx::new` and `LocalIdx::new` in the code need.
-#[thrust_macros::predicate]
-fn can_new_below<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(nb_locals: usize) -> bool {
-    forall(|k: USize| !(0 <= k && k < nb_locals) || <LocalIdx as Idx>::can_new(k))
-        && forall(|n: USize| !(0 <= n && n <= nb_locals) || <FieldIdx as Idx>::can_new(n))
+#[predicate]
+fn can_new_below<FieldIdx: Idx + Model, LocalIdx: Idx + Model>(nb_locals: usize) -> bool {
+    forall(|k: USize| implies(0 <= k && k < nb_locals, <LocalIdx as Idx>::can_new(k)))
+    && forall(|n: USize| implies(0 <= n && n <= nb_locals, <FieldIdx as Idx>::can_new(n)))
 }
 
 /// The facts about `storage_conflicts` that the `count` and `iter` calls need: its rows number at most `nb_locals`, and its column bound is below its rows and well formed.
-#[thrust_macros::predicate]
-fn storage_conflicts_wf<LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn storage_conflicts_wf<LocalIdx: Idx + Model>(
     storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>,
     nb_locals: usize,
 ) -> bool {
-    (*storage_conflicts).num_rows <= nb_locals
-        && *(*storage_conflicts).col_bound <= (*storage_conflicts).num_rows
-        && BitMatrix::<LocalIdx, LocalIdx>::cols_below(*storage_conflicts, *(*storage_conflicts).col_bound)
-        && BitMatrix::<LocalIdx, LocalIdx>::wf(*storage_conflicts)
+    (*storage_conflicts).num_rows <= nb_locals && *(*storage_conflicts).col_bound
+        <= (*storage_conflicts).num_rows
+    && BitMatrix::<LocalIdx, LocalIdx>::cols_below(
+        *storage_conflicts,
+        *(*storage_conflicts).col_bound
+    )
+    && BitMatrix::<LocalIdx, LocalIdx>::wf(*storage_conflicts)
 }
 
 /// Property 4 below the loops: an `Ineligible(x)` local is a member of `ineligible_locals` with `x == None`, and a member is `Ineligible(None)`.
-#[thrust_macros::predicate]
-fn ineligible_matches_assignments<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn ineligible_matches_assignments<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     ineligible_locals: DenseBitSet<LocalIdx>,
     nb_locals: usize,
 ) -> bool {
-    forall(|l: USize, x: Option<<FieldIdx as thrust_models::Model>::Ty>|
-        !(0 <= l && l < nb_locals && assignments[l] == SavedLocalEligibility::Ineligible(x))
-            || (DenseBitSet::<LocalIdx>::mem(ineligible_locals, l) && x == None))
-        && forall(|l: USize|
-            !(0 <= l && l < nb_locals && DenseBitSet::<LocalIdx>::mem(ineligible_locals, l))
-                || assignments[l] == SavedLocalEligibility::Ineligible(None))
+    forall(|l: USize, x: Option<<FieldIdx as Model>::Ty>|
+        implies(
+            0 <= l && l < nb_locals && assignments[l] == SavedLocalEligibility::Ineligible(x),
+            DenseBitSet::<LocalIdx>::mem(ineligible_locals, l) && x == None
+        ))
+    && forall(|l: USize|
+        implies(
+            0 <= l && l < nb_locals && DenseBitSet::<LocalIdx>::mem(ineligible_locals, l),
+            assignments[l] == SavedLocalEligibility::Ineligible(None)
+        ))
 }
 
 /// Property 2 (first half): the variant of an `Assigned` local is below the number of variants.
-#[thrust_macros::predicate]
-fn assigned_variant_in_range<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn assigned_variant_in_range<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
 ) -> bool {
-    forall(|k: USize, v: <VariantIdx as thrust_models::Model>::Ty, i: USize|
-        !(0 <= k && k < assignments.len() && assignments[k] == SavedLocalEligibility::Assigned(v) && <VariantIdx as Idx>::index_is(v, i))
-            || i < (*variant_fields).len())
+    forall(|k: USize, v: <VariantIdx as Model>::Ty, i: USize|
+        implies(
+            0 <= k && k < assignments.len()
+            && assignments[k] == SavedLocalEligibility::Assigned(v)
+            && <VariantIdx as Idx>::index_is(v, i),
+            i < (*variant_fields).len()
+        ))
 }
 
 /// Properties 1, 2 and 2b to 2c over the variants below `variant_end`: an `Unassigned` local is in no field list, an `Assigned(v)` local is in the field list of `v`, a local a list holds is `Assigned` to that variant if at all, and an `Assigned` local is in a list once.
-#[thrust_macros::predicate]
-fn variant_fields_consistent<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn variant_fields_consistent<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
     nb_locals: usize,
     variant_end: usize,
 ) -> bool {
     forall(|l: USize, v: USize, f: USize|
-        !(0 <= l && l < nb_locals && assignments[l] == SavedLocalEligibility::Unassigned
-            && 0 <= v && v < variant_end && 0 <= f && f < (*variant_fields)[v].len())
-            || !<LocalIdx as Idx>::index_is((*variant_fields)[v][f], l))
-        && forall(|k: USize, v: <VariantIdx as thrust_models::Model>::Ty, i: USize|
-            !(0 <= k && k < assignments.len() && assignments[k] == SavedLocalEligibility::Assigned(v) && <VariantIdx as Idx>::index_is(v, i))
-                || (i < (*variant_fields).len()
-                    && exists(|f: USize| 0 <= f && f < (*variant_fields)[i].len() && <LocalIdx as Idx>::index_is((*variant_fields)[i][f], k))))
-        && forall(|l: USize, w: USize, f: USize, vi: <VariantIdx as thrust_models::Model>::Ty, vn: USize|
-            !(0 <= l && l < nb_locals && 0 <= w && w < variant_end && 0 <= f && f < (*variant_fields)[w].len()
-                && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], l)
-                && assignments[l] == SavedLocalEligibility::Assigned(vi) && <VariantIdx as Idx>::index_is(vi, vn))
-                || vn == w)
-        && forall(|l: USize, w: USize, f: USize, g: USize, vi: <VariantIdx as thrust_models::Model>::Ty|
-            !(0 <= l && l < nb_locals && 0 <= w && w < variant_end && 0 <= f && f < (*variant_fields)[w].len() && 0 <= g && g < (*variant_fields)[w].len()
-                && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], l) && <LocalIdx as Idx>::index_is((*variant_fields)[w][g], l)
-                && assignments[l] == SavedLocalEligibility::Assigned(vi))
-                || f == g)
+        !(0 <= l && l < nb_locals
+            && assignments[l] == SavedLocalEligibility::Unassigned
+            && 0 <= v && v < variant_end
+            && 0 <= f && f < (*variant_fields)[v].len())
+        || !<LocalIdx as Idx>::index_is((*variant_fields)[v][f], l))
+    && forall(|k: USize, v: <VariantIdx as Model>::Ty, i: USize|
+        implies(
+            0 <= k && k < assignments.len()
+            && assignments[k] == SavedLocalEligibility::Assigned(v)
+            && <VariantIdx as Idx>::index_is(v, i),
+            i < (*variant_fields).len()
+            && exists(|f: USize|
+                0 <= f && f < (*variant_fields)[i].len()
+                && <LocalIdx as Idx>::index_is((*variant_fields)[i][f], k))
+        ))
+    && forall(|l: USize, w: USize, f: USize, vi: <VariantIdx as Model>::Ty, vn: USize|
+        implies(
+            0 <= l && l < nb_locals
+            && 0 <= w && w < variant_end
+            && 0 <= f && f < (*variant_fields)[w].len()
+            && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], l)
+            && assignments[l] == SavedLocalEligibility::Assigned(vi)
+            && <VariantIdx as Idx>::index_is(vi, vn),
+            vn == w
+        ))
+    && forall(|l: USize, w: USize, f: USize, g: USize, vi: <VariantIdx as Model>::Ty|
+        implies(
+            0 <= l && l < nb_locals
+            && 0 <= w && w < variant_end
+            && 0 <= f && f < (*variant_fields)[w].len()
+            && 0 <= g && g < (*variant_fields)[w].len()
+            && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], l)
+            && <LocalIdx as Idx>::index_is((*variant_fields)[w][g], l)
+            && assignments[l] == SavedLocalEligibility::Assigned(vi),
+            f == g
+        ))
 }
 
 /// Property 3 at the promoted fields: an `Ineligible` local's field index is below the lengths of
@@ -559,24 +827,29 @@ fn variant_fields_consistent<VariantIdx: Idx + thrust_models::Model, FieldIdx: I
 /// fail root layout.rs (`thrust_layout_fail`) defines it as `true`, so that the closure's `unwrap`
 /// of an `Ineligible` local's field index is refuted.
 #[cfg(not(thrust_layout_fail))]
-#[thrust_macros::predicate]
-fn ineligible_promoted<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn ineligible_promoted<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     promoted_offsets: &IndexVec<FieldIdx, Size>,
     promoted_memory_index: &IndexVec<FieldIdx, u32>,
 ) -> bool {
-    forall(|l: usize, x: Option<<FieldIdx as thrust_models::Model>::Ty>|
-        !(0 <= l && l < (*assignments).len() && (*assignments)[l] == SavedLocalEligibility::Ineligible(x))
-        || exists(|k: <FieldIdx as thrust_models::Model>::Ty|
-            x == Some(k)
+    forall(|l: usize, x: Option<<FieldIdx as Model>::Ty>|
+        implies(
+            0 <= l && l < (*assignments).len()
+            && (*assignments)[l] == SavedLocalEligibility::Ineligible(x),
+            exists(|k: <FieldIdx as Model>::Ty|
+                x == Some(k)
                 && forall(|i: USize|
-                    !<FieldIdx as Idx>::index_is(k, i)
-                        || (i < (*promoted_offsets).len() && i < (*promoted_memory_index).len()))))
+                    implies(
+                        <FieldIdx as Idx>::index_is(k, i),
+                        i < (*promoted_offsets).len() && i < (*promoted_memory_index).len()
+                    )))
+        ))
 }
 
 #[cfg(thrust_layout_fail)]
-#[thrust_macros::predicate]
-fn ineligible_promoted<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+#[predicate]
+fn ineligible_promoted<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     promoted_offsets: &IndexVec<FieldIdx, Size>,
     promoted_memory_index: &IndexVec<FieldIdx, u32>,
@@ -587,25 +860,37 @@ fn ineligible_promoted<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + t
 /// `m` is the number of the variant's entries Assigned to it: what the block contract on the
 /// variant's fields in `variant_layout` gives of them and `combine_offsets` requires of its m.
 /// Opaque: only `combine_offsets` reads the count, for the zip's pairs.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
-fn assigned_count<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_count<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
     m: USize,
 ) -> bool {
-    m == counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-        *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), (*variant_fields).len())
+    m
+        == acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *variant_fields,
+            *assignments,
+            SavedLocalEligibility::Assigned(index),
+            (*variant_fields).len()
+        )
 }
 
 /// `assigned_count` from the count it names.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(m == counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-    *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), (*variant_fields).len()))]
-#[thrust_macros::ensures(assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m))]
+#[lemma]
+#[requires(
+    m
+        == acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *variant_fields,
+            *assignments,
+            SavedLocalEligibility::Assigned(index),
+            (*variant_fields).len()
+        )
+)]
+#[ensures(assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m))]
 #[thrust::reveal(assigned_count)]
-fn assigned_count_of<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_count_of<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -614,14 +899,23 @@ fn assigned_count_of<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrus
 
 /// The variant's entries Assigned to it among the first `k` are at most those among the first `n`,
 /// for every `k <= n`, by induction over `n`.
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(n)]
-#[thrust_macros::ensures(forall(|k: USize| 0 <= k && k <= n
-    ==> counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-            *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), k)
-        <= counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-            *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), n)))]
-fn assigned_cnt_le<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+#[ensures(forall(|k: USize|
+    0 <= k && k <= n
+    ==> (acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *variant_fields,
+            *assignments,
+            SavedLocalEligibility::Assigned(index),
+            k
+        )
+        <= acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *variant_fields,
+            *assignments,
+            SavedLocalEligibility::Assigned(index),
+            n
+        ))))]
+fn assigned_cnt_le<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -634,20 +928,43 @@ fn assigned_cnt_le<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_
 
 /// At an entry Assigned to the variant, the count before the next position is one more than the
 /// count before the entry, and at most the count of all the `n` entries.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(n == (*variant_fields).len()
+#[lemma]
+#[requires(
+    n == (*variant_fields).len()
     && <FieldIdx as Idx>::index_logic(i) < (*variant_fields).len()
-    && (*assignments)[<LocalIdx as Idx>::index_logic((*variant_fields)[<FieldIdx as Idx>::index_logic(i)])]
-        == SavedLocalEligibility::Assigned(index))]
-#[thrust_macros::ensures(counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-        *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), <FieldIdx as Idx>::index_logic(i) + 1)
-        == counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-            *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), <FieldIdx as Idx>::index_logic(i)) + 1
-    && counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-        *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), <FieldIdx as Idx>::index_logic(i) + 1)
-        <= counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-            *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), (*variant_fields).len()))]
-fn assigned_entry_counted<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+    && ((*assignments)[<LocalIdx as Idx>::index_logic(
+            (*variant_fields)[<FieldIdx as Idx>::index_logic(i)]
+        )]
+        == SavedLocalEligibility::Assigned(index))
+)]
+#[ensures(
+    (acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *variant_fields,
+            *assignments,
+            SavedLocalEligibility::Assigned(index),
+            <FieldIdx as Idx>::index_logic(i) + 1
+        )
+        == (acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+                *variant_fields,
+                *assignments,
+                SavedLocalEligibility::Assigned(index),
+                <FieldIdx as Idx>::index_logic(i)
+            )
+            + 1))
+    && (acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *variant_fields,
+            *assignments,
+            SavedLocalEligibility::Assigned(index),
+            <FieldIdx as Idx>::index_logic(i) + 1
+        )
+        <= acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *variant_fields,
+            *assignments,
+            SavedLocalEligibility::Assigned(index),
+            (*variant_fields).len()
+        ))
+)]
+fn assigned_entry_counted<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -662,39 +979,63 @@ fn assigned_entry_counted<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + 
 /// below its length, every entry a local below n that is not `Unassigned` (property 1), and
 /// property 3 (`ineligible_promoted`). Opaque: `variant_layout` states it at its start, where its
 /// `requires` gives it, and passes it to the call as one atom.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
-fn combine_wf<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+fn combine_wf<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     promoted_offsets: &IndexVec<FieldIdx, Size>,
     promoted_memory_index: &IndexVec<FieldIdx, u32>,
 ) -> bool {
-    forall(|k: USize| !(0 <= k && k <= (*variant_fields).len()) || <FieldIdx as Idx>::can_new(k))
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < (*promoted_memory_index).len() && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
-                || i < (*promoted_memory_index).len())
-        && forall(|f: usize, i: USize|
-            !(0 <= f && f < (*variant_fields).len() && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
-                || (i < (*assignments).len() && (*assignments)[i] != SavedLocalEligibility::Unassigned))
-        && ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(assignments, promoted_offsets, promoted_memory_index)
+    forall(|k: USize|
+        implies(0 <= k && k <= (*variant_fields).len(), <FieldIdx as Idx>::can_new(k)))
+    && forall(|k: USize, i: USize|
+        implies(
+            0 <= k && k < (*promoted_memory_index).len()
+            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i),
+            i < (*promoted_memory_index).len()
+        ))
+    && forall(|f: usize, i: USize|
+        implies(
+            0 <= f && f < (*variant_fields).len()
+            && <LocalIdx as Idx>::index_is((*variant_fields)[f], i),
+            i < (*assignments).len() && (*assignments)[i] != SavedLocalEligibility::Unassigned
+        ))
+    && ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(
+        assignments,
+        promoted_offsets,
+        promoted_memory_index
+    )
 }
 
 /// `combine_wf` from its facts in the forms `variant_layout`'s `requires` gives.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     forall(|k: USize| 0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k))
-        && forall(|k: USize, i: USize|
-            0 <= k && k < (*promoted_memory_index).len() && <u32 as Idx>::index_is((*promoted_memory_index)[k], i)
-                ==> i < (*promoted_memory_index).len())
-        && forall(|f: usize, i: USize|
-            0 <= f && f < (*variant_fields).len() && <LocalIdx as Idx>::index_is((*variant_fields)[f], i)
-                ==> (i < (*assignments).len() && (*assignments)[i] != SavedLocalEligibility::Unassigned))
-        && ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(assignments, promoted_offsets, promoted_memory_index)
+    && forall(|k: USize, i: USize|
+        (0 <= k && k < (*promoted_memory_index).len()
+            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
+        ==> i < (*promoted_memory_index).len())
+    && forall(|f: usize, i: USize|
+        (0 <= f && f < (*variant_fields).len()
+            && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+        ==> (i < (*assignments).len() && (*assignments)[i] != SavedLocalEligibility::Unassigned))
+    && ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(
+        assignments,
+        promoted_offsets,
+        promoted_memory_index
+    )
 )]
-#[thrust_macros::ensures(combine_wf::<VariantIdx, FieldIdx, LocalIdx>(variant_fields, assignments, promoted_offsets, promoted_memory_index))]
+#[ensures(
+    combine_wf::<VariantIdx, FieldIdx, LocalIdx>(
+        variant_fields,
+        assignments,
+        promoted_offsets,
+        promoted_memory_index
+    )
+)]
 #[thrust::reveal(combine_wf)]
-fn combine_wf_of<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+fn combine_wf_of<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     promoted_offsets: &IndexVec<FieldIdx, Size>,
@@ -703,15 +1044,21 @@ fn combine_wf_of<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_
 
 /// Property 2b at the entry `i`: its local, Assigned to some variant, is Assigned to this one, as
 /// two variants with one index are equal (`Idx::index_is_injective`).
-#[thrust_macros::lemma]
-#[thrust_macros::requires(assigned_here::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index)
+#[lemma]
+#[requires(
+    assigned_here::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index)
     && <FieldIdx as Idx>::index_logic(i) < (*variant_fields).len()
-    && <LocalIdx as Idx>::index_logic((*variant_fields)[<FieldIdx as Idx>::index_logic(i)]) < (*assignments).len())]
-#[thrust_macros::ensures(forall(|v: <VariantIdx as thrust_models::Model>::Ty|
-    (*assignments)[<LocalIdx as Idx>::index_logic((*variant_fields)[<FieldIdx as Idx>::index_logic(i)])] == SavedLocalEligibility::Assigned(v)
-        ==> v == index))]
+    && (<LocalIdx as Idx>::index_logic((*variant_fields)[<FieldIdx as Idx>::index_logic(i)])
+        < (*assignments).len())
+)]
+#[ensures(forall(|v: <VariantIdx as Model>::Ty|
+    ((*assignments)[<LocalIdx as Idx>::index_logic(
+            (*variant_fields)[<FieldIdx as Idx>::index_logic(i)]
+        )]
+        == SavedLocalEligibility::Assigned(v))
+    ==> v == index))]
 #[thrust::reveal(assigned_here)]
-fn assigned_here_at<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_here_at<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -721,24 +1068,45 @@ fn assigned_here_at<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust
 /// The number of the variant's entries before `p` whose local is Assigned to it. Opaque: the
 /// closure of `combine_offsets` ties the zip's position to it, and the lemmas below read it, so
 /// that the closure's clauses do not unfold the count.
-#[thrust_macros::logic]
+#[logic]
 #[thrust::opaque]
-fn assigned_before<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_before<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
     p: USize,
 ) -> USize {
-    counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(*variant_fields, *assignments, SavedLocalEligibility::Assigned(index), p)
+    acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+        *variant_fields,
+        *assignments,
+        SavedLocalEligibility::Assigned(index),
+        p
+    )
 }
 
 /// No entry comes before the first, and the count of all the entries is `assigned_count`'s m.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m))]
-#[thrust_macros::ensures(forall(|p: USize| !(p == 0) || assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, p) == 0)
-    && assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, (*variant_fields).len()) == m)]
+#[lemma]
+#[requires(assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m))]
+#[ensures(
+    forall(|p: USize|
+        p == 0
+        ==> (assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+                variant_fields,
+                assignments,
+                index,
+                p
+            )
+            == 0))
+    && (assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+            variant_fields,
+            assignments,
+            index,
+            (*variant_fields).len()
+        )
+        == m)
+)]
 #[thrust::reveal(assigned_before, assigned_count)]
-fn assigned_before_start<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_before_start<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -747,17 +1115,44 @@ fn assigned_before_start<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + t
 
 /// At an entry Assigned to the variant, the count before the next entry is one more, and at most
 /// the count of all the `n` entries.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(n == (*variant_fields).len()
+#[lemma]
+#[requires(
+    n == (*variant_fields).len()
     && <FieldIdx as Idx>::index_logic(i) < (*variant_fields).len()
-    && (*assignments)[<LocalIdx as Idx>::index_logic((*variant_fields)[<FieldIdx as Idx>::index_logic(i)])]
-        == SavedLocalEligibility::Assigned(index))]
-#[thrust_macros::ensures(assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, <FieldIdx as Idx>::index_logic(i) + 1)
-        == assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, <FieldIdx as Idx>::index_logic(i)) + 1
-    && assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, <FieldIdx as Idx>::index_logic(i) + 1)
-        <= assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, (*variant_fields).len()))]
+    && ((*assignments)[<LocalIdx as Idx>::index_logic(
+            (*variant_fields)[<FieldIdx as Idx>::index_logic(i)]
+        )]
+        == SavedLocalEligibility::Assigned(index))
+)]
+#[ensures(
+    (assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+            variant_fields,
+            assignments,
+            index,
+            <FieldIdx as Idx>::index_logic(i) + 1
+        )
+        == (assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+                variant_fields,
+                assignments,
+                index,
+                <FieldIdx as Idx>::index_logic(i)
+            )
+            + 1))
+    && (assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+            variant_fields,
+            assignments,
+            index,
+            <FieldIdx as Idx>::index_logic(i) + 1
+        )
+        <= assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+            variant_fields,
+            assignments,
+            index,
+            (*variant_fields).len()
+        ))
+)]
 #[thrust::reveal(assigned_before)]
-fn assigned_before_take<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_before_take<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -768,14 +1163,30 @@ fn assigned_before_take<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + th
 }
 
 /// At an entry not Assigned to the variant, the count before the next entry is the same.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(<FieldIdx as Idx>::index_logic(i) < (*variant_fields).len()
-    && !((*assignments)[<LocalIdx as Idx>::index_logic((*variant_fields)[<FieldIdx as Idx>::index_logic(i)])]
-        == SavedLocalEligibility::Assigned(index)))]
-#[thrust_macros::ensures(assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, <FieldIdx as Idx>::index_logic(i) + 1)
-    == assigned_before::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, <FieldIdx as Idx>::index_logic(i)))]
+#[lemma]
+#[requires(
+    <FieldIdx as Idx>::index_logic(i) < (*variant_fields).len()
+    && !((*assignments)[<LocalIdx as Idx>::index_logic(
+            (*variant_fields)[<FieldIdx as Idx>::index_logic(i)]
+        )]
+        == SavedLocalEligibility::Assigned(index))
+)]
+#[ensures(
+    assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+        variant_fields,
+        assignments,
+        index,
+        <FieldIdx as Idx>::index_logic(i) + 1
+    )
+        == assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
+            variant_fields,
+            assignments,
+            index,
+            <FieldIdx as Idx>::index_logic(i)
+        )
+)]
 #[thrust::reveal(assigned_before)]
-fn assigned_before_skip<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_before_skip<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -790,19 +1201,25 @@ fn assigned_before_skip<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + th
 // `Ineligible` local's field index is below c (property 3), and m is the number of the variant's
 // entries Assigned to it, which the zip's pairs are taken at. Its `ensures` is `true`: `layout()`
 // states nothing of the variants it returns.
-#[thrust_macros::requires(
+#[requires(
     FieldsShape::<FieldIdx>::arbitrary_of(fields, m)
-        && assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m)
-        && forall(|k: USize| 0 <= k && k <= m ==> <u32 as Idx>::can_new(k))
-        && forall(|k: USize| 0 <= k && k <= (*promoted_memory_index).len() + m ==> <FieldIdx as Idx>::can_new(k))
-        && (*promoted_memory_index).len() + m <= 4294967295usize
-        && combine_wf::<VariantIdx, FieldIdx, LocalIdx>(variant_fields, assignments, promoted_offsets, promoted_memory_index)
-        && assigned_here::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index)
+    && assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m)
+    && forall(|k: USize| 0 <= k && k <= m ==> <u32 as Idx>::can_new(k))
+    && forall(|k: USize|
+        0 <= k && k <= (*promoted_memory_index).len() + m ==> <FieldIdx as Idx>::can_new(k))
+    && (*promoted_memory_index).len() + m <= 4294967295usize
+    && combine_wf::<VariantIdx, FieldIdx, LocalIdx>(
+        variant_fields,
+        assignments,
+        promoted_offsets,
+        promoted_memory_index
+    )
+    && assigned_here::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index)
 )]
-#[thrust_macros::ensures(true)]
+#[ensures(true)]
 #[thrust::reveal(super::super::FieldsShape::arbitrary_of, combine_wf, assigned_before)]
 #[thrust::split_goals]
-fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+fn combine_offsets<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
@@ -833,16 +1250,24 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
     // Assigned to the variant, of m pairs (`arbitrary_of` and `invert_bijective_mapping`), m the
     // count of all the variant's entries Assigned to it (`assigned_count`), memory indices below m.
     thrust_macros::use_lemma!(assigned_before_start(variant_fields, assignments, index, m));
-    thrust_macros::proof_assert!(|offsets_and_memory_index: std::iter::Zip<std::vec::IntoIter<Size>, std::vec::IntoIter<u32>>, m: usize|
+    thrust_macros::proof_assert!(|
+        offsets_and_memory_index: Zip<IntoIter<Size>, IntoIter<u32>>,
+        m: usize
+    |
         offsets_and_memory_index.0.1 == 0
-            && offsets_and_memory_index.1.1 == 0
-            && offsets_and_memory_index.0.0.len() == offsets_and_memory_index.1.0.len()
-            && offsets_and_memory_index.0.0.len() == m);
-    thrust_macros::proof_assert!(|offsets_and_memory_index: std::iter::Zip<std::vec::IntoIter<Size>, std::vec::IntoIter<u32>>, invalid_field_idx: usize, promoted_memory_index: &IndexVec<FieldIdx, u32>|
+        && offsets_and_memory_index.1.1 == 0
+        && offsets_and_memory_index.0.0.len() == offsets_and_memory_index.1.0.len()
+        && offsets_and_memory_index.0.0.len() == m);
+    thrust_macros::proof_assert!(|
+        offsets_and_memory_index: Zip<IntoIter<Size>, IntoIter<u32>>,
+        invalid_field_idx: usize,
+        promoted_memory_index: &IndexVec<FieldIdx, u32>
+    |
         forall(|k: USize|
             0 <= k && k < offsets_and_memory_index.1.0.len()
-                ==> offsets_and_memory_index.1.0[k] < offsets_and_memory_index.1.0.len())
-            && invalid_field_idx == (*promoted_memory_index).len() + offsets_and_memory_index.1.0.len());
+            ==> offsets_and_memory_index.1.0[k] < offsets_and_memory_index.1.0.len())
+        && (invalid_field_idx
+            == (*promoted_memory_index).len() + offsets_and_memory_index.1.0.len()));
     // Rewrite (rewrites.md R8): `Map::new` and `collect_index_vec` for `map` and `collect`.
     // The closure's contract: its `requires` states what its body reads, of the entry it is given
     // (a local below n that is not `Unassigned`, Assigned to this variant if at all: property 2b)
@@ -865,7 +1290,7 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
         thrust_macros::closure!(
         captures(
             assignments: &mut &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-            offsets_and_memory_index: &mut &mut std::iter::Zip<std::vec::IntoIter<Size>, std::vec::IntoIter<u32>>,
+            offsets_and_memory_index: &mut &mut Zip<IntoIter<Size>, IntoIter<u32>>,
             promoted_memory_index: &mut &IndexVec<FieldIdx, u32>,
             invalid_field_idx: &mut &usize,
             promoted_offsets: &mut &IndexVec<FieldIdx, Size>,
@@ -878,12 +1303,11 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
                 && (**assignments)[<LocalIdx as Idx>::index_logic(*local)] != SavedLocalEligibility::Unassigned
                 && ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(*assignments, *promoted_offsets, *promoted_memory_index)
                 && forall(|k: USize, i: USize|
-                    !(0 <= k && k < (**promoted_memory_index).len() && <u32 as Idx>::index_is((**promoted_memory_index)[k], i))
-                    || i < (**promoted_memory_index).len())
+                    0 <= k && k < (**promoted_memory_index).len() && <u32 as Idx>::index_is((**promoted_memory_index)[k], i) ==> i < (**promoted_memory_index).len())
                 && (**promoted_memory_index).len() <= **invalid_field_idx
                 && **invalid_field_idx <= 4294967295usize
                 && (**combined_in_memory_order).len() == **invalid_field_idx
-                && <std::iter::Zip<std::vec::IntoIter<Size>, std::vec::IntoIter<u32>> as crate::IteratorSpec>::inv(**offsets_and_memory_index)
+                && <Zip<IntoIter<Size>, IntoIter<u32>> as crate::IteratorSpec>::inv(**offsets_and_memory_index)
                 && assigned_here::<FieldIdx, LocalIdx, VariantIdx>(*variant_fields, *assignments, **index)
                 && <FieldIdx as Idx>::index_logic(i) < (**variant_fields).len()
                 && *local == (**variant_fields)[<FieldIdx as Idx>::index_logic(i)]
@@ -894,8 +1318,7 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
                 && (**offsets_and_memory_index).0.0.len() == assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
                     *variant_fields, *assignments, **index, (**variant_fields).len())
                 && forall(|k: USize|
-                    !(0 <= k && k < (**offsets_and_memory_index).1.0.len())
-                    || (**offsets_and_memory_index).1.0[k] < (**offsets_and_memory_index).1.0.len())
+                    0 <= k && k < (**offsets_and_memory_index).1.0.len() ==> (**offsets_and_memory_index).1.0[k] < (**offsets_and_memory_index).1.0.len())
                 && **invalid_field_idx == (**promoted_memory_index).len() + (**offsets_and_memory_index).1.0.len()
         ),
         ensures(
@@ -906,10 +1329,9 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
                 && (*!offsets_and_memory_index).0.0.len() == assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
                     *variant_fields, *assignments, **index, (**variant_fields).len())
                 && forall(|k: USize|
-                    !(0 <= k && k < (*!offsets_and_memory_index).1.0.len())
-                    || (*!offsets_and_memory_index).1.0[k] < (*!offsets_and_memory_index).1.0.len())
+                    0 <= k && k < (*!offsets_and_memory_index).1.0.len() ==> (*!offsets_and_memory_index).1.0[k] < (*!offsets_and_memory_index).1.0.len())
                 && **invalid_field_idx == (**promoted_memory_index).len() + (*!offsets_and_memory_index).1.0.len()
-                && <std::iter::Zip<std::vec::IntoIter<Size>, std::vec::IntoIter<u32>> as crate::IteratorSpec>::inv(*!offsets_and_memory_index)
+                && <Zip<IntoIter<Size>, IntoIter<u32>> as crate::IteratorSpec>::inv(*!offsets_and_memory_index)
                 && (*!offsets_and_memory_index).0.1 == assigned_before::<FieldIdx, LocalIdx, VariantIdx>(
                     *variant_fields, *assignments, **index, <FieldIdx as Idx>::index_logic(i) + 1)
         ),
@@ -921,8 +1343,7 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
                 && *promoted_offsets == !promoted_offsets
                 && *invalid_field_idx == !invalid_field_idx
                 && (**combined_in_memory_order).len() == (*!combined_in_memory_order).len()
-                && (!<std::iter::Zip<std::vec::IntoIter<Size>, std::vec::IntoIter<u32>> as crate::IteratorSpec>::inv(**offsets_and_memory_index)
-                    || <std::iter::Zip<std::vec::IntoIter<Size>, std::vec::IntoIter<u32>> as crate::IteratorSpec>::inv(*!offsets_and_memory_index))
+                && (<Zip<IntoIter<Size>, IntoIter<u32>> as crate::IteratorSpec>::inv(**offsets_and_memory_index) ==> <Zip<IntoIter<Size>, IntoIter<u32>> as crate::IteratorSpec>::inv(*!offsets_and_memory_index))
         ),
         |(i, local): (FieldIdx, &LocalIdx)| -> Size {
             let (offset, memory_index) = match assignments[*local] {
@@ -944,7 +1365,7 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
                     // `combined_in_memory_order`.
                     thrust_macros::proof_assert!(
                         |pair: Option<(Size, u32)>, promoted_count: usize, bound: usize|
-                            exists(|o: Size, j: <u32 as thrust_models::Model>::Ty| pair == Some((o, j)) && promoted_count + j < bound)
+                            exists(|o: Size, j: <u32 as Model>::Ty| pair == Some((o, j)) && promoted_count + j < bound)
                     );
                     // Reachability twin (fail root layout_reach_pair.rs): the path after the
                     // `proof_assert!` is reachable, so the closure's `requires` makes no proof here
@@ -989,53 +1410,58 @@ fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrus
 
 // The entries after the tag are layouts of `local_layouts`, as the set's members `picked` index
 // them.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     current.len() == entry.len() + 1 + picked.len()
-        && forall(|j: USize| !(0 <= j && j < picked.len())
-            || (<LocalIdx as Idx>::index_logic(picked[j]) < (*local_layouts).len()
-                && current[entry.len() + 1 + j] == (*local_layouts)[<LocalIdx as Idx>::index_logic(picked[j])]))
+    && forall(|j: USize|
+        0 <= j && j < picked.len()
+        ==> (<LocalIdx as Idx>::index_logic(picked[j]) < (*local_layouts).len()
+            && (current[entry.len() + 1 + j]
+                == (*local_layouts)[<LocalIdx as Idx>::index_logic(picked[j])])))
 )]
-#[thrust_macros::ensures(forall(|k: USize|
-    !(entry.len() < k && k < current.len())
-        || exists(|i: USize| 0 <= i && i < (*local_layouts).len() && current[k] == (*local_layouts)[i])))]
-fn promoted_entries_exist<'a, F: Copy + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
-    current: thrust_models::Ghost<IndexVec<FieldIdx, F>>,
-    entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>,
-    picked: thrust_models::Ghost<IndexVec<u32, LocalIdx>>,
+#[ensures(forall(|k: USize|
+    entry.len() < k && k < current.len()
+    ==> exists(|i: USize|
+        0 <= i && i < (*local_layouts).len() && current[k] == (*local_layouts)[i])))]
+fn promoted_entries_exist<'a, F: Copy + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
+    current: Ghost<IndexVec<FieldIdx, F>>,
+    entry: Ghost<IndexVec<FieldIdx, F>>,
+    picked: Ghost<IndexVec<u32, LocalIdx>>,
     local_layouts: &IndexSlice<LocalIdx, F>,
 ) {
 }
 
 // `layouts_wf` of the prefix after the promotion: the entry fields, the tag's layout and layouts
 // of `local_layouts`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &entry)
-        && layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, tag_layout)
-        && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
-        && current.len() == entry.len() + 1 + picked.len()
-        && forall(|k: USize| !(0 <= k && k < entry.len()) || current[k] == entry[k])
-        && current[entry.len()] == tag_layout
-        && forall(|j: USize| !(0 <= j && j < picked.len())
-            || (<LocalIdx as Idx>::index_logic(picked[j]) < (*local_layouts).len()
-                && current[entry.len() + 1 + j] == (*local_layouts)[<LocalIdx as Idx>::index_logic(picked[j])]))
+    && layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, tag_layout)
+    && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
+    && current.len() == entry.len() + 1 + picked.len()
+    && forall(|k: USize| 0 <= k && k < entry.len() ==> current[k] == entry[k])
+    && current[entry.len()] == tag_layout
+    && forall(|j: USize|
+        0 <= j && j < picked.len()
+        ==> (<LocalIdx as Idx>::index_logic(picked[j]) < (*local_layouts).len()
+            && (current[entry.len() + 1 + j]
+                == (*local_layouts)[<LocalIdx as Idx>::index_logic(picked[j])])))
 )]
-#[thrust_macros::ensures(layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &current))]
+#[ensures(layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &current))]
 #[thrust::reveal(layouts_wf)]
 fn layouts_wf_of_promoted<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    FieldIdx: Idx + thrust_models::Model,
-    VariantIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    FieldIdx: Idx + Model,
+    VariantIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
-    current: thrust_models::Ghost<IndexVec<FieldIdx, F>>,
-    entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>,
+    current: Ghost<IndexVec<FieldIdx, F>>,
+    entry: Ghost<IndexVec<FieldIdx, F>>,
     tag_layout: F,
-    picked: thrust_models::Ghost<IndexVec<u32, LocalIdx>>,
+    picked: Ghost<IndexVec<u32, LocalIdx>>,
     local_layouts: &IndexSlice<LocalIdx, F>,
 ) {
 }
@@ -1043,22 +1469,29 @@ fn layouts_wf_of_promoted<
 // `weighs` of the prefix's fields without a prefix and a `repr` alignment, at the weight of the
 // fields and the aggregate and `i8` alignments' bytes of every data layout: the sum
 // `variant_fits_of_weights` reads the prefix's size and alignment bounds at.
-#[thrust_macros::lemma]
-#[thrust_macros::requires((repr).align == None)]
-#[thrust_macros::ensures(forall(|dl: TargetDataLayout, qa: USize, qi: USize, s: USize|
-    !(qa == dl.aggregate_align.pow2 && qi == dl.i8_align.pow2
+#[lemma]
+#[requires((repr).align == None)]
+#[ensures(forall(|dl: TargetDataLayout, qa: USize, qi: USize, s: USize|
+    (qa == dl.aggregate_align.pow2
+        && qi == dl.i8_align.pow2
         && s == super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi))
-        || LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, &repr, StructKind::AlwaysSized, dl, s)))]
+    ==> LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(
+        new,
+        &repr,
+        StructKind::AlwaysSized,
+        dl,
+        s
+    )))]
 #[thrust::reveal(LayoutCalculator::weighs)]
 fn weighs_always_sized_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
     C: HasDataLayout,
 >(
     new: &IndexVec<FieldIdx, F>,
-    repr: thrust_models::Ghost<ReprOptions>,
+    repr: Ghost<ReprOptions>,
 ) {
 }
 
@@ -1070,53 +1503,81 @@ fn weighs_always_sized_of<
 // sum (`univariant`'s `ensures`, the second `requires`), so it is below (selected) + 3 S_p + 2^qa +
 // 2^qi where S_p = the prefix's weight + 2^qa + 2^qi, which `layout()`'s size bound (the first
 // `requires`) keeps below the object size bound.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
-    exists(|b: USize, qa: USize, qi: USize|
-        qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
-        && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-        && 3 * (ww + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
-            + pow2(qa) + pow2(qi) < b)
-)]
-#[thrust_macros::requires(
-    forall(|s: USize, q: USize|
-        LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, &repr, StructKind::AlwaysSized, C::dl(*calc), s)
-            && q == prefix_align.abi.pow2 ==> (prefix_size.raw < s && pow2(q) <= s))
-)]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(exists(|b: USize, qa: USize, qi: USize|
+    qa == C::dl(*calc).aggregate_align.pow2
+    && qi == C::dl(*calc).i8_align.pow2
+    && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+            && b == 2147483648u64)
+        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
+            && b == 2305843009213693952u64))
+    && ((3 * (ww + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
+        + pow2(qa) + pow2(qi))
+        < b)))]
+#[requires(forall(|s: USize, q: USize|
+    (LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(
+            new,
+            &repr,
+            StructKind::AlwaysSized,
+            C::dl(*calc),
+            s
+        )
+        && q == prefix_align.abi.pow2)
+    ==> (prefix_size.raw < s && pow2(q) <= s)))]
+#[requires(
     super::weight_total::<FieldIdx, F>(new)
-        == ww + crate::case_study::weights::weight_at::<IndexVec<u32, LocalIdx>>(
-            super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), picked, c)
+        == ww + weight_at::<IndexVec<u32, LocalIdx>>(
+            super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+            picked,
+            c
+        )
 )]
-#[thrust_macros::requires(
+#[requires(
     0 <= ww
-        && 0 <= crate::case_study::weights::weight_at::<IndexVec<u32, LocalIdx>>(
-            super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), picked, c)
-        && (repr).align == None
+    && (0
+        <= weight_at::<IndexVec<u32, LocalIdx>>(
+            super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+            picked,
+            c
+        ))
+    && (repr).align == None
 )]
-#[thrust_macros::requires(
-    forall(|fs: thrust_models::model::Seq<<F as thrust_models::Model>::Ty>|
-        !counts::selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
-            &fs, *vf, *assignments, SavedLocalEligibility::Assigned(index), local_layouts)
-            || (0 <= weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
-                && weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
-                    + crate::case_study::weights::weight_at::<IndexVec<u32, LocalIdx>>(
-                        super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), picked, c)
-                    <= super::weight_total::<LocalIdx, F>(local_layouts)))
-)]
-#[thrust_macros::ensures(
-    variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments, index, vf, prefix_size, prefix_align)
+#[requires(forall(|fs: Seq<<F as Model>::Ty>|
+    selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
+        &fs,
+        *vf,
+        *assignments,
+        SavedLocalEligibility::Assigned(index),
+        local_layouts
+    )
+    ==> (0 <= weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
+        && ((weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
+            + weight_at::<IndexVec<u32, LocalIdx>>(
+                super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                picked,
+                c
+            ))
+            <= super::weight_total::<LocalIdx, F>(local_layouts)))))]
+#[ensures(
+    variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(
+        *calc,
+        local_layouts,
+        assignments,
+        index,
+        vf,
+        prefix_size,
+        prefix_align
+    )
 )]
 #[thrust::split_goals]
 #[thrust::reveal(variant_fits_wf, LayoutCalculator::fits_in_any_order, LayoutCalculator::weighs)]
 fn variant_fits_of_weights<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + super::Weighted<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -1127,39 +1588,57 @@ fn variant_fits_of_weights<
     vf: &IndexVec<FieldIdx, LocalIdx>,
     prefix_size: Size,
     prefix_align: AbiAlign,
-    repr: thrust_models::Ghost<ReprOptions>,
-    picked: thrust_models::Ghost<IndexVec<u32, LocalIdx>>,
+    repr: Ghost<ReprOptions>,
+    picked: Ghost<IndexVec<u32, LocalIdx>>,
     c: usize,
-    ww: thrust_models::Ghost<Int>,
+    ww: Ghost<Int>,
 ) {
     weighs_always_sized_of::<F, VariantIdx, FieldIdx, C>(new, repr);
     // The prefix's size and its alignment's bytes are below its weighs sum, which is its weight and
     // the aggregate and `i8` alignments' bytes (the second `requires` at that sum).
-    thrust_macros::proof_assert!(
-        |calc: &LayoutCalculator<C>, new: &IndexVec<FieldIdx, F>, prefix_size: Size, prefix_align: AbiAlign|
-            forall(|qa: USize, qi: USize, q: USize|
-                !(qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
-                    && q == prefix_align.abi.pow2)
-                    || (prefix_size.raw < super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi)
-                        && pow2(q) <= super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi)))
-    );
+    thrust_macros::proof_assert!(|
+        calc: &LayoutCalculator<C>,
+        new: &IndexVec<FieldIdx, F>,
+        prefix_size: Size,
+        prefix_align: AbiAlign
+    |
+        forall(|qa: USize, qi: USize, q: USize|
+            (qa == C::dl(*calc).aggregate_align.pow2
+                && qi == C::dl(*calc).i8_align.pow2
+                && q == prefix_align.abi.pow2)
+            ==> (prefix_size.raw < super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi)
+                && pow2(q) <= super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi))));
     // The weighs sum of every selection's variant is below the object size bound.
-    thrust_macros::proof_assert!(
-        |calc: &LayoutCalculator<C>, local_layouts: &IndexSlice<LocalIdx, F>,
-         assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx,
-         vf: &IndexVec<FieldIdx, LocalIdx>, prefix_size: Size, prefix_align: AbiAlign|
-            forall(|fs: thrust_models::model::Seq<<F as thrust_models::Model>::Ty>, qa: USize, qi: USize, q: USize|
-                !(qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
-                    && q == prefix_align.abi.pow2
-                    && counts::selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
-                        &fs, *vf, *assignments, SavedLocalEligibility::Assigned(index), local_layouts))
-                    || exists(|b: USize|
-                        ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-                        && weights::weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len())
-                            + pow2(q) * 2 + prefix_size.raw + pow2(qa) + pow2(qi) < b))
-    );
+    thrust_macros::proof_assert!(|
+        calc: &LayoutCalculator<C>,
+        local_layouts: &IndexSlice<LocalIdx, F>,
+        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+        index: VariantIdx,
+        vf: &IndexVec<FieldIdx, LocalIdx>,
+        prefix_size: Size,
+        prefix_align: AbiAlign
+    |
+        forall(|fs: Seq<<F as Model>::Ty>, qa: USize, qi: USize, q: USize|
+            (qa == C::dl(*calc).aggregate_align.pow2
+                && qi == C::dl(*calc).i8_align.pow2
+                && q == prefix_align.abi.pow2
+                && selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
+                    &fs,
+                    *vf,
+                    *assignments,
+                    SavedLocalEligibility::Assigned(index),
+                    local_layouts
+                ))
+            ==> exists(|b: USize|
+                ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+                    && b == 32768u64)
+                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+                        && b == 2147483648u64)
+                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
+                        && b == 2305843009213693952u64))
+                && ((weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len()) + pow2(q) * 2
+                    + prefix_size.raw + pow2(qa) + pow2(qi))
+                    < b))));
 }
 
 // What `variant_fits_of_atoms` reads of the prefix after the promotion, for every variant: the weight
@@ -1170,14 +1649,14 @@ fn variant_fits_of_weights<
 // without alignment. Opaque, as the other atoms of the per-variant closure's `requires`: `layout()`
 // establishes it where it has `promote_locals`' `ensures`, its `requires` and eligibility's
 // `ensures`, and `variant_fits_of_atoms` reveals it.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn variant_weights_ok<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: LayoutCalculator<C>,
@@ -1189,27 +1668,53 @@ fn variant_weights_ok<
     prefix_size: Size,
     prefix_align: AbiAlign,
 ) -> bool {
-    0 <= super::weight_total::<FieldIdx, F>(new)
-        - weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
-        && lemmas::distinct::<IndexVec<u32, LocalIdx>>(*picked, (*picked).len())
-        && forall(|j: USize| !(0 <= j && j < (*picked).len())
-            || (<LocalIdx as Idx>::index_logic((*picked)[j]) < (*local_layouts).len()
-                && forall(|vi: <VariantIdx as thrust_models::Model>::Ty|
-                    !((*assignments)[<LocalIdx as Idx>::index_logic((*picked)[j])] == SavedLocalEligibility::Assigned(vi)))))
-        && exists(|b: USize, qa: USize, qi: USize|
-            qa == C::dl(calc).aggregate_align.pow2 && qi == C::dl(calc).i8_align.pow2
-            && ((C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-            && 3 * (super::weight_total::<FieldIdx, F>(new)
-                    - weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
-                    + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
-                + pow2(qa) + pow2(qi) < b)
-        && (*repr).align == None
-        && forall(|s: USize, q: USize|
-            !(LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, repr, StructKind::AlwaysSized, C::dl(calc), s)
-                && q == prefix_align.abi.pow2)
-                || (prefix_size.raw < s && pow2(q) <= s))
+    (0
+        <= super::weight_total::<FieldIdx, F>(new) - weight_at::<IndexVec<u32, LocalIdx>>(
+            super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+            *picked,
+            (*picked).len()
+        ))
+    && distinct::<IndexVec<u32, LocalIdx>>(*picked, (*picked).len())
+    && forall(|j: USize|
+        implies(
+            0 <= j && j < (*picked).len(),
+            <LocalIdx as Idx>::index_logic((*picked)[j]) < (*local_layouts).len()
+            && forall(|vi: <VariantIdx as Model>::Ty|
+                !((*assignments)[<LocalIdx as Idx>::index_logic((*picked)[j])]
+                    == SavedLocalEligibility::Assigned(vi)))
+        ))
+    && exists(|b: USize, qa: USize, qi: USize|
+        qa == C::dl(calc).aggregate_align.pow2
+        && qi == C::dl(calc).i8_align.pow2
+        && ((C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
+                && b == 2147483648u64)
+            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8
+                && b == 2305843009213693952u64))
+        && ((3 * (
+            super::weight_total::<FieldIdx, F>(new)
+                - weight_at::<IndexVec<u32, LocalIdx>>(
+                    super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                    *picked,
+                    (*picked).len()
+                )
+                + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+        )
+            + pow2(qa) + pow2(qi))
+            < b))
+    && (*repr).align == None
+    && forall(|s: USize, q: USize|
+        implies(
+            LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(
+                new,
+                repr,
+                StructKind::AlwaysSized,
+                C::dl(calc),
+                s
+            )
+            && q == prefix_align.abi.pow2,
+            prefix_size.raw < s && pow2(q) <= s
+        ))
 }
 
 // `variant_weights_ok`, the atom of the per-variant closure's `requires`, from the facts `layout()`
@@ -1217,43 +1722,71 @@ fn variant_weights_ok<
 // `picked`'s, `picked`'s members), `layout()`'s size bound for the entry fields and the tag, the
 // weights' sign (`deref_functional`), eligibility's property 4 (a member of the ineligible set is
 // `Ineligible`, hence not Assigned to a variant) and univariant's `ensures` for the prefix.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
-        && ne == entry.len()
-        && (*assignments).len() == (*local_layouts).len()
-        && super::weight_total::<FieldIdx, F>(new)
-            == super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                + weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
-        && lemmas::distinct::<IndexVec<u32, LocalIdx>>(*picked, (*picked).len())
-        && forall(|j: USize| !(0 <= j && j < (*picked).len())
-            || (<LocalIdx as Idx>::index_logic((*picked)[j]) < (*local_layouts).len()
-                && exists(|li: USize| li == <LocalIdx as Idx>::index_logic((*picked)[j]) && DenseBitSet::<LocalIdx>::mem(*ineligible_locals, li))))
-        && forall(|l: usize| 0 <= l && l < (*assignments).len()
-            ==> (exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(*ineligible_locals, li))
-                ==> exists(|x: Option<<FieldIdx as thrust_models::Model>::Ty>| (*assignments)[l] == SavedLocalEligibility::Ineligible(x))))
-        && size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(*calc, &entry, tag_layout, local_layouts)
-        && (*repr).align == None
-        && forall(|s: USize, q: USize|
-            !(LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(new, repr, StructKind::AlwaysSized, C::dl(*calc), s)
-                && q == prefix_align.abi.pow2)
-                || (prefix_size.raw < s && pow2(q) <= s))
+    && ne == entry.len()
+    && (*assignments).len() == (*local_layouts).len()
+    && (super::weight_total::<FieldIdx, F>(new)
+        == (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
+            + weight_at::<IndexVec<u32, LocalIdx>>(
+                super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                *picked,
+                (*picked).len()
+            )))
+    && distinct::<IndexVec<u32, LocalIdx>>(*picked, (*picked).len())
+    && forall(|j: USize|
+        0 <= j && j < (*picked).len()
+        ==> (<LocalIdx as Idx>::index_logic((*picked)[j]) < (*local_layouts).len()
+            && exists(|li: USize|
+                li == <LocalIdx as Idx>::index_logic((*picked)[j])
+                && DenseBitSet::<LocalIdx>::mem(*ineligible_locals, li))))
+    && forall(|l: usize|
+        0 <= l && l < (*assignments).len()
+        ==> (exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(*ineligible_locals, li))
+            ==> exists(|x: Option<<FieldIdx as Model>::Ty>|
+                (*assignments)[l] == SavedLocalEligibility::Ineligible(x))))
+    && size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(
+        *calc,
+        &entry,
+        tag_layout,
+        local_layouts
+    )
+    && (*repr).align == None
+    && forall(|s: USize, q: USize|
+        (LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(
+                new,
+                repr,
+                StructKind::AlwaysSized,
+                C::dl(*calc),
+                s
+            )
+            && q == prefix_align.abi.pow2)
+        ==> (prefix_size.raw < s && pow2(q) <= s))
 )]
-#[thrust_macros::ensures(
+#[ensures(
     variant_weights_ok::<F, VariantIdx, FieldIdx, LocalIdx, C>(
-        *calc, local_layouts, assignments, new, picked, repr, prefix_size, prefix_align)
+        *calc,
+        local_layouts,
+        assignments,
+        new,
+        picked,
+        repr,
+        prefix_size,
+        prefix_align
+    )
 )]
 #[thrust::reveal(variant_weights_ok, size_bound_ok, LayoutCalculator::weight_graph)]
 fn variant_weights_ok_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + super::Weighted<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
-    entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>,
+    entry: Ghost<IndexVec<FieldIdx, F>>,
     new: &IndexVec<FieldIdx, F>,
     tag_layout: F,
     local_layouts: &IndexSlice<LocalIdx, F>,
@@ -1265,7 +1798,9 @@ fn variant_weights_ok_of<
     prefix_align: AbiAlign,
     ne: usize,
 ) {
-    let entry_seq = thrust_macros::ghost!(|entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>| -> Seq<<F as thrust_models::Model>::Ty> { entry });
+    let entry_seq = thrust_macros::ghost!(|
+        entry: Ghost<IndexVec<FieldIdx, F>>
+    | -> Seq<<F as Model>::Ty> { entry });
     thrust_macros::use_lemma!(super::weight_seq_sum_nonneg::<F>(entry_seq, ne));
 }
 
@@ -1274,28 +1809,49 @@ fn variant_weights_ok_of<
 // variant's entries): `selection_weight_bound` gives the weight of every selection the variant's
 // fields can be, and `variant_fits_of_weights` the rest. The closure calls it before
 // `variant_layout`, which requires `variant_fits_wf`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     variant_env_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments)
-        && variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(local_layouts, assignments, index, vf)
-        && variant_weights_ok::<F, VariantIdx, FieldIdx, LocalIdx, C>(
-            *calc, local_layouts, assignments, new, picked, repr, prefix_size, prefix_align)
-        && *e == SavedLocalEligibility::Assigned(index)
-        && c == (*picked).len()
-        && n == (*local_layouts).len()
-        && nv == (*vf).len()
+    && variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(
+        local_layouts,
+        assignments,
+        index,
+        vf
+    )
+    && variant_weights_ok::<F, VariantIdx, FieldIdx, LocalIdx, C>(
+        *calc,
+        local_layouts,
+        assignments,
+        new,
+        picked,
+        repr,
+        prefix_size,
+        prefix_align
+    )
+    && *e == SavedLocalEligibility::Assigned(index)
+    && c == (*picked).len()
+    && n == (*local_layouts).len()
+    && nv == (*vf).len()
 )]
-#[thrust_macros::ensures(
-    variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments, index, vf, prefix_size, prefix_align)
+#[ensures(
+    variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(
+        *calc,
+        local_layouts,
+        assignments,
+        index,
+        vf,
+        prefix_size,
+        prefix_align
+    )
 )]
 #[thrust::split_goals]
 #[thrust::reveal(variant_weights_ok, variant_env_wf, variant_entries_wf, LayoutCalculator::weight_graph)]
 fn variant_fits_of_atoms<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + super::Weighted<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -1313,22 +1869,57 @@ fn variant_fits_of_atoms<
     n: usize,
     nv: usize,
 ) {
-    let picked_g = thrust_macros::ghost!(|picked: &IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { *picked });
+    let picked_g = thrust_macros::ghost!(|
+        picked: &IndexVec<u32, LocalIdx>
+    | -> IndexVec<u32, LocalIdx> { *picked });
     let repr_g = thrust_macros::ghost!(|repr: &ReprOptions| -> ReprOptions { *repr });
-    let ww = thrust_macros::ghost!(|new: &IndexVec<FieldIdx, F>, local_layouts: &IndexSlice<LocalIdx, F>, picked: &IndexVec<u32, LocalIdx>| -> Int {
-        super::weight_total::<FieldIdx, F>(new)
-            - weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), *picked, (*picked).len())
+    let ww = thrust_macros::ghost!(|
+        new: &IndexVec<FieldIdx, F>,
+        local_layouts: &IndexSlice<LocalIdx, F>,
+        picked: &IndexVec<u32, LocalIdx>
+    | -> Int {
+        super::weight_total::<FieldIdx, F>(new) - weight_at::<IndexVec<u32, LocalIdx>>(
+            super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+            *picked,
+            (*picked).len()
+        )
     });
     let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<LocalIdx, F>| -> Seq<Int> {
         super::weight_seq::<F>(*local_layouts, (*local_layouts).len())
     });
-    let l = thrust_macros::ghost!(|local_layouts: &IndexSlice<LocalIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *local_layouts });
+    let l = thrust_macros::ghost!(|
+        local_layouts: &IndexSlice<LocalIdx, F>
+    | -> Seq<<F as Model>::Ty> { *local_layouts });
     thrust_macros::use_lemma!(super::weight_seq_nonneg::<F>(l, n));
     thrust_macros::use_lemma!(weights::weight_at_nonneg(ts, picked_g, c, n));
-    thrust_macros::use_lemma!(super::selection_weight_bound::<F, FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-        local_layouts, vf, assignments, e, picked_g, c, n, nv));
-    thrust_macros::use_lemma!(variant_fits_of_weights(
-        calc, new, local_layouts, assignments, index, vf, prefix_size, prefix_align, repr_g, picked_g, c, ww));
+    thrust_macros::use_lemma!(
+        super::selection_weight_bound::<F, FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            local_layouts,
+            vf,
+            assignments,
+            e,
+            picked_g,
+            c,
+            n,
+            nv
+        )
+    );
+    thrust_macros::use_lemma!(
+        variant_fits_of_weights(
+            calc,
+            new,
+            local_layouts,
+            assignments,
+            index,
+            vf,
+            prefix_size,
+            prefix_align,
+            repr_g,
+            picked_g,
+            c,
+            ww
+        )
+    );
 }
 
 // `layout()`'s size bound for the entry fields and the tag: at every data layout the weight of the
@@ -1336,14 +1927,14 @@ fn variant_fits_of_atoms<
 // times and once more is below the object size bound. Opaque: `layout()` states it once, from its
 // `requires`, and the two lemmas that bound the prefix's and the variants' weighs sums read it as
 // one atom.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn size_bound_ok<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: LayoutCalculator<C>,
@@ -1352,41 +1943,51 @@ fn size_bound_ok<
     local_layouts: &IndexSlice<LocalIdx, F>,
 ) -> bool {
     exists(|b: USize, qa: USize, qi: USize|
-        qa == C::dl(calc).aggregate_align.pow2 && qi == C::dl(calc).i8_align.pow2
+        qa == C::dl(calc).aggregate_align.pow2
+        && qi == C::dl(calc).i8_align.pow2
         && ((C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-        && 3 * (super::weight_total::<FieldIdx, F>(entry) + F::weight_of(tag_layout)
-                + super::weight_total::<LocalIdx, F>(local_layouts)
-                + pow2(qa) + pow2(qi))
-            + pow2(qa) + pow2(qi) < b)
+            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
+                && b == 2147483648u64)
+            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8
+                && b == 2305843009213693952u64))
+        && ((3 * (
+            super::weight_total::<FieldIdx, F>(entry) + F::weight_of(tag_layout)
+                + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+        )
+            + pow2(qa) + pow2(qi))
+            < b))
 }
 
 // `size_bound_ok` from the bound it states.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
-    exists(|b: USize, qa: USize, qi: USize|
-        qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
-        && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-        && 3 * (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                + super::weight_total::<LocalIdx, F>(local_layouts)
-                + pow2(qa) + pow2(qi))
-            + pow2(qa) + pow2(qi) < b)
+#[lemma]
+#[requires(exists(|b: USize, qa: USize, qi: USize|
+    qa == C::dl(*calc).aggregate_align.pow2
+    && qi == C::dl(*calc).i8_align.pow2
+    && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+            && b == 2147483648u64)
+        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
+            && b == 2305843009213693952u64))
+    && ((3 * (
+        super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
+            + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+    )
+        + pow2(qa) + pow2(qi))
+        < b)))]
+#[ensures(
+    size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(*calc, &entry, tag_layout, local_layouts)
 )]
-#[thrust_macros::ensures(size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(*calc, &entry, tag_layout, local_layouts))]
 #[thrust::reveal(size_bound_ok)]
 fn size_bound_ok_intro<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
-    entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>,
+    entry: Ghost<IndexVec<FieldIdx, F>>,
     tag_layout: F,
     local_layouts: &IndexSlice<LocalIdx, F>,
 ) {
@@ -1397,28 +1998,33 @@ fn size_bound_ok_intro<
 // which the size bound of `layout()`'s `requires` keeps below the object size bound together with
 // the aggregate and `i8` alignments. `repr` has no alignment and the kind is `AlwaysSized`, so
 // `weighs`' sum is the weight and those two alignments' bytes.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(*calc, &entry, tag_layout, local_layouts)
-        && super::weight_total::<FieldIdx, F>(new)
-            <= super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                + super::weight_total::<LocalIdx, F>(local_layouts)
-        && (*repr).align == None
+    && (super::weight_total::<FieldIdx, F>(new)
+        <= (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
+            + super::weight_total::<LocalIdx, F>(local_layouts)))
+    && (*repr).align == None
 )]
-#[thrust_macros::ensures(
-    LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, new, repr, StructKind::AlwaysSized)
+#[ensures(
+    LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
+        *calc,
+        new,
+        repr,
+        StructKind::AlwaysSized
+    )
 )]
 #[thrust::reveal(LayoutCalculator::fits_in_any_order, LayoutCalculator::weighs, size_bound_ok)]
 fn prefix_fits_in_any_order<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
-    entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>,
+    entry: Ghost<IndexVec<FieldIdx, F>>,
     new: &IndexVec<FieldIdx, F>,
     tag_layout: F,
     local_layouts: &IndexSlice<LocalIdx, F>,
@@ -1431,55 +2037,73 @@ fn prefix_fits_in_any_order<
 // as a function whose contract states what `layout()` reads of them: P + 1 + c fields, c the set's
 // count (at least 0, which the tag's index below the length needs), the entry fields kept, the tag's layout at P, the fields after it layouts of
 // `local_layouts`, `FieldIdx` reaching the new length, and `layout_wf` of every field.
-#[thrust_macros::requires(
+#[requires(
     forall(|k: USize|
-        0 <= k && k <= (*prefix_layouts).len() + 1 + (*local_layouts).len() ==> <FieldIdx as Idx>::can_new(k))
-        && (*ineligible_locals).0 == (*local_layouts).len()
-        // What the set's iterator needs: its words, and its domain a `usize`.
-        && DenseBitSet::<LocalIdx>::words_cover_domain(*ineligible_locals)
-        && (*local_layouts).len() <= 18446744073709551615usize
-        // `picked` is an `IndexVec<u32, _>` of at most that many entries.
-        && (*local_layouts).len() <= 4294967295usize
-        // `LocalIdx` reaches every local: the set's iterator's `inv`, which `Map::new` and
-        // `extend_from` require.
-        && forall(|k: USize| 0 <= k && k < (*local_layouts).len() ==> <LocalIdx as Idx>::can_new(k))
-        && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &*prefix_layouts)
-        && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
-        && layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, tag_layout)
-        && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
+        0 <= k && k <= (*prefix_layouts).len() + 1 + (*local_layouts).len()
+        ==> <FieldIdx as Idx>::can_new(k))
+    && (*ineligible_locals).0 == (*local_layouts).len()
+    // What the set's iterator needs: its words, and its domain a `usize`.
+    && DenseBitSet::<LocalIdx>::words_cover_domain(*ineligible_locals)
+    && (*local_layouts).len() <= 18446744073709551615usize
+    // `picked` is an `IndexVec<u32, _>` of at most that many entries.
+    && (*local_layouts).len() <= 4294967295usize
+    // `LocalIdx` reaches every local: the set's iterator's `inv`, which `Map::new` and
+    // `extend_from` require.
+    && forall(|k: USize| 0 <= k && k < (*local_layouts).len() ==> <LocalIdx as Idx>::can_new(k))
+    && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &*prefix_layouts)
+    && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
+    && layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, tag_layout)
+    && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
 )]
-#[thrust_macros::ensures(super::weight_total::<FieldIdx, F>(&!prefix_layouts)
-    <= super::weight_total::<FieldIdx, F>(&*prefix_layouts) + F::weight_of(tag_layout) + super::weight_total::<LocalIdx, F>(local_layouts))]
-#[thrust_macros::ensures(
-    (!prefix_layouts).len() == (*prefix_layouts).len() + 1 + DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-        && 0 <= DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-        && DenseBitSet::<LocalIdx>::card(*ineligible_locals) <= (*local_layouts).len()
-        && forall(|k: USize| !(0 <= k && k < (*prefix_layouts).len()) || (!prefix_layouts)[k] == (*prefix_layouts)[k])
-        && (!prefix_layouts)[(*prefix_layouts).len()] == tag_layout
-        && forall(|k: USize|
-            !((*prefix_layouts).len() < k && k < (!prefix_layouts).len())
-                || exists(|i: USize| 0 <= i && i < (*local_layouts).len() && (!prefix_layouts)[k] == (*local_layouts)[i]))
+#[ensures(
+    super::weight_total::<FieldIdx, F>(&!prefix_layouts)
+        <= (super::weight_total::<FieldIdx, F>(&*prefix_layouts) + F::weight_of(tag_layout)
+            + super::weight_total::<LocalIdx, F>(local_layouts))
 )]
-#[thrust_macros::ensures(forall(|k: USize| !(0 <= k && k <= (!prefix_layouts).len()) || <FieldIdx as Idx>::can_new(k)))]
-#[thrust_macros::ensures(layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &!prefix_layouts))]
-#[thrust_macros::ensures(
-    lemmas::distinct::<IndexVec<u32, LocalIdx>>(result, result.len())
-        && result.len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-        && forall(|j: USize| !(0 <= j && j < result.len())
-            || (<LocalIdx as Idx>::index_logic(result[j]) < (*local_layouts).len()
-                && DenseBitSet::<LocalIdx>::mem(*ineligible_locals, <LocalIdx as Idx>::index_logic(result[j]))))
-        && super::weight_total::<FieldIdx, F>(&!prefix_layouts)
-            == super::weight_total::<FieldIdx, F>(&*prefix_layouts) + F::weight_of(tag_layout)
-                + weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), result, result.len())
+#[ensures(
+    ((!prefix_layouts).len()
+        == (*prefix_layouts).len() + 1 + DenseBitSet::<LocalIdx>::card(*ineligible_locals))
+    && 0 <= DenseBitSet::<LocalIdx>::card(*ineligible_locals) && DenseBitSet::<LocalIdx>::card(
+        *ineligible_locals
+    )
+        <= (*local_layouts).len()
+    && forall(|k: USize|
+        0 <= k && k < (*prefix_layouts).len() ==> (!prefix_layouts)[k] == (*prefix_layouts)[k])
+    && (!prefix_layouts)[(*prefix_layouts).len()] == tag_layout
+    && forall(|k: USize|
+        (*prefix_layouts).len() < k && k < (!prefix_layouts).len()
+        ==> exists(|i: USize|
+            0 <= i && i < (*local_layouts).len() && (!prefix_layouts)[k] == (*local_layouts)[i]))
+)]
+#[ensures(forall(|k: USize|
+    0 <= k && k <= (!prefix_layouts).len() ==> <FieldIdx as Idx>::can_new(k)))]
+#[ensures(layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &!prefix_layouts))]
+#[ensures(
+    distinct::<IndexVec<u32, LocalIdx>>(result, result.len())
+    && result.len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+    && forall(|j: USize|
+        0 <= j && j < result.len()
+        ==> (<LocalIdx as Idx>::index_logic(result[j]) < (*local_layouts).len()
+            && DenseBitSet::<LocalIdx>::mem(
+                *ineligible_locals,
+                <LocalIdx as Idx>::index_logic(result[j])
+            )))
+    && (super::weight_total::<FieldIdx, F>(&!prefix_layouts)
+        == (super::weight_total::<FieldIdx, F>(&*prefix_layouts) + F::weight_of(tag_layout)
+            + weight_at::<IndexVec<u32, LocalIdx>>(
+                super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                result,
+                result.len()
+            )))
 )]
 #[thrust::split_goals]
 #[thrust::reveal(LayoutCalculator::weight_graph)]
 fn promote_locals<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -1499,181 +2123,254 @@ fn promote_locals<
     });
     thrust_macros::use_lemma!(super::weight_seq_len::<F>((*local_layouts).len()));
     thrust_macros::use_lemma!(super::weight_seq_nth::<F>((*local_layouts).len()));
-    let layouts_ghost = thrust_macros::ghost!(|local_layouts: &IndexSlice<LocalIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *local_layouts });
+    let layouts_ghost = thrust_macros::ghost!(|
+        local_layouts: &IndexSlice<LocalIdx, F>
+    | -> Seq<<F as Model>::Ty> { *local_layouts });
     thrust_macros::use_lemma!(super::weight_seq_nonneg::<F>(layouts_ghost, (*local_layouts).len()));
-    let entry_ghost = thrust_macros::ghost!(|prefix_layouts: &mut IndexVec<FieldIdx, F>| -> IndexVec<FieldIdx, F> { *prefix_layouts });
+    let entry_ghost = thrust_macros::ghost!(|
+        prefix_layouts: &mut IndexVec<FieldIdx, F>
+    | -> IndexVec<FieldIdx, F> { *prefix_layouts });
     let current = prefix_layouts;
-    let current_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *current });
-    thrust_macros::use_lemma!(super::weight_total_push::<F>(current_before, tag_layout, current.len()));
+    let current_before = thrust_macros::ghost!(|
+        current: &mut IndexVec<FieldIdx, F>
+    | -> Seq<<F as Model>::Ty> { *current });
+    thrust_macros::use_lemma!(
+        super::weight_total_push::<F>(current_before, tag_layout, current.len())
+    );
     current.push(tag_layout);
     let mut picked = IndexVec::<u32, LocalIdx>::new();
     'promote: for local in ineligible_locals.iter() {
-        thrust_macros::invariant!(
-            |iter: BitIter<LocalIdx>,
-             iter_old: thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced: thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>,
-             prefix_layouts: thrust_models::FnParam<&mut IndexVec<FieldIdx, F>>,
-             current: &mut IndexVec<FieldIdx, F>,
-             picked: IndexVec<u32, LocalIdx>,
-             tag_layout: F,
-             local_layouts: &IndexSlice<LocalIdx, F>,
-             ineligible_locals: &DenseBitSet<LocalIdx>,
-             ts: thrust_models::Ghost<Seq<Int>>,
-             calc: &LayoutCalculator<C>,
-             entry_ghost: thrust_models::Ghost<IndexVec<FieldIdx, F>>| {
-                0 <= DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-                    && !current == !prefix_layouts.at_entry()
-                    && entry_ghost == *prefix_layouts.at_entry()
-                    && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &entry_ghost)
-                    && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
-                    && layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, tag_layout)
-                    && forall(|x: USize| !(0 <= x && x < (*local_layouts).len()) || 0 <= ts[x])
-                    && DenseBitSet::<LocalIdx>::card(*ineligible_locals) <= (*local_layouts).len()
-                    // `picked` is an `IndexVec<u32, _>`: its next index is buildable.
-                    && <u32 as Idx>::can_new((*local_layouts).len())
-                    && forall(|k: USize|
-                        0 <= k && k <= (*prefix_layouts.at_entry()).len() + 1 + (*local_layouts).len() ==> <FieldIdx as Idx>::can_new(k))
-                    && forall(|l: USize| !(iter_old.7[l] != 0) || DenseBitSet::<LocalIdx>::mem(*ineligible_locals, l))
-                    && forall(|j: USize| !(0 <= j && j < produced.len())
-                        || DenseBitSet::<LocalIdx>::mem(*ineligible_locals, <LocalIdx as Idx>::index_logic(picked[j])))
-                    && iter_old.4 == (*ineligible_locals).0
-                    && iter_old.5 == 0
-                    && iter_old.6 == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-                    && BitIter::<LocalIdx>::tracks_words(iter_old)
-                    && iter.4 == (*ineligible_locals).0
-                    && 0 <= iter.5 && 0 <= iter.6
-                    && iter.5 + iter.6 == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-                    && BitIter::<LocalIdx>::tracks_words(iter)
-                    && (*ineligible_locals).0 == (*local_layouts).len()
-                    && forall(|k: USize| 0 <= k && k < (*local_layouts).len() ==> <LocalIdx as Idx>::can_new(k))
-                    && (*current).len() == (*prefix_layouts.at_entry()).len() + 1 + produced.len()
-                    && picked.len() == produced.len()
-                    && lemmas::distinct::<IndexVec<u32, LocalIdx>>(picked, picked.len())
-                    && forall(|k: USize| !(0 <= k && k < (*prefix_layouts.at_entry()).len())
-                        || (*current)[k] == (*prefix_layouts.at_entry())[k])
-                    && (*current)[(*prefix_layouts.at_entry()).len()] == tag_layout
-                    // Three conjuncts, so that the solver answers each on its own.
-                    && forall(|j: USize| !(0 <= j && j < produced.len()) || picked[j] == produced[j])
-                    && forall(|j: USize| !(0 <= j && j < produced.len())
-                        || <LocalIdx as Idx>::index_logic(picked[j]) < (*local_layouts).len())
-                    && forall(|j: USize| !(0 <= j && j < produced.len())
-                        || (*current)[(*prefix_layouts.at_entry()).len() + 1 + j]
-                            == (*local_layouts)[<LocalIdx as Idx>::index_logic(picked[j])])
-                    && ts == super::weight_seq::<F>(*local_layouts, (*local_layouts).len())
-                    && super::weight_total::<FieldIdx, F>(&*current)
-                        == super::weight_total::<FieldIdx, F>(&*prefix_layouts.at_entry())
-                            + F::weight_of(tag_layout)
-                            + weights::weight_at::<IndexVec<u32, LocalIdx>>(ts, picked, picked.len())
-            }
-        );
+        thrust_macros::invariant!(|
+            iter: BitIter<LocalIdx>,
+            iter_old: Ghost<BitIter<LocalIdx>>,
+            produced: Ghost<Seq<<LocalIdx as Model>::Ty>>,
+            prefix_layouts: FnParam<&mut IndexVec<FieldIdx, F>>,
+            current: &mut IndexVec<FieldIdx, F>,
+            picked: IndexVec<u32, LocalIdx>,
+            tag_layout: F,
+            local_layouts: &IndexSlice<LocalIdx, F>,
+            ineligible_locals: &DenseBitSet<LocalIdx>,
+            ts: Ghost<Seq<Int>>,
+            calc: &LayoutCalculator<C>,
+            entry_ghost: Ghost<IndexVec<FieldIdx, F>>
+        | {
+            0 <= DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+            && !current == !prefix_layouts.at_entry()
+            && entry_ghost == *prefix_layouts.at_entry()
+            && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &entry_ghost)
+            && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
+            && layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, tag_layout)
+            && forall(|x: USize| 0 <= x && x < (*local_layouts).len() ==> 0 <= ts[x])
+            && DenseBitSet::<LocalIdx>::card(*ineligible_locals) <= (*local_layouts).len()
+            // `picked` is an `IndexVec<u32, _>`: its next index is buildable.
+            && <u32 as Idx>::can_new((*local_layouts).len())
+            && forall(|k: USize|
+                0 <= k && k <= (*prefix_layouts.at_entry()).len() + 1 + (*local_layouts).len()
+                ==> <FieldIdx as Idx>::can_new(k))
+            && forall(|l: USize|
+                iter_old.7[l] != 0 ==> DenseBitSet::<LocalIdx>::mem(*ineligible_locals, l))
+            && forall(|j: USize|
+                0 <= j && j < produced.len()
+                ==> DenseBitSet::<LocalIdx>::mem(
+                    *ineligible_locals,
+                    <LocalIdx as Idx>::index_logic(picked[j])
+                ))
+            && iter_old.4 == (*ineligible_locals).0
+            && iter_old.5 == 0
+            && iter_old.6 == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+            && BitIter::<LocalIdx>::tracks_words(iter_old)
+            && iter.4 == (*ineligible_locals).0
+            && 0 <= iter.5
+            && 0 <= iter.6
+            && iter.5 + iter.6 == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+            && BitIter::<LocalIdx>::tracks_words(iter)
+            && (*ineligible_locals).0 == (*local_layouts).len()
+            && forall(|k: USize|
+                0 <= k && k < (*local_layouts).len() ==> <LocalIdx as Idx>::can_new(k))
+            && (*current).len() == (*prefix_layouts.at_entry()).len() + 1 + produced.len()
+            && picked.len() == produced.len()
+            && distinct::<IndexVec<u32, LocalIdx>>(picked, picked.len())
+            && forall(|k: USize|
+                0 <= k && k < (*prefix_layouts.at_entry()).len()
+                ==> (*current)[k] == (*prefix_layouts.at_entry())[k])
+            && (*current)[(*prefix_layouts.at_entry()).len()] == tag_layout
+            // Three conjuncts, so that the solver answers each on its own.
+            && forall(|j: USize| 0 <= j && j < produced.len() ==> picked[j] == produced[j])
+            && forall(|j: USize|
+                0 <= j && j < produced.len()
+                ==> <LocalIdx as Idx>::index_logic(picked[j]) < (*local_layouts).len())
+            && forall(|j: USize|
+                0 <= j && j < produced.len()
+                ==> ((*current)[(*prefix_layouts.at_entry()).len() + 1 + j]
+                    == (*local_layouts)[<LocalIdx as Idx>::index_logic(picked[j])]))
+            && ts == super::weight_seq::<F>(*local_layouts, (*local_layouts).len())
+            && (super::weight_total::<FieldIdx, F>(&*current)
+                == (super::weight_total::<FieldIdx, F>(&*prefix_layouts.at_entry())
+                    + F::weight_of(tag_layout)
+                    + weight_at::<IndexVec<u32, LocalIdx>>(ts, picked, picked.len())))
+        });
         // Temporary (triage): the loop's `produces` for the history with this item, stated where
         // `next` returns it, before the pushes: its conjuncts one by one (`BitIter`'s `produces`),
         // then the predicate. They go once the solver answers the invariant's `produces` goal at
         // the end of the body without them (thrust-benchmarks
         // unsolved/coroutine_layout_root_steps_2026-12-05/).
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                *iter!('promote).2.0 == *iter_old!('promote).2.0
-        );
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                forall(|n: USize, i: USize, k: USize|
-                    !(n == 64 * iter_old!('promote).2.0.len() && 0 <= i && i < produced!('promote).len()
-                        && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
-                        || k < n)
-        );
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                iter_old!('promote).4 == iter!('promote).4
-                    && iter!('promote).5 == iter_old!('promote).5 + produced!('promote).len()
-                    && iter!('promote).5 <= iter_old!('promote).4
-                    && iter!('promote).6 + produced!('promote).len() == iter_old!('promote).6
-                    && 0 <= iter!('promote).6
-        );
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                forall(|i: USize, k: USize|
-                    !(0 <= i && i < produced!('promote).len() && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
-                        || (k < iter_old!('promote).4 && iter_old!('promote).7[k] != 0 && iter!('promote).7[k] == 0))
-        );
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                forall(|k: USize| !(iter!('promote).7[k] != 0) || iter_old!('promote).7[k] != 0)
-        );
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                forall(|i: USize, j: USize, k: USize|
-                    !(0 <= i && i < j && j < produced!('promote).len()
-                        && <LocalIdx as Idx>::index_is(produced!('promote)[i], k)
-                        && <LocalIdx as Idx>::index_is(produced!('promote)[j], k)))
-        );
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                forall(|k: USize|
-                    !(iter_old!('promote).7[k] != 0
-                        && forall(|i: USize| !(0 <= i && i < produced!('promote).len())
-                            || !<LocalIdx as Idx>::index_is(produced!('promote)[i], k)))
-                        || iter!('promote).7[k] != 0)
-        );
-        thrust_macros::proof_assert!(
-            |iter!('promote): BitIter<LocalIdx>,
-             iter_old!('promote): thrust_models::Ghost<BitIter<LocalIdx>>,
-             produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
-                <BitIter<LocalIdx> as crate::IteratorSpec>::produces(iter_old!('promote), produced!('promote), iter!('promote))
-        );
-        let current_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *current });
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            *iter!('promote).2.0 == *iter_old!('promote).2.0);
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            forall(|n: USize, i: USize, k: USize|
+                (n == 64 * iter_old!('promote).2.0.len()
+                    && 0 <= i && i < produced!('promote).len()
+                    && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
+                ==> k < n));
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            iter_old!('promote).4 == iter!('promote).4
+            && iter!('promote).5 == iter_old!('promote).5 + produced!('promote).len()
+            && iter!('promote).5 <= iter_old!('promote).4
+            && iter!('promote).6 + produced!('promote).len() == iter_old!('promote).6
+            && 0 <= iter!('promote).6);
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            forall(|i: USize, k: USize|
+                (0 <= i && i < produced!('promote).len()
+                    && <LocalIdx as Idx>::index_is(produced!('promote)[i], k))
+                ==> (k < iter_old!('promote).4
+                    && iter_old!('promote).7[k] != 0
+                    && iter!('promote).7[k] == 0)));
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            forall(|k: USize| iter!('promote).7[k] != 0 ==> iter_old!('promote).7[k] != 0));
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            forall(|i: USize, j: USize, k: USize|
+                !(0 <= i && i < j
+                    && j < produced!('promote).len()
+                    && <LocalIdx as Idx>::index_is(produced!('promote)[i], k)
+                    && <LocalIdx as Idx>::index_is(produced!('promote)[j], k))));
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            forall(|k: USize|
+                (iter_old!('promote).7[k] != 0
+                    && forall(|i: USize|
+                        !(0 <= i && i < produced!('promote).len())
+                        || !<LocalIdx as Idx>::index_is(produced!('promote)[i], k)))
+                ==> iter!('promote).7[k] != 0));
+        thrust_macros::proof_assert!(|
+            iter!('promote): BitIter<LocalIdx>,
+            iter_old!('promote): Ghost<BitIter<LocalIdx>>,
+            produced!('promote): Ghost<Seq<<LocalIdx as Model>::Ty>>
+        |
+            <BitIter<LocalIdx> as crate::IteratorSpec>::produces(
+                iter_old!('promote),
+                produced!('promote),
+                iter!('promote)
+            ));
+        let current_before = thrust_macros::ghost!(|
+            current: &mut IndexVec<FieldIdx, F>
+        | -> Seq<<F as Model>::Ty> { *current });
         // The two `push` calls need the next index of each vector to be buildable: `picked` has at
         // most as many entries as the set (the iterator's `produces`), below the `u32` bound.
-        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>, current: &mut IndexVec<FieldIdx, F>|
+        thrust_macros::proof_assert!(|
+            picked: IndexVec<u32, LocalIdx>,
+            current: &mut IndexVec<FieldIdx, F>
+        |
             <u32 as Idx>::can_new(picked.len()) && <FieldIdx as Idx>::can_new((*current).len()));
-        thrust_macros::use_lemma!(super::weight_total_push::<F>(current_before, local_layouts[local], current.len()));
+        thrust_macros::use_lemma!(
+            super::weight_total_push::<F>(current_before, local_layouts[local], current.len())
+        );
         // The weights of the entries picked so far are those of the list before this push, and the
         // new entry's weight is the weight of the layout pushed (`ts` is `weight_seq`).
         thrust_macros::use_lemma!(super::weight_seq_nth::<F>((*local_layouts).len()));
-        let total_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Int { super::weight_total::<FieldIdx, F>(&*current) });
-        let picked_before = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
+        let total_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Int {
+            super::weight_total::<FieldIdx, F>(&*current)
+        });
+        let picked_before = thrust_macros::ghost!(|
+            picked: IndexVec<u32, LocalIdx>
+        | -> IndexVec<u32, LocalIdx> { picked });
         let picked_len = picked.len();
         current.push(local_layouts[local]);
         picked.push(local);
-        let picked_after = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
-        thrust_macros::use_lemma!(weights::weight_at_common_prefix(ts, picked_before, picked_after, picked_len));
+        let picked_after = thrust_macros::ghost!(|
+            picked: IndexVec<u32, LocalIdx>
+        | -> IndexVec<u32, LocalIdx> { picked });
+        thrust_macros::use_lemma!(
+            weights::weight_at_common_prefix(ts, picked_before, picked_after, picked_len)
+        );
         // The invariant's weight equation in three steps: the layouts' total grows by the pushed
         // layout's weight, which is the entry of `ts` at the new local, and the picked entries'
         // weight grows by the same entry.
-        thrust_macros::proof_assert!(
-            |current: &mut IndexVec<FieldIdx, F>, total_before: thrust_models::Ghost<Int>, local: LocalIdx, local_layouts: &IndexSlice<LocalIdx, F>|
-                super::weight_total::<FieldIdx, F>(&*current)
-                    == total_before + F::weight_of((*local_layouts)[<LocalIdx as Idx>::index_logic(local)])
-        );
-        thrust_macros::proof_assert!(
-            |ts: thrust_models::Ghost<Seq<Int>>, local: LocalIdx, local_layouts: &IndexSlice<LocalIdx, F>|
-                ts[<LocalIdx as Idx>::index_logic(local)] == F::weight_of((*local_layouts)[<LocalIdx as Idx>::index_logic(local)])
-        );
-        thrust_macros::proof_assert!(
-            |ts: thrust_models::Ghost<Seq<Int>>, picked: IndexVec<u32, LocalIdx>, picked_before: thrust_models::Ghost<IndexVec<u32, LocalIdx>>, local: LocalIdx, picked_len: usize|
-                weights::weight_at::<IndexVec<u32, LocalIdx>>(ts, picked, picked.len())
-                    == weights::weight_at::<IndexVec<u32, LocalIdx>>(ts, picked_before, picked_len) + ts[<LocalIdx as Idx>::index_logic(local)]
-        );
+        thrust_macros::proof_assert!(|
+            current: &mut IndexVec<FieldIdx, F>,
+            total_before: Ghost<Int>,
+            local: LocalIdx,
+            local_layouts: &IndexSlice<LocalIdx, F>
+        |
+            super::weight_total::<FieldIdx, F>(&*current)
+                == (total_before
+                    + F::weight_of((*local_layouts)[<LocalIdx as Idx>::index_logic(local)])));
+        thrust_macros::proof_assert!(|
+            ts: Ghost<Seq<Int>>,
+            local: LocalIdx,
+            local_layouts: &IndexSlice<LocalIdx, F>
+        |
+            ts[<LocalIdx as Idx>::index_logic(local)]
+                == F::weight_of((*local_layouts)[<LocalIdx as Idx>::index_logic(local)]));
+        thrust_macros::proof_assert!(|
+            ts: Ghost<Seq<Int>>,
+            picked: IndexVec<u32, LocalIdx>,
+            picked_before: Ghost<IndexVec<u32, LocalIdx>>,
+            local: LocalIdx,
+            picked_len: usize
+        |
+            weight_at::<IndexVec<u32, LocalIdx>>(ts, picked, picked.len())
+                == (weight_at::<IndexVec<u32, LocalIdx>>(ts, picked_before, picked_len)
+                    + ts[<LocalIdx as Idx>::index_logic(local)]));
     }
-    let picked_ghost = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
-    thrust_macros::use_lemma!(weights::weight_at_le_distinct(picked_ghost, ts, picked.len(), (*local_layouts).len()));
-    let current_ghost = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> IndexVec<FieldIdx, F> { *current });
-    thrust_macros::use_lemma!(promoted_entries_exist(current_ghost, entry_ghost, picked_ghost, local_layouts));
-    thrust_macros::use_lemma!(layouts_wf_of_promoted::<F, FieldIdx, VariantIdx, LocalIdx, C>(calc, current_ghost, entry_ghost, tag_layout, picked_ghost, local_layouts));
+    let picked_ghost = thrust_macros::ghost!(|
+        picked: IndexVec<u32, LocalIdx>
+    | -> IndexVec<u32, LocalIdx> { picked });
+    thrust_macros::use_lemma!(
+        weights::weight_at_le_distinct(picked_ghost, ts, picked.len(), (*local_layouts).len())
+    );
+    let current_ghost = thrust_macros::ghost!(|
+        current: &mut IndexVec<FieldIdx, F>
+    | -> IndexVec<FieldIdx, F> { *current });
+    thrust_macros::use_lemma!(
+        promoted_entries_exist(current_ghost, entry_ghost, picked_ghost, local_layouts)
+    );
+    thrust_macros::use_lemma!(
+        layouts_wf_of_promoted::<F, FieldIdx, VariantIdx, LocalIdx, C>(
+            calc,
+            current_ghost,
+            entry_ghost,
+            tag_layout,
+            picked_ghost,
+            local_layouts
+        )
+    );
     picked
 }
 
@@ -1686,18 +2383,19 @@ fn promote_locals<
 // would have to reveal `arbitrary_of`, which it reads as an atom, for the `match`'s unreachable
 // arm, and the block contract on the split of the memory order (R11) would nest in it, which
 // block contracts do not allow.
-#[thrust_macros::requires(
+#[requires(
     FieldsShape::<FieldIdx>::arbitrary_of(fields, n)
-        && forall(|t: USize| <FieldIdx as Idx>::index_is(tag_index, t) ==> t + 1 <= n)
-        && forall(|k: USize| 0 <= k && k <= n ==> <FieldIdx as Idx>::can_new(k))
-        && n <= 4294967295usize
+    && forall(|t: USize| <FieldIdx as Idx>::index_is(tag_index, t) ==> t + 1 <= n)
+    && forall(|k: USize| 0 <= k && k <= n ==> <FieldIdx as Idx>::can_new(k))
+    && n <= 4294967295usize
 )]
-#[thrust_macros::ensures(forall(|t: USize|
-    !<FieldIdx as Idx>::index_is(tag_index, t) || (result.1.len() + t + 1 == n && result.2.len() + t + 1 == n)))]
-#[thrust_macros::ensures(forall(|k: USize, i: USize|
-    !(0 <= k && k < result.2.len() && <u32 as Idx>::index_is(result.2[k], i)) || i < result.2.len()))]
+#[ensures(forall(|t: USize|
+    <FieldIdx as Idx>::index_is(tag_index, t)
+    ==> (result.1.len() + t + 1 == n && result.2.len() + t + 1 == n)))]
+#[ensures(forall(|k: USize, i: USize|
+    0 <= k && k < result.2.len() && <u32 as Idx>::index_is(result.2[k], i) ==> i < result.2.len()))]
 #[thrust::reveal(super::super::FieldsShape::arbitrary_of)]
-fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
+fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
     fields: FieldsShape<FieldIdx>,
     tag_index: FieldIdx,
     n: usize,
@@ -1724,20 +2422,23 @@ fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
                 |in_memory_order: IndexVec<u32, FieldIdx>, b_start: FieldIdx, n: usize| -> (IndexVec<u32, FieldIdx>, IndexVec<u32, FieldIdx>)
                 requires(
                     in_memory_order.len() == n
-                        && n <= 4294967295usize
-                        && <FieldIdx as Idx>::index_logic(b_start) <= n
-                        && forall(|k: USize| 0 <= k && k <= n ==> <FieldIdx as Idx>::can_new(k))
-                        && forall(|k: USize, i: USize|
-                            0 <= k && k < n && <FieldIdx as Idx>::index_is(in_memory_order[k], i) ==> i < n)
-                        && forall(|k: USize, k2: USize, i: USize|
-                            0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2) && <FieldIdx as Idx>::index_is(in_memory_order[k], i)
-                                ==> !<FieldIdx as Idx>::index_is(in_memory_order[k2], i))
+                    && <FieldIdx as Idx>::index_logic(b_start) <= n && n <= 4294967295usize
+                    && forall(|k: USize| 0 <= k && k <= n ==> <FieldIdx as Idx>::can_new(k))
+                    && forall(|k: USize, i: USize|
+                        0 <= k && k < n && <FieldIdx as Idx>::index_is(in_memory_order[k], i)
+                        ==> i < n)
+                    && forall(|k: USize, k2: USize, i: USize|
+                        (0 <= k && k < n
+                            && 0 <= k2 && k2 < n
+                            && !(k == k2)
+                            && <FieldIdx as Idx>::index_is(in_memory_order[k], i))
+                        ==> !<FieldIdx as Idx>::index_is(in_memory_order[k2], i))
                 ),
                 ensures(
                     result.1.len() == n - <FieldIdx as Idx>::index_logic(b_start)
-                        && forall(|k: USize, i: USize|
-                            0 <= k && k < result.1.len() && <FieldIdx as Idx>::index_is(result.1[k], i)
-                                ==> i < result.1.len())
+                    && forall(|k: USize, i: USize|
+                        0 <= k && k < result.1.len() && <FieldIdx as Idx>::index_is(result.1[k], i)
+                        ==> i < result.1.len())
                 ),
                 {
                     // The loop is rustc's. Its invariant is that of probes/permutation_split.rs, which
@@ -1753,10 +2454,10 @@ fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
                     let mut in_memory_order_b = IndexVec::<u32, FieldIdx>::new();
                     for i in in_memory_order {
                         thrust_macros::invariant!(
-                            |iter: std::vec::IntoIter<FieldIdx>,
-                             iter_old: thrust_models::Ghost<std::vec::IntoIter<FieldIdx>>,
-                             produced: thrust_models::Ghost<thrust_models::model::Seq<<FieldIdx as thrust_models::Model>::Ty>>,
-                             order: thrust_models::Ghost<IndexVec<u32, FieldIdx>>,
+                            |iter: IntoIter<FieldIdx>,
+                             iter_old: Ghost<IntoIter<FieldIdx>>,
+                             produced: Ghost<Seq<<FieldIdx as Model>::Ty>>,
+                             order: Ghost<IndexVec<u32, FieldIdx>>,
                              in_memory_order_a: IndexVec<u32, FieldIdx>,
                              in_memory_order_b: IndexVec<u32, FieldIdx>,
                              n: usize,
@@ -1768,12 +2469,12 @@ fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
                                     && forall(|k: USize| 0 <= k && k <= n ==> <FieldIdx as Idx>::can_new(k))
                                     && forall(|k: USize, i: USize|
                                         0 <= k && k < n && <FieldIdx as Idx>::index_is(order[k], i) ==> i < n)
-                                    && lemmas::distinct::<IndexVec<u32, FieldIdx>>(order, n)
+                                    && distinct::<IndexVec<u32, FieldIdx>>(order, n)
                                     && in_memory_order_a.len() + in_memory_order_b.len() == produced.len()
                                     && produced.len() <= n
                                     && n <= 4294967295usize
                                     && in_memory_order_b.len()
-                                        == lemmas::cnt_ge::<IndexVec<u32, FieldIdx>>(order, produced.len(), <FieldIdx as Idx>::index_logic(b_start))
+                                        == cnt_ge::<IndexVec<u32, FieldIdx>>(order, produced.len(), <FieldIdx as Idx>::index_logic(b_start))
                                     && forall(|k: USize|
                                         0 <= k && k < in_memory_order_b.len() ==> <FieldIdx as Idx>::index_logic(in_memory_order_b[k])
                                                 < n - <FieldIdx as Idx>::index_logic(b_start))
@@ -1812,73 +2513,98 @@ fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
 /// in the data layout `calc` names and lies within the layout, a scalar `backend_repr` is well
 /// formed and its size below the object size bound
 /// (`univariant`'s `layout_pre`, of one field).
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn layout_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    FieldIdx: Idx + thrust_models::Model,
-    VariantIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    FieldIdx: Idx + Model,
+    VariantIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: LayoutCalculator<C>,
     x: F,
 ) -> bool {
     forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
-            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
-                && l.largest_niche == Some(n))
-                || Niche::wf_in(n, C::dl(calc)))
-        && forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, z: Size|
-            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
-                && l.largest_niche == Some(n)
-                && Primitive::size_in(n.value, C::dl(calc), z))
-                || n.offset.raw + z.raw <= l.size.raw)
-        && forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
-            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l
-                && l.backend_repr == BackendRepr::Scalar(c))
-                || Scalar::wf_in(c, C::dl(calc)))
-        && forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
-            !(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) && **d == l)
-                || l.size.raw < obj_bound(C::dl(calc)))
+        implies(
+            thrust_macros::post!(<F as Deref>::deref(&x), d)
+            && **d == l
+            && l.largest_niche == Some(n),
+            Niche::wf_in(n, C::dl(calc))
+        ))
+    && forall(|
+        l: LayoutData<FieldIdx, VariantIdx>,
+        d: &&LayoutData<FieldIdx, VariantIdx>,
+        n: Niche,
+        z: Size
+    |
+        implies(
+            thrust_macros::post!(<F as Deref>::deref(&x), d)
+            && **d == l
+            && l.largest_niche == Some(n)
+            && Primitive::size_in(n.value, C::dl(calc), z),
+            n.offset.raw + z.raw <= l.size.raw
+        ))
+    && forall(|
+        l: LayoutData<FieldIdx, VariantIdx>,
+        d: &&LayoutData<FieldIdx, VariantIdx>,
+        c: Scalar
+    |
+        implies(
+            thrust_macros::post!(<F as Deref>::deref(&x), d)
+            && **d == l
+            && l.backend_repr == BackendRepr::Scalar(c),
+            Scalar::wf_in(c, C::dl(calc))
+        ))
+    && forall(|l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
+        implies(
+            thrust_macros::post!(<F as Deref>::deref(&x), d) && **d == l,
+            l.size.raw < obj_bound(C::dl(calc))
+        ))
 }
 
 /// `layout_wf` of every layout of `layouts`.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn layouts_wf<
     'a,
-    I: Idx + thrust_models::Model,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    FieldIdx: Idx + thrust_models::Model,
-    VariantIdx: Idx + thrust_models::Model,
+    I: Idx + Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    FieldIdx: Idx + Model,
+    VariantIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: LayoutCalculator<C>,
     layouts: &IndexSlice<I, F>,
 ) -> bool {
-    forall(|i: USize| !(0 <= i && i < (*layouts).len()) || layout_wf::<F, FieldIdx, VariantIdx, C>(calc, (*layouts)[i]))
+    forall(|i: USize|
+        implies(
+            0 <= i && i < (*layouts).len(),
+            layout_wf::<F, FieldIdx, VariantIdx, C>(calc, (*layouts)[i])
+        ))
 }
 
 /// `layouts_wf` of fields that are entries of `local_layouts`, and `FieldIdx` reaching their
 /// number: the per-variant closure's fields.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
-        && forall(|k: USize|
-            !(0 <= k && k < (*fields).len())
-            || exists(|i: USize| 0 <= i && i < (*local_layouts).len() && (*fields)[k] == (*local_layouts)[i]))
-        && (*fields).len() <= (*local_layouts).len()
-        && forall(|k: USize| !(0 <= k && k <= (*local_layouts).len()) || <FieldIdx as Idx>::can_new(k))
+    && forall(|k: USize|
+        0 <= k && k < (*fields).len()
+        ==> exists(|i: USize|
+            0 <= i && i < (*local_layouts).len() && (*fields)[k] == (*local_layouts)[i]))
+    && (*fields).len() <= (*local_layouts).len()
+    && forall(|k: USize| 0 <= k && k <= (*local_layouts).len() ==> <FieldIdx as Idx>::can_new(k))
 )]
-#[thrust_macros::ensures(layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, fields))]
-#[thrust_macros::ensures(forall(|k: USize| !(0 <= k && k <= (*fields).len()) || <FieldIdx as Idx>::can_new(k)))]
+#[ensures(layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, fields))]
+#[ensures(forall(|k: USize| 0 <= k && k <= (*fields).len() ==> <FieldIdx as Idx>::can_new(k)))]
 #[thrust::reveal(layouts_wf)]
 fn layouts_wf_of_entries<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -1889,26 +2615,25 @@ fn layouts_wf_of_entries<
 /// `univariant`'s `layout_pre` of fields that are `layouts_wf`, at both `univariant` calls of
 /// `layout()`. `layout_pre` is opaque in `layout()`, so the calls read it as this lemma's
 /// `ensures`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, fields)
-        && forall(|k: USize| !(0 <= k && k <= (*fields).len()) || <FieldIdx as Idx>::can_new(k))
-        && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
-        && forall(|z: USize| !(z == 0usize) || <VariantIdx as Idx>::can_new(z))
-        && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
-        && forall(|ps: Size, pa: Align|
-            kind != StructKind::Prefixed(ps, pa)
-                || ps.raw < obj_bound(C::dl(*calc)))
+    && forall(|k: USize| 0 <= k && k <= (*fields).len() ==> <FieldIdx as Idx>::can_new(k))
+    && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
+    && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
+    && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && forall(|ps: Size, pa: Align|
+        kind != StructKind::Prefixed(ps, pa) || ps.raw < obj_bound(C::dl(*calc)))
 )]
-#[thrust_macros::ensures(LayoutCalculator::<C>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind))]
+#[ensures(LayoutCalculator::<C>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind))]
 #[thrust::reveal(super::LayoutCalculator::layout_pre, layouts_wf, layout_wf)]
 fn layout_pre_of_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -1917,33 +2642,53 @@ fn layout_pre_of_wf<
 ) {
     // `layout_pre`'s conjuncts over `fields`, one step each.
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
-            !(0 <= i
-                && i < (*fields).len()
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
+        forall(|
+            i: usize,
+            l: LayoutData<FieldIdx, VariantIdx>,
+            d: &&LayoutData<FieldIdx, VariantIdx>,
+            n: Niche
+        |
+            (0 <= i && i < (*fields).len()
+                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+                && **d == l
                 && l.largest_niche == Some(n))
-                || Niche::wf_in(n, C::dl(*calc))));
+            ==> Niche::wf_in(n, C::dl(*calc))));
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche, z: Size|
-            !(0 <= i
-                && i < (*fields).len()
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
+        forall(|
+            i: usize,
+            l: LayoutData<FieldIdx, VariantIdx>,
+            d: &&LayoutData<FieldIdx, VariantIdx>,
+            n: Niche,
+            z: Size
+        |
+            (0 <= i && i < (*fields).len()
+                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+                && **d == l
                 && l.largest_niche == Some(n)
                 && Primitive::size_in(n.value, C::dl(*calc), z))
-                || n.offset.raw + z.raw <= l.size.raw));
+            ==> n.offset.raw + z.raw <= l.size.raw));
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>, c: Scalar|
-            !(0 <= i
-                && i < (*fields).len()
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l
+        forall(|
+            i: usize,
+            l: LayoutData<FieldIdx, VariantIdx>,
+            d: &&LayoutData<FieldIdx, VariantIdx>,
+            c: Scalar
+        |
+            (0 <= i && i < (*fields).len()
+                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+                && **d == l
                 && l.backend_repr == BackendRepr::Scalar(c))
-                || Scalar::wf_in(c, C::dl(*calc))));
+            ==> Scalar::wf_in(c, C::dl(*calc))));
     thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|i: usize, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
-            !(0 <= i
-                && i < (*fields).len()
-                && thrust_macros::post!(<F as core::ops::Deref>::deref(&(*fields)[i]), d) && **d == l)
-                || l.size.raw < obj_bound(C::dl(*calc))));
+        forall(|
+            i: usize,
+            l: LayoutData<FieldIdx, VariantIdx>,
+            d: &&LayoutData<FieldIdx, VariantIdx>
+        |
+            (0 <= i && i < (*fields).len()
+                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+                && **d == l)
+            ==> l.size.raw < obj_bound(C::dl(*calc))));
 }
 
 /// What `variant_layout` reads of `calc`, `local_layouts` and `assignments`: their lengths,
@@ -1951,14 +2696,14 @@ fn layout_pre_of_wf<
 /// needs. Opaque, as the other two atoms of the per-variant closure's `requires`: the closure's
 /// `requires` and `Map::new`'s precondition read each as one atom, which a lemma establishes
 /// where `layout()` has its facts and `variant_layout` reveals.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn variant_env_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: LayoutCalculator<C>,
@@ -1966,104 +2711,129 @@ fn variant_env_wf<
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
 ) -> bool {
     (*assignments).len() == (*local_layouts).len()
-        && forall(|k: USize| !(0 <= k && k <= (*local_layouts).len()) || <FieldIdx as Idx>::can_new(k))
-        && (*local_layouts).len() <= 4294967295usize
-        && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
-        && forall(|z: USize| !(z == 0usize) || <VariantIdx as Idx>::can_new(z))
-        && (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2
-            || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
-            || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8)
-        && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(calc, local_layouts)
+    && forall(|k: USize|
+        implies(0 <= k && k <= (*local_layouts).len(), <FieldIdx as Idx>::can_new(k)))
+    && (*local_layouts).len() <= 4294967295usize
+    && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
+    && forall(|z: USize| implies(z == 0usize, <VariantIdx as Idx>::can_new(z)))
+    && (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2
+        || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
+        || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(calc, local_layouts)
 }
 
 /// What `variant_layout` reads of the variant it is given: `FieldIdx` reaching its length, its
 /// entries locals below n, and stage 5's properties 1, 2b and 2c at its entries.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn variant_entries_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
+    LocalIdx: Idx + Model,
 >(
     local_layouts: &IndexSlice<LocalIdx, F>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
 ) -> bool {
-    forall(|k: USize| !(0 <= k && k <= (*variant_fields).len()) || <FieldIdx as Idx>::can_new(k))
-        && forall(|f: usize|
-            !(0 <= f && f < (*variant_fields).len())
-            || forall(|i: USize|
-                !<LocalIdx as Idx>::index_is((*variant_fields)[f], i) || i < (*local_layouts).len()))
-        // Property 1 at the variant's entries.
-        && forall(|l: usize, f: usize|
-            !(0 <= l && l < (*assignments).len()
-                && 0 <= f && f < (*variant_fields).len()
-                && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i)))
-            || (*assignments)[l] != SavedLocalEligibility::Unassigned)
-        // Property 2b: a local the variant lists is Assigned to the variant, if at all.
-        && forall(|l: usize, f: usize, vi: <VariantIdx as thrust_models::Model>::Ty, w: USize|
-            !(0 <= l && l < (*assignments).len()
-                && 0 <= f && f < (*variant_fields).len()
-                && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
-                && (*assignments)[l] == SavedLocalEligibility::Assigned(vi)
-                && <VariantIdx as Idx>::index_is(index, w))
-            || forall(|vn: USize| !<VariantIdx as Idx>::index_is(vi, vn) || vn == w))
-        // Property 2c: an Assigned local appears once in the variant's entries.
-        && forall(|l: usize, f: usize, g: usize, vi: <VariantIdx as thrust_models::Model>::Ty|
-            !(0 <= l && l < (*assignments).len()
-                && 0 <= f && f < (*variant_fields).len()
-                && 0 <= g && g < (*variant_fields).len()
-                && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
-                && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[g], i))
-                && (*assignments)[l] == SavedLocalEligibility::Assigned(vi))
-            || f == g)
+    forall(|k: USize|
+        implies(0 <= k && k <= (*variant_fields).len(), <FieldIdx as Idx>::can_new(k)))
+    && forall(|f: usize|
+        implies(
+            0 <= f && f < (*variant_fields).len(),
+            forall(|i: USize|
+                implies(
+                    <LocalIdx as Idx>::index_is((*variant_fields)[f], i),
+                    i < (*local_layouts).len()
+                ))
+        ))
+    // Property 1 at the variant's entries.
+    && forall(|l: usize, f: usize|
+        implies(
+            0 <= l && l < (*assignments).len()
+            && 0 <= f && f < (*variant_fields).len()
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i)),
+            (*assignments)[l] != SavedLocalEligibility::Unassigned
+        ))
+    // Property 2b: a local the variant lists is Assigned to the variant, if at all.
+    && forall(|l: usize, f: usize, vi: <VariantIdx as Model>::Ty, w: USize|
+        implies(
+            0 <= l && l < (*assignments).len()
+            && 0 <= f && f < (*variant_fields).len()
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+            && (*assignments)[l] == SavedLocalEligibility::Assigned(vi)
+            && <VariantIdx as Idx>::index_is(index, w),
+            forall(|vn: USize| implies(<VariantIdx as Idx>::index_is(vi, vn), vn == w))
+        ))
+    // Property 2c: an Assigned local appears once in the variant's entries.
+    && forall(|l: usize, f: usize, g: usize, vi: <VariantIdx as Model>::Ty|
+        implies(
+            0 <= l && l < (*assignments).len()
+            && 0 <= f && f < (*variant_fields).len()
+            && 0 <= g && g < (*variant_fields).len()
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[g], i))
+            && (*assignments)[l] == SavedLocalEligibility::Assigned(vi),
+            f == g
+        ))
 }
 
 /// What `variant_layout` reads of the promoted fields: property 3 at them, the promoted memory
 /// index's entries below its length c, and the count c + (locals Assigned to the variant) <= n
 /// that sites 1 and 3 need.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
-fn variant_promoted_wf<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+fn variant_promoted_wf<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     promoted_offsets: &IndexVec<FieldIdx, Size>,
     promoted_memory_index: &IndexVec<FieldIdx, u32>,
     index: VariantIdx,
 ) -> bool {
-    ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(assignments, promoted_offsets, promoted_memory_index)
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < (*promoted_memory_index).len() && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
-                || i < (*promoted_memory_index).len())
-        && (*promoted_memory_index).len()
-            + counts::class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-                *assignments, (*assignments).len(), SavedLocalEligibility::Assigned(index))
-            <= (*assignments).len()
+    ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(
+        assignments,
+        promoted_offsets,
+        promoted_memory_index
+    )
+    && forall(|k: USize, i: USize|
+        implies(
+            0 <= k && k < (*promoted_memory_index).len()
+            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i),
+            i < (*promoted_memory_index).len()
+        ))
+    && (((*promoted_memory_index).len()
+        + class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+            *assignments,
+            (*assignments).len(),
+            SavedLocalEligibility::Assigned(index)
+        ))
+        <= (*assignments).len())
 }
 
 /// `variant_env_wf` from `layout()`'s `requires` and eligibility's length.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     (*assignments).len() == (*local_layouts).len()
-        && forall(|k: USize| !(0 <= k && k <= (*local_layouts).len()) || <FieldIdx as Idx>::can_new(k))
-        && (*local_layouts).len() <= 4294967295usize
-        && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
-        && forall(|z: USize| !(z == 0usize) || <VariantIdx as Idx>::can_new(z))
-        && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
-        && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
+    && forall(|k: USize| 0 <= k && k <= (*local_layouts).len() ==> <FieldIdx as Idx>::can_new(k))
+    && (*local_layouts).len() <= 4294967295usize
+    && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
+    && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
+    && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
 )]
-#[thrust_macros::ensures(variant_env_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments))]
+#[ensures(
+    variant_env_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments)
+)]
 #[thrust::reveal(variant_env_wf)]
 fn variant_env_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -2074,48 +2844,57 @@ fn variant_env_of<
 /// `variant_entries_wf` at every variant `iter_enumerated` yields, from `layout()`'s `requires` on
 /// the variants' entries and eligibility's properties 1, 2b and 2c over all variants, in the forms
 /// these state.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
+#[lemma]
+#[requires(
     forall(|v: usize, f: usize|
-        0 <= v && v < (*variant_fields).len()
-            && 0 <= f && f < (*variant_fields)[v].len() ==> forall(|i: USize|
+        0 <= v && v < (*variant_fields).len() && 0 <= f && f < (*variant_fields)[v].len()
+        ==> forall(|i: USize|
             <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i) ==> i < (*local_layouts).len()))
-        && forall(|v: usize, k: USize|
-            0 <= v && v < (*variant_fields).len() && 0 <= k && k <= (*variant_fields)[v].len() ==> <FieldIdx as Idx>::can_new(k))
-        && (*assignments).len() == (*local_layouts).len()
-        // Property 1.
-        && forall(|l: usize| 0 <= l && l < (*assignments).len() && (*assignments)[l] == SavedLocalEligibility::Unassigned ==> forall(|v: usize, f: usize|
-            0 <= v && v < (*variant_fields).len()
-                && 0 <= f && f < (*variant_fields)[v].len() ==> !exists(|i: USize|
-                i == l
-                    && <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i))))
-        // Property 2b.
-        && forall(|l: usize, w: usize, f: usize, vi: <VariantIdx as thrust_models::Model>::Ty|
-            0 <= l && l < (*assignments).len()
-                && 0 <= w && w < (*variant_fields).len()
-                && 0 <= f && f < (*variant_fields)[w].len()
-                && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
-                && (*assignments)[l] == SavedLocalEligibility::Assigned(vi) ==> forall(|vn: USize| <VariantIdx as Idx>::index_is(vi, vn) ==> vn == w))
-        // Property 2c.
-        && forall(|l: usize, w: usize, f: usize, g: usize, vi: <VariantIdx as thrust_models::Model>::Ty|
-            0 <= l && l < (*assignments).len()
-                && 0 <= w && w < (*variant_fields).len()
-                && 0 <= f && f < (*variant_fields)[w].len()
-                && 0 <= g && g < (*variant_fields)[w].len()
-                && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
-                && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][g], i))
-                && (*assignments)[l] == SavedLocalEligibility::Assigned(vi) ==> f == g)
+    && forall(|v: usize, k: USize|
+        0 <= v && v < (*variant_fields).len() && 0 <= k && k <= (*variant_fields)[v].len()
+        ==> <FieldIdx as Idx>::can_new(k))
+    && (*assignments).len() == (*local_layouts).len()
+    // Property 1.
+    && forall(|l: usize|
+        0 <= l && l < (*assignments).len() && (*assignments)[l] == SavedLocalEligibility::Unassigned
+        ==> forall(|v: usize, f: usize|
+            0 <= v && v < (*variant_fields).len() && 0 <= f && f < (*variant_fields)[v].len()
+            ==> !exists(|i: USize|
+                i == l && <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i))))
+    // Property 2b.
+    && forall(|l: usize, w: usize, f: usize, vi: <VariantIdx as Model>::Ty|
+        (0 <= l && l < (*assignments).len()
+            && 0 <= w && w < (*variant_fields).len()
+            && 0 <= f && f < (*variant_fields)[w].len()
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
+            && (*assignments)[l] == SavedLocalEligibility::Assigned(vi))
+        ==> forall(|vn: USize| <VariantIdx as Idx>::index_is(vi, vn) ==> vn == w))
+    // Property 2c.
+    && forall(|l: usize, w: usize, f: usize, g: usize, vi: <VariantIdx as Model>::Ty|
+        (0 <= l && l < (*assignments).len()
+            && 0 <= w && w < (*variant_fields).len()
+            && 0 <= f && f < (*variant_fields)[w].len()
+            && 0 <= g && g < (*variant_fields)[w].len()
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][f], i))
+            && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[w][g], i))
+            && (*assignments)[l] == SavedLocalEligibility::Assigned(vi))
+        ==> f == g)
 )]
-#[thrust_macros::ensures(forall(|v: USize, w: <VariantIdx as thrust_models::Model>::Ty|
-    !(0 <= v && v < (*variant_fields).len() && <VariantIdx as Idx>::index_is(w, v))
-    || variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(local_layouts, assignments, w, &(*variant_fields)[v])))]
+#[ensures(forall(|v: USize, w: <VariantIdx as Model>::Ty|
+    0 <= v && v < (*variant_fields).len() && <VariantIdx as Idx>::index_is(w, v)
+    ==> variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(
+        local_layouts,
+        assignments,
+        w,
+        &(*variant_fields)[v]
+    )))]
 #[thrust::reveal(variant_entries_wf)]
 fn variant_entries_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
+    LocalIdx: Idx + Model,
 >(
     local_layouts: &IndexSlice<LocalIdx, F>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
@@ -2125,50 +2904,75 @@ fn variant_entries_of<
 /// Property 3 with the bound c: an Ineligible local's field index is below c. Opaque: `layout()`
 /// states it where eligibility's `ensures` gives it, with c the set's count, and carries it as one
 /// atom to `variant_promoted_of`, which reveals it at the promoted fields' lengths.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
-fn ineligible_below<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+fn ineligible_below<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-    c: thrust_models::model::Int,
+    c: Int,
 ) -> bool {
-    forall(|l: usize, x: Option<<FieldIdx as thrust_models::Model>::Ty>|
-        !(0 <= l && l < (*assignments).len() && (*assignments)[l] == SavedLocalEligibility::Ineligible(x))
-        || exists(|k: <FieldIdx as thrust_models::Model>::Ty|
-            x == Some(k) && forall(|i: USize| !<FieldIdx as Idx>::index_is(k, i) || i < c)))
+    forall(|l: usize, x: Option<<FieldIdx as Model>::Ty>|
+        implies(
+            0 <= l && l < (*assignments).len()
+            && (*assignments)[l] == SavedLocalEligibility::Ineligible(x),
+            exists(|k: <FieldIdx as Model>::Ty|
+                x == Some(k)
+                && forall(|i: USize| implies(<FieldIdx as Idx>::index_is(k, i), i < c)))
+        ))
 }
 
 /// `ineligible_below` at the set's count, from eligibility's property 3 in the form it states.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|l: usize, x: Option<<FieldIdx as thrust_models::Model>::Ty>|
-    0 <= l && l < (*assignments).len() && (*assignments)[l] == SavedLocalEligibility::Ineligible(x) ==> exists(|k: <FieldIdx as thrust_models::Model>::Ty|
-        x == Some(k) && forall(|i: USize| <FieldIdx as Idx>::index_is(k, i) ==> i < DenseBitSet::<LocalIdx>::card(*ineligible_locals)))))]
-#[thrust_macros::ensures(ineligible_below::<VariantIdx, FieldIdx, LocalIdx>(assignments, DenseBitSet::<LocalIdx>::card(*ineligible_locals)))]
+#[lemma]
+#[requires(forall(|l: usize, x: Option<<FieldIdx as Model>::Ty>|
+    0 <= l && l < (*assignments).len() && (*assignments)[l] == SavedLocalEligibility::Ineligible(x)
+    ==> exists(|k: <FieldIdx as Model>::Ty|
+        x == Some(k)
+        && forall(|i: USize|
+            <FieldIdx as Idx>::index_is(k, i)
+            ==> i < DenseBitSet::<LocalIdx>::card(*ineligible_locals)))))]
+#[ensures(
+    ineligible_below::<VariantIdx, FieldIdx, LocalIdx>(
+        assignments,
+        DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+    )
+)]
 #[thrust::reveal(ineligible_below)]
-fn ineligible_below_of<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+fn ineligible_below_of<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     ineligible_locals: &DenseBitSet<LocalIdx>,
 ) {}
 
 /// `variant_promoted_wf` at every variant, from the facts `layout()` states of the promoted
 /// fields before the closure.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(
-    ineligible_below::<VariantIdx, FieldIdx, LocalIdx>(assignments, DenseBitSet::<LocalIdx>::card(*ineligible_locals))
-        && (*promoted_offsets).len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-        && (*promoted_memory_index).len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-        && forall(|k: USize, i: USize|
-            !(0 <= k && k < (*promoted_memory_index).len() && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
-                || i < (*promoted_memory_index).len())
-        && forall(|vi: <VariantIdx as thrust_models::Model>::Ty|
-            (*promoted_memory_index).len()
-                + counts::class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-                    *assignments, (*assignments).len(), SavedLocalEligibility::Assigned(vi))
-                <= (*assignments).len())
+#[lemma]
+#[requires(
+    ineligible_below::<VariantIdx, FieldIdx, LocalIdx>(
+        assignments,
+        DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+    )
+    && (*promoted_offsets).len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+    && (*promoted_memory_index).len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
+    && forall(|k: USize, i: USize|
+        (0 <= k && k < (*promoted_memory_index).len()
+            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
+        ==> i < (*promoted_memory_index).len())
+    && forall(|vi: <VariantIdx as Model>::Ty|
+        ((*promoted_memory_index).len()
+            + class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+                *assignments,
+                (*assignments).len(),
+                SavedLocalEligibility::Assigned(vi)
+            ))
+            <= (*assignments).len())
 )]
-#[thrust_macros::ensures(forall(|w: <VariantIdx as thrust_models::Model>::Ty|
-    variant_promoted_wf::<VariantIdx, FieldIdx, LocalIdx>(assignments, promoted_offsets, promoted_memory_index, w)))]
+#[ensures(forall(|w: <VariantIdx as Model>::Ty|
+    variant_promoted_wf::<VariantIdx, FieldIdx, LocalIdx>(
+        assignments,
+        promoted_offsets,
+        promoted_memory_index,
+        w
+    )))]
 #[thrust::reveal(variant_promoted_wf, ineligible_below)]
-fn variant_promoted_of<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
+fn variant_promoted_of<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Model>(
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     promoted_offsets: &IndexVec<FieldIdx, Size>,
     promoted_memory_index: &IndexVec<FieldIdx, u32>,
@@ -2181,24 +2985,32 @@ fn variant_promoted_of<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + t
 /// names, which `variant_layout` reads to drop it from the second. Opaque, as the other atoms of
 /// the per-variant closure's `requires`: `prefix_wf_of` establishes it in `layout()` from the
 /// prefix's `univariant` call, and `variant_layout` reveals it.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn prefix_wf<C: HasDataLayout>(calc: LayoutCalculator<C>, prefix_size: Size, prefix_align: AbiAlign) -> bool {
     prefix_size.raw < obj_bound(C::dl(calc))
-        && forall(|q: USize, b: USize|
-            !(q == prefix_align.abi.pow2
-                && b == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
-            || prefix_size.raw + b <= 4611686018427387904u64)
+    && forall(|q: USize, b: USize|
+        implies(
+            q == prefix_align.abi.pow2
+            && (b
+                == (BitVec::<64, false>::from_int(1)
+                    << (BitVec::from_int(q) & BitVec::from_int(63))).to_int()),
+            prefix_size.raw + b <= 4611686018427387904u64
+        ))
 }
 
 /// `prefix_wf` from the bounds it names.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(prefix_size.raw < obj_bound(C::dl(*calc))
-        && forall(|q: USize, b: USize|
-            !(q == prefix_align.abi.pow2
-                && b == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
-            || prefix_size.raw + b <= 4611686018427387904u64))]
-#[thrust_macros::ensures(prefix_wf::<C>(*calc, prefix_size, prefix_align))]
+#[lemma]
+#[requires(
+    prefix_size.raw < obj_bound(C::dl(*calc))
+    && forall(|q: USize, b: USize|
+        (q == prefix_align.abi.pow2
+            && (b
+                == (BitVec::<64, false>::from_int(1)
+                    << (BitVec::from_int(q) & BitVec::from_int(63))).to_int()))
+        ==> prefix_size.raw + b <= 4611686018427387904u64)
+)]
+#[ensures(prefix_wf::<C>(*calc, prefix_size, prefix_align))]
 #[thrust::reveal(prefix_wf)]
 fn prefix_wf_of<C: HasDataLayout>(calc: &LayoutCalculator<C>, prefix_size: Size, prefix_align: AbiAlign) {}
 
@@ -2206,21 +3018,26 @@ fn prefix_wf_of<C: HasDataLayout>(calc: &LayoutCalculator<C>, prefix_size: Size,
 /// alignment's bytes at most `2^62`: its size and `2^q`, which bound the bytes `1 << (q & 63)`
 /// (`bytes_within`), are each below the fields' weighs sum (univariant's `ensures`), which
 /// `fits_in_any_order` puts below the object size bound, at most `2^61`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, fields, repr, kind))]
-#[thrust_macros::requires(forall(|s: USize, q: USize|
-    LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, C::dl(*calc), s)
-        && q == align.abi.pow2 ==> (size.raw < s && pow2(q) <= s)))]
-#[thrust_macros::ensures(forall(|q: USize, b: USize|
-    !(q == align.abi.pow2
-        && b == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
-    || size.raw + b <= 4611686018427387904u64))]
+#[lemma]
+#[requires(
+    LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, fields, repr, kind)
+)]
+#[requires(forall(|s: USize, q: USize|
+    (LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, C::dl(*calc), s)
+        && q == align.abi.pow2)
+    ==> (size.raw < s && pow2(q) <= s)))]
+#[ensures(forall(|q: USize, b: USize|
+    (q == align.abi.pow2
+        && (b
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(q) & BitVec::from_int(63))).to_int()))
+    ==> size.raw + b <= 4611686018427387904u64))]
 #[thrust::reveal(super::LayoutCalculator::fits_in_any_order)]
 fn prefix_fits_bound<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted<Ty: PartialEq>,
     VariantIdx: Idx,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -2239,14 +3056,14 @@ fn prefix_fits_bound<
 /// `ReprOptions::default()`) and the prefix's size and alignment. Opaque, as the other atoms of the
 /// per-variant closure's `requires`: `layout()` proves it (`variant_weights_ok_of` and
 /// `variant_fits_of_atoms`, in the closure), and `variant_layout` reveals it at its fields.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn variant_fits_wf<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + super::Weighted<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: LayoutCalculator<C>,
@@ -2257,45 +3074,65 @@ fn variant_fits_wf<
     prefix_size: Size,
     prefix_align: AbiAlign,
 ) -> bool {
-    forall(|fs: thrust_models::model::Seq<<F as thrust_models::Model>::Ty>, rp: ReprOptions|
-        !(rp.align == None
-            && counts::selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
-                &fs, *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), local_layouts))
-        || LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
-            calc, &fs, &rp, StructKind::Prefixed(prefix_size, prefix_align.abi)))
+    forall(|fs: Seq<<F as Model>::Ty>, rp: ReprOptions|
+        implies(
+            rp.align == None
+            && selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
+                &fs,
+                *variant_fields,
+                *assignments,
+                SavedLocalEligibility::Assigned(index),
+                local_layouts
+            ),
+            LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
+                calc,
+                &fs,
+                &rp,
+                StructKind::Prefixed(prefix_size, prefix_align.abi)
+            )
+        ))
 }
 
 /// Property 2b at the variant's entries: a local the variant lists is Assigned to the variant, if
 /// at all. Opaque, as `combine_wf`: `variant_layout` states it from `variant_entries_wf`
 /// (`assigned_here_of`), `combine_offsets` and its closure carry it as one atom, and
 /// `assigned_here_at` reads it at an entry.
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
-fn assigned_here<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model, VariantIdx: Idx + thrust_models::Model>(
+fn assigned_here<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantIdx: Idx + Model>(
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
     index: VariantIdx,
 ) -> bool {
-    forall(|l: usize, f: usize, vi: <VariantIdx as thrust_models::Model>::Ty, w: USize|
-        !(0 <= l && l < (*assignments).len()
+    forall(|l: usize, f: usize, vi: <VariantIdx as Model>::Ty, w: USize|
+        implies(
+            0 <= l && l < (*assignments).len()
             && 0 <= f && f < (*variant_fields).len()
             && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
             && (*assignments)[l] == SavedLocalEligibility::Assigned(vi)
-            && <VariantIdx as Idx>::index_is(index, w))
-        || forall(|vn: USize| !<VariantIdx as Idx>::index_is(vi, vn) || vn == w))
+            && <VariantIdx as Idx>::index_is(index, w),
+            forall(|vn: USize| implies(<VariantIdx as Idx>::index_is(vi, vn), vn == w))
+        ))
 }
 
 /// `assigned_here` from `variant_entries_wf`, which states it.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(local_layouts, assignments, index, variant_fields))]
-#[thrust_macros::ensures(assigned_here::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index))]
+#[lemma]
+#[requires(
+    variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(
+        local_layouts,
+        assignments,
+        index,
+        variant_fields
+    )
+)]
+#[ensures(assigned_here::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index))]
 #[thrust::reveal(variant_entries_wf, assigned_here)]
 fn assigned_here_of<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + super::Weighted,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model,
+    LocalIdx: Idx + Model,
 >(
     local_layouts: &IndexSlice<LocalIdx, F>,
     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
@@ -2307,23 +3144,41 @@ fn assigned_here_of<
 // `requires` is the closure's, the four atoms above, which it reveals. The closure keeps the
 // updates of `size` and `align` and the `VariantLayout`, so its `requires` and `Map::new`'s
 // precondition over the variants read four atoms instead of the facts they stand for.
-#[thrust_macros::requires(
+#[requires(
     variant_env_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments)
-        && variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(local_layouts, assignments, index, variant_fields)
-        && variant_promoted_wf::<VariantIdx, FieldIdx, LocalIdx>(assignments, promoted_offsets, promoted_memory_index, index)
-        && variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments, index, variant_fields, prefix_size, prefix_align)
-        && prefix_wf::<C>(*calc, prefix_size, prefix_align)
+    && variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(
+        local_layouts,
+        assignments,
+        index,
+        variant_fields
+    )
+    && variant_promoted_wf::<VariantIdx, FieldIdx, LocalIdx>(
+        assignments,
+        promoted_offsets,
+        promoted_memory_index,
+        index
+    )
+    && variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(
+        *calc,
+        local_layouts,
+        assignments,
+        index,
+        variant_fields,
+        prefix_size,
+        prefix_align
+    )
+    && prefix_wf::<C>(*calc, prefix_size, prefix_align)
 )]
-#[thrust_macros::ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>|
+#[ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>|
     result != Ok(l) || matches!(l.fields, FieldsShape::Arbitrary { .. })))]
 #[thrust::reveal(variant_env_wf, variant_entries_wf, variant_promoted_wf, variant_fits_wf, prefix_wf)]
 #[thrust::split_goals]
 fn variant_layout<
     'a,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + super::Weighted<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    LocalIdx: Idx + Model,
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
@@ -2335,22 +3190,39 @@ fn variant_layout<
     prefix_align: AbiAlign,
     index: VariantIdx,
     variant_fields: &IndexVec<FieldIdx, LocalIdx>,
-) -> Result<LayoutData<FieldIdx, VariantIdx>, crate::rustc_abi::layout::LayoutCalculatorError<F>> {
+) -> Result<LayoutData<FieldIdx, VariantIdx>, LayoutCalculatorError<F>> {
     // What `combine_offsets` requires of the variant's entries and the promoted fields, in its
     // forms, from the `requires`, at the start, and as the atom `combine_wf`, which reaches the
     // call unchanged.
     thrust_macros::proof_assert!(|variant_fields: &IndexVec<FieldIdx, LocalIdx>|
-        forall(|k: USize| 0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k)));
-    thrust_macros::proof_assert!(|variant_fields: &IndexVec<FieldIdx, LocalIdx>, assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>|
+        forall(|k: USize|
+            0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k)));
+    thrust_macros::proof_assert!(|
+        variant_fields: &IndexVec<FieldIdx, LocalIdx>,
+        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>
+    |
         forall(|f: usize, i: USize|
-            0 <= f && f < (*variant_fields).len() && <LocalIdx as Idx>::index_is((*variant_fields)[f], i)
-                ==> (i < (*assignments).len() && (*assignments)[i] != SavedLocalEligibility::Unassigned)));
-    thrust_macros::proof_assert!(|assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, promoted_offsets: &IndexVec<FieldIdx, Size>, promoted_memory_index: &IndexVec<FieldIdx, u32>|
-        ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(assignments, promoted_offsets, promoted_memory_index)
-            && forall(|k: USize, i: USize|
-                0 <= k && k < (*promoted_memory_index).len() && <u32 as Idx>::index_is((*promoted_memory_index)[k], i)
-                    ==> i < (*promoted_memory_index).len()));
-    thrust_macros::use_lemma!(combine_wf_of(variant_fields, assignments, promoted_offsets, promoted_memory_index));
+            (0 <= f && f < (*variant_fields).len()
+                && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+            ==> (i < (*assignments).len()
+                && (*assignments)[i] != SavedLocalEligibility::Unassigned)));
+    thrust_macros::proof_assert!(|
+        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+        promoted_offsets: &IndexVec<FieldIdx, Size>,
+        promoted_memory_index: &IndexVec<FieldIdx, u32>
+    |
+        ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(
+            assignments,
+            promoted_offsets,
+            promoted_memory_index
+        )
+        && forall(|k: USize, i: USize|
+            (0 <= k && k < (*promoted_memory_index).len()
+                && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
+            ==> i < (*promoted_memory_index).len()));
+    thrust_macros::use_lemma!(
+        combine_wf_of(variant_fields, assignments, promoted_offsets, promoted_memory_index)
+    );
     thrust_macros::use_lemma!(assigned_here_of(local_layouts, assignments, index, variant_fields));
     // Rewrite (rewrites.md R14): a block contract on rustc's collection of the variant's fields,
     // the layouts of the entries whose local is Assigned to the variant, which states what the
@@ -2365,41 +3237,61 @@ fn variant_layout<
          index: VariantIdx, local_layouts: &IndexSlice<LocalIdx, F>| -> IndexVec<FieldIdx, F>
         requires(
             (*assignments).len() == (*local_layouts).len()
-                && forall(|k: USize| 0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k))
-                && forall(|f: usize, i: USize|
-                    0 <= f && f < (*variant_fields).len() && <LocalIdx as Idx>::index_is((*variant_fields)[f], i)
-                        ==> i < (*local_layouts).len())
-                && forall(|l: usize, f: usize|
-                    !(0 <= l && l < (*assignments).len()
-                        && 0 <= f && f < (*variant_fields).len()
-                        && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i)))
-                    || (*assignments)[l] != SavedLocalEligibility::Unassigned)
-                && forall(|l: usize, f: usize, vi: <VariantIdx as thrust_models::Model>::Ty, w: USize|
-                    !(0 <= l && l < (*assignments).len()
-                        && 0 <= f && f < (*variant_fields).len()
-                        && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
-                        && (*assignments)[l] == SavedLocalEligibility::Assigned(vi)
-                        && <VariantIdx as Idx>::index_is(index, w))
-                    || forall(|vn: USize| !<VariantIdx as Idx>::index_is(vi, vn) || vn == w))
-                && forall(|l: usize, f: usize, g: usize, vi: <VariantIdx as thrust_models::Model>::Ty|
-                    !(0 <= l && l < (*assignments).len()
-                        && 0 <= f && f < (*variant_fields).len()
-                        && 0 <= g && g < (*variant_fields).len()
-                        && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
-                        && exists(|i: USize| i == l && <LocalIdx as Idx>::index_is((*variant_fields)[g], i))
-                        && (*assignments)[l] == SavedLocalEligibility::Assigned(vi))
-                    || f == g)
+            && forall(|k: USize|
+                0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k))
+            && forall(|f: usize, i: USize|
+                (0 <= f && f < (*variant_fields).len()
+                    && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+                ==> i < (*local_layouts).len())
+            && forall(|l: usize, f: usize|
+                (0 <= l && l < (*assignments).len()
+                    && 0 <= f && f < (*variant_fields).len()
+                    && exists(|i: USize|
+                        i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i)))
+                ==> (*assignments)[l] != SavedLocalEligibility::Unassigned)
+            && forall(|l: usize, f: usize, vi: <VariantIdx as Model>::Ty, w: USize|
+                (0 <= l && l < (*assignments).len()
+                    && 0 <= f && f < (*variant_fields).len()
+                    && exists(|i: USize|
+                        i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+                    && (*assignments)[l] == SavedLocalEligibility::Assigned(vi)
+                    && <VariantIdx as Idx>::index_is(index, w))
+                ==> forall(|vn: USize| <VariantIdx as Idx>::index_is(vi, vn) ==> vn == w))
+            && forall(|l: usize, f: usize, g: usize, vi: <VariantIdx as Model>::Ty|
+                (0 <= l && l < (*assignments).len()
+                    && 0 <= f && f < (*variant_fields).len()
+                    && 0 <= g && g < (*variant_fields).len()
+                    && exists(|i: USize|
+                        i == l && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+                    && exists(|i: USize|
+                        i == l && <LocalIdx as Idx>::index_is((*variant_fields)[g], i))
+                    && (*assignments)[l] == SavedLocalEligibility::Assigned(vi))
+                ==> f == g)
         ),
         ensures(
-            result.len()
-                <= counts::class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-                    *assignments, (*assignments).len(), SavedLocalEligibility::Assigned(index))
-                && assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, result.len())
-                && counts::selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
-                    &result, *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), local_layouts)
-                && forall(|k: USize|
-                    !(0 <= k && k < result.len())
-                    || exists(|i: USize| 0 <= i && i < (*local_layouts).len() && result[k] == (*local_layouts)[i]))
+            (result.len()
+                <= class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+                    *assignments,
+                    (*assignments).len(),
+                    SavedLocalEligibility::Assigned(index)
+                ))
+            && assigned_count::<FieldIdx, LocalIdx, VariantIdx>(
+                variant_fields,
+                assignments,
+                index,
+                result.len()
+            )
+            && selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
+                &result,
+                *variant_fields,
+                *assignments,
+                SavedLocalEligibility::Assigned(index),
+                local_layouts
+            )
+            && forall(|k: USize|
+                0 <= k && k < result.len()
+                ==> exists(|i: USize|
+                    0 <= i && i < (*local_layouts).len() && result[k] == (*local_layouts)[i]))
         ),
         {
 
@@ -2415,10 +3307,9 @@ fn variant_layout<
                     requires(
                         <LocalIdx as Idx>::index_logic(**local) < (*assignments).len()
                             && (*assignments)[<LocalIdx as Idx>::index_logic(**local)] != SavedLocalEligibility::Unassigned
-                            && forall(|vi: <VariantIdx as thrust_models::Model>::Ty, w: USize|
-                                !((*assignments)[<LocalIdx as Idx>::index_logic(**local)] == SavedLocalEligibility::Assigned(vi)
-                                    && <VariantIdx as Idx>::index_is(*index, w))
-                                || forall(|vn: USize| !<VariantIdx as Idx>::index_is(vi, vn) || vn == w))
+                            && forall(|vi: <VariantIdx as Model>::Ty, w: USize|
+                                (*assignments)[<LocalIdx as Idx>::index_logic(**local)] == SavedLocalEligibility::Assigned(vi)
+                                    && <VariantIdx as Idx>::index_is(*index, w) ==> forall(|vn: USize| <VariantIdx as Idx>::index_is(vi, vn) ==> vn == w))
                     ),
                     ensures(result == ((*assignments)[<LocalIdx as Idx>::index_logic(**local)] == SavedLocalEligibility::Assigned(*index))),
                     |local: &&LocalIdx| -> bool {
@@ -2493,7 +3384,7 @@ fn variant_layout<
             thrust_macros::proof_assert!(
                 |fields: IndexVec<FieldIdx, F>, variant_fields: &IndexVec<FieldIdx, LocalIdx>,
                     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx|
-                    fields.len() == counts::acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+                    fields.len() == acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
                         *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), (*variant_fields).len())
             );
             thrust_macros::use_lemma!(assigned_count_of(variant_fields, &assignments, index, fields.len()));
@@ -2501,20 +3392,19 @@ fn variant_layout<
             thrust_macros::proof_assert!(
                 |fields: IndexVec<FieldIdx, F>, variant_fields: &IndexVec<FieldIdx, LocalIdx>, local_layouts: &IndexSlice<LocalIdx, F>,
                     assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx|
-                    counts::selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
+                    selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
                         &fields, *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), local_layouts)
             );
             // The `ensures`' count and entries, one `proof_assert!` each, before the return.
             thrust_macros::proof_assert!(
                 |fields: IndexVec<FieldIdx, F>, assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx|
                     fields.len()
-                        <= counts::class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+                        <= class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
                             *assignments, (*assignments).len(), SavedLocalEligibility::Assigned(index))
             );
             thrust_macros::proof_assert!(|fields: IndexVec<FieldIdx, F>, local_layouts: &IndexSlice<LocalIdx, F>|
                 forall(|k: USize|
-                    !(0 <= k && k < fields.len())
-                    || exists(|i: USize| 0 <= i && i < (*local_layouts).len() && fields[k] == (*local_layouts)[i]))
+                    0 <= k && k < fields.len() ==> exists(|i: USize| 0 <= i && i < (*local_layouts).len() && fields[k] == (*local_layouts)[i]))
             );
             fields
         }
@@ -2523,7 +3413,11 @@ fn variant_layout<
     // below and `combine_offsets`.
     let m = fields.len();
     // c + m <= n: the count of the fields' block contract with the `requires` on c.
-    thrust_macros::proof_assert!(|promoted_memory_index: &IndexVec<FieldIdx, u32>, m: usize, local_layouts: &IndexSlice<LocalIdx, F>|
+    thrust_macros::proof_assert!(|
+        promoted_memory_index: &IndexVec<FieldIdx, u32>,
+        m: usize,
+        local_layouts: &IndexSlice<LocalIdx, F>
+    |
         (*promoted_memory_index).len() + m <= (*local_layouts).len());
 
     // Rewrite (rewrites.md R13): the arguments are bound to names, for the proofs that read them.
@@ -2532,10 +3426,18 @@ fn variant_layout<
     // `univariant`'s `fits_in_any_order` for the variant: `variant_fits_wf` at the fields, which
     // the fields' block contract gives as the layouts of a selection of the entries Assigned to the
     // variant, and `repr`, which has no alignment.
-    thrust_macros::proof_assert!(
-        |calc: &LayoutCalculator<C>, fields: IndexVec<FieldIdx, F>, repr: ReprOptions, kind: StructKind|
-            LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, &fields, &repr, kind)
-    );
+    thrust_macros::proof_assert!(|
+        calc: &LayoutCalculator<C>,
+        fields: IndexVec<FieldIdx, F>,
+        repr: ReprOptions,
+        kind: StructKind
+    |
+        LayoutCalculator::<C>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
+            *calc,
+            &fields,
+            &repr,
+            kind
+        ));
     thrust_macros::use_lemma!(layouts_wf_of_entries(calc, local_layouts, &fields));
     thrust_macros::use_lemma!(layout_pre_of_wf(calc, &fields, kind));
     // `variant_fits_wf` holds for a `repr` without alignment: `repr` has none.
@@ -2554,11 +3456,17 @@ fn variant_layout<
     // `FieldIdx` and `u32` reach c + m, by c + m <= n; the fields are `Arbitrary` with m offsets
     // (univariant's `ensures`).
     thrust_macros::proof_assert!(|promoted_memory_index: &IndexVec<FieldIdx, u32>, m: usize|
-        forall(|k: USize| 0 <= k && k <= (*promoted_memory_index).len() + m ==> <FieldIdx as Idx>::can_new(k))
-            && (*promoted_memory_index).len() + m <= 4294967295usize);
+        forall(|k: USize|
+            0 <= k && k <= (*promoted_memory_index).len() + m ==> <FieldIdx as Idx>::can_new(k))
+        && (*promoted_memory_index).len() + m <= 4294967295usize);
     thrust_macros::proof_assert!(|variant: LayoutData<FieldIdx, VariantIdx>, m: usize|
         FieldsShape::<FieldIdx>::arbitrary_of(variant.fields, m));
-    thrust_macros::proof_assert!(|variant_fields: &IndexVec<FieldIdx, LocalIdx>, assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx, m: usize|
+    thrust_macros::proof_assert!(|
+        variant_fields: &IndexVec<FieldIdx, LocalIdx>,
+        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+        index: VariantIdx,
+        m: usize
+    |
         assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m));
 
     // Rewrite (rewrites.md R12): the destructuring of the variant's fields and the
@@ -2639,51 +3547,75 @@ fn variant_layout<
 //   - The tag's layout dereferences: `deref` has a result for the layout `tag_to_layout` returns
 //     (rustc's `Layout` dereferences to its interned `&LayoutData`), so its weight is that of the
 //     layout `deref` returns (`deref_functional`) and the size bound bounds it.
-#[thrust_macros::requires(
+#[requires(
     (*variant_fields).len() > 0
-        && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
-        && (*storage_conflicts).num_rows <= (*local_layouts).len()
-        && *(*storage_conflicts).col_bound <= (*storage_conflicts).num_rows
-        && BitMatrix::<LocalIdx, LocalIdx>::cols_below(*storage_conflicts, *(*storage_conflicts).col_bound)
-        && BitMatrix::<LocalIdx, LocalIdx>::wf(*storage_conflicts)
-        && forall(|v: usize, f: usize|
-            0 <= v && v < (*variant_fields).len()
-                && 0 <= f && f < (*variant_fields)[v].len() ==> forall(|i: USize|
-                <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i) ==> i < (*local_layouts).len()))
-        && forall(|k: USize| 0 <= k && k < (*local_layouts).len() ==> <LocalIdx as Idx>::can_new(k))
-        && forall(|k: USize| 0 <= k && k <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(k))
-        && forall(|k: USize|
-            0 <= k && k <= prefix_layouts.len() + 1 + (*local_layouts).len() ==> <FieldIdx as Idx>::can_new(k))
-        && forall(|v: usize, k: USize|
-            0 <= v && v < (*variant_fields).len() && 0 <= k && k <= (*variant_fields)[v].len() ==> <FieldIdx as Idx>::can_new(k))
-        && prefix_layouts.len() + 1 + (*local_layouts).len() <= 4294967295usize
-        && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-            || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
-        && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
-        && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &prefix_layouts)
-        && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as thrust_models::Model>::Ty|
-            s == Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg }
-                && thrust_macros::post!(tag_to_layout(s), r) ==> layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, r))
-        && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as thrust_models::Model>::Ty|
-            s == Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg }
-                && thrust_macros::post!(tag_to_layout(s), r)
-                ==> exists(|d: &&LayoutData<FieldIdx, VariantIdx>| thrust_macros::post!(<F as core::ops::Deref>::deref(&r), d)))
-        && forall(|ti: Integer, tg: WrappingRange| thrust_macros::pre!(tag_to_layout(Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg })))
-        && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as thrust_models::Model>::Ty, l: LayoutData<FieldIdx, VariantIdx>, d: &&LayoutData<FieldIdx, VariantIdx>|
-            tg.start == 0 && tg.end + 1 == (*variant_fields).len()
-                && s == Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg } && thrust_macros::post!(tag_to_layout(s), r) && thrust_macros::post!(<F as core::ops::Deref>::deref(&r), d) && **d == l ==> exists(|wp: USize, wl: USize, q: USize, qa: USize, qi: USize, b: USize|
-                    LayoutCalculator::<C>::weight::<FieldIdx, FieldIdx, VariantIdx, F>(&prefix_layouts, wp)
-                        && LayoutCalculator::<C>::weight::<LocalIdx, FieldIdx, VariantIdx, F>(local_layouts, wl)
-                        && q == l.align.abi.pow2
-                        && qa == C::dl(*calc).aggregate_align.pow2
-                        && qi == C::dl(*calc).i8_align.pow2
-                        && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                            || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-                        && 3 * (wp + pow2(q) * 2 + l.size.raw + wl + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi) < b))
+    && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
+    && (*storage_conflicts).num_rows <= (*local_layouts).len() && *(*storage_conflicts).col_bound
+        <= (*storage_conflicts).num_rows
+    && BitMatrix::<LocalIdx, LocalIdx>::cols_below(
+        *storage_conflicts,
+        *(*storage_conflicts).col_bound
+    )
+    && BitMatrix::<LocalIdx, LocalIdx>::wf(*storage_conflicts)
+    && forall(|v: usize, f: usize|
+        0 <= v && v < (*variant_fields).len() && 0 <= f && f < (*variant_fields)[v].len()
+        ==> forall(|i: USize|
+            <LocalIdx as Idx>::index_is((*variant_fields)[v][f], i) ==> i < (*local_layouts).len()))
+    && forall(|k: USize| 0 <= k && k < (*local_layouts).len() ==> <LocalIdx as Idx>::can_new(k))
+    && forall(|k: USize| 0 <= k && k <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(k))
+    && forall(|k: USize|
+        0 <= k && k <= prefix_layouts.len() + 1 + (*local_layouts).len()
+        ==> <FieldIdx as Idx>::can_new(k))
+    && forall(|v: usize, k: USize|
+        0 <= v && v < (*variant_fields).len() && 0 <= k && k <= (*variant_fields)[v].len()
+        ==> <FieldIdx as Idx>::can_new(k))
+    && prefix_layouts.len() + 1 + (*local_layouts).len() <= 4294967295usize
+    && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
+    && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &prefix_layouts)
+    && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as Model>::Ty|
+        (s == Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg }
+            && thrust_macros::post!(tag_to_layout(s), r))
+        ==> layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, r))
+    && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as Model>::Ty|
+        (s == Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg }
+            && thrust_macros::post!(tag_to_layout(s), r))
+        ==> exists(|d: &&LayoutData<FieldIdx, VariantIdx>|
+            thrust_macros::post!(<F as Deref>::deref(&r), d)))
+    && forall(|ti: Integer, tg: WrappingRange|
+        thrust_macros::pre!(tag_to_layout(Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg })))
+    && forall(|
+        ti: Integer,
+        tg: WrappingRange,
+        s: Scalar,
+        r: <F as Model>::Ty,
+        l: LayoutData<FieldIdx, VariantIdx>,
+        d: &&LayoutData<FieldIdx, VariantIdx>
+    |
+        (tg.start == 0
+            && tg.end + 1 == (*variant_fields).len()
+            && s == Scalar::Initialized { value: Primitive::Int(ti, false), valid_range: tg }
+            && thrust_macros::post!(tag_to_layout(s), r)
+            && thrust_macros::post!(<F as Deref>::deref(&r), d)
+            && **d == l)
+        ==> exists(|wp: USize, wl: USize, q: USize, qa: USize, qi: USize, b: USize|
+            LayoutCalculator::<C>::weight::<FieldIdx, FieldIdx, VariantIdx, F>(&prefix_layouts, wp)
+            && LayoutCalculator::<C>::weight::<LocalIdx, FieldIdx, VariantIdx, F>(local_layouts, wl)
+            && q == l.align.abi.pow2
+            && qa == C::dl(*calc).aggregate_align.pow2
+            && qi == C::dl(*calc).i8_align.pow2
+            && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+                && b == 32768u64)
+                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+                    && b == 2147483648u64)
+                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
+                    && b == 2305843009213693952u64))
+            && (3 * (wp + pow2(q) * 2 + l.size.raw + wl + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi)
+                < b)))
 )]
-#[thrust_macros::ensures(true)]
+#[ensures(true)]
 // Only `weight_graph` is revealed (the weight lemmas read it): `layout()` establishes `layout_pre` with `layout_pre_of_wf` at both
 // `univariant` calls and proves `fits_in_any_order` (`prefix_fits_in_any_order` at the prefix and
 // `variant_fits_wf` of each variant in the per-variant closure), and passes
@@ -2694,10 +3626,10 @@ fn variant_layout<
 pub fn layout<
     'a,
     // `Ty: PartialEq`, as `fits_in_any_order` bounds it, for the two proofs that state it.
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + super::Weighted<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    LocalIdx: Idx + thrust_models::Model,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + super::Weighted<Ty: PartialEq>,
+    VariantIdx: Idx + Model,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    LocalIdx: Idx + Model,
     // Rewrite (rewrites.md S10): named, for the `requires` to call `C::dl` on.
     C: HasDataLayout,
 >(
@@ -2714,7 +3646,9 @@ pub fn layout<
         coroutine_saved_local_eligibility(local_layouts.len(), variant_fields, storage_conflicts);
     // The set's members are Ineligible (property 4), so with the locals Assigned to any one variant
     // they are at most n: the per-variant closure's `requires` at `Map::new`.
-    thrust_macros::use_lemma!(ones_assigned_disjoint(&ineligible_locals, &assignments, local_layouts.len()));
+    thrust_macros::use_lemma!(
+        ones_assigned_disjoint(&ineligible_locals, &assignments, local_layouts.len())
+    );
     thrust_macros::use_lemma!(card_ones(&ineligible_locals));
     // The first two atoms of the per-variant closure's `requires` (R17), where `layout()` has
     // their facts: its `requires` and eligibility's `ensures`.
@@ -2745,7 +3679,9 @@ pub fn layout<
     // locals' layouts are `promote_locals`. Its `requires` holds by `layout()`'s `requires`
     // (`FieldIdx` reaches P + 1 + n; `layouts_wf` of the entry fields and of `local_layouts`),
     // eligibility's `ensures` (the set is over the n locals) and the step above.
-    let entry = thrust_macros::ghost!(|prefix_layouts: IndexVec<FieldIdx, F>| -> IndexVec<FieldIdx, F> { prefix_layouts });
+    let entry = thrust_macros::ghost!(|
+        prefix_layouts: IndexVec<FieldIdx, F>
+    | -> IndexVec<FieldIdx, F> { prefix_layouts });
     let entry_len = prefix_layouts.len();
     let picked = promote_locals(calc, &mut prefix_layouts, tag_layout, &ineligible_locals, local_layouts);
     // Rewrite (rewrites.md R13): the `repr` argument is bound to a name, for the proofs that read it.
@@ -2763,20 +3699,38 @@ pub fn layout<
     // (`promote_locals`' `ensures`), T in the size bound, and 3T + 2^qa + 2^qi < b gives the
     // prefix's weighs sum below b. The tag's weight is that of the layout `deref` returns for it
     // (`deref_functional`), which `layout()`'s `requires` says exists.
-    thrust_macros::proof_assert!(
-        |calc: &LayoutCalculator<C>, entry: thrust_models::Ghost<IndexVec<FieldIdx, F>>, tag_layout: F, local_layouts: &IndexSlice<LocalIdx, F>|
-            exists(|b: USize, qa: USize, qi: USize|
-                qa == C::dl(*calc).aggregate_align.pow2 && qi == C::dl(*calc).i8_align.pow2
-                && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
-                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64))
-                && 3 * (super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                        + super::weight_total::<LocalIdx, F>(local_layouts)
-                        + pow2(qa) + pow2(qi))
-                    + pow2(qa) + pow2(qi) < b)
+    thrust_macros::proof_assert!(|
+        calc: &LayoutCalculator<C>,
+        entry: Ghost<IndexVec<FieldIdx, F>>,
+        tag_layout: F,
+        local_layouts: &IndexSlice<LocalIdx, F>
+    |
+        exists(|b: USize, qa: USize, qi: USize|
+            qa == C::dl(*calc).aggregate_align.pow2
+            && qi == C::dl(*calc).i8_align.pow2
+            && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
+                && b == 32768u64)
+                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
+                    && b == 2147483648u64)
+                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
+                    && b == 2305843009213693952u64))
+            && ((3 * (
+                super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
+                    + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+            )
+                + pow2(qa) + pow2(qi))
+                < b)));
+    thrust_macros::use_lemma!(
+        size_bound_ok_intro::<F, FieldIdx, VariantIdx, LocalIdx, C>(
+            calc,
+            entry,
+            tag_layout,
+            local_layouts
+        )
     );
-    thrust_macros::use_lemma!(size_bound_ok_intro::<F, FieldIdx, VariantIdx, LocalIdx, C>(calc, entry, tag_layout, local_layouts));
-    thrust_macros::use_lemma!(prefix_fits_in_any_order(calc, entry, &prefix_layouts, tag_layout, local_layouts, &repr));
+    thrust_macros::use_lemma!(
+        prefix_fits_in_any_order(calc, entry, &prefix_layouts, tag_layout, local_layouts, &repr)
+    );
     // Reachability twin of the proof above (fail root layout_reach_prefix.rs): the path after it is
     // reachable, so no proof here is vacuous.
     #[cfg(thrust_layout_reach_prefix)]
@@ -2793,7 +3747,16 @@ pub fn layout<
     // `ensures`), and its size plus its alignment's bytes as `prefix_fits` does (univariant's
     // `ensures` under the `fits_in_any_order` proved above): the fifth atom of the per-variant
     // closure's `requires`.
-    thrust_macros::use_lemma!(prefix_fits_bound(calc, &prefix_layouts, &repr, StructKind::AlwaysSized, prefix_size, prefix_align));
+    thrust_macros::use_lemma!(
+        prefix_fits_bound(
+            calc,
+            &prefix_layouts,
+            &repr,
+            StructKind::AlwaysSized,
+            prefix_size,
+            prefix_align
+        )
+    );
     thrust_macros::use_lemma!(prefix_wf_of(calc, prefix_size, prefix_align));
     // Each variant's fields fit in any order after the prefix (`variant_fits_wf`,
     // `univariant`'s `fits_in_any_order` for the variant's `univariant` call): the per-variant
@@ -2804,9 +3767,22 @@ pub fn layout<
     // ineligible set, are `Ineligible`, so not Assigned to a variant) and univariant's `ensures`
     // for the prefix. Every premise is a fact `layout()` already has; the closure's `requires`
     // states `variant_weights_ok` where it stated `variant_fits_wf`.
-    thrust_macros::use_lemma!(variant_weights_ok_of(
-        calc, entry, &prefix_layouts, tag_layout, local_layouts, &assignments, &ineligible_locals, &picked, &repr,
-        prefix_size, prefix_align, entry_len));
+    thrust_macros::use_lemma!(
+        variant_weights_ok_of(
+            calc,
+            entry,
+            &prefix_layouts,
+            tag_layout,
+            local_layouts,
+            &assignments,
+            &ineligible_locals,
+            &picked,
+            &repr,
+            prefix_size,
+            prefix_align,
+            entry_len
+        )
+    );
     // Reachability twin of the proof above (fail root layout_reach_variant.rs): the path after it is
     // reachable, so no proof here is vacuous.
     #[cfg(thrust_layout_reach_variant)]
@@ -2816,10 +3792,14 @@ pub fn layout<
     // the promoted fields is `split_prefix_fields`. Its `requires` holds by univariant's
     // `arbitrary_of` with n = P + 1 + c entries (`promote_locals`), `next_index` and `layout()`'s
     // `requires` (`FieldIdx` and `u32` reach n, as c is at most the n locals).
-    thrust_macros::proof_assert!(|prefix: LayoutData<FieldIdx, VariantIdx>, prefix_layouts: IndexVec<FieldIdx, F>|
+    thrust_macros::proof_assert!(|
+        prefix: LayoutData<FieldIdx, VariantIdx>,
+        prefix_layouts: IndexVec<FieldIdx, F>
+    |
         FieldsShape::<FieldIdx>::arbitrary_of(prefix.fields, prefix_layouts.len()));
     thrust_macros::proof_assert!(|tag_index: FieldIdx, prefix_layouts: IndexVec<FieldIdx, F>|
-        forall(|t: USize| <FieldIdx as Idx>::index_is(tag_index, t) ==> t + 1 <= prefix_layouts.len()));
+        forall(|t: USize|
+            <FieldIdx as Idx>::index_is(tag_index, t) ==> t + 1 <= prefix_layouts.len()));
     thrust_macros::proof_assert!(|prefix_layouts: IndexVec<FieldIdx, F>|
         prefix_layouts.len() <= 4294967295usize);
     debug!("prefix = {:#?}", prefix);
@@ -2833,42 +3813,105 @@ pub fn layout<
     // lengths are the set's count c (`split_prefix_fields` at the tag index P, with P + 1 + c
     // fields), so property 3 below c (`ineligible_below`) gives `ineligible_promoted`; c and the
     // locals Assigned to any variant are at most n (`ones_assigned_disjoint` and `card_ones`).
-    thrust_macros::proof_assert!(|promoted_offsets: IndexVec<FieldIdx, Size>, promoted_memory_index: IndexVec<FieldIdx, u32>, ineligible_locals: DenseBitSet<LocalIdx>|
+    thrust_macros::proof_assert!(|
+        promoted_offsets: IndexVec<FieldIdx, Size>,
+        promoted_memory_index: IndexVec<FieldIdx, u32>,
+        ineligible_locals: DenseBitSet<LocalIdx>
+    |
         promoted_offsets.len() == DenseBitSet::<LocalIdx>::card(ineligible_locals)
-            && promoted_memory_index.len() == DenseBitSet::<LocalIdx>::card(ineligible_locals));
-    thrust_macros::proof_assert!(|assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, promoted_memory_index: IndexVec<FieldIdx, u32>|
-        forall(|vi: <VariantIdx as thrust_models::Model>::Ty|
-            promoted_memory_index.len()
-                + counts::class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
-                    assignments, assignments.len(), SavedLocalEligibility::Assigned(vi))
+        && promoted_memory_index.len() == DenseBitSet::<LocalIdx>::card(ineligible_locals));
+    thrust_macros::proof_assert!(|
+        assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+        promoted_memory_index: IndexVec<FieldIdx, u32>
+    |
+        forall(|vi: <VariantIdx as Model>::Ty|
+            (promoted_memory_index.len()
+                + class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
+                    assignments,
+                    assignments.len(),
+                    SavedLocalEligibility::Assigned(vi)
+                ))
                 <= assignments.len()));
     thrust_macros::proof_assert!(|promoted_memory_index: IndexVec<FieldIdx, u32>|
         forall(|k: USize, i: USize|
-            !(0 <= k && k < promoted_memory_index.len() && <u32 as Idx>::index_is(promoted_memory_index[k], i))
-                || i < promoted_memory_index.len()));
-    thrust_macros::use_lemma!(variant_promoted_of(&assignments, &promoted_offsets, &promoted_memory_index, &ineligible_locals));
+            (0 <= k && k < promoted_memory_index.len()
+                && <u32 as Idx>::index_is(promoted_memory_index[k], i))
+            ==> i < promoted_memory_index.len()));
+    thrust_macros::use_lemma!(
+        variant_promoted_of(
+            &assignments,
+            &promoted_offsets,
+            &promoted_memory_index,
+            &ineligible_locals
+        )
+    );
     // Rewrite (rewrites.md R13): the variants' iterator is bound to a name, so that the atoms of
     // the closure's `requires` are premises of `Map::new`'s precondition, stated right before it.
     let variant_iter = variant_fields.iter_enumerated();
     // The variant an item of the iterator is, at every position, for `Map::new`'s
     // `preservation_inv`: the closure's `requires` at the last of the items produced.
     thrust_macros::use_lemma!(IterEnumerated::yields_last(&variant_iter));
-    thrust_macros::proof_assert!(|variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>|
-        forall(|k: USize| 0 <= k && k <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(k)));
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, local_layouts: &IndexSlice<LocalIdx, F>, assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>|
+    thrust_macros::proof_assert!(|
+        variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>
+    |
+        forall(|k: USize|
+            0 <= k && k <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(k)));
+    thrust_macros::proof_assert!(|
+        calc: &LayoutCalculator<C>,
+        local_layouts: &IndexSlice<LocalIdx, F>,
+        assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>
+    |
         variant_env_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, &assignments));
-    thrust_macros::proof_assert!(|local_layouts: &IndexSlice<LocalIdx, F>, assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>|
-        forall(|v: USize, w: <VariantIdx as thrust_models::Model>::Ty|
-            !(0 <= v && v < (*variant_fields).len() && <VariantIdx as Idx>::index_is(w, v))
-            || variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(local_layouts, &assignments, w, &(*variant_fields)[v])));
-    thrust_macros::proof_assert!(|assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, promoted_offsets: IndexVec<FieldIdx, Size>, promoted_memory_index: IndexVec<FieldIdx, u32>|
-        forall(|w: <VariantIdx as thrust_models::Model>::Ty|
-            variant_promoted_wf::<VariantIdx, FieldIdx, LocalIdx>(&assignments, &promoted_offsets, &promoted_memory_index, w)));
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, local_layouts: &IndexSlice<LocalIdx, F>, assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-            prefix_layouts: IndexVec<FieldIdx, F>, picked: IndexVec<u32, LocalIdx>, repr: ReprOptions, prefix_size: Size, prefix_align: AbiAlign|
+    thrust_macros::proof_assert!(|
+        local_layouts: &IndexSlice<LocalIdx, F>,
+        assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+        variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>
+    |
+        forall(|v: USize, w: <VariantIdx as Model>::Ty|
+            0 <= v && v < (*variant_fields).len() && <VariantIdx as Idx>::index_is(w, v)
+            ==> variant_entries_wf::<F, VariantIdx, FieldIdx, LocalIdx>(
+                local_layouts,
+                &assignments,
+                w,
+                &(*variant_fields)[v]
+            )));
+    thrust_macros::proof_assert!(|
+        assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+        promoted_offsets: IndexVec<FieldIdx, Size>,
+        promoted_memory_index: IndexVec<FieldIdx, u32>
+    |
+        forall(|w: <VariantIdx as Model>::Ty|
+            variant_promoted_wf::<VariantIdx, FieldIdx, LocalIdx>(
+                &assignments,
+                &promoted_offsets,
+                &promoted_memory_index,
+                w
+            )));
+    thrust_macros::proof_assert!(|
+        calc: &LayoutCalculator<C>,
+        local_layouts: &IndexSlice<LocalIdx, F>,
+        assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+        prefix_layouts: IndexVec<FieldIdx, F>,
+        picked: IndexVec<u32, LocalIdx>,
+        repr: ReprOptions,
+        prefix_size: Size,
+        prefix_align: AbiAlign
+    |
         variant_weights_ok::<F, VariantIdx, FieldIdx, LocalIdx, C>(
-            *calc, local_layouts, &assignments, &prefix_layouts, &picked, &repr, prefix_size, prefix_align));
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, prefix_size: Size, prefix_align: AbiAlign|
+            *calc,
+            local_layouts,
+            &assignments,
+            &prefix_layouts,
+            &picked,
+            &repr,
+            prefix_size,
+            prefix_align
+        ));
+    thrust_macros::proof_assert!(|
+        calc: &LayoutCalculator<C>,
+        prefix_size: Size,
+        prefix_align: AbiAlign
+    |
         prefix_wf::<C>(*calc, prefix_size, prefix_align));
     // Rewrite (rewrites.md R8): `Map::new(it, f)` for `it.map(f)` and `collect_index_vec_result`
     // for the `collect` at the end of this expression.
@@ -2905,7 +3948,7 @@ pub fn layout<
         ),
         ensures(true),
         |(index, variant_fields): (VariantIdx, &IndexVec<FieldIdx, LocalIdx>)|
-            -> Result<VariantLayout<FieldIdx>, crate::rustc_abi::layout::LayoutCalculatorError<F>> {
+            -> Result<VariantLayout<FieldIdx>, LayoutCalculatorError<F>> {
             // The variant's fields fit in any order after the prefix, which `variant_layout`
             // requires: `variant_fits_of_atoms` from the closure's `requires`.
             thrust_macros::use_lemma!(variant_fits_of_atoms(
@@ -2934,8 +3977,10 @@ pub fn layout<
         );
     // `preservation_inv` from the closure's `requires` at the items produced: its captures do not
     // change.
-    thrust_macros::use_lemma!(Map::preservation_inv_of_stable_closure(&variant_iter, &variant_layout_of));
-    thrust_macros::proof_assert!(<P: FnMut((VariantIdx, &IndexVec<FieldIdx, LocalIdx>)) -> Result<VariantLayout<FieldIdx>, crate::rustc_abi::layout::LayoutCalculatorError<F>>>
+    thrust_macros::use_lemma!(
+        Map::preservation_inv_of_stable_closure(&variant_iter, &variant_layout_of)
+    );
+    thrust_macros::proof_assert!(<P: FnMut((VariantIdx, &IndexVec<FieldIdx, LocalIdx>)) -> Result<VariantLayout<FieldIdx>, LayoutCalculatorError<F>>>
         |variant_iter: IterEnumerated<'_, VariantIdx, IndexVec<FieldIdx, LocalIdx>>, variant_layout_of: P|
         <IterEnumerated<'_, VariantIdx, IndexVec<FieldIdx, LocalIdx>> as crate::IteratorSpec>::inv(variant_iter)
             && Map::<IterEnumerated<'_, VariantIdx, IndexVec<FieldIdx, LocalIdx>>, P>::reinitialize()

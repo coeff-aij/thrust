@@ -4,6 +4,7 @@
 // A crate's own `impl Fn for &S` runs its own body, not a forwarded call: its assertion is reachable
 // from a trusted caller and fails.
 #![feature(unboxed_closures, fn_traits)]
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S;
 impl Model for S {
@@ -30,8 +31,8 @@ impl Fn<(i32,)> for &S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn run(s: &S) -> i32 {
     s.call((-5,))
 }

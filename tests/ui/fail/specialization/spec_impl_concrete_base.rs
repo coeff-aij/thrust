@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 #![feature(specialization)]
 #![allow(incomplete_features)]
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::Model;
 // A spec impl specialized as std specializes its impls (`specialization`):
 // `lim` is `default` in the impl for every `W<T>` and overridden where `T: Fast`. A concrete type
@@ -19,25 +20,25 @@ impl<T> Model for W<T> {
 }
 
 trait Lim: Model {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn lim(x: i64) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn base(x: i64) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::base(x))]
-    #[thrust_macros::ensures(x >= 5)]
+    #[law]
+    #[requires(Self::base(x))]
+    #[ensures(x >= 5)]
     fn base_bound(x: i64);
 }
 
 impl<T: Model> Lim for W<T> {
-    #[thrust_macros::predicate]
+    #[predicate]
     default fn lim(x: i64) -> bool {
         x >= 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn base(x: i64) -> bool {
         x >= 5
     }
@@ -47,33 +48,33 @@ impl<T: Model> Lim for W<T> {
 
 // Takes `base` and its law from the impl it specializes.
 impl<T: Model + Fast> Lim for W<T> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn lim(x: i64) -> bool {
         x <= -1
     }
 }
 
-#[thrust_macros::requires(<W<u8> as Lim>::lim(x))]
-#[thrust_macros::ensures(result <= -1)]
+#[requires(<W<u8> as Lim>::lim(x))]
+#[ensures(result <= -1)]
 fn fast(x: i64) -> i64 {
     x
 }
 
-#[thrust_macros::requires(<W<i32> as Lim>::lim(x))]
+#[requires(<W<i32> as Lim>::lim(x))]
 // `W<i32>` takes the base impl's body, not the specialized one.
-#[thrust_macros::ensures(result <= -1)]
+#[ensures(result <= -1)]
 fn slow(x: i64) -> i64 {
     x
 }
 
-#[thrust_macros::requires(<W<T> as Lim>::base(x))]
-#[thrust_macros::ensures(result >= 5)]
+#[requires(<W<T> as Lim>::base(x))]
+#[ensures(result >= 5)]
 fn generic_base<T: Model>(x: i64) -> i64 {
     x
 }
 
-#[thrust_macros::requires(<W<T> as Lim>::lim(x))]
-#[thrust_macros::ensures(result == x)]
+#[requires(<W<T> as Lim>::lim(x))]
+#[ensures(result == x)]
 fn generic_lim<T: Model>(x: i64) -> i64 {
     x
 }

@@ -4,13 +4,14 @@
 
 // An impl with no function leaves the derived `r` out: its rule is the inherited law `r_refl`,
 // analyzed under the impl itself.
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::Model;
 trait Rel {
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn r(self, o: Self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::r(*a, *a))]
+    #[law]
+    #[ensures(Self::r(*a, *a))]
     fn r_refl(a: &Self) {}
 }
 
@@ -23,11 +24,11 @@ impl Model for S {
     type Ty = S;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Rel for S {}
 
-#[thrust_macros::requires(S::r(x, y))]
-#[thrust_macros::ensures(true)]
+#[requires(S::r(x, y))]
+#[ensures(true)]
 fn use_r(x: S, y: S) {}
 
 fn main() {}

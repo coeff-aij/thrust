@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // A is represented as Tuple<Int> in SMT-LIB2 format.
 #[derive(PartialEq)]
@@ -13,18 +14,18 @@ impl Model for A {
 
 trait Double {
     // Support annotations in trait definitions
-    #[thrust_macros::predicate]
+    #[predicate]
     fn is_double(self, doubled: Self) -> bool;
 
     // This annotations are applied to all implementors of the `Double` trait.
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::is_double(*self, !self))]
+    #[requires(true)]
+    #[ensures(Self::is_double(*self, !self))]
     fn double(&mut self);
 }
 
 impl Double for A {
     // Write concrete definitions for predicates in `impl` blocks, in Rust syntax.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn is_double(self, doubled: Self) -> bool {
         self.x * 2 == doubled.x
     }

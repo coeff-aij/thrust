@@ -4,6 +4,7 @@
 
 // At `-C opt-level=3` rustc would inline the verified `g` into the trusted `t`; Thrust reads MIR
 // without inlining, so `g::<S>` stays verified code and its call of `S`'s ignored `m` stops.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -12,8 +13,8 @@ impl Model for S {
 }
 
 trait Tr {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == true)]
+    #[requires(true)]
+    #[ensures(result == true)]
     fn m(&self) -> bool;
 }
 
@@ -24,8 +25,8 @@ impl Tr for S {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 #[inline(always)]
 fn g<T: Tr>(x: &T) -> i32 {
     assert!(x.m());

@@ -2,9 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::ensures;
 const WORD_BITS: usize = 64;
 
-#[thrust_macros::ensures(result * WORD_BITS >= bits && result * WORD_BITS < bits + WORD_BITS)]
+#[ensures(result * WORD_BITS >= bits && result * WORD_BITS < bits + WORD_BITS)]
 fn num_words(bits: usize) -> usize {
     bits.div_ceil(WORD_BITS)
 }

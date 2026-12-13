@@ -7,22 +7,23 @@
 // one it does not normalize at all. The model is built from the shape of the type instead, the
 // same `(elements, length)` pair a `Vec` gets.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == (*s).len())]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(result == (*s).len())]
 fn size<T>(s: &[T]) -> usize
 {
     s.len()
 }
 
-#[thrust_macros::requires((*s).len() > 0)]
-#[thrust_macros::ensures(*result == (*s)[0])]
+#[requires((*s).len() > 0)]
+#[ensures(*result == (*s)[0])]
 fn head<T>(s: &[T]) -> &T
 {
     &s[0]
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == (*a).len())]
+#[requires(true)]
+#[ensures(result == (*a).len())]
 fn size_fixed<T>(a: &[T; 3]) -> usize
 {
     a.len()

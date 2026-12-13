@@ -1,5 +1,6 @@
 //@error-in-other-file: would promise the invariant
 //@compile-flags: -C debug-assertions=off
+use thrust_macros::predicate;
 use thrust_models::Model;
 // std's `Option::unwrap` is not analyzed, and its contract at `C` would promise the invariant of
 // the result, which the `Some` does not have: std code at a type with an invariant is rejected.
@@ -12,7 +13,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

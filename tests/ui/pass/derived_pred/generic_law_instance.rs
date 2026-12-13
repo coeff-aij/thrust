@@ -5,16 +5,17 @@
 // Verifies. `Wrap<T>` leaves the derived `produces` out, so each instance of the impl has one of
 // its own, and the inherited law `only_zero` is checked at the instance `Wrap<bool>` that `main`
 // uses. There `next` yields only 0, which the law allows.
+use thrust_macros::{context, ensures, law, predicate};
 use thrust_models::{forall, Model};
 trait Iter {
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: isize) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::produces(*a, x) ==> x == 0)]
+    #[law]
+    #[ensures(Self::produces(*a, x) ==> x == 0)]
     fn only_zero(a: &Self, x: isize) {}
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<isize>;
 }
 
@@ -28,7 +29,7 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = (T::Ty, isize);
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Model> Iter for Wrap<T> {
     fn next(&mut self) -> Option<isize> {
         Some(0)

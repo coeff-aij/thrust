@@ -5,9 +5,10 @@
 // instance. A second spec of it is rejected (`fail/extern_spec_overlap_concrete.rs`), as is a
 // crate's spec of a function std.rs specifies.
 
+use thrust_macros::{ensures, requires};
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(x == 0 ==> !result)]
+#[requires(true)]
+#[ensures(x == 0 ==> !result)]
 fn _extern_spec_is_power_of_two(x: u64) -> bool {
     u64::is_power_of_two(x)
 }

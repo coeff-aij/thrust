@@ -1,8 +1,9 @@
 //@check-pass
 
+use thrust_macros::{ensures, requires};
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == *dest && !dest == false)]
+#[requires(true)]
+#[ensures(result == *dest && !dest == false)]
 fn _extern_spec_take(dest: &mut bool) -> bool {
     std::mem::take(dest)
 }

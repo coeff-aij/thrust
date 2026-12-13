@@ -6,10 +6,11 @@
 // whose type parameter has the same name: the closure's type there is the one at its own
 // parameters, but the sort of that capture is the caller's.
 
+use thrust_macros::closure;
 #[thrust::callable]
 fn mk<T>(t: T) -> impl FnMut() -> i64 {
     let mut n: i64 = 0;
-    thrust_macros::closure!(
+    closure!(
         captures(n: &mut i64),
         requires(true),
         ensures(!n == *n + 1 && result == !n),

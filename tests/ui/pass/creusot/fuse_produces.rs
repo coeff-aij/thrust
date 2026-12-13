@@ -4,6 +4,7 @@
 // Creusot's `examples/iterators/07_fuse.rs` (3620de437): `Fuse`, its `Iterator` impl and the
 // `FusedIterator` law, with Creusot's code and Thrust's annotations. `invariant` states the inner
 // iterator's, which Creusot carries as the type invariant of the field.
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, Model};
 
@@ -22,20 +23,21 @@ impl<I: Model> Model for Fuse<I> {
 impl<I: Iterator> Iterator for Fuse<I> {
     type Item = I::Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.iter == None || exists(|i: <I as Model>::Ty| self.iter == Some(i) && I::invariant(i))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         ((*self).iter == None
-            || exists(|i: <I as Model>::Ty| exists(|j: <I as Model>::Ty|
-                (*self).iter == Some(i) && I::completed(Mut::new(i, j)))))
-            && (!self).iter == None
+            || exists(|i: <I as Model>::Ty|
+                exists(|j: <I as Model>::Ty|
+                    (*self).iter == Some(i) && I::completed(Mut::new(i, j)))))
+        && (!self).iter == None
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, prod: Seq<<Self::Item as Model>::Ty>, other: Self) -> bool {
         match self.iter {
             None => prod == Seq::empty() && other.iter == self.iter,
@@ -64,12 +66,12 @@ pub trait FusedIterator: Iterator
 where
     Self::Item: Model,
 {
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::completed(*s))]
-    #[thrust_macros::requires(Self::produces(!*s, steps, *next))]
-    #[thrust_macros::ensures(steps == Seq::empty())]
+    #[law]
+    #[requires(Self::completed(*s))]
+    #[requires(Self::produces(!*s, steps, *next))]
+    #[ensures(steps == Seq::empty())]
     fn is_fused(s: &&mut Self, steps: Seq<<Self::Item as Model>::Ty>, next: &Self) {}
 }
 
-#[thrust_macros::context]
+#[context]
 impl<I: Iterator> FusedIterator for Fuse<I> {}

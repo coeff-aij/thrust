@@ -6,23 +6,26 @@
 // `big(v)` does not give `v > 10`, as when `use_big` is verified alone.
 
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::{ensures, predicate, requires};
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 
     #[thrust::reveal]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(big(result))]
+    #[requires(true)]
+    #[ensures(big(result))]
     pub fn make() -> i64 {
         11
     }
 }
 
 mod user {
-    #[thrust_macros::requires(crate::bounds::big(v))]
-    #[thrust_macros::ensures(result > 10)]
+    use crate::bounds::big;
+    use thrust_macros::{ensures, requires};
+    #[requires(big(v))]
+    #[ensures(result > 10)]
     pub fn use_big(v: i64) -> i64 {
         v
     }

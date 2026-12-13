@@ -1,7 +1,11 @@
 #![cfg_attr(feature = "nightly", allow(internal_features))]
 #![cfg_attr(feature = "nightly", feature(rustc_attrs))]
 #![cfg_attr(feature = "nightly", feature(step_trait))]
+#![allow(thrust::repeated_formula, reason = "the repeated formulas are not named by predicates yet: a predicate changes the emitted clauses, so naming them is left to a change checked with the solver")]
 
+use std::cmp::Ordering;
+use thrust_macros::{impl_trait_names, lemma, logic, predicate};
+use thrust_models::implies;
 use crate::thrust_models;
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -181,34 +185,36 @@ pub struct TargetDataLayout {
 impl TargetDataLayout {
     // What `pointer_size_in` and `pointer_align_in` require of the address space `c`: it is the
     // default one or has an entry in `address_space_info`.
-    #[thrust_macros::predicate]
+    #[predicate]
     #[thrust::opaque]
     pub(crate) fn pointer_space_ok(self, c: AddressSpace) -> bool {
         c == self.default_address_space
-            || exists(|s: Seq<(AddressSpace, PointerSpec)>, i: Int|
-                s == self.address_space_info && 0 <= i && i < s.len() && s[i].0 == c)
+        || exists(|s: Seq<(AddressSpace, PointerSpec)>, i: Int|
+            s == self.address_space_info && 0 <= i && i < s.len() && s[i].0 == c)
     }
 
     // `n` is the pointer size of the address space `c`: the default one's, or that of the first
     // entry of `address_space_info` for `c`.
-    #[thrust_macros::predicate]
+    #[predicate]
     #[thrust::opaque]
     pub(crate) fn pointer_size_is(self, c: AddressSpace, n: Size) -> bool {
-        (c == self.default_address_space && n == self.default_address_space_pointer_spec.pointer_size)
-            || (!(c == self.default_address_space)
-                && exists(|s: Seq<(AddressSpace, PointerSpec)>, i: Int|
-                    s == self.address_space_info
-                        && 0 <= i
-                        && i < s.len()
-                        && s[i].0 == c
-                        && n == s[i].1.pointer_size
-                        && forall(|j: Int| !(0 <= j && j < i) || !(s[j].0 == c))))
+        (c == self.default_address_space
+            && n == self.default_address_space_pointer_spec.pointer_size)
+        || (!(c == self.default_address_space)
+            && exists(|s: Seq<(AddressSpace, PointerSpec)>, i: Int|
+                s == self.address_space_info
+                && 0 <= i && i < s.len()
+                && s[i].0 == c
+                && n == s[i].1.pointer_size
+                && forall(|j: Int| !(0 <= j && j < i) || !(s[j].0 == c))))
     }
 
     #[inline]
-    #[thrust_macros::requires(((*self).default_address_space_pointer_spec.pointer_size.raw == 2
-        || (*self).default_address_space_pointer_spec.pointer_size.raw == 4
-        || (*self).default_address_space_pointer_spec.pointer_size.raw == 8))]
+    #[thrust_macros::requires(
+        ((*self).default_address_space_pointer_spec.pointer_size.raw == 2
+            || (*self).default_address_space_pointer_spec.pointer_size.raw == 4
+            || (*self).default_address_space_pointer_spec.pointer_size.raw == 8)
+    )]
     #[thrust_macros::ensures(result >= 1)]
     #[thrust_macros::ensures(result == obj_bound(*self))]
     pub fn obj_size_bound(&self) -> u64 {
@@ -283,15 +289,22 @@ impl TargetDataLayout {
 // `C::dl(*cx)`, the layout `data_layout` returns.
 /// Rounding `x` up with the mask `m` of a power of two: unless `x + m` wraps, `(x + m) & !m`
 /// lies in `[x, x + m]`.
-#[thrust_macros::lemma]
-#[thrust_macros::ensures((m + 1 == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(q) & BitVec::from_int(63))).to_int()
+#[lemma]
+#[thrust_macros::ensures(
+    ((m + 1
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(q) & BitVec::from_int(63))).to_int())
         && x + m <= u64::MAX)
-    ==> (x <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
-        && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int() <= x + m))]
+    ==> (x
+    <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int(
+    
+    ) && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        <= x + m)
+)]
 fn round_up(x: u64, m: u64, q: u64) {}
 
 /// `obj_size_bound` of a layout whose default pointer has 2, 4 or 8 bytes.
-#[thrust_macros::logic]
+#[logic]
 pub(crate) fn obj_bound(dl: TargetDataLayout) -> u64 {
     if dl.default_address_space_pointer_spec.pointer_size.raw == 2 {
         32768
@@ -303,7 +316,7 @@ pub(crate) fn obj_bound(dl: TargetDataLayout) -> u64 {
 }
 
 pub trait HasDataLayout {
-    #[thrust_macros::logic]
+    #[logic]
     fn dl(x: Self) -> TargetDataLayout;
 
     #[thrust_macros::ensures(*result == Self::dl(*self))]
@@ -311,7 +324,7 @@ pub trait HasDataLayout {
 }
 
 impl HasDataLayout for TargetDataLayout {
-    #[thrust_macros::logic]
+    #[logic]
     fn dl(x: Self) -> TargetDataLayout {
         x
     }
@@ -323,7 +336,7 @@ impl HasDataLayout for TargetDataLayout {
 }
 
 impl HasDataLayout for &TargetDataLayout {
-    #[thrust_macros::logic]
+    #[logic]
     fn dl(x: Self) -> TargetDataLayout {
         *x
     }
@@ -384,7 +397,7 @@ impl Size {
 
     #[inline]
     #[thrust_macros::requires(T::fits(bytes))]
-    #[thrust_macros::ensures(thrust_models::exists(|b| T::converts_to(bytes, b) && result.raw == b))]
+    #[thrust_macros::ensures(exists(|b| T::converts_to(bytes, b) && result.raw == b))]
     pub fn from_bytes<T: TryIntoSpec<u64>>(bytes: T) -> Size {
         let bytes: u64 = bytes.try_into().ok().unwrap();
         Size { raw: bytes }
@@ -418,8 +431,11 @@ impl Size {
     /// The least multiple of the alignment at or above `self`, when `self` plus its mask does not
     /// wrap: `b` is the alignment's bytes as `Align::bytes` gives them.
     #[inline]
-    #[thrust_macros::ensures(forall(|b: USize| b == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int()
-        && self.raw + b - 1 <= u64::MAX
+    #[thrust_macros::ensures(forall(|b: USize|
+        ((b
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int())
+            && self.raw + b - 1 <= u64::MAX)
         ==> (self.raw <= result.raw && result.raw < self.raw + b)))]
     pub fn align_to(self, align: Align) -> Size {
         let mask = align.bytes() - 1;
@@ -429,12 +445,14 @@ impl Size {
 
     #[inline]
     // The `requires` is that of `obj_size_bound` for the layout `cx` names.
-    #[thrust_macros::requires(C::dl(*cx).default_address_space_pointer_spec.pointer_size.raw == 2
+    #[thrust_macros::requires(
+        C::dl(*cx).default_address_space_pointer_spec.pointer_size.raw == 2
         || C::dl(*cx).default_address_space_pointer_spec.pointer_size.raw == 4
-        || C::dl(*cx).default_address_space_pointer_spec.pointer_size.raw == 8)]
+        || C::dl(*cx).default_address_space_pointer_spec.pointer_size.raw == 8
+    )]
     // The sum when it is below the object size bound of the layout `cx` names.
-    #[thrust_macros::ensures(forall(|z: Size| result == Some(z)
-        ==> (z.raw == self.raw + offset.raw && z.raw < obj_bound(C::dl(*cx)))))]
+    #[thrust_macros::ensures(forall(|z: Size|
+        result == Some(z) ==> (z.raw == self.raw + offset.raw && z.raw < obj_bound(C::dl(*cx)))))]
     #[thrust_macros::ensures(result == None ==> self.raw + offset.raw >= obj_bound(C::dl(*cx)))]
     pub fn checked_add<C: HasDataLayout>(self, offset: Size, cx: &C) -> Option<Size> {
         let dl = cx.data_layout();
@@ -498,8 +516,11 @@ impl Align {
     // `2^pow2` below 64.
     #[inline]
     #[thrust_macros::ensures(result >= 1)]
-    #[thrust_macros::ensures(result
-        == (BitVec::<64, false>::from_int(1) << (BitVec::from_int(self.pow2) & BitVec::from_int(63))).to_int())]
+    #[thrust_macros::ensures(
+        result
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(self.pow2) & BitVec::from_int(63))).to_int()
+    )]
     pub const fn bytes(self) -> u64 {
         1 << self.pow2
     }
@@ -554,13 +575,13 @@ pub enum Integer {
 
 impl Integer {
     /// `n` is the size of `self`, in bytes.
-    #[thrust_macros::predicate]
+    #[predicate]
     pub(crate) fn bytes_are(self, n: Size) -> bool {
         (self == Integer::I8 && n.raw == 1)
-            || (self == Integer::I16 && n.raw == 2)
-            || (self == Integer::I32 && n.raw == 4)
-            || (self == Integer::I64 && n.raw == 8)
-            || (self == Integer::I128 && n.raw == 16)
+        || (self == Integer::I16 && n.raw == 2)
+        || (self == Integer::I32 && n.raw == 4)
+        || (self == Integer::I64 && n.raw == 8)
+        || (self == Integer::I128 && n.raw == 16)
     }
 
     #[inline]
@@ -613,12 +634,12 @@ pub enum Float {
 
 impl Float {
     /// `n` is the size of `self`, in bytes.
-    #[thrust_macros::predicate]
+    #[predicate]
     pub(crate) fn bytes_are(self, n: Size) -> bool {
         (self == Float::F16 && n.raw == 2)
-            || (self == Float::F32 && n.raw == 4)
-            || (self == Float::F64 && n.raw == 8)
-            || (self == Float::F128 && n.raw == 16)
+        || (self == Float::F32 && n.raw == 4)
+        || (self == Float::F64 && n.raw == 8)
+        || (self == Float::F128 && n.raw == 16)
     }
 
     pub fn size(self) -> Size {
@@ -654,11 +675,14 @@ pub enum Primitive {
 }
 
 /// Among the first `k` entries of `address_space_info`, `c` has none or a first one.
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(forall(|s: Seq<(AddressSpace, PointerSpec)>| (s == (*dl).address_space_info && k <= s.len())
+#[thrust_macros::ensures(forall(|s: Seq<(AddressSpace, PointerSpec)>|
+    (s == (*dl).address_space_info && k <= s.len())
     ==> (forall(|i: Int| (0 <= i && i < k) ==> !(s[i].0 == c))
-        || exists(|i: Int| 0 <= i && i < k && s[i].0 == c
+        || exists(|i: Int|
+            0 <= i && i < k
+            && s[i].0 == c
             && forall(|j: Int| (0 <= j && j < i) ==> !(s[j].0 == c))))))]
 fn first_entry(dl: &TargetDataLayout, c: AddressSpace, k: usize) {
     if k > 0 {
@@ -670,10 +694,11 @@ fn first_entry(dl: &TargetDataLayout, c: AddressSpace, k: usize) {
 /// integer and a float by their kind, a pointer by the first entry for its address space. `n` is
 /// the number of entries of `address_space_info`. The size is stated non-negative, which the
 /// `exists` does not give its binder.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|a: AddressSpace| p == Primitive::Pointer(a)
-    ==> TargetDataLayout::pointer_space_ok(*dl, a)))]
-#[thrust_macros::requires(forall(|s: Seq<(AddressSpace, PointerSpec)>| s == (*dl).address_space_info ==> s.len() == n))]
+#[lemma]
+#[thrust_macros::requires(forall(|a: AddressSpace|
+    p == Primitive::Pointer(a) ==> TargetDataLayout::pointer_space_ok(*dl, a)))]
+#[thrust_macros::requires(forall(|s: Seq<(AddressSpace, PointerSpec)>|
+    s == (*dl).address_space_info ==> s.len() == n))]
 #[thrust_macros::ensures(exists(|s: Size| Primitive::size_in(p, *dl, s) && s.raw >= 0))]
 #[thrust::reveal(
     Primitive::size_in,
@@ -688,13 +713,13 @@ pub(crate) fn size_in_total(p: Primitive, dl: &TargetDataLayout, n: usize) {
 
 impl Primitive {
     /// `s` is the size of `self` under the data layout `dl`.
-    #[thrust_macros::predicate]
+    #[predicate]
     #[thrust::opaque]
     pub(crate) fn size_in(self, dl: TargetDataLayout, s: Size) -> bool {
         exists(|i: Integer, b: bool| self == Primitive::Int(i, b) && Integer::bytes_are(i, s))
-            || exists(|f: Float| self == Primitive::Float(f) && Float::bytes_are(f, s))
-            || exists(|a: AddressSpace| self == Primitive::Pointer(a)
-                && TargetDataLayout::pointer_size_is(dl, a, s))
+        || exists(|f: Float| self == Primitive::Float(f) && Float::bytes_are(f, s))
+        || exists(|a: AddressSpace|
+            self == Primitive::Pointer(a) && TargetDataLayout::pointer_size_is(dl, a, s))
     }
 
     // A pointer's size and alignment are looked up in the layout `cx` names: the `requires` of
@@ -702,9 +727,12 @@ impl Primitive {
     #[thrust_macros::requires(forall(|a: AddressSpace|
         self == Primitive::Pointer(a) ==> TargetDataLayout::pointer_space_ok(C::dl(*cx), a)))]
     // An integer or a float has at most 16 bytes; a pointer has the size the layout `cx` names.
-    #[thrust_macros::ensures(result.raw <= 16
+    #[thrust_macros::ensures(
+        result.raw <= 16
         || exists(|a: AddressSpace|
-            self == Primitive::Pointer(a) && TargetDataLayout::pointer_size_is(C::dl(*cx), a, result)))]
+            self == Primitive::Pointer(a)
+            && TargetDataLayout::pointer_size_is(C::dl(*cx), a, result))
+    )]
     #[thrust_macros::ensures(Self::size_in(self, C::dl(*cx), result))]
     #[thrust::reveal(Primitive::size_in)]
     pub fn size<C: HasDataLayout>(self, cx: &C) -> Size {
@@ -778,35 +806,46 @@ impl Scalar {
     // is the invariant that rustc makes pointer scalars only in the default and the instruction
     // address space, which the data layout parser always lists and whose sizes are those of real
     // targets. The bound keeps `scalar_pair`'s `b_offset + b.size(dl)` from overflowing.
-    #[thrust_macros::predicate]
+    #[predicate]
     pub(crate) fn wf_in(self, dl: TargetDataLayout) -> bool {
         forall(|p: Primitive, r: WrappingRange, a: AddressSpace|
-            !((self == Scalar::Initialized { value: p, valid_range: r } || self == Scalar::Union { value: p })
-                && p == Primitive::Pointer(a))
-                || (TargetDataLayout::pointer_space_ok(dl, a)
-                    && forall(|n: Size| !TargetDataLayout::pointer_size_is(dl, a, n) || n.raw * 8 <= 128)))
+            implies(
+                (self == Scalar::Initialized { value: p, valid_range: r }
+                    || self == Scalar::Union { value: p })
+                && p == Primitive::Pointer(a),
+                TargetDataLayout::pointer_space_ok(dl, a)
+                && forall(|n: Size|
+                    implies(TargetDataLayout::pointer_size_is(dl, a, n), n.raw * 8 <= 128))
+            ))
     }
 
-    #[thrust_macros::impl_trait_names(C)]
+    #[impl_trait_names(C)]
     #[thrust_macros::requires(forall(|p: Primitive, r: WrappingRange, a: AddressSpace|
-        (self == Scalar::Initialized { value: p, valid_range: r } || self == Scalar::Union { value: p })
-            && p == Primitive::Pointer(a) ==> TargetDataLayout::pointer_space_ok(C::dl(*cx), a)))]
+        ((self == Scalar::Initialized { value: p, valid_range: r }
+            || self == Scalar::Union { value: p })
+            && p == Primitive::Pointer(a))
+        ==> TargetDataLayout::pointer_space_ok(C::dl(*cx), a)))]
     #[thrust::callable]
     pub fn align(self, cx: &impl HasDataLayout) -> AbiAlign {
         self.primitive().align(cx)
     }
 
-    #[thrust_macros::impl_trait_names(C)]
+    #[impl_trait_names(C)]
     #[thrust_macros::requires(forall(|p: Primitive, r: WrappingRange, a: AddressSpace|
-        (self == Scalar::Initialized { value: p, valid_range: r } || self == Scalar::Union { value: p })
-            && p == Primitive::Pointer(a) ==> TargetDataLayout::pointer_space_ok(C::dl(*cx), a)))]
+        ((self == Scalar::Initialized { value: p, valid_range: r }
+            || self == Scalar::Union { value: p })
+            && p == Primitive::Pointer(a))
+        ==> TargetDataLayout::pointer_space_ok(C::dl(*cx), a)))]
     // `Primitive::size`'s bound: an integer or a float has at most 16 bytes, a pointer the size the
     // layout `cx` names.
-    #[thrust_macros::ensures(result.raw <= 16
+    #[thrust_macros::ensures(
+        result.raw <= 16
         || exists(|p: Primitive, r: WrappingRange, a: AddressSpace|
-            (self == Scalar::Initialized { value: p, valid_range: r } || self == Scalar::Union { value: p })
+            (self == Scalar::Initialized { value: p, valid_range: r }
+                || self == Scalar::Union { value: p })
             && p == Primitive::Pointer(a)
-            && TargetDataLayout::pointer_size_is(C::dl(*cx), a, result)))]
+            && TargetDataLayout::pointer_size_is(C::dl(*cx), a, result))
+    )]
     pub fn size(self, cx: &impl HasDataLayout) -> Size {
         self.primitive().size(cx)
     }
@@ -837,22 +876,28 @@ pub enum FieldsShape<FieldIdx: Idx> {
 impl<FieldIdx: Idx + thrust_models::Model> FieldsShape<FieldIdx> {
     /// `self` is `Arbitrary` over `n` fields: `n` offsets, and a memory order listing each
     /// field below `n` exactly once.
-    #[thrust_macros::predicate]
+    #[predicate]
     #[thrust::opaque]
     fn arbitrary_of(self, n: USize) -> bool {
-        exists(|o: IndexVec<FieldIdx, Size>, m: IndexVec<u32, FieldIdx>,
-                os: Seq<Size>, ms: Seq<<FieldIdx as thrust_models::Model>::Ty>|
+        exists(|
+            o: IndexVec<FieldIdx, Size>,
+            m: IndexVec<u32, FieldIdx>,
+            os: Seq<Size>,
+            ms: Seq<<FieldIdx as thrust_models::Model>::Ty>
+        |
             self == FieldsShape::Arbitrary { offsets: o, in_memory_order: m }
-                && os == o
-                && ms == m
-                && os.len() == n
-                && ms.len() == n
-                && forall(|k: USize, i: USize|
-                    !(0 <= k && k < n && <FieldIdx as Idx>::index_is(ms[k], i)) || (0 <= i && i < n))
-                && forall(|k: USize, k2: USize, i: USize|
-                    !(0 <= k && k < n && 0 <= k2 && k2 < n && !(k == k2)
-                        && <FieldIdx as Idx>::index_is(ms[k], i))
-                        || !<FieldIdx as Idx>::index_is(ms[k2], i)))
+            && os == o
+            && ms == m
+            && os.len() == n
+            && ms.len() == n
+            && forall(|k: USize, i: USize|
+                implies(0 <= k && k < n && <FieldIdx as Idx>::index_is(ms[k], i), 0 <= i && i < n))
+            && forall(|k: USize, k2: USize, i: USize|
+                !(0 <= k && k < n
+                    && 0 <= k2 && k2 < n
+                    && !(k == k2)
+                    && <FieldIdx as Idx>::index_is(ms[k], i))
+                || !<FieldIdx as Idx>::index_is(ms[k2], i)))
     }
 }
 
@@ -940,18 +985,24 @@ pub struct Niche {
 
 impl Niche {
     // `niche_wf`: what `available` requires of the niche under the data layout `dl`.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn wf_in(self, dl: TargetDataLayout) -> bool {
-        forall(|a: AddressSpace| !(self.value == Primitive::Pointer(a))
+        forall(|a: AddressSpace|
+            !(self.value == Primitive::Pointer(a))
             || (TargetDataLayout::pointer_space_ok(dl, a)
-                && forall(|n: Size| !TargetDataLayout::pointer_size_is(dl, a, n) || n.raw * 8 <= 128)))
+                && forall(|n: Size|
+                    implies(TargetDataLayout::pointer_size_is(dl, a, n), n.raw * 8 <= 128))))
     }
 
     #[thrust_macros::requires(forall(|r: WrappingRange, a: AddressSpace|
-        scalar == Scalar::Initialized { value: Primitive::Pointer(a), valid_range: r } ==> (TargetDataLayout::pointer_space_ok(C::dl(*cx), a)
-                && forall(|n: Size| TargetDataLayout::pointer_size_is(C::dl(*cx), a, n) ==> n.raw * 8 <= 128))))]
-    #[thrust_macros::ensures(forall(|n: Niche| result != Some(n)
-        || (scalar == Scalar::Initialized { value: n.value, valid_range: n.valid_range } && n.offset == offset)))]
+        scalar == Scalar::Initialized { value: Primitive::Pointer(a), valid_range: r }
+        ==> (TargetDataLayout::pointer_space_ok(C::dl(*cx), a)
+            && forall(|n: Size|
+                TargetDataLayout::pointer_size_is(C::dl(*cx), a, n) ==> n.raw * 8 <= 128))))]
+    #[thrust_macros::ensures(forall(|n: Niche|
+        result != Some(n)
+        || (scalar == Scalar::Initialized { value: n.value, valid_range: n.valid_range }
+            && n.offset == offset)))]
     pub fn from_scalar<C: HasDataLayout>(cx: &C, offset: Size, scalar: Scalar) -> Option<Self> {
         let Scalar::Initialized { value, valid_range } = scalar else { return None };
         let niche = Niche {
@@ -968,8 +1019,10 @@ impl Niche {
 
     // The `requires` is that of `value.size(cx)` and the `assert!`'s bound on a pointer's size.
     #[thrust_macros::requires(forall(|a: AddressSpace|
-        (*self).value == Primitive::Pointer(a) ==> (TargetDataLayout::pointer_space_ok(C::dl(*cx), a)
-                && forall(|n: Size| TargetDataLayout::pointer_size_is(C::dl(*cx), a, n) ==> n.raw * 8 <= 128))))]
+        (*self).value == Primitive::Pointer(a)
+        ==> (TargetDataLayout::pointer_space_ok(C::dl(*cx), a)
+            && forall(|n: Size|
+                TargetDataLayout::pointer_size_is(C::dl(*cx), a, n) ==> n.raw * 8 <= 128))))]
     #[thrust_macros::ensures(true)]
     pub fn available<C: HasDataLayout>(&self, cx: &C) -> u128 {
         let Self {
@@ -1018,7 +1071,9 @@ impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
 impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
     // The contract states the body, as `BackendRepr::is_unsized`'s does.
     #[inline]
-    #[thrust_macros::ensures(result == ((*self).backend_repr == BackendRepr::Memory { sized: false }))]
+    #[thrust_macros::ensures(
+        result == ((*self).backend_repr == BackendRepr::Memory { sized: false })
+    )]
     pub fn is_unsized(&self) -> bool {
         self.backend_repr.is_unsized()
     }
@@ -1085,35 +1140,35 @@ impl<FieldIdx: Idx> VariantLayout<FieldIdx> {
 // `min` are specified through the field's order, as std.rs does for the integers. `Size`
 // compares `raw: u64`, `Align` compares `pow2: u8`.
 impl PartialOrdSpec for Size {
-    #[thrust_macros::predicate]
-    fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {
-        (self.raw < other.raw && ord == Some(std::cmp::Ordering::Less))
-            || (self.raw == other.raw && ord == Some(std::cmp::Ordering::Equal))
-            || (self.raw > other.raw && ord == Some(std::cmp::Ordering::Greater))
+    #[predicate]
+    fn compares(self, other: Self, ord: Option<Ordering>) -> bool {
+        (self.raw < other.raw && ord == Some(Ordering::Less))
+        || (self.raw == other.raw && ord == Some(Ordering::Equal))
+        || (self.raw > other.raw && ord == Some(Ordering::Greater))
     }
 
     fn compares_functional(
         a: &Self,
         b: &Self,
-        x: Option<std::cmp::Ordering>,
-        y: Option<std::cmp::Ordering>,
+        x: Option<Ordering>,
+        y: Option<Ordering>,
     ) {
     }
 }
 
 impl PartialOrdSpec for Align {
-    #[thrust_macros::predicate]
-    fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {
-        (self.pow2 < other.pow2 && ord == Some(std::cmp::Ordering::Less))
-            || (self.pow2 == other.pow2 && ord == Some(std::cmp::Ordering::Equal))
-            || (self.pow2 > other.pow2 && ord == Some(std::cmp::Ordering::Greater))
+    #[predicate]
+    fn compares(self, other: Self, ord: Option<Ordering>) -> bool {
+        (self.pow2 < other.pow2 && ord == Some(Ordering::Less))
+        || (self.pow2 == other.pow2 && ord == Some(Ordering::Equal))
+        || (self.pow2 > other.pow2 && ord == Some(Ordering::Greater))
     }
 
     fn compares_functional(
         a: &Self,
         b: &Self,
-        x: Option<std::cmp::Ordering>,
-        y: Option<std::cmp::Ordering>,
+        x: Option<Ordering>,
+        y: Option<Ordering>,
     ) {
     }
 }

@@ -5,8 +5,9 @@
 // `map` requires the closure to accept every item the inner iterator can hand out, through each
 // call it makes: the closure accepts every item of the range.
 
+use thrust_macros::closure;
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(0 <= x && x < 10),
         ensures(result == x),
         |x: i64| -> i64 { x }

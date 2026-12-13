@@ -6,6 +6,8 @@
 // `repeat`'s by the induction hypothesis at its recursive call, and `twice`'s by the facts of its
 // calls. `get` reads them of `repeat(*l, k)`, a binding's argument, through the `:law` of the
 // opaque declaration, and `get_twice` of `twice(*l, k)`.
+use layouts::repeat;
+use thrust_macros::{ensures, logic};
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq, UInt};
 use thrust_models::Model;
@@ -27,39 +29,36 @@ struct Layout {
 }
 
 mod layouts {
+    use thrust_macros::{logic, variant};
     use super::Layout;
 
-    #[thrust_macros::variant(n)]
-    #[thrust_macros::logic]
+    #[variant(n)]
+    #[logic]
     #[thrust::opaque]
     pub fn repeat(x: Layout, n: i64) -> Layout {
-        if n <= 0 {
-            x
-        } else {
-            repeat(x, n - 1)
-        }
+        if n <= 0 { x } else { repeat(x, n - 1) }
     }
 }
 
-#[thrust_macros::logic]
+#[logic]
 fn twice(x: Layout, n: i64) -> Layout {
-    layouts::repeat(layouts::repeat(x, n), n)
+    repeat(repeat(x, n), n)
 }
 
-#[thrust_macros::logic]
+#[logic]
 fn append(s: Seq<UInt>, x: u64) -> Seq<UInt> {
     s.push(x)
 }
 
-#[thrust_macros::ensures(forall(|s: Seq<Pair>, i: Int|
-    !(s == layouts::repeat(*l, k).sizes && 0 <= i && i < s.len()) || s[i].0 >= 0))]
+#[ensures(forall(|s: Seq<Pair>, i: Int|
+    s == repeat(*l, k).sizes && 0 <= i && i < s.len() ==> s[i].0 >= 0))]
 fn get(l: &Layout, k: i64) {}
 
-#[thrust_macros::ensures(forall(|s: Seq<Pair>, i: Int|
-    !(s == twice(*l, k).sizes && 0 <= i && i < s.len()) || s[i].1 >= 0))]
+#[ensures(forall(|s: Seq<Pair>, i: Int|
+    s == twice(*l, k).sizes && 0 <= i && i < s.len() ==> s[i].1 >= 0))]
 fn get_twice(l: &Layout, k: i64) {}
 
-#[thrust_macros::ensures(forall(|s: Seq<UInt>| append(s, x).len() == s.len() + 1))]
+#[ensures(forall(|s: Seq<UInt>| append(s, x).len() == s.len() + 1))]
 fn grow(x: u64) {}
 
 fn main() {}

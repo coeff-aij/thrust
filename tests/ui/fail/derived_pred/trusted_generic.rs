@@ -3,14 +3,15 @@
 
 // Rejected, not Unsat. A trusted generic function's `ensures` has `produces` in a premise; read at
 // `Small` it is the user's statement of a relation the inferred one need not be.
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -23,7 +24,7 @@ impl Model for Small {
     type Ty = Small;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Small {
     type Item = isize;
 
@@ -39,8 +40,8 @@ impl Iter for Small {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(I::produces(*it, k) ==> k < 5)]
+#[requires(true)]
+#[ensures(I::produces(*it, k) ==> k < 5)]
 fn below_five<I: Iter<Item = isize>>(it: &I, k: isize) {} //~ ERROR: assumed without being checked against a body
 
 fn main() {

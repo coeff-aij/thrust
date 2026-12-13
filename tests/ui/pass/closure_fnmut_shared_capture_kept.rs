@@ -5,6 +5,7 @@
 // The closure reads `layout`, captured by `&`, and counts its calls in `calls`, captured by
 // `&mut`. Its body assumes that `layout` keeps its value, which its postcondition still states,
 // so `count_twice` proves `hist_inv!`; what the body does to `calls` is still checked.
+use thrust_macros::ensures;
 struct Align {
     abi: u64,
     pref: u64,
@@ -29,7 +30,7 @@ impl Layout {
     }
 }
 
-#[thrust_macros::ensures(thrust_macros::hist_inv!(*f, !f))]
+#[ensures(thrust_macros::hist_inv!(*f, !f))]
 fn count_twice<F: FnMut(u64) -> u64>(f: &mut F) {
     f(0);
     f(1);

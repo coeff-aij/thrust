@@ -3,7 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A contract on a function that does not return: callers must show the call unreachable.
-#[thrust_macros::requires(false)]
+use thrust_macros::requires;
+#[requires(false)]
 fn fail_now(x: u64) -> ! {
     panic!("failed at {x}")
 }

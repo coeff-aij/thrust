@@ -4,13 +4,14 @@
 
 // A verified body that runs an ignored function.
 
+use thrust_macros::{ensures, requires};
 #[thrust::ignored]
 fn helper(x: i32) -> i32 {
     x
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn t(x: i32) -> i32 {
     helper(x)
 }

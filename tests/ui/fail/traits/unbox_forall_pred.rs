@@ -6,13 +6,14 @@
 // so `ok` of `x` says nothing of `ok` of `Box::new(x)`. They stay two after `Box` is read as its
 // content.
 
+use thrust_macros::{ensures, requires};
 trait Tr {
     #[thrust_macros::predicate]
     fn ok(self) -> bool;
 }
 
-#[thrust_macros::requires(T::ok(x))]
-#[thrust_macros::ensures(<Box<T> as Tr>::ok(result))]
+#[requires(T::ok(x))]
+#[ensures(<Box<T> as Tr>::ok(result))]
 fn wrap<T: Tr>(x: T) -> Box<T>
 where
     Box<T>: Tr,

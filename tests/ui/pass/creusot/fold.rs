@@ -1,6 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+use thrust_macros::{ensures, law, predicate, requires};
+use thrust_models::implies;
 use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
@@ -22,32 +24,32 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -76,40 +78,47 @@ impl Iterator for Range {
 
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self && (*self).start >= (*self).end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && implies(visited.len() > 0, o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
     }
 }
 
 // `fold` over a `Range`: the closure is defined on every `(a, x)` with `a >= 0` and `x` in
 // `[start, end)`, and every result it returns on non-negative inputs is itself non-negative, so
 // the accumulator stays non-negative throughout.
-#[thrust_macros::requires(0 <= start && start <= end && init >= 0)]
-#[thrust_macros::requires(forall(|a: isize| forall(|x: isize| (a >= 0 && start <= x && x < end) ==> thrust_macros::pre!(f(a, x)))))]
-#[thrust_macros::requires(forall(|a: isize| forall(|x: isize| forall(|r: isize| (a >= 0 && x >= 0) ==> (thrust_macros::post!(f(a, x), r) ==> r >= 0)))))]
-#[thrust_macros::ensures(result >= 0)]
+#[requires(0 <= start && start <= end && init >= 0)]
+#[requires(forall(|a: isize|
+    forall(|x: isize| (a >= 0 && start <= x && x < end) ==> thrust_macros::pre!(f(a, x)))))]
+#[requires(forall(|a: isize|
+    forall(|x: isize|
+        forall(|r: isize| (a >= 0 && x >= 0) ==> (thrust_macros::post!(f(a, x), r) ==> r >= 0)))))]
+#[ensures(result >= 0)]
 fn fold<F: Fn(isize, isize) -> isize>(start: isize, end: isize, init: isize, f: F) -> isize {
     let mut it = Range { start, end };
     let mut acc = init;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: Range, acc: isize, f: FnParam<F>|
-            it.start >= 0
-                && it.start <= it.end
-                && acc >= 0
-                && forall(|a: isize| forall(|x: isize| (a >= 0 && it.start <= x && x < it.end) ==> thrust_macros::pre!(f.at_entry()(a, x))))
-                && forall(|a: isize| forall(|x: isize| forall(|r: isize| (a >= 0 && x >= 0) ==> (thrust_macros::post!(f.at_entry()(a, x), r) ==> r >= 0))))
-        );
+        thrust_macros::invariant!(|it: Range, acc: isize, f: FnParam<F>|
+            0 <= it.start && it.start <= it.end
+            && acc >= 0
+            && forall(|a: isize|
+                forall(|x: isize|
+                    (a >= 0 && it.start <= x && x < it.end)
+                    ==> thrust_macros::pre!(f.at_entry()(a, x))))
+            && forall(|a: isize|
+                forall(|x: isize|
+                    forall(|r: isize|
+                        (a >= 0 && x >= 0)
+                        ==> (thrust_macros::post!(f.at_entry()(a, x), r) ==> r >= 0)))));
         acc = f(acc, x);
     }
     acc

@@ -2,13 +2,14 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-#[thrust_macros::predicate]
+use thrust_macros::{ensures, predicate, requires};
+#[predicate]
 fn is_double(x: i64, doubled_x: i64) -> bool {
     x * 2 == doubled_x
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(is_double(x, result))]
+#[requires(true)]
+#[ensures(is_double(x, result))]
 fn double(x: i64) -> i64 {
     x + x
 }

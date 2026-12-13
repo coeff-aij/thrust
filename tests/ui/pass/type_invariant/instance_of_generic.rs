@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // `W<u32>` has an invariant and `W<T>` none, so `h`'s contract has no conjunct at `T` and one at
 // `T := u32`: `h` is analyzed at `u32`. Its contract is inferred there, so it can require the
@@ -11,7 +12,7 @@ impl<T: Model> Model for W<T> {
     type Ty = T::Ty;
 }
 impl Invariant for W<u32> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self % 2 == 0
     }
@@ -19,8 +20,8 @@ impl Invariant for W<u32> {
 fn h<T>(w: &mut W<T>, t: T) {
     w.0 = t;
 }
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result % 2 == 0)]
+#[requires(true)]
+#[ensures(result % 2 == 0)]
 fn get(w: &W<u32>) -> u32 {
     w.0
 }

@@ -8,7 +8,8 @@ use thrust_macros::invariant as invariant_by_another_name;
 
 fn unknown_label(n: i64) {
     for _ in 0..n {
-        thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>| iter!('rows).start >= 0); //~ ERROR: no loop labelled `'rows`
+        thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>| //~ ERROR: no loop labelled `'rows`
+            iter!('rows).start >= 0);
     }
 }
 
@@ -28,7 +29,8 @@ fn shadowed_by_while(n: i64) {
         let mut i = 0;
         'rows: while i < n {
             for _ in 0..n {
-                thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>| iter.start >= 0); //~ ERROR: `'rows` labels a `while` loop
+                thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>| //~ ERROR: `'rows` labels a `while` loop
+                    iter.start >= 0);
             }
             i += 1;
         }
@@ -64,7 +66,8 @@ fn for_without_iter_in_invariant(n: i64) {
 fn iter_old_of_for_without_invariant(n: i64) {
     'rows: for _ in 0..n {
         for _ in 0..n {
-            thrust_macros::invariant!(|iter: Range<i64>, iter_old!('rows): Ghost<Range<i64>>| iter.start >= 0); //~ ERROR: `'rows` labels a `for` loop with no invariant, which keeps no history
+            thrust_macros::invariant!(|iter: Range<i64>, iter_old!('rows): Ghost<Range<i64>>| //~ ERROR: `'rows` labels a `for` loop with no invariant, which keeps no history
+                iter.start >= 0);
         }
     }
 }
@@ -72,7 +75,8 @@ fn iter_old_of_for_without_invariant(n: i64) {
 fn history_of_for_without_invariant(n: i64) {
     'rows: for _ in 0..n {
         for _ in 0..n {
-            thrust_macros::invariant!(|iter: Range<i64>, produced!('rows): Ghost<Seq<i64>>| iter.start >= 0); //~ ERROR: `'rows` labels a `for` loop with no invariant, which keeps no history
+            thrust_macros::invariant!(|iter: Range<i64>, produced!('rows): Ghost<Seq<i64>>| //~ ERROR: `'rows` labels a `for` loop with no invariant, which keeps no history
+                iter.start >= 0);
         }
     }
 }
@@ -82,7 +86,8 @@ fn from_closure(n: i64) {
         thrust_macros::invariant!(|iter: Range<i64>| iter.start >= 0);
         let g = || {
             for _ in 0..n {
-                thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>| iter.start >= 0); //~ ERROR: no loop labelled `'rows`
+                thrust_macros::invariant!(|iter: Range<i64>, iter!('rows): Range<i64>| //~ ERROR: no loop labelled `'rows`
+                    iter.start >= 0);
             }
         };
         g();

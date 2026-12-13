@@ -3,14 +3,15 @@
 
 // A `char` literal in a specification is its code point and a byte literal its `u8` value.
 
-#[thrust_macros::requires(c >= 'a' && c <= 'z')]
-#[thrust_macros::ensures(result >= 97 && result <= 122)]
+use thrust_macros::{ensures, requires};
+#[requires('a' <= c && c <= 'z')]
+#[ensures(97 <= result && result <= 122)]
 fn lower_code(c: char) -> u32 {
     c as u32
 }
 
-#[thrust_macros::requires(b == b'0')]
-#[thrust_macros::ensures(result == 48)]
+#[requires(b == b'0')]
+#[ensures(result == 48)]
 fn zero_byte(b: u8) -> u8 {
     b
 }

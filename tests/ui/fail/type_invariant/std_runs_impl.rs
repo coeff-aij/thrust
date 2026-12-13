@@ -1,4 +1,5 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::predicate;
 use thrust_models::Model;
 // std's `Option::<C>::clone`, which Thrust does not analyze, runs `C::clone`, which assumes the
 // invariant of a `C` nobody checked.
@@ -9,7 +10,7 @@ impl Model for C {
     type Ty = Self;
 }
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

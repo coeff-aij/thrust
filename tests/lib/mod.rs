@@ -2,6 +2,7 @@
 //! anything that implements `IndexSeq`; `index_count` counts and `index_weight` sums over it.
 //! A crate includes this file with `#[path]` and the modules it needs.
 
+use thrust_macros::{ensures, law};
 use crate::thrust_models;
 
 pub mod index_count;
@@ -20,7 +21,7 @@ pub trait IndexSeq: thrust_models::Model {
     fn at(self, i: USize) -> USize;
 
     /// An index is not negative, which a generic proof cannot read off the result type of `at`.
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::at(*s, i) >= 0)]
+    #[law]
+    #[ensures(Self::at(*s, i) >= 0)]
     fn at_nonneg(s: &Self, i: USize);
 }

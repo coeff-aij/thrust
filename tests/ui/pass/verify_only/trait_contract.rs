@@ -6,9 +6,10 @@
 // The impl outside the selection is assumed to meet the trait method's contract, and no more.
 
 mod b {
+    use thrust_macros::{ensures, requires};
     pub trait Get {
-        #[thrust_macros::requires(true)]
-        #[thrust_macros::ensures(result >= 0)]
+        #[requires(true)]
+        #[ensures(result >= 0)]
         fn get(&self) -> i64 {
             0
         }

@@ -3,10 +3,11 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The pass twin calling `via` at 0, which the trait's precondition rules out.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 trait Get {
-    #[thrust_macros::requires(x > 0)]
-    #[thrust_macros::ensures(true)]
+    #[requires(x > 0)]
+    #[ensures(true)]
     fn get(&self, x: i64) -> i64;
 }
 
@@ -23,8 +24,8 @@ impl Get for One {
     }
 }
 
-#[thrust_macros::requires(thrust_macros::pre!(<T as Get>::get(t, x)))]
-#[thrust_macros::ensures(true)]
+#[requires(thrust_macros::pre!(<T as Get>::get(t, x)))]
+#[ensures(true)]
 fn via<T: Get>(t: &T, x: i64) -> i64 {
     t.get(x)
 }

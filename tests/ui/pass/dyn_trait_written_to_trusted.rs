@@ -4,10 +4,11 @@
 
 // The twin of `fail/dyn_trait_written_to_trusted.rs`: the trait's contract, which code Thrust
 // does not analyze is trusted to keep, is the precondition of a call through the trait object.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 trait Call {
-    #[thrust_macros::requires(*x < 10)]
-    #[thrust_macros::ensures(true)]
+    #[requires(*x < 10)]
+    #[ensures(true)]
     fn call(&self, x: &i64) -> bool;
 }
 
@@ -25,8 +26,8 @@ impl Call for S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn run(c: &dyn Call) -> bool {
     c.call(&5)
 }

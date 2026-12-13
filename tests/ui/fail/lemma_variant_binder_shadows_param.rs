@@ -4,10 +4,11 @@
 
 // A binder in the variant that has a parameter's name is the binder: the variant here is `m`, not
 // `n`, so it does not decrease at `f(n, n - 1)` from an unconstrained `m`.
-#[thrust_macros::lemma]
+use thrust_macros::{ensures, lemma, requires};
+#[lemma]
 #[thrust_macros::variant(match m { n => n })]
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(false)]
+#[requires(n >= 0)]
+#[ensures(false)]
 fn f(n: i64, m: i64) {
     f(n, n - 1);
 }

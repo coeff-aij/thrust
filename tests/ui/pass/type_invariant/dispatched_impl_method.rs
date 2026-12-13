@@ -1,12 +1,13 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // `g` calls `take` at `T`; at `S` that runs `S::take` at `U := C`, analyzed there, which calls
 // `C::bump` on the field of a `W<C>`. `W<C>`'s own invariant states the field's, so the contract
 // at `U := C` requires it (without it, `fail/type_invariant/dispatched_impl_method.rs`).
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 struct C {
@@ -16,7 +17,7 @@ impl Model for C {
     type Ty = Self;
 }
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }
@@ -31,7 +32,7 @@ impl<U: Model> Model for W<U> {
     type Ty = U::Ty;
 }
 impl Invariant for W<C> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }
@@ -42,8 +43,8 @@ impl Model for S {
     type Ty = ();
 }
 trait Tr {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result <= 100)]
+    #[requires(true)]
+    #[ensures(result <= 100)]
     fn take<U: Counter>(&self, w: W<U>) -> u32;
 }
 impl Tr for S {
@@ -51,8 +52,8 @@ impl Tr for S {
         w.0.bump()
     }
 }
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result <= 100)]
+#[requires(true)]
+#[ensures(result <= 100)]
 fn g<T: Tr>(t: &T) -> u32 {
     t.take(W(C { n: 2 }))
 }

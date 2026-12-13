@@ -6,10 +6,11 @@
 // such an instance; `gen` reaches `apply` at its own type parameter `G`, an instance analyzed
 // nowhere but through `apply`'s analysis over `F`, which is therefore emitted: there the assertion
 // fails, as an arbitrary closure may return 0 at 1.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 trait Ap {
-    #[thrust_macros::requires(thrust_macros::pre!(f(1)))]
-    #[thrust_macros::ensures(true)]
+    #[requires(thrust_macros::pre!(f(1)))]
+    #[ensures(true)]
     fn apply<F: FnMut(i32) -> i32>(&self, f: F) -> i32;
 }
 
@@ -28,8 +29,8 @@ impl Ap for S {
     }
 }
 
-#[thrust_macros::requires(thrust_macros::pre!(g(1)))]
-#[thrust_macros::ensures(true)]
+#[requires(thrust_macros::pre!(g(1)))]
+#[ensures(true)]
 fn gen<G: FnMut(i32) -> i32>(s: &S, g: G) -> i32 {
     s.apply(g)
 }

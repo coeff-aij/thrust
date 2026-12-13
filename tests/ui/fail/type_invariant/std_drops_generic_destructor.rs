@@ -1,10 +1,11 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // `W<T>`'s destructor is checked once over `T`, where `get` assumes nothing; std's `unwrap_or`
 // drops a `W<C>`, where `get` runs `C::get`, which assumes the invariant.
 trait Get {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result <= 100)]
+    #[requires(true)]
+    #[ensures(result <= 100)]
     fn get(&self) -> u32;
 }
 struct C {
@@ -14,7 +15,7 @@ impl Model for C {
     type Ty = Self;
 }
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

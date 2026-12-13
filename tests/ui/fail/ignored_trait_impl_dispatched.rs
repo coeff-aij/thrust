@@ -4,6 +4,7 @@
 // `g`'s contract is verified once and reused at `S`. Its `==` on `&T` runs std's impl for
 // references, whose specification holds only if `T`'s `eq` meets the trait's, which an ignored
 // body is not checked against: at `S` the call runs the panicking `eq`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -19,8 +20,8 @@ impl PartialEq for S {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn g<T: PartialEq + Model>(a: &T) -> bool {
     a == a
 }

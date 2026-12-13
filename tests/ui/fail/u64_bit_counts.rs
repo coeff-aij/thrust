@@ -4,8 +4,9 @@
 
 // The tighter, real bound (64) does not follow from the two specifications.
 
-#[thrust_macros::context]
-#[thrust_macros::ensures(result <= 64)]
+use thrust_macros::{context, ensures};
+#[context]
+#[ensures(result <= 64)]
 fn bit_counts(x: u64) -> u32 {
     x.trailing_zeros() + x.count_ones()
 }
