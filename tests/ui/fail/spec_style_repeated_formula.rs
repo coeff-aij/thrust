@@ -5,8 +5,8 @@
 #![warn(thrust::repeated_formula)]
 
 #[thrust_macros::requires(
-    x > 0 && (0 <= first && first < length && first + 1 <= length && length < 1000)
-)] //~ WARN: is written 3 times
+    x > 0 && (0 <= first && first < length && first + 1 <= length && length < 1000) //~ WARN: is written 3 times
+)]
 fn one(x: i64, first: i64, length: i64) {}
 
 #[thrust_macros::requires(
