@@ -28,6 +28,12 @@ fn optimized_mir_enabled() -> bool {
     matches!(std::env::var("THRUST_OPTIMIZED_MIR").as_deref(), Ok("1"))
 }
 
+/// Whether `THRUST_CRATE_CONTEXT` is set to `1`: the crate then runs under
+/// `#![thrust_macros::context_crate]` (prototype).
+fn crate_context_enabled() -> bool {
+    matches!(std::env::var("THRUST_CRATE_CONTEXT").as_deref(), Ok("1"))
+}
+
 struct CompilerCalls {}
 
 impl Callbacks for CompilerCalls {
@@ -39,6 +45,16 @@ impl Callbacks for CompilerCalls {
             attrs.push("feature(try_trait_v2)".to_owned());
         }
         attrs.push("register_tool(thrust)".to_owned());
+        if crate_context_enabled() {
+            attrs.push("feature(custom_inner_attributes)".to_owned());
+            // the expansion re-emits the `#[prelude_import]` rustc injected into the crate
+            attrs.push("feature(prelude_import)".to_owned());
+            attrs.push("allow(internal_features)".to_owned());
+            // an out-of-line `mod x;` in the input of the macro; its items are not visible to it
+            attrs.push("feature(proc_macro_hygiene)".to_owned());
+            attrs.push("allow(unused_imports)".to_owned());
+            attrs.push("thrust_macros::context_crate".to_owned());
+        }
         // std.rs specifies an operation that panics on overflow only with overflow checks on
         // (`Iterator::sum`) by `cfg(overflow_checks)`.
         attrs.push("feature(cfg_overflow_checks)".to_owned());

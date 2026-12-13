@@ -5,6 +5,7 @@ mod apit;
 mod block_contract;
 mod closure;
 mod context;
+mod context_crate;
 mod entry_value;
 mod fn_outer_item;
 mod for_loop;
@@ -113,6 +114,14 @@ pub fn _choose_with_context(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn context(_attr: TokenStream, item: TokenStream) -> TokenStream {
     context::expand(item)
+}
+
+/// Crate-level form of [`context`]: puts `#[thrust_macros::context]` on every item of the crate
+/// that holds a specification and lacks it. Injected by the driver under `THRUST_CRATE_CONTEXT`;
+/// see [`mod@context_crate`].
+#[proc_macro_attribute]
+pub fn context_crate(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    context_crate::expand(item)
 }
 
 /// Preprocesses a formula body (see [`mod@formula`]); not written by hand.
