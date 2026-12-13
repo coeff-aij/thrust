@@ -7,7 +7,6 @@
 // chosen by the caller's parameter, not the callee's.
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Counter
 where
     Self: Model,
@@ -30,7 +29,6 @@ impl Model for Cell {
     type Ty = Cell;
 }
 
-#[thrust_macros::context]
 impl Counter for Cell {
     fn tick(&mut self) {
         self.n -= 1;

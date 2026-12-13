@@ -20,7 +20,6 @@ type USize = thrust_models::model::UIntN<64>;
 // predicates `produces`, `completed` and `invariant` (`true` unless the impl says otherwise), the
 // laws `produces_refl` and `produces_trans`, which every impl inherits and Thrust checks at each
 // impl, and `next` with Creusot's contract. It shadows std's `Iterator`.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: thrust_models::Model,
@@ -86,7 +85,6 @@ impl<I: thrust_models::Model> thrust_models::Model for Enumerate<I> {
     type Ty = (<I as thrust_models::Model>::Ty, USize);
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Enumerate<I>
 where
     I: Iterator,
@@ -140,7 +138,6 @@ impl thrust_models::Model for BitIter {
     type Ty = (USize, USize);
 }
 
-#[thrust_macros::context]
 impl DenseBitSet {
     #[thrust::trusted]
     #[thrust_macros::ensures(result.0 == domain_size)]
@@ -156,7 +153,6 @@ impl DenseBitSet {
     }
 }
 
-#[thrust_macros::context]
 impl Iterator for BitIter {
     type Item = usize;
 
@@ -185,7 +181,6 @@ impl Iterator for BitIter {
 
 // The trusted stub behind `next`: Thrust trusts a function only on its own contract, and the
 // method of an impl of the local trait has the trait's.
-#[thrust_macros::context]
 impl BitIter {
     #[thrust::trusted]
     #[thrust_macros::requires(<Self as Iterator>::invariant(*self))]

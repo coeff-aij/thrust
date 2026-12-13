@@ -10,7 +10,6 @@ impl Model for C {
     type Ty = C;
 }
 
-#[thrust_macros::context]
 impl C {
     #[thrust_macros::ensures(result == true ==> (*self).n != 0 && (!self).n == (*self).n - 1)]
     #[thrust_macros::ensures(result == false ==> (*self).n == 0 && (!self).n == 0)]

@@ -16,7 +16,6 @@ fn call_twice<G: FnMut(i64) -> i64>(g: &mut G, x: i64) -> i64 {
 // `f` it owns is left to inference.
 // The postcondition claims the result is that of a call at `f`'s initial state with `x`, which no
 // closure contract implies.
-#[thrust_macros::context]
 #[thrust_macros::requires(forall(|c: Closure<F>, y: i64| thrust_macros::pre!(c(y))))]
 #[thrust_macros::ensures(exists(|d: Closure<F>| thrust_macros::post!(Mut::new(f, d)(x), result)))]
 fn call_twice_through<F: FnMut(i64) -> i64>(mut f: F, x: i64) -> i64 {

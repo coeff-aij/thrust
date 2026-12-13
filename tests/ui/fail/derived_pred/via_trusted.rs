@@ -5,7 +5,6 @@
 // `ensures` with `I::produces` in a premise; `main` calls `via` at `Small`. The trusted contract is
 // rejected wherever it is.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

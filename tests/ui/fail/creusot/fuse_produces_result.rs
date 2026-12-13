@@ -12,7 +12,6 @@ use thrust_models::{exists, forall, Ghost, Model};
 // `produces(self, visited, o)`, `completed` and `invariant` (`true` unless the impl says otherwise),
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, proved by each
 // impl, and `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -50,7 +49,6 @@ where
 }
 
 // Creusot's `FusedIterator`: once `completed`, the iterator produces nothing and stays put.
-#[thrust_macros::context]
 trait FusedIterator: Iterator
 where
     Self: Model,
@@ -79,7 +77,6 @@ impl<I: Model + PartialEq> PartialEq for Fuse<I> {
     }
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Fuse<I>
 where
     I: Iterator + Model,

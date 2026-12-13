@@ -88,6 +88,8 @@ annotated_defs! {
     forall => forall_path;
     implies => implies_path;
     log_eq_args => log_eq_args_path;
+    /// The trait relating the operand types of `log_eq_args` besides a type with itself.
+    log_eq => log_eq_path;
     invariant_marker => invariant_marker_path;
     partial_invariant_marker => partial_invariant_marker_path;
     for_loop_history_marker => for_loop_history_marker_path;

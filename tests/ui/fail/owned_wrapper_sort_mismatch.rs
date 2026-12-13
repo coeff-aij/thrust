@@ -8,7 +8,6 @@ use thrust_models::{Ghost, Model};
 
 // Laws as body-less trait methods (Creusot's `#[law]` in the trait), proven by each impl and
 // CALLED at the loop instead of delivering transitivity as an ensures on `next`.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -72,7 +71,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 
@@ -147,7 +145,6 @@ where
 // ghost snapshots taken around `next`, instead of relying on a one-step ensures of `next`.
 // Item is fixed to i64 because the singleton `[x]` handed to the law is built with
 // `Seq::singleton`, which at a generic Item needs the abstract sort's default element.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant((*r).0) && init == (*r).0 && (*r).1.len() == 0)]
 #[thrust_macros::ensures(I::produces(init, (!r).1, (!r).0))]
 fn drain<I: Iterator<Item = i64> + Model>(r: &mut Run<I>, init: Ghost<<I as Model>::Ty>)
@@ -184,7 +181,6 @@ where
 }
 
 // Owned entry point: build the `Run` here, run the `&mut` loop, hand the `Run` back.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(iter) && init == iter)]
 #[thrust_macros::ensures(I::produces(init, result.1, result.0))]
 fn drain_owned<I: Iterator<Item = i64> + Model>(iter: I, init: Ghost<<I as Model>::Ty>) -> Run<I>

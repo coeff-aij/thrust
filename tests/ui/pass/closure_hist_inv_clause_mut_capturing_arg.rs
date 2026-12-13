@@ -7,7 +7,6 @@ use thrust_models::{exists, forall, model::{Closure, Mut}};
 // to `wrap`'s postcondition. The argument borrows its counter by `&mut`, its `hist_inv` clause
 // states that the counter never decreases, and its contract is left to inference, so `wrap` is
 // analyzed again at it, with the relation of `P` there.
-#[thrust_macros::context]
 #[thrust_macros::requires(forall(|c: Closure<P>| thrust_macros::pre!(c())))]
 #[thrust_macros::ensures(exists(|c: Closure<P>, d: Closure<P>|
     thrust_macros::hist_inv!(p, c) && thrust_macros::post!(Mut::new(c, d)(), result)))]

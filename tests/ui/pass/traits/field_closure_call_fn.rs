@@ -10,7 +10,6 @@ impl<F> Model for S<F> {
     type Ty = S<Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> S<F> {
     #[thrust_macros::requires(thrust_macros::pre!(((*self).func)(v)))]
     #[thrust_macros::ensures(thrust_macros::post!(((*self).func)(v), result))]

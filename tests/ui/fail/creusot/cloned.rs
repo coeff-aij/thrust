@@ -24,7 +24,6 @@ impl<I: Model> Model for Cloned<I> {
     type Ty = Cloned<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<'a, I, T: 'a> Iterator for Cloned<I>
 where
     I: Iterator<Item = &'a T>,

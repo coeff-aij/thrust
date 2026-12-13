@@ -7,7 +7,6 @@ use thrust_models::Model;
 // and wherever the trait's predicates are used through a type parameter the law is a premise.
 // `chain` is generic and needs transitivity, which nothing but the law supplies.
 // Fail twin: `chain` claims the reverse order, which no law gives.
-#[thrust_macros::context]
 trait Le
 where
     Self: Model,
@@ -40,7 +39,6 @@ impl Model for V {
     type Ty = V;
 }
 
-#[thrust_macros::context]
 impl Le for V {
     #[thrust_macros::predicate]
     fn le(self, o: Self) -> bool {

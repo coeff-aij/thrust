@@ -6,7 +6,6 @@
 // value of the result type, which raises no error where nothing is asserted of it.
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait Mk: Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -15,7 +14,6 @@ where
     fn big(self, n: usize) -> Self;
 }
 
-#[thrust_macros::context]
 impl Mk for u64 {
     #[thrust_macros::logic]
     fn big(self, n: usize) -> u64 {
@@ -23,7 +21,6 @@ impl Mk for u64 {
     }
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == T::big(t, n - 1))]
 fn mk<T: Mk>(t: T, n: usize) -> Ghost<T>

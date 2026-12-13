@@ -30,13 +30,11 @@ impl<T> Key<T> for u8 {
     }
 }
 
-#[thrust_macros::context]
 trait KeyValue: Model {
     #[thrust_macros::predicate]
     fn has_value(self, out: i64) -> bool;
 }
 
-#[thrust_macros::context]
 impl KeyValue for usize {
     #[thrust_macros::predicate]
     fn has_value(self, out: i64) -> bool {
@@ -44,7 +42,6 @@ impl KeyValue for usize {
     }
 }
 
-#[thrust_macros::context]
 impl KeyValue for u8 {
     #[thrust_macros::predicate]
     fn has_value(self, out: i64) -> bool {

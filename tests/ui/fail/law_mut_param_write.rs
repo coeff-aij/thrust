@@ -6,7 +6,6 @@
 use thrust_models::model::Int;
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait L: Model {
     #[thrust_macros::predicate]
     fn seven(self) -> bool;
@@ -23,7 +22,6 @@ impl Model for A {
     type Ty = (Int,);
 }
 
-#[thrust_macros::context]
 impl L for A {
     #[thrust_macros::predicate]
     fn seven(self) -> bool {

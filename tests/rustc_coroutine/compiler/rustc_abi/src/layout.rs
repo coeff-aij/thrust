@@ -90,7 +90,6 @@ pub(crate) fn shl_is_pow2(q: u64) {
 /// given it as the weight of that referent. It stands for every implementation in a signature, as
 /// Creusot's `View::view` and a Verus trait `spec fn` do, so no existential over the weights'
 /// sequence is needed.
-#[thrust_macros::context]
 pub trait Weighted: Copy + thrust_models::Model {
     #[thrust_macros::logic]
     fn weight_of(x: Self) -> Int;
@@ -221,7 +220,6 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as thrust_models::M
 /// of a list of distinct entries of `local_layouts` of another class, is at most the weight of all
 /// of `local_layouts`: the two share no local, as the class sets the list and the selection come
 /// from are disjoint (the selection is `counts::selection_of`; the list is the promoted locals).
-#[thrust_macros::context]
 #[thrust_macros::lemma]
 #[thrust_macros::requires(nv == vf.len())]
 #[thrust_macros::requires(n == local_layouts.len())]
@@ -256,7 +254,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
     let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<L, F>, n: usize| -> Seq<Int> { weight_seq::<F>(*local_layouts, n) });
     thrust_macros::use_lemma!(weight_seq_nonneg::<F>(l, n));
     thrust_macros::use_lemma!(lemmas::l4_all(p, c));
-    thrust_macros::use_lemma!(forall(|x: usize| lemmas::occurs(x, p, c)));
+    thrust_macros::use_lemma!(lemmas::occurs(p, c));
     // Each lemma at every selection `f` of `m` positions, and at every list `s`.
     let vf_g = thrust_macros::ghost!(|vf: &IndexVec<J, L>| -> IndexVec<J, L> { *vf });
     let a_g = thrust_macros::ghost!(|a: &IndexVec<K, T>| -> IndexVec<K, T> { *a });
@@ -264,7 +262,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + thrust_models::Mo
     thrust_macros::use_lemma!(forall(|f: Ghost<Array<Int, Int>>, m: usize, mi: Ghost<Int>|
         selection_weights::sel_list_distinct(vf_g, f, a_g, e_g, m, mi)));
     thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::l4_all(s, k)));
-    thrust_macros::use_lemma!(forall(|x: usize, s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::occurs(x, s, k)));
+    thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::occurs(s, k)));
     thrust_macros::use_lemma!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, s: Ghost<IndexVec<u32, L>>, k: usize|
         weight_total_of_list::<F, L>(l, n, fs, s, k)));
     thrust_macros::use_lemma!(forall(|fs: Ghost<Seq<<F as thrust_models::Model>::Ty>>, k: usize| weight_seq_sum_nonneg::<F>(fs, k)));
@@ -339,7 +337,6 @@ pub(crate) fn weight_seq_push_prefix<F: Weighted>(s: Ghost<Seq<<F as thrust_mode
 }
 
 /// The weight of a list pushed with one field is the list's weight plus the field's.
-#[thrust_macros::context]
 #[thrust_macros::lemma]
 #[thrust_macros::requires(n == s.len())]
 #[thrust_macros::ensures(
@@ -511,7 +508,6 @@ fn niche_sized(niche: Option<Niche>, dl: &TargetDataLayout, k: usize) {
 // They ensure too that an `Ok` layout is one `layout_pre` accepts as a field or a prefix, which
 // `layout()` passes the prefix's layout on as: its size below the object size bound, for which
 // the final check `size.bytes() >= dl.obj_size_bound()` returns `SizeOverflow`.
-#[thrust_macros::context]
 impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// The panic condition of `univariant` and `univariant_biased` apart from the size.
     #[thrust_macros::predicate]

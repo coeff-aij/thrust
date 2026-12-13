@@ -9,7 +9,6 @@ fn apply<T, R, F: Fn(T) -> R>(f: F, x: T) -> R {
 }
 
 // g has no contract, so it is analyzed at main's instance and the closure at concrete arguments.
-#[thrust_macros::context]
 fn g<A: Model, B: Model, C: Model, D: Copy + Model<Ty: PartialEq>>(_a: A, _b: B, _c: C, d: D) -> D {
     apply(thrust_macros::closure!(ensures(result == x), |x: D| -> D { x }), d)
 }

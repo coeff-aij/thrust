@@ -6,7 +6,6 @@
 // equality of states in every method.
 struct W<F>(F);
 
-#[thrust_macros::context]
 impl<F: Fn() -> i64> W<F> {
     #[thrust_macros::requires(thrust_macros::hist_inv!(f, g))]
     #[thrust_macros::ensures(f == g)]

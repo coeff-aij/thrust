@@ -8,7 +8,6 @@ use thrust_models::Model;
 // A trait's logic function without a body is, at a type parameter, one function for every
 // implementation (`same`), and at an implementing type that implementation's definition
 // (`both`, which uses `same` at two of them).
-#[thrust_macros::context]
 trait Ix: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -27,7 +26,6 @@ impl Model for A {
     type Ty = (Int,);
 }
 
-#[thrust_macros::context]
 impl Ix for A {
     #[thrust_macros::logic]
     fn ix(self) -> Int {
@@ -46,7 +44,6 @@ impl Model for B {
     type Ty = (Int,);
 }
 
-#[thrust_macros::context]
 impl Ix for B {
     #[thrust_macros::logic]
     fn ix(self) -> Int {

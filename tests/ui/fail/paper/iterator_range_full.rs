@@ -4,7 +4,7 @@
 
 // The pass test of the same name with `Range::produces` off by one, so `next` does not produce its
 // item.
-use thrust_macros::{context, ensures, law, predicate, requires};
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Model};
 
@@ -12,7 +12,6 @@ use thrust_models::{forall, Model};
 struct Range { start: i64, end: i64 }
 impl Model for Range { type Ty = Range; }
 
-#[context]
 trait Iterator
 where
     Self: Model,
@@ -39,7 +38,6 @@ where
     fn produces_trans(a: &Self, s: Seq<<Self::Item as Model>::Ty>, b: &Self, t: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 }
 
-#[context]
 impl Iterator for Range {
     type Item = i64;
     fn next(&mut self) -> Option<i64> {

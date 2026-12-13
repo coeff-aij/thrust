@@ -16,7 +16,6 @@ impl thrust_models::Model for TargetDataLayout {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 pub trait HasDataLayout {
     #[thrust_macros::logic]
     fn dl(x: Self) -> TargetDataLayout;
@@ -25,7 +24,6 @@ pub trait HasDataLayout {
     fn data_layout(&self) -> &TargetDataLayout;
 }
 
-#[thrust_macros::context]
 impl HasDataLayout for TargetDataLayout {
     #[thrust_macros::logic]
     fn dl(x: Self) -> TargetDataLayout {
@@ -37,7 +35,6 @@ impl HasDataLayout for TargetDataLayout {
     }
 }
 
-#[thrust_macros::context]
 impl HasDataLayout for &TargetDataLayout {
     #[thrust_macros::logic]
     fn dl(x: Self) -> TargetDataLayout {
@@ -57,7 +54,6 @@ impl<Cx: thrust_models::Model> thrust_models::Model for LayoutCalculator<Cx> {
     type Ty = <Cx as thrust_models::Model>::Ty;
 }
 
-#[thrust_macros::context]
 impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     #[thrust_macros::requires(Cx::dl(*self).pointer_size == 8)]
     #[thrust_macros::ensures(result == 8)]

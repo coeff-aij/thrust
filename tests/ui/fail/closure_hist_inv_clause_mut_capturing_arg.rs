@@ -8,7 +8,6 @@ use thrust_models::{exists, forall, model::{Closure, Mut}};
 // states that the counter never decreases, and its contract is left to inference, so `wrap` is
 // analyzed again at it, with the relation of `P` there. Two calls leave the counter at 2, so
 // `wrap`'s result is 2 and the assertion that it is at least 3 is refuted.
-#[thrust_macros::context]
 #[thrust_macros::requires(forall(|c: Closure<P>| thrust_macros::pre!(c())))]
 #[thrust_macros::ensures(exists(|c: Closure<P>, d: Closure<P>|
     thrust_macros::hist_inv!(p, c) && thrust_macros::post!(Mut::new(c, d)(), result)))]

@@ -20,7 +20,6 @@ impl<I: Model> Model for Take<I> {
     type Ty = Take<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Take<I>
 where
     I: Iterator,

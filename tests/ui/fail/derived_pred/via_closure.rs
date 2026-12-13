@@ -5,7 +5,6 @@
 // states the closure's postcondition at 7, true of the least relation, inside the verified generic
 // `via`, which `main` calls with the closure.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

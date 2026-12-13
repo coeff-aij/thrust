@@ -14,7 +14,6 @@ use thrust_models::Model;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -74,7 +73,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = u32;
 
@@ -107,7 +105,6 @@ impl Iterator for Range {
 
 // `FromIterator<A>` reduced to `from_iter`; `Self: Model<Ty = Seq<..>>` lets `result` feed `produces`.
 // Reflexivity by length: `Vec::new` only ensures `length == 0`.
-#[thrust_macros::context]
 trait FromIterator<A: Model>: Sized
 where
     Self: Model<Ty = Seq<<A as Model>::Ty>>,
@@ -121,7 +118,6 @@ where
         <I as Model>::Ty: Model<Ty = <I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<T: Model> FromIterator<T> for Vec<T>
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,

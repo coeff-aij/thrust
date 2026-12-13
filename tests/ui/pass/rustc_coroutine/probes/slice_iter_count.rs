@@ -13,7 +13,6 @@ pub struct Wrapped<T> {
 // predicates `produces`, `completed` and `invariant` (`true` unless the impl says otherwise), the
 // laws `produces_refl` and `produces_trans`, which every impl inherits and Thrust checks at each
 // impl, and `next` with Creusot's contract. It shadows std's `Iterator`.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: thrust_models::Model,
@@ -61,7 +60,6 @@ impl<T: thrust_models::Model> thrust_models::Model for Wrapped<T> {
     type Ty = <[T] as thrust_models::Model>::Ty;
 }
 
-#[thrust_macros::context]
 impl<T> Wrapped<T> {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]
@@ -80,7 +78,6 @@ impl<T> Wrapped<T> {
 
 // Rewrite (rewrites.md R8): `collect` with a verified body, in place of `Iterator::collect` into
 // the collection: the collection is what the iterator produced before it completed.
-#[thrust_macros::context]
 #[thrust_macros::requires(J::invariant(iter))]
 #[thrust_macros::ensures(
     exists(|visited: Seq<<T as thrust_models::Model>::Ty>,
@@ -117,7 +114,6 @@ impl<'a, T: thrust_models::Model> thrust_models::Model for SliceIter<'a, T> {
     type Ty = (<&'a [T] as thrust_models::Model>::Ty, UInt);
 }
 
-#[thrust_macros::context]
 impl<'a, T: thrust_models::Model> Iterator for SliceIter<'a, T>
 {
     type Item = &'a T;
@@ -148,7 +144,6 @@ impl<'a, T: thrust_models::Model> Iterator for SliceIter<'a, T>
 
 // The trusted stub behind `next`: Thrust trusts a function only on its own contract, and the
 // method of an impl of the local trait has the trait's.
-#[thrust_macros::context]
 impl<'a, T: thrust_models::Model> SliceIter<'a, T>
 {
     #[thrust::trusted]

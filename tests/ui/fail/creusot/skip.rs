@@ -28,7 +28,6 @@ impl<I: Model> Model for Skip<I> {
     type Ty = Skip<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Skip<I>
 where
     I: Iterator,

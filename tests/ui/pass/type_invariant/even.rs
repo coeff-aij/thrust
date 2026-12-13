@@ -11,7 +11,6 @@ impl Model for Even {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for Even {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

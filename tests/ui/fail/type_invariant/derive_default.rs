@@ -9,7 +9,6 @@ struct D {
 impl Model for D {
     type Ty = Self;
 }
-#[thrust_macros::context]
 impl Invariant for D {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

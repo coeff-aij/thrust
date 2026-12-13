@@ -4,7 +4,6 @@ use thrust_models::Model;
 // A trait logic function without a `self` parameter, named by the trait method's contract: at the
 // impl, `Self::score` is the impl's own, so `eval` returning `x` meets `result == Self::score(x)`,
 // and a caller at `Lin` learns `score`'s value.
-#[thrust_macros::context]
 trait Score {
     #[thrust_macros::logic]
     fn score(x: i32) -> i32;
@@ -18,7 +17,6 @@ impl Model for Lin {
     type Ty = ();
 }
 
-#[thrust_macros::context]
 impl Score for Lin {
     #[thrust_macros::logic]
     fn score(x: i32) -> i32 {

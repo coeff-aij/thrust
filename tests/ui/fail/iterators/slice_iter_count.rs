@@ -5,7 +5,6 @@
 // The loop visits each element of the slice exactly once, so it counts the length and not one
 // more than the length. A slice of length 0 already refutes the claim.
 
-#[thrust_macros::context]
 #[thrust_macros::requires((*s).len() >= 0)]
 #[thrust_macros::ensures(result == (*s).len() + 1)]
 fn count<T>(s: &[T]) -> usize

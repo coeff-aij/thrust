@@ -7,7 +7,6 @@
 // the trait object assume. `get`, which the trait gives no contract, can be called through the
 // trait object only by code Thrust does not analyze, under the invariant, and changes nothing.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     fn get(&self) -> u32;
 
@@ -26,7 +25,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

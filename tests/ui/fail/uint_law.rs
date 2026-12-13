@@ -7,7 +7,6 @@
 use thrust_models::model::Int;
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Ix: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -27,7 +26,6 @@ impl Model for A {
     type Ty = (Int,);
 }
 
-#[thrust_macros::context]
 impl Ix for A {
     #[thrust_macros::logic]
     fn ix(self) -> Int {

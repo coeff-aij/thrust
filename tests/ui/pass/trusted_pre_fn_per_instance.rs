@@ -10,7 +10,6 @@ fn g(x: i32) {
     assert!(x > 0)
 }
 
-#[thrust_macros::context]
 trait Guard
 where
     Self: Model,

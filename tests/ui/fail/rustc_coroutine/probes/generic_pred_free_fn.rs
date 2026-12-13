@@ -10,7 +10,6 @@ impl thrust_models::Model for P {
     type Ty = P;
 }
 
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::predicate]
     fn ok(self) -> bool;
@@ -20,7 +19,6 @@ trait Tr {
     fn use_it(&mut self) -> i64;
 }
 
-#[thrust_macros::context]
 impl Tr for P {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {

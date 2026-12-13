@@ -22,7 +22,6 @@ impl<'a, T: Model> Model for IterMut<'a, T> {
     type Ty = (Mut<Seq<<T as Model>::Ty>>,);
 }
 
-#[thrust_macros::context]
 impl<'a, T> Iterator for IterMut<'a, T>
 where
     T: Model + 'a,

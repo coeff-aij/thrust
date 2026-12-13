@@ -19,7 +19,6 @@ impl<I: Model> Model for Fuse<I> {
     type Ty = Fuse<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I: Iterator> Iterator for Fuse<I> {
     type Item = I::Item;
 
@@ -61,7 +60,6 @@ impl<I: Iterator> Iterator for Fuse<I> {
     }
 }
 
-#[thrust_macros::context]
 pub trait FusedIterator: Iterator
 where
     Self::Item: Model,

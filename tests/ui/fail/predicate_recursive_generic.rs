@@ -5,7 +5,6 @@
 // arguments defines another predicate (`traits/nested_adapter_instance`).
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Liar {
     #[thrust_macros::predicate]
     fn liar(self) -> bool;
@@ -18,7 +17,6 @@ impl<T: Model> Model for W<T> {
     type Ty = W<<T as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<T> Liar for W<T>
 where
     T: Model,

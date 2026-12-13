@@ -17,7 +17,6 @@ impl Model for E {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 trait Mk: Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -26,7 +25,6 @@ where
     fn big(self, n: usize) -> Self;
 }
 
-#[thrust_macros::context]
 impl Mk for E {
     #[thrust_macros::logic]
     fn big(self, n: usize) -> E {
@@ -34,7 +32,6 @@ impl Mk for E {
     }
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == T::big(t, n + 18446744073709551616u128))]
 fn mk<T: Mk>(t: T, n: usize) -> Ghost<T>

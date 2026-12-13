@@ -6,7 +6,6 @@
 // whose contract is left to inference so that `wrap` is analyzed again at it, `check`'s state
 // has a single value, which stands for its receiver in that clause. The argument returns `false`,
 // so the assertion fails.
-#[thrust_macros::context]
 fn wrap<P: FnMut() -> bool>(mut p: P) -> bool {
     let mut check = thrust_macros::closure!(
         captures(p: &mut P),

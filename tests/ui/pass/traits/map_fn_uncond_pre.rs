@@ -5,7 +5,6 @@ use thrust_models::Model;
 use thrust_models::model::{Closure, Mut};
 use thrust_models::{exists, forall};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -34,7 +33,6 @@ impl<I: Model, F> Model for Map<I, F> {
     type Ty = Map<<I as Model>::Ty, Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<I: Iterator + Model, B: Model, F: Fn(I::Item) -> B> Iterator for Map<I, F>
 where
     <I as Iterator>::Item: Model,

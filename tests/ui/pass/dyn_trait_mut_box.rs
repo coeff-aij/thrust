@@ -4,7 +4,6 @@
 
 // Calls through `&mut dyn Counter` and `Box<dyn Counter>`, to an impl whose model is not unit.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(result <= 100)]
     fn bump(&mut self) -> u32;

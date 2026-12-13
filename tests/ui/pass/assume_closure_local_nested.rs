@@ -14,7 +14,6 @@ impl<F> Model for Wrap<F> {
     type Ty = (<i64 as Model>::Ty, Closure<F>);
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> Wrap<F> {
     #[thrust_macros::predicate]
     fn callable(f: F, n: i64) -> bool {

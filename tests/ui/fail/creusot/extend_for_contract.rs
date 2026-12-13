@@ -14,7 +14,6 @@
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, Ghost, Model};
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(iter))]
 #[thrust_macros::ensures(exists(|done: <I as Model>::Ty| exists(|fin: <I as Model>::Ty| exists(|prod: Seq<<T as Model>::Ty>|
     I::completed(Mut::new(done, fin)) && I::produces(iter, prod, done) && !vec == (*vec).concat(prod).concat(prod)))))]

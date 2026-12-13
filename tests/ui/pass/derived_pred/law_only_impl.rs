@@ -5,7 +5,6 @@
 // An impl with no function leaves the derived `r` out: its rule is the inherited law `r_refl`,
 // analyzed under the impl itself.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Rel {
     #[thrust_macros::predicate(derived)]
     fn r(self, o: Self) -> bool;

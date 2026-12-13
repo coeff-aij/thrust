@@ -11,7 +11,6 @@ impl Model for A {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 trait Double {
     // Support annotations in trait definitions
     #[thrust_macros::predicate]
@@ -23,7 +22,6 @@ trait Double {
     fn double(&mut self);
 }
 
-#[thrust_macros::context]
 impl Double for A {
     // self.x * 3 (this isn't actually doubled!) does not comply with the trait.
     #[thrust_macros::predicate]

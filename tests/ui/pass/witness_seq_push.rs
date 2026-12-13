@@ -36,7 +36,6 @@ fn sum_first_push(ts: Ghost<Seq<Int>>, x: i64, k: usize) {
     }
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(weight::<F>(*s, w))]
 #[thrust_macros::requires(forall(|d: &u64| !thrust_macros::post!(<F as core::ops::Deref>::deref(x), d) || *d == wx))]
 #[thrust_macros::ensures(weight::<F>((*s).push(*x), w + wx))]

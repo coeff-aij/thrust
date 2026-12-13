@@ -4,9 +4,8 @@
 
 // Figure fig:simple-loop (Section 3.1), as printed. Changes: the attributes are imported by `use`;
 // `#[context]` on the trait, which the paper elides; a `main`.
-use thrust_macros::{context, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
 
-#[context]
 trait A {
     #[requires(Self::p(x))]
     #[ensures(Self::p(result))]

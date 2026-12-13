@@ -5,7 +5,6 @@
 // The impl for `str` returns 0, which the trait's contract, applied to it although its
 // companions carry `Self: Sized`, does not allow.
 
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::ensures(result >= 3)]
     fn m(&self) -> u32;

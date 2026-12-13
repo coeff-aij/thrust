@@ -5,7 +5,6 @@
 // A `for` whose body starts with two invariants naming the iterator: each of them names the
 // desugared loop's `iter`.
 use thrust_models::FnParam;
-#[thrust_macros::context]
 #[thrust_macros::requires(n >= 0)]
 #[thrust_macros::ensures(result == n)]
 fn count(n: i64) -> i64 {

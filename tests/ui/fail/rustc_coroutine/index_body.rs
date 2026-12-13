@@ -31,7 +31,6 @@ use case_study::USize;
 use rustc_index::bit_set::{BitMatrix, DenseBitSet, WordIter};
 use rustc_index::{Idx, IdxRange, IndexSlice, IndexVec};
 
-#[thrust_macros::context]
 impl<I: Idx, T> IndexVec<I, T> {
     // rustc reaches the elements through `Index<R: IntoSliceIdx<I, [T]>>` on
     // `IndexSlice`; that path is the part of stage 2 that waits on generic

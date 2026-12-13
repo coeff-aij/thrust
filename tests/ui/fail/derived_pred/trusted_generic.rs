@@ -4,7 +4,6 @@
 // Rejected, not Unsat. A trusted generic function's `ensures` has `produces` in a premise; read at
 // `Small` it is the user's statement of a relation the inferred one need not be.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

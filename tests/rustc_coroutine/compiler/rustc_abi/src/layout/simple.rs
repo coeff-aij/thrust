@@ -10,7 +10,6 @@ use crate::rustc_abi::{
     TargetDataLayout, Variants,
 };
 
-#[thrust_macros::context]
 impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
     // The `requires` is the body's panic condition. `size` and `align` of a pointer scalar look
     // its address space up, and `Niche::available` asserts that its size is at most 128 bits

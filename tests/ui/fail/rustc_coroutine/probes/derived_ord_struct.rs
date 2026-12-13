@@ -13,7 +13,6 @@ impl thrust_models::Model for Size {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl PartialOrdSpec for Size {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {

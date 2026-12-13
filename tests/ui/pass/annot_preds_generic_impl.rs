@@ -5,7 +5,6 @@ struct Holder<T> {
     value: T,
 }
 
-#[thrust_macros::context]
 impl<T> Holder<T> {
     #[thrust_macros::predicate]
     fn positive(value: T, x: i64) -> bool {

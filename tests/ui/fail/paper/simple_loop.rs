@@ -4,9 +4,8 @@
 
 // The pass test of the same name with `target`'s precondition dropped: the first call of `f` needs
 // `T::p(x)`.
-use thrust_macros::{context, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
 
-#[context]
 trait A {
     #[requires(Self::p(x))]
     #[ensures(Self::p(result))]

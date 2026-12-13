@@ -9,7 +9,6 @@ fn rand() -> i64 {
     unimplemented!()
 }
 
-#[thrust_macros::context]
 trait Gauge {
     #[thrust_macros::predicate]
     fn invariant(x: i32) -> bool;
@@ -36,7 +35,6 @@ impl Model for Counter {
     type Ty = Counter;
 }
 
-#[thrust_macros::context]
 impl Gauge for Counter {
     #[thrust_macros::predicate]
     fn invariant(x: i32) -> bool {

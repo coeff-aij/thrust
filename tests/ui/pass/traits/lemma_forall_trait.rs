@@ -10,7 +10,6 @@ use thrust_models::forall;
 use thrust_models::model::UInt;
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Ident: Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -28,7 +27,6 @@ where
 struct X;
 impl Model for X { type Ty = Self; }
 
-#[thrust_macros::context]
 impl Ident for X {
     #[thrust_macros::logic]
     #[thrust::opaque]

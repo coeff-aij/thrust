@@ -4,7 +4,6 @@
 use thrust_models::{Model, model::Closure};
 // The closure is narrower than what the call site can establish: `seeded` only
 // promises a positive seed, so a mapper undefined at 1 must be rejected there.
-#[thrust_macros::context]
 trait Seeded {
     type Seed;
 
@@ -23,7 +22,6 @@ impl<F> Model for S<F> {
     type Ty = S<Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> Seeded for S<F> {
     type Seed = i64;
 
@@ -37,7 +35,6 @@ impl<F: Fn(i64) -> i64> Seeded for S<F> {
     }
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> S<F> {
     #[thrust_macros::requires(thrust_macros::pre!(((*self).func)(v)))]
     #[thrust_macros::ensures(thrust_macros::post!(((*self).func)(v), result))]

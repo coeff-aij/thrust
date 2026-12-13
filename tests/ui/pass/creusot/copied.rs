@@ -23,7 +23,6 @@ impl<I: Model> Model for Copied<I> {
     type Ty = Copied<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<'a, I, T: 'a> Iterator for Copied<I>
 where
     I: Iterator<Item = &'a T>,

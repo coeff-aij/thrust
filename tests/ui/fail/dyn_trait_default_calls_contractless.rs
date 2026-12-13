@@ -6,7 +6,6 @@
 // assuming that `g`, which has no contract on the trait, accepts any arguments. At `Self = dyn Tr`
 // that assumption would have to hold of every impl, which is not checked, so it is rejected.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Tr {
     fn g(&self) -> u32 {
         5

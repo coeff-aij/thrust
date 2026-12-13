@@ -5,7 +5,6 @@
 // The twin of `fail/dyn_trait_generic_pack_written.rs`: `pack`, with a written contract, packs
 // at `T = C` a value whose invariant holds.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(result <= 100)]
     fn bump(&mut self) -> u32;
@@ -24,7 +23,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

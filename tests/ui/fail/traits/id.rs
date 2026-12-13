@@ -4,7 +4,6 @@
 use thrust_models::{Model, model::Mut};
 use thrust_models::forall;
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -30,7 +29,6 @@ impl<I: Model> Model for Id<I> {
     type Ty = Id<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Id<I>
 where
     I: Iterator + Model,

@@ -14,7 +14,6 @@ impl<T> Model for VecWrap<T> where T: Model {
   );
 }
 
-#[thrust_macros::context]
 impl<T> VecWrap<T> {
   #[thrust::trusted]
   #[thrust_macros::ensures(result.1 == 0)]

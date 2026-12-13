@@ -12,7 +12,6 @@ struct S<T>(T);
 
 // m has no contract, so it is analyzed at main's instance (T = bool, U = i64).
 // As the pass twin, asserting a result the closure's clause rules out.
-#[thrust_macros::context]
 impl<T: Model> S<T> {
     fn m<U: Copy + Model<Ty: PartialEq>>(_t: T, u: U) -> U {
         apply(thrust_macros::closure!(ensures(result == x), |x: U| -> U { x }), u)

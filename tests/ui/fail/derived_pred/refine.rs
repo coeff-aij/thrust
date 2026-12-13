@@ -5,7 +5,6 @@
 // `produces` in it: the contract is not checked against the body, so it is a statement of a
 // relation the inferred one need not be.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
@@ -41,14 +40,12 @@ impl Iter for Small {
     }
 }
 
-#[thrust_macros::context]
 trait Check {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result == true)]
     fn check(&self, k: isize) -> bool;
 }
 
-#[thrust_macros::context]
 impl Check for Small {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]

@@ -15,7 +15,6 @@ use thrust_models::Model;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -61,7 +60,6 @@ impl<I: Model> Model for Take<I> {
     type Ty = Take<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Take<I>
 where
     I: Iterator + Model,
@@ -112,7 +110,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 

@@ -21,7 +21,6 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
@@ -74,7 +73,6 @@ impl FromIterator<i64> for Bag {
     }
 }
 
-#[thrust_macros::context]
 impl FromIteratorSpec<i64> for Bag {
     #[thrust_macros::predicate]
     fn from_iter_post(prod: Vec<i64>, res: Self) -> bool {

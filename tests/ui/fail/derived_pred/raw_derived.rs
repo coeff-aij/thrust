@@ -5,7 +5,6 @@
 // query shows it; a raw body is not read, so with a derived predicate in the crate it is taken to
 // depend on it, and a trusted contract that mentions it is rejected.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

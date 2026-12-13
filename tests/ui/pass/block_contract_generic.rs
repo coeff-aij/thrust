@@ -1,7 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-#[thrust_macros::context]
 #[thrust_macros::requires(x == 0)]
 #[thrust_macros::ensures(result == 1)]
 fn bump<T: Copy>(mut x: i64, t: T) -> i64 {

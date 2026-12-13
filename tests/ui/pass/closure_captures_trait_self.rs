@@ -14,7 +14,6 @@ fn id<T>(t: &T) -> &T {
     t
 }
 
-#[thrust_macros::context]
 trait Tr: Model + Sized {
     #[thrust::callable]
     fn g(&self) -> i64 {

@@ -8,7 +8,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Tr<U: Tr<U>>
 where
     Self: Model,
@@ -38,7 +37,6 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = Wrap<T::Ty>;
 }
 
-#[thrust_macros::context]
 impl Tr<S> for S {
     #[thrust_macros::predicate]
     fn tag(self) -> bool {

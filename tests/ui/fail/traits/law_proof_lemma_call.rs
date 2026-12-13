@@ -9,7 +9,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Tagged
 where
     Self: Model,

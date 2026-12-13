@@ -200,7 +200,6 @@ fn bit_iter_yields_below<'a, T: Idx + thrust_models::Model>(s: &'a DenseBitSet<T
     && forall(|l: usize| 0 <= l && l < nb_locals ==> (thrust_models::exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(result.0, li)) ==> thrust_models::exists(|x: Option<<FieldIdx as thrust_models::Model>::Ty>| result.1[l] == SavedLocalEligibility::Ineligible(x))))
     && forall(|l: usize| 0 <= l && l < nb_locals ==> (thrust_models::exists(|x: Option<<FieldIdx as thrust_models::Model>::Ty>| result.1[l] == SavedLocalEligibility::Ineligible(x)) ==> thrust_models::exists(|li: USize| li == l && DenseBitSet::<LocalIdx>::mem(result.0, li))))
 )]
-#[thrust_macros::context]
 fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
     nb_locals: usize,
     variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
@@ -801,7 +800,6 @@ fn assigned_before_skip<FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + th
         && assigned_here::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index)
 )]
 #[thrust_macros::ensures(true)]
-#[thrust_macros::context]
 #[thrust::reveal(super::super::FieldsShape::arbitrary_of, combine_wf, assigned_before)]
 #[thrust::split_goals]
 fn combine_offsets<VariantIdx: Idx + thrust_models::Model, FieldIdx: Idx + thrust_models::Model, LocalIdx: Idx + thrust_models::Model>(
@@ -1111,7 +1109,6 @@ fn weighs_always_sized_of<
 #[thrust_macros::ensures(
     variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments, index, vf, prefix_size, prefix_align)
 )]
-#[thrust_macros::context]
 #[thrust::split_goals]
 #[thrust::reveal(variant_fits_wf, LayoutCalculator::fits_in_any_order, LayoutCalculator::weighs)]
 fn variant_fits_of_weights<
@@ -1246,7 +1243,6 @@ fn variant_weights_ok<
     variant_weights_ok::<F, VariantIdx, FieldIdx, LocalIdx, C>(
         *calc, local_layouts, assignments, new, picked, repr, prefix_size, prefix_align)
 )]
-#[thrust_macros::context]
 #[thrust::reveal(variant_weights_ok, size_bound_ok, LayoutCalculator::weight_graph)]
 fn variant_weights_ok_of<
     'a,
@@ -1292,7 +1288,6 @@ fn variant_weights_ok_of<
 #[thrust_macros::ensures(
     variant_fits_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, assignments, index, vf, prefix_size, prefix_align)
 )]
-#[thrust_macros::context]
 #[thrust::split_goals]
 #[thrust::reveal(variant_weights_ok, variant_env_wf, variant_entries_wf, LayoutCalculator::weight_graph)]
 fn variant_fits_of_atoms<
@@ -1431,23 +1426,6 @@ fn prefix_fits_in_any_order<
 ) {
 }
 
-// Temporary (triage): `distinct` of a list of locals after a push of a local none of the first `k`
-// entries is, for the `distinct` step of `promote_locals`' loop. It goes with that step
-// (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
-#[thrust_macros::lemma]
-#[thrust_macros::requires(lemmas::distinct::<IndexVec<u32, I>>(old, k))]
-#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || <I as Idx>::index_logic(old[j]) != <I as Idx>::index_logic(x)))]
-#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || new[j] == old[j]))]
-#[thrust_macros::requires(k < new.len() && new[k] == x)]
-#[thrust_macros::ensures(lemmas::distinct::<IndexVec<u32, I>>(new, k + 1))]
-fn distinct_after_push<I: Idx + thrust_models::Model>(
-    old: thrust_models::Ghost<IndexVec<u32, I>>,
-    new: thrust_models::Ghost<IndexVec<u32, I>>,
-    k: usize,
-    x: I,
-) {
-}
-
 // Rewrite (rewrites.md R15): the steps of `layout()` that append the tag's layout and the promoted
 // locals' layouts to the prefix's fields (`push`, and `extend` by the map of the ineligible set),
 // as a function whose contract states what `layout()` reads of them: P + 1 + c fields, c the set's
@@ -1494,7 +1472,6 @@ fn distinct_after_push<I: Idx + thrust_models::Model>(
             == super::weight_total::<FieldIdx, F>(&*prefix_layouts) + F::weight_of(tag_layout)
                 + weights::weight_at::<IndexVec<u32, LocalIdx>>(super::weight_seq::<F>(*local_layouts, (*local_layouts).len()), result, result.len())
 )]
-#[thrust_macros::context]
 #[thrust::split_goals]
 #[thrust::reveal(LayoutCalculator::weight_graph)]
 fn promote_locals<
@@ -1658,13 +1635,6 @@ fn promote_locals<
              produced!('promote): thrust_models::Ghost<thrust_models::model::Seq<<LocalIdx as thrust_models::Model>::Ty>>|
                 <BitIter<LocalIdx> as crate::IteratorSpec>::produces(iter_old!('promote), produced!('promote), iter!('promote))
         );
-        // Temporary (triage): the new local is none of those picked so far (the history's entries
-        // are distinct), stated here and as `distinct` after the push below, for the invariant's
-        // `distinct` goal at the end of the body. They go once the solver answers that goal
-        // without them (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
-        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>, local: LocalIdx|
-            forall(|j: USize| !(0 <= j && j < picked.len())
-                || <LocalIdx as Idx>::index_logic(picked[j]) != <LocalIdx as Idx>::index_logic(local)));
         let current_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Seq<<F as thrust_models::Model>::Ty> { *current });
         // The two `push` calls need the next index of each vector to be buildable: `picked` has at
         // most as many entries as the set (the iterator's `produces`), below the `u32` bound.
@@ -1680,8 +1650,6 @@ fn promote_locals<
         current.push(local_layouts[local]);
         picked.push(local);
         let picked_after = thrust_macros::ghost!(|picked: IndexVec<u32, LocalIdx>| -> IndexVec<u32, LocalIdx> { picked });
-        thrust_macros::use_lemma!(distinct_after_push(picked_before, picked_after, picked_len, local));
-        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>| lemmas::distinct::<IndexVec<u32, LocalIdx>>(picked, picked.len()));
         thrust_macros::use_lemma!(weights::weight_at_common_prefix(ts, picked_before, picked_after, picked_len));
         // The invariant's weight equation in three steps: the layouts' total grows by the pushed
         // layout's weight, which is the entry of `ts` at the new local, and the picked entries'
@@ -1728,7 +1696,6 @@ fn promote_locals<
     !<FieldIdx as Idx>::index_is(tag_index, t) || (result.1.len() + t + 1 == n && result.2.len() + t + 1 == n)))]
 #[thrust_macros::ensures(forall(|k: USize, i: USize|
     !(0 <= k && k < result.2.len() && <u32 as Idx>::index_is(result.2[k], i)) || i < result.2.len()))]
-#[thrust_macros::context]
 #[thrust::reveal(super::super::FieldsShape::arbitrary_of)]
 fn split_prefix_fields<FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>>(
     fields: FieldsShape<FieldIdx>,
@@ -1936,7 +1903,6 @@ fn layouts_wf_of_entries<
                 || ps.raw < obj_bound(C::dl(*calc)))
 )]
 #[thrust_macros::ensures(LayoutCalculator::<C>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind))]
-#[thrust_macros::context]
 #[thrust::reveal(super::LayoutCalculator::layout_pre, layouts_wf, layout_wf)]
 fn layout_pre_of_wf<
     'a,
@@ -2350,7 +2316,6 @@ fn assigned_here_of<
 )]
 #[thrust_macros::ensures(forall(|l: LayoutData<FieldIdx, VariantIdx>|
     result != Ok(l) || matches!(l.fields, FieldsShape::Arbitrary { .. })))]
-#[thrust_macros::context]
 #[thrust::reveal(variant_env_wf, variant_entries_wf, variant_promoted_wf, variant_fits_wf, prefix_wf)]
 #[thrust::split_goals]
 fn variant_layout<
@@ -2719,7 +2684,6 @@ fn variant_layout<
                         && 3 * (wp + pow2(q) * 2 + l.size.raw + wl + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi) < b))
 )]
 #[thrust_macros::ensures(true)]
-#[thrust_macros::context]
 // Only `weight_graph` is revealed (the weight lemmas read it): `layout()` establishes `layout_pre` with `layout_pre_of_wf` at both
 // `univariant` calls and proves `fits_in_any_order` (`prefix_fits_in_any_order` at the prefix and
 // `variant_fits_wf` of each variant in the per-variant closure), and passes

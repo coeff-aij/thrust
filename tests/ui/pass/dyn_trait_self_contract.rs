@@ -4,7 +4,6 @@
 
 // A contract that does not mention the receiver holds at every impl a call through `dyn` reaches.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Tick {
     #[thrust_macros::ensures(result >= 1)]
     fn tick(&mut self) -> u32;

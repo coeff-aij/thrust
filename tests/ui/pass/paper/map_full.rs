@@ -13,7 +13,7 @@
 // Model>::Ty`, with the bounds `B: Model, I::Item: Model`, and `Seq<Self::Item>` is
 // `Seq<<Self::Item as Model>::Ty>` as in the trait; the binders `i: I` of `next_precondition` and
 // `preservation_inv` are `<I as Model>::Ty`, the sort `I::produces` takes (E0308).
-use thrust_macros::{context, ensures, hist_inv, law, post, pre, predicate, requires};
+use thrust_macros::{ensures, hist_inv, law, post, pre, predicate, requires};
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -21,7 +21,6 @@ use thrust_models::{exists, forall, Model};
 struct Range { start: i64, end: i64 }
 impl Model for Range { type Ty = Range; }
 
-#[context]
 trait Iterator
 where
     Self: Model,
@@ -48,7 +47,6 @@ where
     fn produces_trans(a: &Self, s: Seq<<Self::Item as Model>::Ty>, b: &Self, t: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 }
 
-#[context]
 impl Iterator for Range {
     type Item = i64;
     fn next(&mut self) -> Option<i64> {
@@ -70,7 +68,6 @@ impl Iterator for Range {
 struct Map<I, F> { iter: I, func: F }
 impl<I: Model, F> Model for Map<I, F> { type Ty = (<I as Model>::Ty, Closure<F>); }
 
-#[context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> where I::Item: Model
 {
     #[predicate] fn next_precondition(iter: I, func: F) -> bool {
@@ -94,7 +91,6 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> where I::Item: Mod
     }
 }
 
-#[context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Iterator for Map<I, F>
 where I::Item: Model
 {

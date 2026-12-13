@@ -5,7 +5,6 @@
 // A loop invariant concludes `produces` (in a disjunction) at the back edge. Accepted, as
 // `client_requires`.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

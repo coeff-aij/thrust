@@ -35,7 +35,6 @@ impl<I: Model, F> Model for Filter<I, F> {
     type Ty = (<I as Model>::Ty, Closure<F>);
 }
 
-#[thrust_macros::context]
 impl<I, F> Filter<I, F>
 where
     I: Iterator + Model,
@@ -138,7 +137,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, F> Iterator for Filter<I, F>
 where
     I: Iterator + Model,
@@ -245,7 +243,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 

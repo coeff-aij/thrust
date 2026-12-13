@@ -9,7 +9,6 @@
 // The length of a slice is not known to be non-negative -- nothing in the model says so -- so
 // the bound has to be assumed on entry.
 
-#[thrust_macros::context]
 #[thrust_macros::requires((*s).len() >= 0)]
 #[thrust_macros::ensures(result == (*s).len())]
 fn count<T>(s: &[T]) -> usize

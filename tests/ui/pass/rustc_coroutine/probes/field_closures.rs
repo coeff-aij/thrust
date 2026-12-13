@@ -73,7 +73,6 @@ impl thrust_models::Model for LayoutData {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Primitive {
     // A primitive is at most 16 bytes under `dl` (lib.rs's `Niche::wf_in` and `Scalar::wf_in`).
     #[thrust_macros::predicate]
@@ -83,7 +82,6 @@ impl Primitive {
     }
 }
 
-#[thrust_macros::context]
 impl Niche {
     // lib.rs's `available` asserts that the niche's primitive is at most 128 bits.
     #[thrust_macros::requires(Primitive::wf_in((*self).value, *dl))]
@@ -154,7 +152,6 @@ impl<'a, T: thrust_models::Model> Iterator for IterEnumerated<'a, T> {
     }
 }
 
-#[thrust_macros::context]
 impl<'a, T: thrust_models::Model> IteratorSpec for IterEnumerated<'a, T> {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
@@ -204,7 +201,6 @@ impl<I: thrust_models::Model, F> thrust_models::Model for Map<I, F> {
     type Ty = (<I as thrust_models::Model>::Ty, Closure<F>);
 }
 
-#[thrust_macros::context]
 impl<I, B, F> Map<I, F>
 where
     I: IteratorSpec,
@@ -281,7 +277,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, B, F> Iterator for Map<I, F>
 where
     I: IteratorSpec,
@@ -309,7 +304,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, B, F> IteratorSpec for Map<I, F>
 where
     I: IteratorSpec,
@@ -368,7 +362,6 @@ impl<I: thrust_models::Model, P> thrust_models::Model for Filter<I, P> {
     type Ty = (<I as thrust_models::Model>::Ty, Closure<P>);
 }
 
-#[thrust_macros::context]
 impl<I, P> Filter<I, P>
 where
     I: IteratorSpec,
@@ -434,7 +427,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, P> Iterator for Filter<I, P>
 where
     I: IteratorSpec,
@@ -482,7 +474,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, P> IteratorSpec for Filter<I, P>
 where
     I: IteratorSpec,
@@ -547,7 +538,6 @@ where
         && (**d).backend_repr == BackendRepr::Scalar(p))
         || Primitive::wf_in(p, *dl)))]
 #[thrust_macros::ensures(true)]
-#[thrust_macros::context]
 #[cfg(not(inferred_closures))]
 fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + thrust_models::Model>(
     fields: &[F],

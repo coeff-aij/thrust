@@ -17,7 +17,6 @@ use thrust_models::Model;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -64,7 +63,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 
@@ -99,7 +97,6 @@ impl Iterator for Range {
 // every state, and each `Some` it returns there stays in `[0, bound]`, so a `Some` result does too.
 // The loop does not read `bound`, so its invariant restates the closure's contract at the entry
 // value of `bound`.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(iter) && 0 <= init && init <= bound)]
 #[thrust_macros::requires(forall(|c: Closure<F>, a: isize, x: <<I as Iterator>::Item as Model>::Ty| (0 <= a && a <= bound) ==> thrust_macros::pre!(c(a, x))))]
 #[thrust_macros::requires(forall(|c: Closure<F>, d: Closure<F>, a: isize, x: <<I as Iterator>::Item as Model>::Ty, s: Int| (0 <= a && a <= bound && thrust_macros::post!(Mut::new(c, d)(a, x), Some(s))) ==> (0 <= s && s <= bound)))]

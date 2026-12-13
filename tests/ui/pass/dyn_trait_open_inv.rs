@@ -4,7 +4,6 @@
 
 // The twin of `fail/dyn_trait_open_inv.rs`: `bump` ensures `C`'s invariant of its final value.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(result <= 100)]
     fn bump(&mut self) -> u32;
@@ -18,7 +17,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

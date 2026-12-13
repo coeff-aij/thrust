@@ -4,7 +4,6 @@
 // Rejected, not Unsat. As `via_trusted`, through a trait method called at a type parameter whose
 // impl at `Small` is trusted.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
@@ -39,14 +38,12 @@ impl Iter for Small {
     }
 }
 
-#[thrust_macros::context]
 trait Peek: Iter<Item = isize> + Sized {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(Self::produces(*self, k) ==> k < 5)]
     fn check(&self, k: isize);
 }
 
-#[thrust_macros::context]
 impl Peek for Small {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]

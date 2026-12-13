@@ -4,7 +4,6 @@
 
 use thrust_models::{exists, forall, Model, model::{Mut, Closure}};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 

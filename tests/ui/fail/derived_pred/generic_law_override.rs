@@ -6,7 +6,6 @@
 // body, which is analyzed at the instance `Wrap<bool>` that `main` uses. There `next` yields 1,
 // which the law excludes, whatever relation is inferred.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     #[thrust_macros::predicate(derived)]
     fn produces(self, item: isize) -> bool;

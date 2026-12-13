@@ -9,7 +9,6 @@ use thrust_models::{forall, FnParam};
 // quantifier in a clause body.
 #[thrust_macros::requires(forall(|j: i64| thrust_macros::pre!(p(j))))]
 #[thrust_macros::ensures(result ==> forall(|j: i64| 0 <= j && j < n ==> thrust_macros::post!(p(j), true)))]
-#[thrust_macros::context]
 fn all<P: Fn(i64) -> bool>(p: P, n: i64) -> bool {
     let mut i = 0_i64;
     while i < n {

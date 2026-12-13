@@ -15,7 +15,6 @@ impl<V> Model for Tag<V> {
     type Ty = Tag<V>;
 }
 
-#[thrust_macros::context]
 trait Tagged {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result == 1)]

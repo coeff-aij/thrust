@@ -9,7 +9,6 @@ use thrust_models::{exists, forall, Model};
 // The step form of the iterator spec (`skip.rs` is the Creusot form) on the same `Skip` adapter.
 // `next` follows std's implementation: it stops as soon as the inner iterator is exhausted while
 // draining, and `completed`/`step` describe the drained states as a chain of inner steps.
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -36,7 +35,6 @@ impl<I: Model> Model for Skip<I> {
     type Ty = (<I as Model>::Ty, <usize as Model>::Ty);
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Skip<I>
 where
     I: Iterator + Model,

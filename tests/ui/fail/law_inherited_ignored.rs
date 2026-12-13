@@ -5,7 +5,6 @@
 // rejected rather than left unchecked.
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Tr
 where
     Self: Model,
@@ -27,7 +26,6 @@ impl Model for S {
     type Ty = S;
 }
 
-#[thrust_macros::context]
 impl Tr for S { //~ ERROR: this impl inherits has no contract to check it against here
     #[thrust_macros::predicate]
     fn p(self) -> bool {

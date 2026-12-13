@@ -4,7 +4,6 @@
 
 struct S;
 impl thrust_models::Model for S { type Ty = (); }
-#[thrust_macros::context]
 impl S {
 #[thrust_macros::requires((*a)[0] == 5)]
 #[thrust_macros::ensures(true)]

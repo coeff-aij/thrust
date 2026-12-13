@@ -32,6 +32,8 @@ struct CompilerCalls {}
 
 impl Callbacks for CompilerCalls {
     fn config(&mut self, config: &mut Config) {
+        // The user does not write `#[thrust_macros::context]` where the specification needs it.
+        config.file_loader = Some(Box::new(thrust::context_inject::ContextInjectingLoader));
         let attrs = &mut config.opts.unstable_opts.crate_attr;
         attrs.push("feature(register_tool)".to_owned());
         attrs.push("feature(marker_trait_attr)".to_owned());
