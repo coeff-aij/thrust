@@ -301,12 +301,72 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item.clone()) {
+        Ok(closure::Subject::Closure(closure)) => {
+            return closure::expand_attribute("requires", attr, closure)
+        }
+        Ok(closure::Subject::Other) => {
+            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
+                return closure::error(
+                    "`#[thrust_macros::requires]` applies to a function or a closure expression",
+                    Some(e),
+                );
+            }
+        }
+        Err(e) => return e.to_compile_error().into(),
+    }
     spec::expand_requires(attr, item)
 }
 
 #[proc_macro_attribute]
 pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item.clone()) {
+        Ok(closure::Subject::Closure(closure)) => {
+            return closure::expand_attribute("ensures", attr, closure)
+        }
+        Ok(closure::Subject::Other) => {
+            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
+                return closure::error(
+                    "`#[thrust_macros::ensures]` applies to a function or a closure expression",
+                    Some(e),
+                );
+            }
+        }
+        Err(e) => return e.to_compile_error().into(),
+    }
     spec::expand_ensures(attr, item)
+}
+
+/// `#[thrust_macros::captures(x: T)]` on a closure expression: the `captures(..)` clause of
+/// `closure!`, as an attribute (see [`mod@closure`]).
+#[proc_macro_attribute]
+pub fn captures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item) {
+        Ok(closure::Subject::Closure(closure)) => {
+            closure::expand_attribute("captures", attr, closure)
+        }
+        Ok(closure::Subject::Other) => closure::error(
+            "`#[thrust_macros::captures]` applies to a closure expression",
+            None,
+        ),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// `#[thrust_macros::closure_hist_inv(..)]` on a closure expression: the `hist_inv(..)` clause of
+/// `closure!`, as an attribute.
+#[proc_macro_attribute]
+pub fn closure_hist_inv(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item) {
+        Ok(closure::Subject::Closure(closure)) => {
+            closure::expand_attribute("closure_hist_inv", attr, closure)
+        }
+        Ok(closure::Subject::Other) => closure::error(
+            "`#[thrust_macros::closure_hist_inv]` applies to a closure expression",
+            None,
+        ),
+        Err(e) => e.to_compile_error().into(),
+    }
 }
 
 #[proc_macro_attribute]
