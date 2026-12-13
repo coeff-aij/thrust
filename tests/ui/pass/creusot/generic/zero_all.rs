@@ -10,7 +10,6 @@
 use thrust_models::model::{Int, Mut, Seq, UInt};
 use thrust_models::{exists, forall, FnParam, Ghost, Model};
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(it))]
 #[thrust_macros::ensures(exists(|prod: Seq<Mut<UInt>>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
     I::produces(it, prod, done) && I::completed(Mut::new(done, fin))

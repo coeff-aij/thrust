@@ -7,7 +7,6 @@
 // `requires(I::inv(iter))` is Creusot's type invariant of `iter`.
 use thrust_models::Model;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(iter))]
 pub fn skip_take<I: IteratorSpec>(iter: I, n: usize)
 where

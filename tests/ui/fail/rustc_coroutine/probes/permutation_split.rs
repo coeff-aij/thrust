@@ -77,7 +77,6 @@ mod index_lib;
 use index_lib::index_count::{cnt_ge, distinct, permutation_split};
 use index_lib::{IndexSeq, USize};
 
-#[thrust_macros::context]
 impl<I: Idx> IndexSeq for Vec<I>
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,

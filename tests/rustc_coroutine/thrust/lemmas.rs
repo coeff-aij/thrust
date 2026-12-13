@@ -22,7 +22,6 @@ fn index_logic_nonneg<I: Idx + thrust_models::Model>(x: I) {
 }
 
 /// The index of an entry of an `IndexVec<u32, I>` is the one `Idx::index_logic` gives.
-#[thrust_macros::context]
 impl<I: Idx + thrust_models::Model> IndexSeq for IndexVec<u32, I> {
     #[thrust_macros::logic]
     fn at(self, i: USize) -> USize {
