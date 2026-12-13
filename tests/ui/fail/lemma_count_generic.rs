@@ -12,7 +12,6 @@ use thrust_models::Model;
 // `index_logic`, a forall function in the generic proofs, and `main` uses `last_high` at `u32`.
 // `last_high` splits the entries at `b` as rustc does, by `checked_sub` and `I::new`.
 
-#[thrust_macros::context]
 trait Idx: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -35,7 +34,6 @@ where
     fn index_nonneg(x: &Self);
 }
 
-#[thrust_macros::context]
 impl Idx for u32 {
     #[thrust_macros::logic]
     fn index_logic(self) -> usize {
@@ -221,7 +219,6 @@ where
     l6(s, n, b);
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(
     b < n
         && distinct_below::<I>(s, n)

@@ -13,7 +13,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 trait Tick {
     #[thrust_macros::ensures(result >= 1)]
     fn tick(&mut self) -> u32;

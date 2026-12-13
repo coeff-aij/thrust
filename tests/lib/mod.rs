@@ -15,7 +15,6 @@ pub type USize = thrust_models::model::UIntN<64>;
 
 /// A sequence whose entries each hold an index, as a vector of indices of a client type does:
 /// `at(s, i)` is the index entry `i` of `s` holds.
-#[thrust_macros::context]
 pub trait IndexSeq: thrust_models::Model {
     #[thrust_macros::logic]
     fn at(self, i: USize) -> USize;

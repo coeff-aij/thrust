@@ -15,7 +15,6 @@ fn id<T>(t: &T) -> &T {
 }
 
 #[thrust::callable]
-#[thrust_macros::context]
 fn g<T>(t: T) -> i64 {
     call(
         1,

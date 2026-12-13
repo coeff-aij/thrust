@@ -3,7 +3,6 @@
 
 // Rejected, not Unsat. As `trusted_generic`, through a trusted default method of another trait.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
@@ -38,7 +37,6 @@ impl Iter for Small {
     }
 }
 
-#[thrust_macros::context]
 trait Probe: Iter<Item = isize> + Sized {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]

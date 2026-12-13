@@ -5,7 +5,6 @@
 // An annotated `for` inside another `for` names its own iterator, apart from the outer loop's.
 // Fail twin: the vector's items may be negative.
 use thrust_models::Ghost;
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(true)]
 fn f(v: &Vec<i64>) {

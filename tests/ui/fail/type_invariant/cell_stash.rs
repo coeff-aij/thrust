@@ -8,7 +8,6 @@ use thrust_models::Model;
 #[derive(Clone, Copy)]
 struct Even(i64);
 impl Model for Even { type Ty = Self; }
-#[thrust_macros::context]
 impl Invariant for Even {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool { self.0 % 2 == 0 }

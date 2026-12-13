@@ -14,7 +14,6 @@ fn call_twice<G: FnMut(i64) -> i64>(g: &mut G, x: i64) -> i64 {
 
 // `closure_hist_inv_clause_generic.rs` without its `hist_inv` clause: `g`'s relation through the
 // `f` it owns is left to inference.
-#[thrust_macros::context]
 #[thrust_macros::requires(forall(|c: Closure<F>, y: i64| thrust_macros::pre!(c(y))))]
 #[thrust_macros::ensures(exists(|c: Closure<F>, d: Closure<F>, y: i64|
     thrust_macros::hist_inv!(f, c) && thrust_macros::post!(Mut::new(c, d)(y), result)))]

@@ -22,7 +22,6 @@ impl Model for Counter {
     type Ty = Counter;
 }
 
-#[thrust_macros::context]
 impl Counter {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures((!self).value >= (*self).value)]

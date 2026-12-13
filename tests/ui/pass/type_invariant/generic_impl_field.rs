@@ -5,7 +5,6 @@
 // call runs `C::bump`, which assumes the invariant of the field. `W<C>`'s own invariant states it,
 // so the contract of `bump` at `W<C>` requires it (without it, `fail/type_invariant/generic_impl_field.rs`).
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(result <= 100)]
     fn bump(&mut self) -> u32;
@@ -19,7 +18,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
@@ -40,7 +38,6 @@ impl<T: Model> Model for W<T> {
     type Ty = T::Ty;
 }
 
-#[thrust_macros::context]
 impl Invariant for W<C> {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

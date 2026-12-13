@@ -10,7 +10,6 @@
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(true)]
 fn drain() {

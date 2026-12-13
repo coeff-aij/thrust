@@ -16,7 +16,6 @@ use thrust_models::{FnParam, Model};
 use thrust_models::forall;
 use thrust_models::model::Int;
 
-#[thrust_macros::context]
 #[thrust_macros::requires((*s).len() >= 0)]
 #[thrust_macros::ensures(
     (!s).len() == (*s).len()

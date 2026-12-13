@@ -9,7 +9,6 @@ fn expect_same<T>(g: Ghost<T>, v: T) {
     let _ = g;
 }
 
-#[thrust_macros::context]
 fn record<T: Copy>(a: T, b: T) {
     let g = thrust_macros::ghost!(|b: T| -> T { b });
     expect_same(g, a);

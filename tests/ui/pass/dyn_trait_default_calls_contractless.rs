@@ -5,7 +5,6 @@
 // The twin of `fail/dyn_trait_default_calls_contractless.rs`: the method the default body calls
 // through `Self` has a contract on the trait.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::ensures(result >= 1)]
     fn g(&self) -> u32 {

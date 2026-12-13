@@ -178,7 +178,6 @@ pub struct TargetDataLayout {
 // formula reaches its entries through a sequence `s` equal to it (`Seq`'s `PartialEq` with a type
 // whose model is that sequence). rustc's parser adds an address space to it at most once.
 
-#[thrust_macros::context]
 impl TargetDataLayout {
     // What `pointer_size_in` and `pointer_align_in` require of the address space `c`: it is the
     // default one or has an entry in `address_space_info`.
@@ -303,7 +302,6 @@ pub(crate) fn obj_bound(dl: TargetDataLayout) -> u64 {
     }
 }
 
-#[thrust_macros::context]
 pub trait HasDataLayout {
     #[thrust_macros::logic]
     fn dl(x: Self) -> TargetDataLayout;
@@ -312,7 +310,6 @@ pub trait HasDataLayout {
     fn data_layout(&self) -> &TargetDataLayout;
 }
 
-#[thrust_macros::context]
 impl HasDataLayout for TargetDataLayout {
     #[thrust_macros::logic]
     fn dl(x: Self) -> TargetDataLayout {
@@ -325,7 +322,6 @@ impl HasDataLayout for TargetDataLayout {
     }
 }
 
-#[thrust_macros::context]
 impl HasDataLayout for &TargetDataLayout {
     #[thrust_macros::logic]
     fn dl(x: Self) -> TargetDataLayout {
@@ -373,7 +369,6 @@ impl fmt::Debug for Size {
     }
 }
 
-#[thrust_macros::context]
 impl Size {
     pub const ZERO: Size = Size { raw: 0 };
 
@@ -459,7 +454,6 @@ impl Size {
     }
 }
 
-#[thrust_macros::context]
 impl Add for Size {
     type Output = Size;
     #[inline]
@@ -472,7 +466,6 @@ impl Add for Size {
     }
 }
 
-#[thrust_macros::context]
 impl AddAssign for Size {
     #[inline]
     #[thrust_macros::requires((*self).raw + other.raw <= u64::MAX)]
@@ -495,7 +488,6 @@ impl fmt::Debug for Align {
     }
 }
 
-#[thrust_macros::context]
 impl Align {
     pub const ONE: Align = Align { pow2: 0 };
     pub const EIGHT: Align = Align { pow2: 3 };
@@ -519,7 +511,6 @@ pub struct AbiAlign {
     pub abi: Align,
 }
 
-#[thrust_macros::context]
 impl AbiAlign {
     #[inline]
     #[thrust_macros::ensures(result.abi == align)]
@@ -561,7 +552,6 @@ pub enum Integer {
     I128,
 }
 
-#[thrust_macros::context]
 impl Integer {
     /// `n` is the size of `self`, in bytes.
     #[thrust_macros::predicate]
@@ -621,7 +611,6 @@ pub enum Float {
     F128,
 }
 
-#[thrust_macros::context]
 impl Float {
     /// `n` is the size of `self`, in bytes.
     #[thrust_macros::predicate]
@@ -697,7 +686,6 @@ pub(crate) fn size_in_total(p: Primitive, dl: &TargetDataLayout, n: usize) {
     }
 }
 
-#[thrust_macros::context]
 impl Primitive {
     /// `s` is the size of `self` under the data layout `dl`.
     #[thrust_macros::predicate]
@@ -777,7 +765,6 @@ pub enum Scalar {
     },
 }
 
-#[thrust_macros::context]
 impl Scalar {
     pub fn primitive(&self) -> Primitive {
         match *self {
@@ -847,7 +834,6 @@ pub enum FieldsShape<FieldIdx: Idx> {
 // `offsets` and `in_memory_order` are `IndexVec`s, whose model is a sequence, inside a
 // `Model = Self` enum, so a formula reaches the sequences through `Seq`'s `PartialEq` with a
 // type whose model it is.
-#[thrust_macros::context]
 impl<FieldIdx: Idx + thrust_models::Model> FieldsShape<FieldIdx> {
     /// `self` is `Arbitrary` over `n` fields: `n` offsets, and a memory order listing each
     /// field below `n` exactly once.
@@ -898,7 +884,6 @@ pub enum BackendRepr {
     },
 }
 
-#[thrust_macros::context]
 impl BackendRepr {
     // The contract states the body, so that a caller reads it rather than inferring it.
     #[inline]
@@ -953,7 +938,6 @@ pub struct Niche {
     pub valid_range: WrappingRange,
 }
 
-#[thrust_macros::context]
 impl Niche {
     // `niche_wf`: what `available` requires of the niche under the data layout `dl`.
     #[thrust_macros::predicate]
@@ -1031,7 +1015,6 @@ impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
     }
 }
 
-#[thrust_macros::context]
 impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
     // The contract states the body, as `BackendRepr::is_unsized`'s does.
     #[inline]
@@ -1072,7 +1055,6 @@ pub struct VariantLayout<FieldIdx: Idx> {
     uninhabited: bool,
 }
 
-#[thrust_macros::context]
 impl<FieldIdx: Idx> VariantLayout<FieldIdx> {
     #[thrust_macros::requires(matches!(layout.fields, FieldsShape::Arbitrary { .. }))]
     pub fn from_layout(layout: LayoutData<FieldIdx, impl Idx>) -> Self {
@@ -1102,7 +1084,6 @@ impl<FieldIdx: Idx> VariantLayout<FieldIdx> {
 // The derived `PartialOrd` and `Ord` of `Size` and `Align` compare the single field, so `max` and
 // `min` are specified through the field's order, as std.rs does for the integers. `Size`
 // compares `raw: u64`, `Align` compares `pow2: u8`.
-#[thrust_macros::context]
 impl PartialOrdSpec for Size {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {
@@ -1120,7 +1101,6 @@ impl PartialOrdSpec for Size {
     }
 }
 
-#[thrust_macros::context]
 impl PartialOrdSpec for Align {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {

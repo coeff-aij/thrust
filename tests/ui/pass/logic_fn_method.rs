@@ -10,7 +10,6 @@ impl Model for Pair {
     type Ty = (Int, Int);
 }
 
-#[thrust_macros::context]
 impl Pair {
     #[thrust_macros::logic]
     fn sum(self) -> Int {

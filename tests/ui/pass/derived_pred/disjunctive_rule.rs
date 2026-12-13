@@ -5,7 +5,6 @@
 // `next`'s `ensures` concludes `produces` of the state before or the state after. Accepted: any
 // relation that makes the clauses hold is a typing of the program.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

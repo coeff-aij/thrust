@@ -16,7 +16,6 @@ impl Model for Counter {
     type Ty = Counter;
 }
 
-#[thrust_macros::context]
 impl Counter {
     fn run(&mut self) -> i64 {
         let init = *self;

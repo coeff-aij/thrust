@@ -2,7 +2,6 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_models::Model;
-#[thrust_macros::context]
 trait A {
     #[thrust_macros::predicate]
     fn p(self) -> bool;
@@ -15,7 +14,6 @@ impl Model for X {
     type Ty = X;
 }
 
-#[thrust_macros::context]
 impl A for X {
     #[thrust_macros::predicate]
     fn p(self) -> bool {

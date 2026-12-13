@@ -10,7 +10,6 @@ use thrust_models::{exists, forall, Ghost};
 // predicates `produces`, `completed` and `invariant` (`true` unless the impl says otherwise), the
 // laws `produces_refl` and `produces_trans`, which every impl inherits and Thrust checks at each
 // impl, and `next` with Creusot's contract. It shadows std's `Iterator`.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: thrust_models::Model,
@@ -70,7 +69,6 @@ impl thrust_models::Model for BitIter {
     type Ty = UInt;
 }
 
-#[thrust_macros::context]
 impl DenseBitSet {
     #[thrust::trusted]
     #[thrust::callable]
@@ -80,7 +78,6 @@ impl DenseBitSet {
     }
 }
 
-#[thrust_macros::context]
 impl Iterator for BitIter {
     type Item = usize;
 
@@ -107,7 +104,6 @@ impl Iterator for BitIter {
 
 // The trusted stub behind `next`: Thrust trusts a function only on its own contract, and the
 // method of an impl of the local trait has the trait's.
-#[thrust_macros::context]
 impl BitIter {
     #[thrust::trusted]
     #[thrust_macros::requires(<Self as Iterator>::invariant(*self))]
@@ -134,7 +130,6 @@ impl<I: thrust_models::Model, F> thrust_models::Model for Map<I, F> {
 
 // Creusot's `next_precondition`, `preservation_inv`, `reinitialize` and `produces`, and the lemma
 // that proves `produces_trans`.
-#[thrust_macros::context]
 impl<I, B, F> Map<I, F>
 where
     I: Iterator,
@@ -214,7 +209,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, B, F> Iterator for Map<I, F>
 where
     I: Iterator,
@@ -288,7 +282,6 @@ impl<T: thrust_models::Model> thrust_models::Model for Wrapped<T> {
     type Ty = <[T] as thrust_models::Model>::Ty;
 }
 
-#[thrust_macros::context]
 impl<T> Wrapped<T> {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]
@@ -307,7 +300,6 @@ impl<T> Wrapped<T> {
 
 // Rewrite (rewrites.md R8): `collect` with a verified body, in place of `Iterator::collect` into
 // the collection: the collection is what the iterator produced before it completed.
-#[thrust_macros::context]
 #[thrust_macros::requires(J::invariant(iter))]
 #[thrust_macros::ensures(
     exists(|visited: Seq<<T as thrust_models::Model>::Ty>,

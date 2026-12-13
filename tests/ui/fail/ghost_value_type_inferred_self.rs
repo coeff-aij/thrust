@@ -15,7 +15,6 @@ impl thrust_models::Model for Counter {
     type Ty = (Int, Seq<Int>);
 }
 
-#[thrust_macros::context]
 impl Counter {
     #[thrust_macros::requires((*self).1.len() == (*self).0)]
     #[thrust_macros::ensures((!self).1.len() == (!self).0)]

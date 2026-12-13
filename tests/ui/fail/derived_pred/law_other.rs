@@ -7,7 +7,6 @@
 // other whatever relation is inferred, since the derived predicate depends on no forall predicate
 // and so cannot be chosen after `ok`.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
@@ -43,7 +42,6 @@ impl Iter for Small {
     }
 }
 
-#[thrust_macros::context]
 trait Other {
     #[thrust_macros::predicate]
     fn ok(self) -> bool;
@@ -60,7 +58,6 @@ impl Model for Unit {
     type Ty = Unit;
 }
 
-#[thrust_macros::context]
 impl Other for Unit {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {

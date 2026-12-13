@@ -1,7 +1,6 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 
-#[thrust_macros::context]
 trait Positive {
     #[thrust_macros::predicate]
     fn positive(self, x: i64) -> bool {

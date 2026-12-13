@@ -15,7 +15,6 @@ fn call_twice<G: FnMut(i64) -> i64>(g: &mut G, x: i64) -> i64 {
 // Under `#[thrust_macros::context]` a `closure!` clause may name a capture of a generic type.
 // `g` owns `f`, so the relation its captures give says nothing of `f`; its `hist_inv` clause relates
 // its states through `f`'s. That is what carries `call_twice`'s `hist_inv!` over `g` to one over `f`.
-#[thrust_macros::context]
 #[thrust_macros::requires(forall(|c: Closure<F>, y: i64| thrust_macros::pre!(c(y))))]
 #[thrust_macros::ensures(exists(|c: Closure<F>, d: Closure<F>, y: i64|
     thrust_macros::hist_inv!(f, c) && thrust_macros::post!(Mut::new(c, d)(y), result)))]

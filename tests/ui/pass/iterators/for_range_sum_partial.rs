@@ -8,7 +8,6 @@
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(n >= 0)]
 #[thrust_macros::ensures(2 * result == n * (n - 1))]
 fn sum(n: i64) -> i64 {

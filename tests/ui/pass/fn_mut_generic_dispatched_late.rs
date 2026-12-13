@@ -7,7 +7,6 @@
 // `Tr`, and `caller` runs `h` at `W` holding a closure, whose captured `k` does not decide its result, that returns 2 at 1: that dispatched instance is
 // analyzed when `h`'s instance is checked.
 use thrust_models::{Model, model::Closure};
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(true)]

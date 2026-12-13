@@ -11,7 +11,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
@@ -31,7 +30,6 @@ impl<T: Model> Model for W<T> {
     type Ty = T::Ty;
 }
 
-#[thrust_macros::context]
 impl<T: Clone + Model> Clone for W<T> {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result == *self)]

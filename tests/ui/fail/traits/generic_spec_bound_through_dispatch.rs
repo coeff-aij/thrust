@@ -18,7 +18,6 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
@@ -64,7 +63,6 @@ impl<J: Iterator<Item = i64> + Model> Iterator for W<J> { //~ ERROR: spec bound 
     }
 }
 
-#[thrust_macros::context]
 impl<J: Iterator<Item = i64> + Model> IteratorSpec for W<J> {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {

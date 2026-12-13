@@ -21,7 +21,6 @@ fn concrete(v: &Vec<i64>) {
     expect_len(thrust_macros::ghost!(|v: &Vec<i64>| *v), v.len());
 }
 
-#[thrust_macros::context]
 fn generic<T: Copy>(a: T) {
     expect_same(thrust_macros::ghost!(|a: T| a), a);
 }
@@ -45,7 +44,6 @@ impl thrust_models::Model for Counter {
     type Ty = (Int, Seq<Int>);
 }
 
-#[thrust_macros::context]
 impl Counter {
     #[thrust_macros::requires((*self).1.len() == (*self).0)]
     #[thrust_macros::ensures((!self).1.len() == (!self).0)]

@@ -16,7 +16,6 @@ impl<T: Model> Model for Empty<T> {
     type Ty = Empty<<T as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<T: Model> Iterator for Empty<T> {
     type Item = T;
 

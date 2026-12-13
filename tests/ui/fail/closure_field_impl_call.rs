@@ -14,7 +14,6 @@ impl<F> Model for Holder<F> {
 // from outside has to resolve `F` at the arguments the caller supplies. The body
 // deliberately leaves the closure alone: calling it would drag in its own
 // precondition, which is a separate question.
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> Holder<F> {
     #[thrust_macros::requires(x > 0)]
     #[thrust_macros::ensures(result > 0)]

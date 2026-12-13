@@ -4,7 +4,6 @@
 
 // The trait's contract does not give 4 sides, which `min_sides` claims.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;

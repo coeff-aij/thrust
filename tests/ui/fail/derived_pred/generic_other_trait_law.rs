@@ -6,7 +6,6 @@
 // `Fused`, which `Wrap<T>` implements generically, is checked at the instance `Wrap<bool>` that
 // `main` uses. There `next` yields 1, which the law excludes, whatever relation is inferred.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     #[thrust_macros::predicate(derived)]
     fn produces(self, item: isize) -> bool;
@@ -34,7 +33,6 @@ impl<T: Model> Iter for Wrap<T> {
     }
 }
 
-#[thrust_macros::context]
 trait Fused: Iter {
     #[thrust_macros::law]
     #[thrust_macros::ensures(Self::produces(*a, x) ==> x == 0)]

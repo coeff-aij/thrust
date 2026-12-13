@@ -17,7 +17,6 @@ impl Model for Run {
 
 // `Fn` rather than `FnMut`: the closure has no state to project, so the accumulator
 // chain needs no prophecy, only the closure's own pre/postcondition.
-#[thrust_macros::context]
 #[thrust_macros::requires(
     n >= 0
         && (*r).0.len() == 0

@@ -5,7 +5,6 @@ use thrust_models::Model;
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::{exists, forall};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -38,7 +37,6 @@ impl<I: Model, F> Model for Map<I, F> {
 // output to a concrete `i64` (rather than an impl-only `B: Model` that never
 // appears in `Map<I, F>`'s own type arguments) removes the type parameter that
 // panicked when a call site tried to resolve it.
-#[thrust_macros::context]
 impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
 {
     type Item = i64;

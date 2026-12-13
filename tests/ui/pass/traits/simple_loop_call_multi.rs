@@ -2,7 +2,6 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_models::{FnParam, Model};
-#[thrust_macros::context]
 trait A {
     #[thrust_macros::requires(Self::p(*self))]
     #[thrust_macros::ensures(Self::p(!self))]
@@ -15,7 +14,6 @@ trait A {
     fn p(self) -> bool;
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(T::p(*x) && n > 0)]
 #[thrust_macros::ensures(T::p(!x))]
 fn repeat<T: A>(x: &mut T, n: u64) {
@@ -37,7 +35,6 @@ impl Model for X {
     type Ty = X;
 }
 
-#[thrust_macros::context]
 impl A for X {
     fn f(&mut self) {
         self.0 += 1
@@ -60,7 +57,6 @@ impl Model for Y {
     type Ty = Y;
 }
 
-#[thrust_macros::context]
 impl A for Y {
     fn f(&mut self) {
         self.0 += 1

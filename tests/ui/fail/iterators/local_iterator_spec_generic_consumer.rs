@@ -28,7 +28,6 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
@@ -62,7 +61,6 @@ impl IteratorSpec for Counter {
     }
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(iter))]
 #[thrust_macros::ensures(exists(|last: I::Ty| exists(|fin: I::Ty|
     I::produces(iter, result, last) && I::completed(Mut::new(last, fin)))))]

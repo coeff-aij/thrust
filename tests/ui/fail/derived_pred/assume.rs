@@ -3,7 +3,6 @@
 // Rejected, not Unsat. An `assume!` with `produces` in it states a relation the inferred one need
 // not be: the solver could choose `produces` to make it false and `main`'s assertion unreachable.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

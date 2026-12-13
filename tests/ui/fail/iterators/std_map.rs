@@ -12,7 +12,6 @@
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::forall;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(forall(|c: Closure<F>, x: Int| !(0 <= x && x < 1000) || thrust_macros::pre!(c(x))))]
 #[thrust_macros::requires(forall(|c: Closure<F>, d: Closure<F>, x: Int, y: Int| !thrust_macros::post!(Mut::new(c, d)(x), y) || y == x * 2))]
 #[thrust_macros::ensures(result == 10)]

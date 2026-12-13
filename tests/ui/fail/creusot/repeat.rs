@@ -20,7 +20,6 @@ impl<A: Model> Model for Repeat<A> {
     type Ty = Repeat<<A as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<A: Clone + Model> Iterator for Repeat<A> {
     type Item = A;
 

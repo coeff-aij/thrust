@@ -4,7 +4,6 @@
 // Rejected, not Unsat. A trusted contract has `produces` in a premise: a statement of a relation
 // the inferred one need not be, which could make `main`'s assertion unreachable.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

@@ -5,7 +5,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Pos
 where
     Self: Model,
@@ -31,7 +30,6 @@ impl Model for Spin {
     type Ty = Spin;
 }
 
-#[thrust_macros::context]
 impl Pos for Spin {
     #[thrust_macros::predicate]
     fn pos(self) -> bool {
@@ -56,7 +54,6 @@ impl Model for Helped {
     type Ty = Helped;
 }
 
-#[thrust_macros::context]
 impl Pos for Helped {
     #[thrust_macros::predicate]
     fn pos(self) -> bool {

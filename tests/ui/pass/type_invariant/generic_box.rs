@@ -7,7 +7,6 @@
 // contract of `g` is inferred, so at `C` it can require that invariant; a written contract at `T`
 // cannot state it (`fail/type_invariant/generic_box.rs`).
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(result <= 100)]
     fn bump(&mut self) -> u32;
@@ -21,7 +20,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

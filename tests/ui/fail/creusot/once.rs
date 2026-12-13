@@ -16,7 +16,6 @@ impl<T: Model> Model for Once<T> {
     type Ty = Once<<T as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<T: Model> Iterator for Once<T> {
     type Item = T;
 

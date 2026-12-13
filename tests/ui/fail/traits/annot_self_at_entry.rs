@@ -26,7 +26,6 @@ impl<I: Model> Model for Wrap<I> {
     type Ty = Wrap<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Wrap<I>
 where
     I: Model,

@@ -5,7 +5,6 @@
 // The `for` desugaring's own variables do not capture the body's: `iter` in the body is the
 // function's, while the invariant's `iter` is the loop's iterator.
 use thrust_models::Ghost;
-#[thrust_macros::context]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(true)]
 fn f(v: &Vec<i64>) {

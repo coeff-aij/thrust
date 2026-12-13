@@ -7,7 +7,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait P: Model + Sized {
     #[thrust_macros::predicate]
     fn p(self) -> bool;
@@ -17,7 +16,6 @@ trait P: Model + Sized {
     fn l(a: &Self);
 }
 
-#[thrust_macros::context]
 impl<'x> P for &'x mut i64 {
     #[thrust_macros::predicate]
     fn p(self) -> bool {

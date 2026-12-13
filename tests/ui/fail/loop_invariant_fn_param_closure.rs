@@ -13,7 +13,6 @@ use thrust_models::forall;
 // replaces the inferred loop predicate rather than extending it.
 #[thrust_macros::requires(forall(|x: i64| thrust_macros::pre!(f(x))))]
 #[thrust_macros::ensures((n > 0) ==> thrust_macros::post!(f(n - 1), result))]
-#[thrust_macros::context]
 fn last_apply<F>(f: F, n: i64) -> i64
 where
     F: Fn(i64) -> i64,
@@ -35,7 +34,6 @@ where
 
 // A capture-free closure is null (singleton) sorted; comparing its identity
 // must collapse to a canonical value rather than ICE during clause building.
-#[thrust_macros::context]
 fn unchanged<F>(mut f: F)
 where
     F: FnMut(i64) -> i64,

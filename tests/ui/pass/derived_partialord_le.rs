@@ -13,7 +13,6 @@ impl Model for P {
 }
 
 // The derived order compares the fields in order.
-#[thrust_macros::context]
 impl PartialOrdSpec for P {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {

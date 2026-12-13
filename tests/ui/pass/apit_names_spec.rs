@@ -2,13 +2,11 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-#[thrust_macros::context]
 trait Positive {
     #[thrust_macros::predicate]
     fn holds(self) -> bool;
 }
 
-#[thrust_macros::context]
 impl Positive for i64 {
     #[thrust_macros::predicate]
     fn holds(self) -> bool {

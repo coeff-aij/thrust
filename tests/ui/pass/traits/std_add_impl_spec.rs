@@ -12,7 +12,6 @@ impl Model for Size {
     type Ty = Size;
 }
 
-#[thrust_macros::context]
 impl std::ops::Add for Size {
     type Output = Size;
 

@@ -33,7 +33,6 @@ fn host() -> i64 {
 
 struct Shape;
 
-#[thrust_macros::context]
 impl Shape {
     #[thrust::reveal(crate::bounds::big)]
     #[thrust_macros::requires(true)]

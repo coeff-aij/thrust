@@ -17,7 +17,6 @@ impl<T: Model, B: Model> Model for History<T, B> {
     type Ty = (Seq<<T as Model>::Ty>, Seq<<B as Model>::Ty>);
 }
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 

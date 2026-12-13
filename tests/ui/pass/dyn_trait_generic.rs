@@ -4,7 +4,6 @@
 
 // A function generic over `T: ?Sized + Shape` used at a sized type.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;

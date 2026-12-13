@@ -7,7 +7,6 @@
 // nowhere but through `apply`'s analysis over `F`, which is therefore emitted: there the assertion
 // fails, as an arbitrary closure may return 0 at 1.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Ap {
     #[thrust_macros::requires(thrust_macros::pre!(f(1)))]
     #[thrust_macros::ensures(true)]

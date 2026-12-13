@@ -13,7 +13,6 @@ fn rel<A: Clone>(x: A, y: A) -> bool {
 
 struct S<T>(T);
 
-#[thrust_macros::context]
 impl<T: Model> S<T> {
     fn m<'a, U: Clone + Model>(_t: T, _r: &'a i32, u: U) -> U {
         let g = thrust_macros::closure!(

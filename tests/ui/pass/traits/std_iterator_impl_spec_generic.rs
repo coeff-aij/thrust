@@ -18,7 +18,6 @@ where
     type Ty = (<T as Model>::Ty, Int);
 }
 
-#[thrust_macros::context]
 impl<T> Iterator for Wrap<T>
 where
     T: Model + Copy,

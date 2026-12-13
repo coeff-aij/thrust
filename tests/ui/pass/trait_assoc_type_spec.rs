@@ -2,7 +2,6 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 use thrust_models::{exists, Model};
-#[thrust_macros::context]
 trait Source {
     type Item;
 
@@ -22,7 +21,6 @@ impl Model for S {
     type Ty = S;
 }
 
-#[thrust_macros::context]
 impl Source for S {
     type Item = i64;
 

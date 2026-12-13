@@ -4,7 +4,6 @@
 // Rejected, not Unsat. An extern specification of a foreign function assumes `produces` in a
 // premise: no body of the crate proves it.
 use thrust_models::forall;
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

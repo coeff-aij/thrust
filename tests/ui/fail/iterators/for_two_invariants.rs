@@ -6,7 +6,6 @@
 // desugared loop's `iter`. The second does not hold on entry, and nothing else fails when it is
 // assumed there.
 use thrust_models::FnParam;
-#[thrust_macros::context]
 #[thrust_macros::requires(n >= 0)]
 #[thrust_macros::ensures(result == n)]
 fn count(n: i64) -> i64 {

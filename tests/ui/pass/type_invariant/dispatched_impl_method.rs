@@ -5,7 +5,6 @@ use thrust_models::Model;
 // `g` calls `take` at `T`; at `S` that runs `S::take` at `U := C`, analyzed there, which calls
 // `C::bump` on the field of a `W<C>`. `W<C>`'s own invariant states the field's, so the contract
 // at `U := C` requires it (without it, `fail/type_invariant/dispatched_impl_method.rs`).
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(result <= 100)]
     fn bump(&mut self) -> u32;
@@ -16,7 +15,6 @@ struct C {
 impl Model for C {
     type Ty = Self;
 }
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
@@ -32,7 +30,6 @@ struct W<U>(U);
 impl<U: Model> Model for W<U> {
     type Ty = U::Ty;
 }
-#[thrust_macros::context]
 impl Invariant for W<C> {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {
@@ -44,7 +41,6 @@ struct S;
 impl Model for S {
     type Ty = ();
 }
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result <= 100)]

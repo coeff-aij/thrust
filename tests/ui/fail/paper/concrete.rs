@@ -4,14 +4,13 @@
 
 // The pass test of the same name with `count`'s postcondition `result > 0`, which Section 2
 // says has no solution: the empty range exits the loop with `n == 0`.
-use thrust_macros::{context, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::{forall, Model};
 
 #[derive(PartialEq)]
 struct Range { start: i64, end: i64 }
 impl Model for Range { type Ty = Range; }
 
-#[context]
 impl Range {
     #[ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
     #[ensures(forall(|i| result == Some(i) ==> (*self).start < (*self).end

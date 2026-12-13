@@ -9,7 +9,6 @@ use thrust_models::Model;
 // of the same value. The law is proved by each impl and assumed in `other`; without it the
 // query is unsatisfiable (fail/traits/two_distinct.rs), and an impl whose two predicates
 // coincide is refuted (fail/traits/two_distinct_impl.rs).
-#[thrust_macros::context]
 trait Two
 where
     Self: Model + Sized,
@@ -45,7 +44,6 @@ impl Model for V {
     type Ty = V;
 }
 
-#[thrust_macros::context]
 impl Two for V {
     #[thrust_macros::predicate]
     fn is_a(self) -> bool {

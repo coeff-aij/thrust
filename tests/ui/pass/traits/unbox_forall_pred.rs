@@ -4,7 +4,6 @@
 
 // The twin of `fail/traits/unbox_forall_pred.rs`: the box holds `x`, of which `ok` holds.
 
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::predicate]
     fn ok(self) -> bool;

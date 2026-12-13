@@ -23,7 +23,6 @@ fn take_max<'a>(ma: &'a mut u32, mb: &'a mut u32) -> &'a mut u32 {
     if *ma >= *mb { ma } else { mb }
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(I::inv(it))]
 #[thrust_macros::ensures(exists(|prod: Seq<<I::Item as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
     I::produces(it, prod, done) && I::completed(Mut::new(done, fin))

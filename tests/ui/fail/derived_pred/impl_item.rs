@@ -3,7 +3,6 @@
 
 // Rejected. `#[thrust_macros::predicate(derived)]` on an impl's item rather than the trait's.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     #[thrust_macros::predicate(derived)]
     fn produces(self, item: isize) -> bool;

@@ -32,7 +32,6 @@ impl<I: Iterator, F> Model for Map<I, F> {
     type Ty = (<I as Model>::Ty, Closure<F>, Seq<<<I as Iterator>::Item as Model>::Ty>);
 }
 
-#[thrust_macros::context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>) -> B>
     Iterator for Map<I, F>
 {
@@ -87,7 +86,6 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item a
     }
 }
 
-#[thrust_macros::context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>) -> B>
     Map<I, F>
 {
@@ -131,7 +129,6 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item a
 
 // The type invariant Creusot checks of the result is stated as `ensures`, with the inner
 // iterator's, which Creusot assumes of `iter`, as `requires`.
-#[thrust_macros::context]
 #[thrust_macros::requires(I::invariant(iter))]
 #[thrust_macros::requires(forall(|e: <<I as Iterator>::Item as Model>::Ty| forall(|i2: <I as Model>::Ty|
     !I::produces(iter, Seq::singleton(e), i2) || thrust_macros::pre!(func(e, Seq::<<<I as Iterator>::Item as Model>::Ty>::empty())))))]

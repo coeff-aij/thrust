@@ -6,7 +6,6 @@
 // `Take<Take<Range>>` fails two instantiations down.
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
@@ -28,7 +27,6 @@ impl<I: Model> Model for Take<I> {
     type Ty = Take<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Take<I>
 where
     I: Iterator + Model,
@@ -65,7 +63,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 

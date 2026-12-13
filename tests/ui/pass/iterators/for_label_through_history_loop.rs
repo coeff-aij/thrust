@@ -8,7 +8,6 @@
 use thrust_models::FnParam;
 use core::ops::Range;
 
-#[thrust_macros::context]
 #[thrust_macros::requires(n >= 0)]
 #[thrust_macros::ensures(result >= 0)]
 fn f(n: i64) -> i64 {

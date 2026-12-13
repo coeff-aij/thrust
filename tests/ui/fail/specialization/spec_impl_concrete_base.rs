@@ -18,7 +18,6 @@ impl<T> Model for W<T> {
     type Ty = W<T>;
 }
 
-#[thrust_macros::context]
 trait Lim: Model {
     #[thrust_macros::predicate]
     fn lim(x: i64) -> bool;
@@ -32,7 +31,6 @@ trait Lim: Model {
     fn base_bound(x: i64);
 }
 
-#[thrust_macros::context]
 impl<T: Model> Lim for W<T> {
     #[thrust_macros::predicate]
     default fn lim(x: i64) -> bool {
@@ -48,7 +46,6 @@ impl<T: Model> Lim for W<T> {
 }
 
 // Takes `base` and its law from the impl it specializes.
-#[thrust_macros::context]
 impl<T: Model + Fast> Lim for W<T> {
     #[thrust_macros::predicate]
     fn lim(x: i64) -> bool {

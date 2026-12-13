@@ -17,7 +17,6 @@ mod bounds {
 mod shapes {
     pub struct Shape;
 
-    #[thrust_macros::context]
     impl Shape {
         #[thrust_macros::predicate]
         #[thrust::opaque]

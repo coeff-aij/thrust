@@ -1,7 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Double {
     // Support annotations in trait definitions
     #[thrust_macros::predicate]
@@ -22,7 +21,6 @@ impl Model for A {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Double for A {
     #[thrust_macros::predicate]
     fn is_double(self, doubled: Self) -> bool {
@@ -44,7 +42,6 @@ impl Model for B {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Double for B {
     // self.x * 3 (this isn't actually doubled!) does not comply with the trait.
     #[thrust_macros::predicate]

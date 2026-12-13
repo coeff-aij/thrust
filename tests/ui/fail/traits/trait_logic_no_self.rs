@@ -3,7 +3,6 @@
 use thrust_models::Model;
 // As the pass twin, with `eval` returning `x + 1`: at the impl, `Self::score` is the impl's
 // `x`, which `eval` does not meet.
-#[thrust_macros::context]
 trait Score {
     #[thrust_macros::logic]
     fn score(x: i32) -> i32;
@@ -17,7 +16,6 @@ impl Model for Lin {
     type Ty = ();
 }
 
-#[thrust_macros::context]
 impl Score for Lin {
     #[thrust_macros::logic]
     fn score(x: i32) -> i32 {

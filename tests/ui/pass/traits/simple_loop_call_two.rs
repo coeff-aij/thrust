@@ -6,7 +6,6 @@
 // implementations whose predicates differ (`x > 0` and `x < 0`); each call uses the contract of
 // `target` with `T::p` replaced by that implementation's definition.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait A {
     #[thrust_macros::requires(Self::p(x))]
     #[thrust_macros::ensures(Self::p(result))]
@@ -36,7 +35,6 @@ impl Model for Pos {
     type Ty = Pos;
 }
 
-#[thrust_macros::context]
 impl A for Pos {
     fn f(&self, x: i64) -> i64 {
         x + 1
@@ -55,7 +53,6 @@ impl Model for Neg {
     type Ty = Neg;
 }
 
-#[thrust_macros::context]
 impl A for Neg {
     fn f(&self, x: i64) -> i64 {
         x - 1

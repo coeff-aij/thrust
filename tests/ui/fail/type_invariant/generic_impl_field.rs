@@ -4,7 +4,6 @@
 // A generic impl calls `bump` on its field at `T`. At `W<C>` its body is analyzed again, where the
 // call runs `C::bump`, which assumes the invariant of the field.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(result <= 100)]
     fn bump(&mut self) -> u32;
@@ -18,7 +17,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

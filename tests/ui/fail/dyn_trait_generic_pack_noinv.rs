@@ -4,7 +4,6 @@
 
 // The trait's contract gives at least 3 sides through the trait object, not 4.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
     #[thrust_macros::ensures(result >= 3)]
     fn sides(&self) -> u32;

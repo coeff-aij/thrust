@@ -6,7 +6,6 @@
 
 pub struct S<F>(F);
 
-#[thrust_macros::context]
 impl<F: Fn(i32)> S<F> {
     #[thrust_macros::predicate]
     fn ok(f: F, x: i32) -> bool {

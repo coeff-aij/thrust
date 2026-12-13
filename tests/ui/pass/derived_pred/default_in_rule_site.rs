@@ -5,7 +5,6 @@
 // A default method concluding `produces` of any item, called from `next` with each instance
 // analyzed: the inferred relation includes every pair. Accepted, as `client_requires`.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

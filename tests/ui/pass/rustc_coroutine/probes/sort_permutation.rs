@@ -17,7 +17,6 @@ type USize = UInt;
 // contracts (`closure!`) require that field in bounds and, for the `End` key's subtractions, its
 // niche within it, and `alignment_group_key` requires nothing. The keys keep rustc's pattern
 // `|&x|`, with the type `closure!` asks for. `Idx` is the case study's, without `index_logic`.
-#[thrust_macros::context]
 trait Idx: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
@@ -36,7 +35,6 @@ where
     fn index(self) -> usize;
 }
 
-#[thrust_macros::context]
 impl Idx for u32 {
     #[thrust_macros::predicate]
     fn can_new(idx: USize) -> bool {
@@ -106,7 +104,6 @@ impl Model for NicheBias {
 // The order is the identity on entry, and every field's niche lies within the field, which the
 // `End` key's subtractions need (`layout_pre`). `max_field_align` and `largest_niche_size` are the
 // maxima rustc computes over `fields_excluding_tail` before the sort.
-#[thrust_macros::context]
 #[thrust_macros::requires(
     in_memory_order.len() == (*fields).len()
         && (kind != StructKind::MaybeUnsized || (*fields).len() > 0)

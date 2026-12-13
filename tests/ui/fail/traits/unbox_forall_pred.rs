@@ -6,7 +6,6 @@
 // so `ok` of `x` says nothing of `ok` of `Box::new(x)`. They stay two after `Box` is read as its
 // content.
 
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::predicate]
     fn ok(self) -> bool;

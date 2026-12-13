@@ -10,7 +10,6 @@ impl<F> Model for Holder<F> {
     type Ty = Holder<Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> Holder<F> {
     #[thrust_macros::requires(x > 0)]
     #[thrust_macros::ensures(result > 0)]

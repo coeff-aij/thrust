@@ -9,7 +9,6 @@ use thrust_models::FnParam;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Ghost};
 
-#[thrust_macros::context]
 #[thrust_macros::requires(forall(|i: Int| !(0 <= i && i < v.len()) || v[i] > 0))]
 #[thrust_macros::ensures(true)]
 fn all_pos_cloned(v: &Vec<i64>) {

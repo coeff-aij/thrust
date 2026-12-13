@@ -12,7 +12,6 @@ impl Model for Fz {
     type Ty = Fz;
 }
 
-#[thrust_macros::context]
 impl Fz {
     #[thrust_macros::ensures((*self).iter == None ==> (!self).iter == None)]
     #[thrust_macros::ensures(forall(|v| (*self).iter == Some(v) ==> (!self).iter == Some(v + 1)))]

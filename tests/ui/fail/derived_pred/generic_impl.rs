@@ -5,7 +5,6 @@
 // predicate out: each instance needs a relation of its own, which only analyzing the impl at each
 // instance gives (`THRUST_PER_INSTANCE_GENERICS=1`, `generic_law_instance.rs`).
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Iter {
     type Item;
 

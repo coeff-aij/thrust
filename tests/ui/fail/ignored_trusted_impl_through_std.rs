@@ -23,7 +23,6 @@ impl<T: Model> Model for W<T> {
     type Ty = W<T::Ty>;
 }
 
-#[thrust_macros::context]
 impl<T: PartialEq + Model> PartialEq for W<T> {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]

@@ -32,7 +32,6 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
@@ -66,7 +65,6 @@ impl IteratorSpec for Counter {
     }
 }
 
-#[thrust_macros::context]
 #[thrust_macros::requires(n >= 0)]
 #[thrust_macros::ensures(2 * result == n * (n - 1))]
 fn sum(n: i64) -> i64 {

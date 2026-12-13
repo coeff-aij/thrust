@@ -7,7 +7,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Tagged
 where
     Self: Model,
@@ -34,7 +33,6 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = Wrap<T::Ty>;
 }
 
-#[thrust_macros::context]
 trait Helper {
     #[thrust_macros::lemma]
     #[thrust_macros::requires(false)]
@@ -44,7 +42,6 @@ trait Helper {
 
 struct X;
 
-#[thrust_macros::context]
 impl Helper for X {
     #[thrust_macros::lemma]
     #[thrust_macros::requires(true)]

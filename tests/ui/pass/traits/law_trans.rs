@@ -6,7 +6,6 @@ use thrust_models::Model;
 // A trait law: `le_trans` has no body in the trait, each impl proves it with an empty body,
 // and wherever the trait's predicates are used through a type parameter the law is a premise.
 // `chain` is generic and needs transitivity, which nothing but the law supplies.
-#[thrust_macros::context]
 trait Le
 where
     Self: Model,
@@ -39,7 +38,6 @@ impl Model for V {
     type Ty = V;
 }
 
-#[thrust_macros::context]
 impl Le for V {
     #[thrust_macros::predicate]
     fn le(self, o: Self) -> bool {

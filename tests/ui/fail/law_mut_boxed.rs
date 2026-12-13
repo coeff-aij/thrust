@@ -5,7 +5,6 @@
 
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait L: Model {
     #[thrust_macros::predicate]
     fn p(self) -> bool;

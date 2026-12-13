@@ -5,7 +5,6 @@
 // With an invariant on `C`, `get` does not ensure it (its borrow outlives the call), and calls
 // through the trait object would assume it after `*d.get() = 1`, so packing `C` is rejected.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     #[thrust_macros::ensures(true)]
     fn get(&mut self) -> &mut u32;
@@ -22,7 +21,6 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
     #[thrust_macros::predicate]
     fn invariant(self) -> bool {

@@ -5,7 +5,6 @@
 // `produces` in a premise; a trusted generic contract names only `I::bounded`, assumed inside the
 // verified generic `via`, which `main` calls at `Small`.
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
@@ -28,7 +27,6 @@ impl Model for Small {
     type Ty = Small;
 }
 
-#[thrust_macros::context]
 impl Iter for Small {
     type Item = isize;
 

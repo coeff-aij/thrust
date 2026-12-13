@@ -15,7 +15,6 @@ use thrust_models::{exists, forall, Ghost, Model};
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -54,7 +53,6 @@ where
 
 // `vec::IntoIter<u32>` as an iterator of the local spec; `next` is std's, through its extern spec,
 // and the predicates are std.rs's `IteratorSpec` ones for it.
-#[thrust_macros::context]
 impl Iterator for std::vec::IntoIter<u32> {
     type Item = u32;
 
@@ -81,7 +79,6 @@ impl Iterator for std::vec::IntoIter<u32> {
 // `Extend<A>` reduced to `extend` over `&mut I` (the same shape as `from_iter` in
 // `creusot/collect.rs`): `self` ends as its entry value followed by what `iter`
 // produced before it was completed.
-#[thrust_macros::context]
 trait Extend<A: Model>: Sized
 where
     Self: Model<Ty = Seq<<A as Model>::Ty>>,
@@ -98,7 +95,6 @@ where
         <I as Model>::Ty: Model<Ty = <I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl Extend<u32> for Vec<u32> {
     fn extend<I: Iterator<Item = u32> + Model>(&mut self, iter: &mut I)
     where

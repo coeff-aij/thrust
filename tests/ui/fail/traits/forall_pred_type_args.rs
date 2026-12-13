@@ -8,7 +8,6 @@
 // `<T as Model>::Ty`, which `C` and its model `D` define differently, and `Tr::ok` at `Ch<'+'>` and
 // at `Ch<'-'>`, whose const arguments differ only in characters a symbol cannot hold.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Tr {
     #[thrust_macros::predicate]
     fn ok(self) -> bool;
@@ -20,7 +19,6 @@ impl Model for A {
     type Ty = A;
 }
 
-#[thrust_macros::context]
 impl Tr for (A, u8) {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {
@@ -28,7 +26,6 @@ impl Tr for (A, u8) {
     }
 }
 
-#[thrust_macros::context]
 impl Tr for (A, i32) {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {
@@ -47,7 +44,6 @@ impl Model for D {
     type Ty = D;
 }
 
-#[thrust_macros::context]
 impl Tr for C {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {
@@ -55,7 +51,6 @@ impl Tr for C {
     }
 }
 
-#[thrust_macros::context]
 impl Tr for D {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {
@@ -69,7 +64,6 @@ impl<const X: char> Model for Ch<X> {
     type Ty = Ch<X>;
 }
 
-#[thrust_macros::context]
 impl Tr for (A, Ch<'+'>) {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {
@@ -77,7 +71,6 @@ impl Tr for (A, Ch<'+'>) {
     }
 }
 
-#[thrust_macros::context]
 impl Tr for (A, Ch<'-'>) {
     #[thrust_macros::predicate]
     fn ok(self) -> bool {
