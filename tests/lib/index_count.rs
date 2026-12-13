@@ -85,14 +85,6 @@ pub fn l4_all<S: IndexSeq>(s: Ghost<S>, k: usize) {
     }
 }
 
-/// L4 for one index.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(distinct::<S>(s, k))]
-#[thrust_macros::ensures(occ::<S>(x, s, k) <= 1)]
-pub fn l4<S: IndexSeq>(x: usize, s: Ghost<S>, k: usize) {
-    l4_all(s, k);
-}
-
 /// No index is below 0.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
@@ -164,7 +156,7 @@ pub fn below_at_least<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
     if b < n {
         below_at_least(s, n, b + 1);
         l3(s, n, b);
-        l4(b, s, n);
+        l4_all(s, n);
     } else {
         all_below(s, n, b);
     }
@@ -173,12 +165,12 @@ pub fn below_at_least<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
 /// An index that the first `k` entries count is the index of one of them.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(
+#[thrust_macros::ensures(forall(|x: USize|
     occ::<S>(x, s, k) >= 1 ==> exists(|j: USize| 0 <= j && j < k && S::at(s, j) == x)
-)]
-pub fn occurs<S: IndexSeq>(x: usize, s: Ghost<S>, k: usize) {
+))]
+pub fn occurs<S: IndexSeq>(s: Ghost<S>, k: usize) {
     if k > 0 {
-        occurs(x, s, k - 1);
+        occurs(s, k - 1);
     }
 }
 
@@ -196,7 +188,7 @@ pub fn index_occurs<S: IndexSeq>(s: Ghost<S>, n: usize, i: usize) {
     l4_all(s, n);
     l5(s, n, i);
     l3(s, n, i);
-    occurs(i, s, n);
+    occurs(s, n);
 }
 
 /// The pigeonhole principle: `n` distinct indices below `n` hold every index below `m <= n`.

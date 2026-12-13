@@ -15,6 +15,10 @@ use crate::case_study::USize;
 use crate::rustc_index::{Idx, IndexVec};
 use crate::IteratorSpec;
 
+/// The iterator the per-variant closure of `layout()` builds: the entries of a list that a predicate
+/// keeps, mapped.
+type SelectedMap<'a, L, P, M> = Map<Filter<core::slice::Iter<'a, L>, P>, M>;
+
 /// The locals below `k` whose class in `a` is `e`.
 #[thrust_macros::logic]
 #[thrust_macros::variant(k)]
@@ -279,7 +283,7 @@ pub fn selects_base<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model
 #[thrust_macros::lemma]
 #[thrust::reveal(selects)]
 pub fn filter_selects<'a, J, L, K, T, P, M, B>(
-    it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>,
+    it: &SelectedMap<'a, L, P, M>,
     fields: &'a IndexVec<J, L>,
     a: &IndexVec<K, T>,
     e: &T,
@@ -339,12 +343,12 @@ pub fn selection_of_intro<J: Idx + thrust_models::Model, L: Idx + thrust_models:
 #[thrust_macros::requires(forall(|f1: Closure<M>, f2: Closure<M>, x: &<L as thrust_models::Model>::Ty, b: <B as thrust_models::Model>::Ty|
     !(thrust_macros::hist_inv!((*it).1, f1) && thrust_macros::post!(Mut::new(f1, f2)(x), b))
         || b == (*l)[L::index_logic(*x)]))]
-#[thrust_macros::ensures(forall(|v: Seq<<B as thrust_models::Model>::Ty>, o: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty|
-    !<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, o)
+#[thrust_macros::ensures(forall(|v: Seq<<B as thrust_models::Model>::Ty>, o: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty|
+    !<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, o)
         || selection_of::<J, L, K, T, B>(&v, *fields, *a, *e, l)))]
 #[thrust_macros::lemma]
 pub fn map_selected_entries<'a, J, L, K, T, P, M, B>(
-    it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>,
+    it: &SelectedMap<'a, L, P, M>,
     fields: &'a IndexVec<J, L>,
     a: &IndexVec<K, T>,
     e: &T,
@@ -362,10 +366,10 @@ pub fn map_selected_entries<'a, J, L, K, T, P, M, B>(
     selection_of_intro(fields, a, e, l);
     // The `ensures`, checked at the call's witness.
     thrust_macros::proof_assert!(
-        |it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>, fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T,
+        |it: &SelectedMap<'a, L, P, M>, fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T,
             l: &crate::rustc_index::IndexSlice<L, B>|
-            forall(|v: Seq<<B as thrust_models::Model>::Ty>, o: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty|
-                !<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, o)
+            forall(|v: Seq<<B as thrust_models::Model>::Ty>, o: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty|
+                !<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, o)
                     || selection_of::<J, L, K, T, B>(&v, *fields, *a, *e, l))
     );
 }
@@ -448,7 +452,7 @@ pub fn map_exact<J: Idx + thrust_models::Model, L: Idx + thrust_models::Model, K
         || exists(|j: Int| 0 <= j && j < w.len() && f[j] == p)))]
 #[thrust_macros::lemma]
 pub fn filter_covers_passed<'a, J, L, K, T, P, M, B>(
-    it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>,
+    it: &SelectedMap<'a, L, P, M>,
     fields: &'a IndexVec<J, L>,
     a: &IndexVec<K, T>,
     e: &T,
@@ -477,7 +481,7 @@ pub fn filter_covers_passed<'a, J, L, K, T, P, M, B>(
         || !((*a)[L::index_logic((*fields)[p])] == *e)))]
 #[thrust_macros::lemma]
 pub fn filter_rejects_rest<'a, J, L, K, T, P, M, B>(
-    it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>,
+    it: &SelectedMap<'a, L, P, M>,
     fields: &'a IndexVec<J, L>,
     a: &IndexVec<K, T>,
     e: &T,
@@ -507,7 +511,7 @@ pub fn filter_rejects_rest<'a, J, L, K, T, P, M, B>(
 #[thrust_macros::lemma]
 #[thrust::reveal(selects_all)]
 pub fn filter_selects_all<'a, J, L, K, T, P, M, B>(
-    it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>,
+    it: &SelectedMap<'a, L, P, M>,
     fields: &'a IndexVec<J, L>,
     a: &IndexVec<K, T>,
     e: &T,
@@ -533,13 +537,13 @@ pub fn filter_selects_all<'a, J, L, K, T, P, M, B>(
 #[thrust_macros::requires(forall(|s: Seq<&<L as thrust_models::Model>::Ty>, k: Int, r: bool|
     !(0 <= k && k < s.len() && Filter::<core::slice::Iter<'a, L>, P>::answers((*it).0.1, s, k, r))
         || r == ((*a)[L::index_logic(*s[k])] == *e)))]
-#[thrust_macros::ensures(forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty, fin: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty|
-    !(<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
-        && <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::completed(Mut::new(mid, fin)))
+#[thrust_macros::ensures(forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty, fin: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty|
+    !(<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
+        && <SelectedMap<'a, L, P, M> as IteratorSpec>::completed(Mut::new(mid, fin)))
         || v.len() == acc_cnt::<J, L, K, T>(*fields, *a, *e, (*fields).len())))]
 #[thrust_macros::lemma]
 pub fn map_count_exact<'a, J, L, K, T, P, M, B>(
-    it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>,
+    it: &SelectedMap<'a, L, P, M>,
     fields: &'a IndexVec<J, L>,
     a: &IndexVec<K, T>,
     e: &T,
@@ -557,10 +561,10 @@ pub fn map_count_exact<'a, J, L, K, T, P, M, B>(
     map_exact(fields, a, e, k);
     // The `ensures`, checked at the call's witness.
     thrust_macros::proof_assert!(
-        |it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>, fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T|
-            forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty, fin: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty|
-                !(<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
-                    && <Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::completed(Mut::new(mid, fin)))
+        |it: &SelectedMap<'a, L, P, M>, fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T|
+            forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty, fin: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty|
+                !(<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
+                    && <SelectedMap<'a, L, P, M> as IteratorSpec>::completed(Mut::new(mid, fin)))
                     || v.len() == acc_cnt::<J, L, K, T>(*fields, *a, *e, (*fields).len()))
     );
 }
@@ -572,19 +576,19 @@ pub fn map_count_exact<'a, J, L, K, T, P, M, B>(
 /// universally quantified, so the caller instantiates them with those of `collect`'s
 /// postcondition.
 // `inv` states the `pre!` of the two closures, which the call hands over.
-#[thrust_macros::requires(<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::inv(*it))]
+#[thrust_macros::requires(<SelectedMap<'a, L, P, M> as IteratorSpec>::inv(*it))]
 #[thrust_macros::requires((*it).0.0.0 == *fields && (*it).0.0.1 == 0 && k == (*fields).len() && n == (*a).len())]
 #[thrust_macros::requires(forall(|p: Int| !(0 <= p && p < (*fields).len()) || L::index_logic((*fields)[p]) < (*a).len()))]
 #[thrust_macros::requires(acc_distinct::<J, L, K, T>(*fields, *a, *e, (*fields).len()))]
 #[thrust_macros::requires(forall(|s: Seq<&<L as thrust_models::Model>::Ty>, k: Int, r: bool|
     !(0 <= k && k < s.len() && Filter::<core::slice::Iter<'a, L>, P>::answers((*it).0.1, s, k, r))
         || r == ((*a)[L::index_logic(*s[k])] == *e)))]
-#[thrust_macros::ensures(forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty|
-    !<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
+#[thrust_macros::ensures(forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty|
+    !<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
         || v.len() <= class_cnt::<K, T>(*a, (*a).len(), *e)))]
 #[thrust_macros::lemma]
 pub fn filter_count<'a, J, L, K, T, P, M, B>(
-    it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>,
+    it: &SelectedMap<'a, L, P, M>,
     fields: &'a IndexVec<J, L>,
     a: &IndexVec<K, T>,
     e: &T,
@@ -603,9 +607,9 @@ pub fn filter_count<'a, J, L, K, T, P, M, B>(
     selects_count(fields, a, e, k, n);
     // The `ensures`, checked at the call's witness.
     thrust_macros::proof_assert!(
-        |it: &Map<Filter<core::slice::Iter<'a, L>, P>, M>, a: &IndexVec<K, T>, e: &T|
-            forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <Map<Filter<core::slice::Iter<'a, L>, P>, M> as thrust_models::Model>::Ty|
-                !<Map<Filter<core::slice::Iter<'a, L>, P>, M> as IteratorSpec>::produces(*it, v, mid)
+        |it: &SelectedMap<'a, L, P, M>, a: &IndexVec<K, T>, e: &T|
+            forall(|v: Seq<<B as thrust_models::Model>::Ty>, mid: <SelectedMap<'a, L, P, M> as thrust_models::Model>::Ty|
+                !<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
                     || v.len() <= class_cnt::<K, T>(*a, (*a).len(), *e))
     );
 }
