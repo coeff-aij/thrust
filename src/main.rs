@@ -28,10 +28,19 @@ fn optimized_mir_enabled() -> bool {
     matches!(std::env::var("THRUST_OPTIMIZED_MIR").as_deref(), Ok("1"))
 }
 
+/// Whether `THRUST_CRATE_CONTEXT` is set to `1`: the driver then puts `#[thrust_macros::context]`
+/// on the items that need it (prototype, see `thrust::context_inject`).
+fn crate_context_enabled() -> bool {
+    matches!(std::env::var("THRUST_CRATE_CONTEXT").as_deref(), Ok("1"))
+}
+
 struct CompilerCalls {}
 
 impl Callbacks for CompilerCalls {
     fn config(&mut self, config: &mut Config) {
+        if crate_context_enabled() {
+            config.file_loader = Some(Box::new(thrust::context_inject::ContextInjectingLoader));
+        }
         let attrs = &mut config.opts.unstable_opts.crate_attr;
         attrs.push("feature(register_tool)".to_owned());
         attrs.push("feature(marker_trait_attr)".to_owned());
