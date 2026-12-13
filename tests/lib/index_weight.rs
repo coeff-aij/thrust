@@ -117,7 +117,7 @@ pub fn weight_l5<S: IndexSeq>(
 /// Entries all below `n` are all counted below `n`.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || S::at(s, j) < n))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || S::at(s, j) < n))]
 #[thrust_macros::ensures(weight_below::<S>(ts, s, k, n) == weight_at::<S>(ts, s, k))]
 pub fn weight_all_below<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, n: usize) {
     if k > 0 {
@@ -130,8 +130,8 @@ pub fn weight_all_below<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize,
 /// entries of `ts`, none of which is negative.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(forall(|x: USize| occ::<S>(x, s1, k1) + occ::<S>(x, s2, k2) <= 1))]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k1) || S::at(s1, j) < n))]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k2) || S::at(s2, j) < n))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k1) || S::at(s1, j) < n))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k2) || S::at(s2, j) < n))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= (ts)[x]))]
 #[thrust_macros::ensures(weight_at::<S>(ts, s1, k1) + weight_at::<S>(ts, s2, k2) <= weight_first(ts, n))]
 pub fn weight_at_le<S: IndexSeq>(
@@ -151,7 +151,7 @@ pub fn weight_at_le<S: IndexSeq>(
 /// none of the first `n` entries of `ts` is.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || S::at(s, j) < n))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || S::at(s, j) < n))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= (ts)[x]))]
 #[thrust_macros::ensures(0 <= weight_at::<S>(ts, s, k))]
 pub fn weight_at_nonneg<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, n: usize) {
@@ -163,7 +163,7 @@ pub fn weight_at_nonneg<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize,
 /// `weight_at_le` for `k` distinct entries.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(distinct::<S>(s, k))]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || S::at(s, j) < n))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || S::at(s, j) < n))]
 #[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= (ts)[x]))]
 #[thrust_macros::ensures(weight_at::<S>(ts, s, k) <= weight_first(ts, n))]
 pub fn weight_at_le_distinct<S: IndexSeq>(s: Ghost<S>, ts: Ghost<Seq<Int>>, k: usize, n: usize) {

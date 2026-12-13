@@ -46,7 +46,7 @@ pub fn cnt_ge<S: IndexSeq>(s: S, k: USize, b: USize) -> USize {
 /// The first `k` entries of `s` have distinct indices.
 #[thrust_macros::predicate]
 pub fn distinct<S: IndexSeq>(s: S, k: USize) -> bool {
-    forall(|i: Int, j: Int| {
+    forall(|i: USize, j: USize| {
         !(0 <= i && i < j && j < k) || S::at(s, i) != S::at(s, j)
     })
 }
@@ -142,7 +142,7 @@ pub fn permutation_split<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
 /// Entries all below `b` are all counted below `b`.
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || S::at(s, j) < b))]
+#[thrust_macros::requires(forall(|j: USize| !(0 <= j && j < k) || S::at(s, j) < b))]
 #[thrust_macros::ensures(cnt_lt::<S>(s, k, b) == k)]
 pub fn all_below<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
@@ -157,7 +157,7 @@ pub fn all_below<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
 #[thrust_macros::requires(
     b <= n
         && distinct::<S>(s, n)
-        && forall(|j: Int| !(0 <= j && j < n) || S::at(s, j) < n)
+        && forall(|j: USize| !(0 <= j && j < n) || S::at(s, j) < n)
 )]
 #[thrust_macros::ensures(cnt_lt::<S>(s, n, b) >= b)]
 pub fn below_at_least<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
@@ -174,7 +174,7 @@ pub fn below_at_least<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
 #[thrust_macros::lemma]
 #[thrust_macros::variant(k)]
 #[thrust_macros::ensures(
-    occ::<S>(x, s, k) >= 1 ==> exists(|j: Int| 0 <= j && j < k && S::at(s, j) == x)
+    occ::<S>(x, s, k) >= 1 ==> exists(|j: USize| 0 <= j && j < k && S::at(s, j) == x)
 )]
 pub fn occurs<S: IndexSeq>(x: usize, s: Ghost<S>, k: usize) {
     if k > 0 {
@@ -188,9 +188,9 @@ pub fn occurs<S: IndexSeq>(x: usize, s: Ghost<S>, k: usize) {
 #[thrust_macros::requires(
     i < n
         && distinct::<S>(s, n)
-        && forall(|j: Int| !(0 <= j && j < n) || S::at(s, j) < n)
+        && forall(|j: USize| !(0 <= j && j < n) || S::at(s, j) < n)
 )]
-#[thrust_macros::ensures(exists(|j: Int| 0 <= j && j < n && S::at(s, j) == i))]
+#[thrust_macros::ensures(exists(|j: USize| 0 <= j && j < n && S::at(s, j) == i))]
 pub fn index_occurs<S: IndexSeq>(s: Ghost<S>, n: usize, i: usize) {
     below_at_least(s, n, i + 1);
     l4_all(s, n);
@@ -205,10 +205,10 @@ pub fn index_occurs<S: IndexSeq>(s: Ghost<S>, n: usize, i: usize) {
 #[thrust_macros::requires(
     m <= n
         && distinct::<S>(s, n)
-        && forall(|j: Int| !(0 <= j && j < n) || S::at(s, j) < n)
+        && forall(|j: USize| !(0 <= j && j < n) || S::at(s, j) < n)
 )]
 #[thrust_macros::ensures(
-    forall(|i: Int| !(0 <= i && i < m) || exists(|j: Int| 0 <= j && j < n && S::at(s, j) == i))
+    forall(|i: Int| !(0 <= i && i < m) || exists(|j: USize| 0 <= j && j < n && S::at(s, j) == i))
 )]
 pub fn every_index_occurs<S: IndexSeq>(s: Ghost<S>, n: usize, m: usize) {
     if m > 0 {

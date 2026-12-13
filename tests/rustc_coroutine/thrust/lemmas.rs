@@ -7,6 +7,7 @@
 //! index below `n`, which `univariant_biased`'s memory order needs.
 
 use crate::thrust_models;
+use thrust_models::model::Int;
 use thrust_models::{forall, Ghost};
 
 use crate::case_study::index_lib::{IndexSeq, USize};
