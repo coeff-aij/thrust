@@ -118,5 +118,15 @@ items taken. std runs the `advance_by` loop only for unsized iterators; a `Sized
 compare an explicit ghost witness with the existential the invariant of `advance_by.rs` infers. The
 fail twins return an error one too small (`advance_by*`) or discard each item (`extend_desugared`).
 
+`generic/count_items.rs` and `generic/zero_all.rs` are generic forms of Creusot's iterator loops
+`slice_iter`, `vec_iter`, `sum_range` and `all_zero` (`examples/iterators/03_std_iterators.rs`,
+3620de437), derived from them and not Creusot's code: the loop is a function over
+`I: IteratorSpec` whose contract is stated through `produces` and `completed`, and the concrete
+loop is a client calling it at `slice::Iter`, `&Vec`'s iterator, `Range<isize>` or `slice::IterMut`,
+with Creusot's precondition and postcondition. `*_noinv.rs` drops the loop's `invariant!`, and the
+fail twins break a client's postcondition (`count_items.rs`) or write 1 instead of 0
+(`zero_all.rs`). `sum_range` returns `usize` where Creusot returns `isize`: the cast makes the goal
+time out at 60 s.
+
 Every case's probe programs are drafts,
 not yet verified or superseded by the files above: see [drafts/creusot/README.md](../../../../drafts/creusot/README.md).
