@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_models::{FnParam, model::UInt};
-// slow: RQ1 input, 42 s
+// slow: RQ1 input, 42 s; MapInv with hist_inv! by default: fail/creusot/map_ext.rs; no default test covers the produces_trans witnesses as source-level lemmas
 // counter_creusot with the `produces_trans` witnesses written as source-level lemmas, as Creusot's Why3 session gives them by hand.
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
