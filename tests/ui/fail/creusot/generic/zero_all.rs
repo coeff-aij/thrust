@@ -9,7 +9,7 @@
 // keeps its length and ends all zero, from std.rs's `IteratorSpec` of `IterMut` alone.
 // Fail twin: the loop writes 1.
 use thrust_models::model::{Int, Mut, Seq, UInt};
-use thrust_models::{exists, forall, FnParam, Ghost, Model};
+use thrust_models::{exists, forall, Ghost, Model};
 
 #[thrust_macros::context]
 #[thrust_macros::requires(I::inv(it))]
@@ -18,9 +18,8 @@ use thrust_models::{exists, forall, FnParam, Ghost, Model};
         && forall(|i: Int| 0 <= i && i < prod.len() ==> !prod[i] == 0)))]
 pub fn zero_all<'a, I: IteratorSpec<Item = &'a mut usize>>(it: I) {
     for x in it {
-        thrust_macros::invariant!(|iter: I, iter_old: Ghost<I>, produced: Ghost<Seq<Mut<UInt>>>, it: FnParam<I>|
-            iter_old == it.at_entry()
-                && forall(|i: Int| 0 <= i && i < produced.len() ==> !produced[i] == 0));
+        thrust_macros::invariant!(|iter: I, produced: Ghost<Seq<Mut<UInt>>>|
+            forall(|i: Int| 0 <= i && i < produced.len() ==> !produced[i] == 0));
         *x = 1;
     }
 }

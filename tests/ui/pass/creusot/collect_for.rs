@@ -9,7 +9,7 @@
 // Creusot's ensures also has `resolve(^done)`, which is not stated here: Thrust's specifications
 // have no `resolve` predicate, and the client does not use it.
 use thrust_models::model::{Int, Mut, Seq};
-use thrust_models::{exists, forall, FnParam, Ghost, Model};
+use thrust_models::{exists, forall, Ghost, Model};
 
 #[thrust_macros::context]
 #[thrust_macros::requires(I::inv(it))]
@@ -21,8 +21,8 @@ where
 {
     let mut res = Vec::new();
     for x in it {
-        thrust_macros::invariant!(|iter: I, iter_old: Ghost<I>, produced: Ghost<Seq<<I::Item as Model>::Ty>>, res: Vec<I::Item>, it: FnParam<I>|
-            iter_old == it.at_entry() && res == produced);
+        thrust_macros::invariant!(|iter: I, produced: Ghost<Seq<<I::Item as Model>::Ty>>, res: Vec<I::Item>|
+            res == produced);
         res.push(x);
     }
     res

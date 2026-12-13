@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // An inner loop's invariant names the outer `for` loop's `produced`, `iter_old` and `iter` through
-// the outer loop's label. Being the inner loop's whole invariant, it restates
+// the outer loop's label. It restates
 // `produces(iter_old, produced, iter)` of the outer ghosts, which the outer loop's invariant
 // conjoins and so needs again after the inner loop.
 // Fail twin: at the inner head the outer loop has produced an item, so `produced` is not empty.

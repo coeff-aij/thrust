@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A full `invariant!` is the loop head's whole invariant, so it restates what
-// `loop_invariant_partial.rs` leaves to inference.
+// A full `invariant!` is the loop head's whole invariant over the variables the loop changes, so
+// it restates what `loop_invariant_partial.rs` leaves to inference.
 
 #[thrust_macros::requires(n >= 0 && m >= 1)]
 #[thrust_macros::ensures(2 * result.0 == n * (n - 1) && result.1 >= 1)]

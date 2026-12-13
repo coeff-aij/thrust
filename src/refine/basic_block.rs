@@ -201,6 +201,23 @@ impl BasicBlockType {
             .push_conj(mapped);
     }
 
+    /// Adds to the precondition an unknown predicate over `params` alone, which inference
+    /// fills; nothing is added when `params` is empty.
+    pub fn conjoin_unknown_over<R>(&mut self, registry: &mut R, params: &[rty::FunctionParamIdx])
+    where
+        R: crate::refine::TemplateRegistry,
+    {
+        if params.is_empty() {
+            return;
+        }
+        let mut template = rty::TemplateBuilder::default();
+        for &idx in params {
+            template.add_dependency(idx, self.ty.params[idx].ty.to_sort());
+        }
+        let unknown = registry.register_template(template.build(rty::Type::unit()));
+        self.conjoin_precondition(unknown.refinement);
+    }
+
     /// Inner function type of BasicBlockType contains extra parameters that carry original
     /// function parameter values. `truncate_outer_fn_params` removes these extra parameters
     /// to subtype output of [`BasicBlockType::to_function_ty`] against the function type.

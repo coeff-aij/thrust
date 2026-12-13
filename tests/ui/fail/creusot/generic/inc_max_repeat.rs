@@ -12,7 +12,7 @@
 // freedom is not proved here.
 // Fail twin: the client asserts `a >= b + n + 1 || b >= a + n + 1`.
 use thrust_models::model::{Mut, Seq};
-use thrust_models::{exists, FnParam, Ghost, Model};
+use thrust_models::{exists, Ghost, Model};
 
 #[thrust_macros::context]
 #[thrust_macros::requires(true)]
@@ -34,8 +34,8 @@ where
     I::Item: Model,
 {
     for _ in it {
-        thrust_macros::invariant!(|iter: I, iter_old: Ghost<I>, produced: Ghost<Seq<<I::Item as Model>::Ty>>, a: u32, b: u32, it: FnParam<I>|
-            iter_old == it.at_entry() && (a >= b + produced.len() || b >= a + produced.len()));
+        thrust_macros::invariant!(|iter: I, produced: Ghost<Seq<<I::Item as Model>::Ty>>, a: u32, b: u32|
+            a >= b + produced.len() || b >= a + produced.len());
         let mc = take_max(&mut a, &mut b);
         *mc += 1;
     }

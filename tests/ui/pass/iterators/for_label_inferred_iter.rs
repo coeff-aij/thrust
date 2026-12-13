@@ -3,8 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The outer `for` loop has no invariant, so Thrust infers it; the written invariant of the inner
-// loop, its whole invariant, still carries the outer loop's iterator, which it names through the
-// outer loop's label as `iter!('rows)`.
+// loop states the outer loop's iterator, which it names through the outer loop's label as
+// `iter!('rows)`.
 use thrust_models::FnParam;
 use core::ops::Range;
 

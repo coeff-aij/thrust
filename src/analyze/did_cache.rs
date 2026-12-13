@@ -11,7 +11,7 @@ use rustc_span::symbol::Symbol;
 /// The marker a loop-invariant form of `thrust_macros` calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvariantMarker {
-    /// `invariant!`: the whole invariant of its loop head.
+    /// `invariant!`: the whole invariant of its loop head over the variables the loop changes.
     Full,
     /// `partial_invariant!`: conjoined with the predicate inferred at its loop head.
     Partial,

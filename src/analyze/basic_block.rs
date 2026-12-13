@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use num_bigint::BigInt;
 use rustc_abi::FieldIdx;
@@ -751,6 +751,38 @@ impl<'tcx, F: Fn(PlaceContext) -> bool> Visitor<'tcx> for FindUse<F> {
 /// Whether `context` moves a value out.
 fn is_move(context: PlaceContext) -> bool {
     context == PlaceContext::NonMutatingUse(NonMutatingUseContext::Move)
+}
+
+/// Whether `context` writes its place, mutably borrows it or moves it out.
+fn changes(context: PlaceContext) -> bool {
+    context.is_mutating_use() || is_move(context)
+}
+
+/// The locals some statement or terminator of `blocks` writes, mutably borrows or moves out,
+/// whole or in part.
+pub(super) fn locals_changed_in<'tcx>(
+    body: &mir::Body<'tcx>,
+    blocks: impl IntoIterator<Item = BasicBlock>,
+) -> HashSet<Local> {
+    let mut changed = ChangedLocals::default();
+    for bb in blocks {
+        changed.visit_basic_block_data(bb, &body.basic_blocks[bb]);
+    }
+    changed.locals
+}
+
+#[derive(Default)]
+struct ChangedLocals {
+    locals: HashSet<Local>,
+}
+
+impl<'tcx> Visitor<'tcx> for ChangedLocals {
+    // The context of the place as a whole, as in `FindUse`.
+    fn visit_place(&mut self, place: &mir::Place<'tcx>, context: PlaceContext, _: mir::Location) {
+        if changes(context) {
+            self.locals.insert(place.local);
+        }
+    }
 }
 
 /// The type behind any shared references around `ty`.
@@ -2151,7 +2183,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut find = FindUse {
             local,
             found: false,
-            uses: |context: PlaceContext| context.is_mutating_use() || is_move(context),
+            uses: changes,
         };
         find.visit_basic_block_data(self.basic_block, data);
         find.found

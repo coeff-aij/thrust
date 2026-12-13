@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The written invariant of an inner loop is its whole invariant, so it carries the outer `for`
-// loop's iterator, which it names through the outer loop's label as `iter!('rows)`.
+// The written invariant of an inner loop states the outer `for` loop's iterator, which it names
+// through the outer loop's label as `iter!('rows)`.
 use thrust_models::FnParam;
 use core::ops::Range;
 

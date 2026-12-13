@@ -16,7 +16,7 @@ use crate::analyze;
 use crate::analyze::did_cache::InvariantMarker;
 use crate::chc;
 use crate::pretty::PrettyDisplayExt as _;
-use crate::refine::{self, BasicBlockType, TypeBuilder};
+use crate::refine::{self, BasicBlockType, BasicBlockTypeParamKind, TypeBuilder};
 use crate::rty;
 
 fn stmt_str_literal(stmt: &rustc_hir::Stmt) -> Option<String> {
@@ -2488,10 +2488,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // function return type is basic block return type
             let ret_ty = self.body.local_decls[mir::RETURN_PLACE].ty;
             if let Some(invariants) = loop_invariants.get(&bb) {
-                // A user-supplied loop invariant fully replaces inference: build
-                // the block type without a precondition pvar and install the
-                // invariant as its precondition. Multiple `invariant!` calls at
-                // the same header are AND'd in source order.
+                // A user-supplied loop invariant replaces inference over the
+                // variables the loop changes: build the block type without a
+                // precondition pvar and install the invariant as its precondition,
+                // conjoined with an unknown predicate over the variables the loop
+                // does not change and the parameters' entry values
+                // (`params_unchanged_in_loop`). Multiple `invariant!` calls at the
+                // same header are AND'd in source order.
                 //
                 // When one of them is partial (`partial_invariant!`), the block
                 // instead keeps the template's predicate variable and the
@@ -2526,6 +2529,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 // parameters say (see `FunctionTemplateTypeBuilder::build`), so conjoining
                 // keeps that and adds the invariant.
                 bty.conjoin_precondition(inv);
+                if !partial {
+                    let params = self.params_unchanged_in_loop(bb, &bty);
+                    bty.conjoin_unknown_over(&mut self.ctx, &params);
+                }
                 self.ctx
                     .register_basic_block_ty_with_precondition(self.analysis_key(), bb, bty);
             } else if analyze::basic_block::needs_own_precondition(&self.body, bb) {
@@ -2804,6 +2811,33 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         };
         self.body = resolved.unwrap_or_else(|| body.instantiate(self.tcx, generic_args));
         self
+    }
+
+    /// The parameters of `bty`, the type of the loop head `header`, that the loop does not
+    /// change: the locals no block of the loop writes, mutably borrows or moves out, and the
+    /// entry values of the function's parameters.
+    ///
+    /// The unknown predicate over them is part of the head's precondition, so every edge into
+    /// the head checks it as any inferred invariant: what held of them on entry is kept, as in
+    /// verifiers that havoc only what a loop assigns, without relying on this set being right.
+    fn params_unchanged_in_loop(
+        &self,
+        header: BasicBlock,
+        bty: &BasicBlockType,
+    ) -> Vec<rty::FunctionParamIdx> {
+        let changed = self
+            .natural_loop(header)
+            .map(|blocks| analyze::basic_block::locals_changed_in(&self.body, blocks))
+            .unwrap_or_default();
+        bty.as_ref()
+            .params
+            .indices()
+            .filter(|&idx| match bty.param_kind(idx) {
+                BasicBlockTypeParamKind::Local(local, _) => !changed.contains(&local),
+                BasicBlockTypeParamKind::OuterFnParam(_) => true,
+                BasicBlockTypeParamKind::Synthetic | BasicBlockTypeParamKind::Captured => false,
+            })
+            .collect()
     }
 
     /// The blocks of the natural loops whose head is `bb`, or `None` if `bb` heads no loop.

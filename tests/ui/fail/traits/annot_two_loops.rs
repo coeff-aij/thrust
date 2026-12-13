@@ -2,6 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
+// Fail twin: the second loop's invariant leaves out `T::q(*w)`, which `g` needs of `w`, a
+// variable the loop changes.
 #[thrust_macros::context]
 trait A {
     #[thrust_macros::requires(true)]
@@ -32,7 +34,7 @@ fn target<'a, T: A>(x: &'a T, y: &'a T) -> (&'a T, &'a T) {
 
     let mut j = 0;
     while j < 3 { // The loop depends on Q
-        thrust_macros::invariant!(|v: &T, w: &T| T::q(*w));
+        thrust_macros::invariant!(|v: &T, w: &T| T::p(*v));
         w = w.g();
         j += 1;
     }
