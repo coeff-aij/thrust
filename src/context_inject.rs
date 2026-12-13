@@ -259,6 +259,12 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         let name = Self::macro_name(mac);
         let formula = FORMULA_MACROS.contains(&name.as_str());
         let hoisted = HOISTED_MACROS.contains(&name.as_str());
+        // The arguments of a lemma use may hold a `ghost!` (`use_lemma!(lemma(ghost!(..), n))`).
+        if name == "use_lemma" {
+            if let Ok(call) = mac.parse_body::<syn::Expr>() {
+                self.visit_expr(&call);
+            }
+        }
         self.has_formula |= formula;
         if (hoisted && !self.generics.is_empty())
             || (formula && self.names_generic(mac.tokens.clone()))
