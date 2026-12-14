@@ -14,7 +14,7 @@ fn count(s: &[i64]) -> usize {
     let mut c = 0;
     let mut i = 0;
     while i < s.len() {
-        invariant!(|s: &[i64], i: usize, c: usize| { i <= s.len() && c == count_nonzero(s, i) });
+        invariant!(|s: &[i64], i: usize, c: usize| i <= s.len() && c == count_nonzero(s, i));
         if s[i] != 0 {
             c += 1;
         }
