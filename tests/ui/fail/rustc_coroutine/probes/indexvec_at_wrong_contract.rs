@@ -6,6 +6,7 @@
 //@rustc-env: THRUST_INT_RANGE=conversions
 #![feature(new_range_api)]
 
+use thrust_macros::{ensures, requires};
 #[path = "../../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -22,14 +23,13 @@ use thrust_models::forall;
 use case_study::USize;
 use rustc_index::{Idx, IndexVec};
 
-#[thrust_macros::context]
 impl<I: Idx, T> IndexVec<I, T> {
     // rustc reaches the elements through `Index<R: IntoSliceIdx<I, [T]>>` on
     // `IndexSlice`; that path is the part of stage 2 that waits on generic
     // slices, so the element read is spelled out on `IndexVec` here.
     #[inline]
-    #[thrust_macros::requires(forall(|i: USize| <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
-    #[thrust_macros::ensures(forall(|i: USize| <I as Idx>::index_is(index, i) ==> *result != (*self)[i]))]
+    #[requires(forall(|i: USize| <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
+    #[ensures(forall(|i: USize| <I as Idx>::index_is(index, i) ==> *result != (*self)[i]))]
     fn at(&self, index: I) -> &T {
         &self.raw[index.index()]
     }

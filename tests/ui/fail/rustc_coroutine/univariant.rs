@@ -16,6 +16,11 @@
 // `HasDataLayout::dl` keeps its definition.
 #![feature(new_range_api)]
 
+use core::fmt::Debug;
+use core::ops::Deref;
+use rustc_abi::Weighted;
+use thrust_macros::{context, ensures, requires};
+use thrust_models::Model;
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -30,19 +35,24 @@ use rustc_index::{Idx, IndexSlice};
 
 // The fail twin: the caller of `univariant` does not establish that `F`'s `deref` is a function
 // and the weight graph (`deref_functional`), which `univariant`'s `requires` demands.
-#[thrust_macros::context]
-#[thrust_macros::requires(
+#[context]
+#[requires(
     LayoutCalculator::<Cx>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind)
-        && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, fields, repr, kind)
-        && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
+    && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
+        *calc,
+        fields,
+        repr,
+        kind
+    )
+    && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
 )]
-#[thrust_macros::ensures(true)]
+#[ensures(true)]
 fn drive< //~ ERROR: Unsat
     'a,
-    Cx: HasDataLayout + thrust_models::Model<Ty: PartialEq>,
-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    VariantIdx: Idx + thrust_models::Model<Ty: PartialEq>,
-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + rustc_abi::Weighted<Ty: PartialEq>,
+    Cx: HasDataLayout + Model<Ty: PartialEq>,
+    FieldIdx: Idx + Model<Ty: PartialEq>,
+    VariantIdx: Idx + Model<Ty: PartialEq>,
+    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + Weighted<Ty: PartialEq>,
 >(
     calc: &LayoutCalculator<Cx>,
     fields: &IndexSlice<FieldIdx, F>,

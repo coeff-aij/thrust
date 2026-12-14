@@ -4,8 +4,9 @@
 //@rustc-env: THRUST_VERIFY_ONLY=a
 
 mod a {
-    #[thrust_macros::requires(x >= 0)]
-    #[thrust_macros::ensures(result >= 0)]
+    use thrust_macros::{ensures, requires};
+    #[requires(x >= 0)]
+    #[ensures(result >= 0)]
     pub fn g(x: i64) -> i64 {
         x
     }

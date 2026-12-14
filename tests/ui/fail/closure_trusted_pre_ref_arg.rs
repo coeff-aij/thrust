@@ -3,9 +3,10 @@
 // The twin of `pass/closure_trusted_pre_ref_arg.rs`: the closure behind the reference rejects the
 // argument `apply` calls it with.
 
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(thrust_macros::pre!(g(x)))]
-#[thrust_macros::ensures(thrust_macros::post!(g(x), result))]
+#[requires(thrust_macros::pre!(g(x)))]
+#[ensures(thrust_macros::post!(g(x), result))]
 fn apply<G: Fn(i32) -> i32>(g: G, x: i32) -> i32 {
     g(x)
 }

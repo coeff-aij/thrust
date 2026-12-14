@@ -5,14 +5,15 @@
 // Trusted functions state `post!` of a closure they take by value, at an `FnMut` and at an
 // `FnOnce` bound, and are given a closure that changes its state. `post!` of a state holds of a
 // call from it that ends in some state, so the result is the one the closure returns.
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(thrust_macros::pre!(f()))]
-#[thrust_macros::ensures(thrust_macros::post!(f(), result))]
+#[requires(thrust_macros::pre!(f()))]
+#[ensures(thrust_macros::post!(f(), result))]
 fn call_mut<F: FnMut() -> i64>(mut f: F) -> i64 { f() }
 
 #[thrust::trusted]
-#[thrust_macros::requires(thrust_macros::pre!(f()))]
-#[thrust_macros::ensures(thrust_macros::post!(f(), result))]
+#[requires(thrust_macros::pre!(f()))]
+#[ensures(thrust_macros::post!(f(), result))]
 fn call_once<F: FnOnce() -> i64>(f: F) -> i64 { f() }
 
 fn main() {

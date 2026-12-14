@@ -1,24 +1,24 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, invariant, predicate, requires};
 use thrust_models::Model;
 use thrust_models::forall;
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
 }
 
@@ -31,7 +31,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 
@@ -45,30 +44,30 @@ impl Iterator for Range {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // (tuple_proj<Int-Int>.0 self) is equivalent to self.start
         // !(*self.start < *self.end) && *self == !self is written as following:
         !((*self).start < (*self).end)
-            && (*self).start == (!self).start
-            && (*self).end == (!self).end
+        && (*self).start == (!self).start
+        && (*self).end == (!self).end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // A step happens only while the range is non-empty, which is what bounds
         // the loop counter from above:
         // self.start < self.end && self.end == dist.end && self.start == item
         // && self.start + 1 == dist.start is written as following:
         self.start < self.end
-            && self.end == dist.end
-            && self.start == item
-            && self.start + 1 == dist.start
+        && self.end == dist.end
+        && self.start == item
+        && self.start + 1 == dist.start
     }
 }
 
@@ -77,9 +76,7 @@ fn main() {
 
     let mut count = 0;
     while let Some(i) = range.next() {
-        thrust_macros::invariant!(|range: Range, count: i64| range.end == 5
-            && range.start == count
-            && count <= 5);
+        invariant!(|range: Range, count: i64| range.end == 5 && range.start == count && count <= 5);
         count += 1;
     }
 

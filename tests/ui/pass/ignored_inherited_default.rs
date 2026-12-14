@@ -4,6 +4,7 @@
 
 // The twin of `fail/ignored_inherited_default.rs`: the default `d` that `S` inherits is analyzed.
 
+use thrust_macros::{ensures, requires};
 trait Tr {
     fn d(&self) -> i32 {
         0
@@ -15,8 +16,8 @@ struct S;
 impl Tr for S {}
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn h<T: Tr>(x: &T) -> i32 {
     x.d()
 }

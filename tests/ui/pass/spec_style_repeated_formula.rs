@@ -5,7 +5,9 @@
 #![deny(thrust::repeated_formula)]
 
 #[thrust_macros::requires(0 <= second && second < length && second + 1 <= length && length < 1000)]
-#[thrust_macros::requires(x > 2 && (0 <= second && second < length && second + 1 <= length && length < 1000))]
+#[thrust_macros::requires(
+    x > 2 && (0 <= second && second < length && second + 1 <= length && length < 1000)
+)]
 fn written_twice(x: i64, second: i64, length: i64) {}
 
 #[thrust_macros::requires(0 <= x && x < 10)]

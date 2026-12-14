@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -Adead_code -Aunused
 //@rustc-env: THRUST_UNSPECIFIED_UNREACHABLE=1 THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::predicate;
 use thrust_models::Model;
 // A trusted function stores the borrow of its `&mut Even` parameter in a `Cell` named by a shared
 // parameter of the same lifetime, and another hands it back to the caller, who writes an odd value:
@@ -8,10 +9,11 @@ use thrust_models::Model;
 #[derive(Clone, Copy)]
 struct Even(i64);
 impl Model for Even { type Ty = Self; }
-#[thrust_macros::context]
 impl Invariant for Even {
-    #[thrust_macros::predicate]
-    fn invariant(self) -> bool { self.0 % 2 == 0 }
+    #[predicate]
+    fn invariant(self) -> bool {
+        self.0 % 2 == 0
+    }
 }
 use std::cell::Cell;
 

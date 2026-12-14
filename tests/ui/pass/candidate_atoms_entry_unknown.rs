@@ -4,8 +4,9 @@
 
 // With THRUST_CANDIDATE_ATOMS=2 the entry clauses of the loop head have unknowns in their body
 // (`pre!(g(x))`); an atom that applied one made the solver stop without a verdict.
-#[thrust_macros::requires(thrust_macros::pre!(g(x)) && thrust_macros::pre!(h(x)))]
-#[thrust_macros::ensures(thrust_macros::post!(g(x), result) || thrust_macros::post!(h(x), result))]
+use thrust_macros::{ensures, requires};
+#[requires(thrust_macros::pre!(g(x)) && thrust_macros::pre!(h(x)))]
+#[ensures(thrust_macros::post!(g(x), result) || thrust_macros::post!(h(x), result))]
 fn alternate<G: Fn(i64) -> i64, H: Fn(i64) -> i64>(g: &G, h: &H, x: i64, n: i64) -> i64 {
     let mut r = g(x);
     let mut use_h = true;

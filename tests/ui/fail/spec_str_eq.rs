@@ -2,9 +2,10 @@
 
 // A `&str` has no model: a specification sees the parameters as `NoModel`, which it may not
 // compare, since `a == b` would hold of any two strings.
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(a == b)] //~ ERROR: cannot compare values of `thrust_models::model::NoModel`
-#[thrust_macros::ensures(true)]
+#[requires(a == b)] //~ ERROR: cannot compare values of `thrust_models::model::NoModel`
+#[ensures(true)]
 fn t(a: &str, b: &str) {}
 
 fn main() {

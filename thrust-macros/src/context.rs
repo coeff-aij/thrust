@@ -493,6 +493,18 @@ impl VisitMut for ContextInjector<'_> {
                 return;
             }
         }
+        if let syn::Expr::Closure(closure) = expr {
+            // A closure with clause attributes is its `closure!` call, which gets the context.
+            match crate::closure::attributes_to_macro(closure) {
+                Ok(Some(call)) => *expr = call,
+                Ok(None) => {}
+                Err(e) => {
+                    *expr = syn::parse2(e.to_compile_error())
+                        .expect("a compile error is an expression");
+                    return;
+                }
+            }
+        }
         crate::loop_label::reject_in_labelled(expr);
         if let syn::Expr::ForLoop(for_loop) = expr {
             if let Some(desugared) = crate::for_loop::desugar(for_loop) {
@@ -503,6 +515,16 @@ impl VisitMut for ContextInjector<'_> {
     }
 
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if is_use_lemma(&mac.path) {
+            // Only a use with a formula macro among its arguments needs the context; any other is
+            // left as written.
+            if mentions_formula_macro(mac.tokens.clone()) {
+                self.injected = true;
+                mac.tokens = self.inject_context(&mac.tokens);
+                mac.path = syn::parse_quote!(::thrust_macros::_use_lemma_with_context);
+            }
+            return;
+        }
         let Some(with_context) = context_carrying_form(&mac.path) else {
             return;
         };
@@ -515,6 +537,30 @@ impl VisitMut for ContextInjector<'_> {
         mac.tokens = self.inject_context(&mac.tokens);
         mac.path = with_context;
     }
+}
+
+fn is_use_lemma(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == "use_lemma")
+}
+
+/// Whether the arguments of a `use_lemma!` hold a macro that takes the context (a `ghost!` that
+/// makes a value of the lemma's, say), by the list [`context_carrying_form`] gives, which the
+/// driver's rule (`context_inject.rs`) uses the names of too.
+fn mentions_formula_macro(tokens: TokenStream2) -> bool {
+    struct Finder(bool);
+    impl<'ast> syn::visit::Visit<'ast> for Finder {
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.0 |= context_carrying_form(&mac.path).is_some();
+        }
+    }
+    let Ok(call) = syn::parse2::<syn::Expr>(tokens) else {
+        return false;
+    };
+    let mut finder = Finder(false);
+    syn::visit::Visit::visit_expr(&mut finder, &call);
+    finder.0
 }
 
 /// A reference to a labelled loop's ghost left in `mac`, a formula macro, once the loops around

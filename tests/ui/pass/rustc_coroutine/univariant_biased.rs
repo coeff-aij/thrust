@@ -9,7 +9,7 @@
 // The code is the module tree under tests/rustc_coroutine/; this file selects the stage.
 // It also selects `univariant_biased_finish`,
 // `iter_enumerated_trusted` of thrust/iter.rs and `arbitrary_parts` of layout.rs; `univariant_biased_place` (the `place_fields` call, the size check and
-// the `Ok`) is trusted on its contract.
+// the `Ok`) is taken on its contract, which the `univariant_biased_place.rs` root verifies.
 // Each goal of the functions marked `#[thrust::split_goals]` is solved with the clauses it depends
 // on, the other goals in their classes.
 #![feature(new_range_api)]

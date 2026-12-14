@@ -5,10 +5,11 @@
 // A ghost of a `&mut` is a snapshot: its death does not resolve the borrow, which the function
 // still writes through.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(!x == *x + 1)]
+use thrust_macros::{ensures, ghost, requires};
+#[requires(true)]
+#[ensures(!x == *x + 1)]
 fn bump(x: &mut i64) {
-    let _g = thrust_macros::ghost!(|x: &mut i64| -> &mut i64 { x });
+    let _g = ghost!(|x: &mut i64| -> &mut i64 { x });
     *x += 1;
 }
 

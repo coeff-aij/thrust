@@ -1,9 +1,10 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
+use thrust_macros::ensures;
 use thrust_models::model::Mut;
 
-#[thrust_macros::ensures(*result == **r && !r == Mut::new(!result, !*r))]
+#[ensures(*result == **r && !r == Mut::new(!result, !*r))]
 fn get<'b>(r: &'b mut &mut i64) -> &'b mut i64 {
     &mut **r
 }

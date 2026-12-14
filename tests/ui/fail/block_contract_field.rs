@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::block_contract;
 impl thrust_models::Model for S {
     type Ty = (thrust_models::model::Int, thrust_models::model::Int);
 }
@@ -12,7 +13,7 @@ struct S {
 
 fn main() {
     let mut s = S { a: 1, b: 5 };
-    thrust_macros::block_contract!(
+    block_contract!(
         |mut s: S| -> ()
         requires(s.0 == 1),
         ensures(s.0 == 2 && s.1 == old!(s).1),

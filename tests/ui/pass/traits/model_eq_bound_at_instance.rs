@@ -4,10 +4,11 @@
 
 // `ModelEq` has no impls, so `same` cannot state it: Thrust assumes it of `T` when `same` is
 // verified generically and checks it at each instance, here `i64`, whose `==` compares models.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn same<T: PartialEq + Model>(a: Option<T>, b: Option<T>) -> bool {
     a == b
 }

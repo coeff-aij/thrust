@@ -5,8 +5,9 @@
 // std's `filter`: its first item is the first the predicate accepts. PCSat gives no answer on a
 // wrong item (no answer in 120 s on `Some(6)`), so the fail twin breaks the predicate instead.
 
+use thrust_macros::closure;
 fn main() {
-    let c = thrust_macros::closure!(
+    let c = closure!(
         ensures(result == (*x >= 5)),
         |x: &i64| -> bool { *x >= 5 },
     );

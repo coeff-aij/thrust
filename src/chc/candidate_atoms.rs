@@ -329,27 +329,21 @@ fn simplify_term(term: Term) -> Term {
 
 /// Rewrites every term of `formula` bottom-up with `f`.
 pub(super) fn map_formula_terms<V>(
-    formula: Formula<V>,
+    mut formula: Formula<V>,
     f: &mut dyn FnMut(Term<V>) -> Term<V>,
 ) -> Formula<V> {
-    match formula.map_subformulas_or_atom(|fo| map_formula_terms(fo, f)) {
-        Ok(fo) => fo,
-        Err(atom) => Formula::Atom(map_atom_terms(*atom, f)),
-    }
+    MapTerms(f).visit_formula(&mut formula);
+    formula
 }
 
-fn map_atom_terms<V>(atom: Atom<V>, f: &mut dyn FnMut(Term<V>) -> Term<V>) -> Atom<V> {
-    let Atom { guard, pred, args } = atom;
-    Atom {
-        guard: guard.map(|g| Box::new(map_formula_terms(*g, f))),
-        pred,
-        args: args.into_iter().map(|t| map_term(t, f)).collect(),
-    }
-}
+/// Rewrites every term bottom-up with the function.
+struct MapTerms<'f, V>(&'f mut dyn FnMut(Term<V>) -> Term<V>);
 
-fn map_term<V>(term: Term<V>, f: &mut dyn FnMut(Term<V>) -> Term<V>) -> Term<V> {
-    let term = term.map_subterms(|t| map_term(t, f));
-    f(term)
+impl<V> VisitMut<V> for MapTerms<'_, V> {
+    fn visit_term(&mut self, term: &mut Term<V>) {
+        walk_term(self, term);
+        *term = (self.0)(std::mem::replace(term, Term::Null));
+    }
 }
 
 /// The forall predicates `atom` names, directly or through a user-defined predicate.

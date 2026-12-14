@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/ignored_relied_const.rs`: `ig` is analyzed.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -23,8 +24,8 @@ impl Tr for S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == true)]
+#[requires(true)]
+#[ensures(result == true)]
 fn h<T: Tr>(_a: &T) -> bool {
     (T::F)()
 }

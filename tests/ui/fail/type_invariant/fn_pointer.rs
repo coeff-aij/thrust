@@ -1,15 +1,17 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -Adead_code -Aunused
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::predicate;
 use thrust_models::Model;
 // A function that assumes the invariant is called through a function pointer with an odd value.
 #[derive(Clone, Copy)]
 struct Even(i64);
 impl Model for Even { type Ty = Self; }
-#[thrust_macros::context]
 impl Invariant for Even {
-    #[thrust_macros::predicate]
-    fn invariant(self) -> bool { self.0 % 2 == 0 }
+    #[predicate]
+    fn invariant(self) -> bool {
+        self.0 % 2 == 0
+    }
 }
 fn check(e: Even) { assert!(e.0 % 2 == 0); }
 fn call(f: fn(Even), x: i64) { f(Even(x)) }

@@ -1,3 +1,6 @@
+use std::slice::{Iter, IterMut};
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::Model;
 use std::fmt;
 use crate::thrust_models;
 use std::marker::PhantomData;
@@ -25,7 +28,6 @@ impl<I: Idx, T: fmt::Debug> fmt::Debug for IndexVec<I, T> {
     }
 }
 
-#[thrust_macros::context]
 impl<I: Idx, T> IndexVec<I, T> {
     #[inline]
     pub const fn new() -> Self {
@@ -44,9 +46,11 @@ impl<I: Idx, T> IndexVec<I, T> {
     // analyse it; where it is selected, its call of `vec![elem; n]` takes std.rs's specification,
     // which bit_set.rs's `new_empty` takes too.
     #[inline]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result.len() == (*universe).len()
-        && forall(|k: USize| 0 <= k && k < result.len() ==> result[k] == elem))]
+    #[requires(true)]
+    #[ensures(
+        result.len() == (*universe).len()
+        && forall(|k: USize| 0 <= k && k < result.len() ==> result[k] == elem)
+    )]
     pub fn from_elem<S>(elem: T, universe: &IndexSlice<I, S>) -> Self
     where
         T: Clone,
@@ -100,17 +104,17 @@ impl<I: Idx, T> DerefMut for IndexVec<I, T> {
 // `as_slice`'s and `as_mut_slice`'s contracts state. Written, they are not inferred from the
 // bodies, and calls of `deref` in one body do not share an inferred contract.
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*result == *slf)]
-fn _extern_spec_index_vec_deref<I: Idx + thrust_models::Model, T: thrust_models::Model>(slf: &IndexVec<I, T>) -> &IndexSlice<I, T>
+#[requires(true)]
+#[ensures(*result == *slf)]
+fn _extern_spec_index_vec_deref<I: Idx + Model, T: Model>(slf: &IndexVec<I, T>) -> &IndexSlice<I, T>
 {
     <IndexVec<I, T> as Deref>::deref(slf)
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*result == *slf && !result == !slf && (!slf).len() == (*slf).len())]
-fn _extern_spec_index_vec_deref_mut<I: Idx + thrust_models::Model, T: thrust_models::Model>(slf: &mut IndexVec<I, T>) -> &mut IndexSlice<I, T>
+#[requires(true)]
+#[ensures(*result == *slf && !result == !slf && (!slf).len() == (*slf).len())]
+fn _extern_spec_index_vec_deref_mut<I: Idx + Model, T: Model>(slf: &mut IndexVec<I, T>) -> &mut IndexSlice<I, T>
 {
     <IndexVec<I, T> as DerefMut>::deref_mut(slf)
 }
@@ -125,7 +129,7 @@ impl<I: Idx, T> IntoIterator for IndexVec<I, T> {
     }
 }
 
-impl<'a, I: Idx, T: thrust_models::Model> IntoIterator for &'a IndexVec<I, T> {
+impl<'a, I: Idx, T: Model> IntoIterator for &'a IndexVec<I, T> {
     type Item = &'a T;
     type IntoIter = slice::Iter<'a, T>;
 
@@ -135,7 +139,7 @@ impl<'a, I: Idx, T: thrust_models::Model> IntoIterator for &'a IndexVec<I, T> {
     }
 }
 
-impl<'a, I: Idx, T: thrust_models::Model> IntoIterator for &'a mut IndexVec<I, T> {
+impl<'a, I: Idx, T: Model> IntoIterator for &'a mut IndexVec<I, T> {
     type Item = &'a mut T;
     type IntoIter = slice::IterMut<'a, T>;
 
@@ -146,29 +150,26 @@ impl<'a, I: Idx, T: thrust_models::Model> IntoIterator for &'a mut IndexVec<I, T
 }
 
 // The iterators the three `into_iter`s start, as std.rs's `IntoIteratorSpec` of `Vec` says.
-#[thrust_macros::context]
-impl<I: Idx + thrust_models::Model, T: thrust_models::Model> IntoIteratorSpec for IndexVec<I, T>
+impl<I: Idx + Model, T: Model> IntoIteratorSpec for IndexVec<I, T>
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn into_iter_is(self, it: vec::IntoIter<T>) -> bool {
         it.0 == self && it.1 == 0 && <vec::IntoIter<T> as IteratorSpec>::inv(it)
     }
 }
 
-#[thrust_macros::context]
-impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model + 'a> IntoIteratorSpec for &'a IndexVec<I, T>
+impl<'a, I: Idx + Model, T: Model + 'a> IntoIteratorSpec for &'a IndexVec<I, T>
 {
-    #[thrust_macros::predicate]
-    fn into_iter_is(self, it: std::slice::Iter<'a, T>) -> bool {
-        it.0 == *self && it.1 == 0 && <std::slice::Iter<'a, T> as IteratorSpec>::inv(it)
+    #[predicate]
+    fn into_iter_is(self, it: Iter<'a, T>) -> bool {
+        it.0 == *self && it.1 == 0 && <Iter<'a, T> as IteratorSpec>::inv(it)
     }
 }
 
-#[thrust_macros::context]
-impl<'a, I: Idx + thrust_models::Model, T: thrust_models::Model + 'a> IntoIteratorSpec for &'a mut IndexVec<I, T>
+impl<'a, I: Idx + Model, T: Model + 'a> IntoIteratorSpec for &'a mut IndexVec<I, T>
 {
-    #[thrust_macros::predicate]
-    fn into_iter_is(self, it: std::slice::IterMut<'a, T>) -> bool {
+    #[predicate]
+    fn into_iter_is(self, it: IterMut<'a, T>) -> bool {
         it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
     }
 }

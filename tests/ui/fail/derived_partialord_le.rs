@@ -1,5 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
+use std::cmp::Ordering;
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // `<=` compares through the derived `partial_cmp`, as `<` does.
 #[derive(PartialEq, PartialOrd)]
@@ -13,29 +15,28 @@ impl Model for P {
 }
 
 // The derived order compares the fields in order.
-#[thrust_macros::context]
 impl PartialOrdSpec for P {
-    #[thrust_macros::predicate]
-    fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {
-        (self.a < other.a && ord == Some(std::cmp::Ordering::Less))
-            || (self.a > other.a && ord == Some(std::cmp::Ordering::Greater))
-            || (self.a == other.a
-                && ((self.b < other.b && ord == Some(std::cmp::Ordering::Less))
-                    || (self.b == other.b && ord == Some(std::cmp::Ordering::Equal))
-                    || (self.b > other.b && ord == Some(std::cmp::Ordering::Greater))))
+    #[predicate]
+    fn compares(self, other: Self, ord: Option<Ordering>) -> bool {
+        (self.a < other.a && ord == Some(Ordering::Less))
+        || (self.a > other.a && ord == Some(Ordering::Greater))
+        || (self.a == other.a
+            && ((self.b < other.b && ord == Some(Ordering::Less))
+                || (self.b == other.b && ord == Some(Ordering::Equal))
+                || (self.b > other.b && ord == Some(Ordering::Greater))))
     }
 
     fn compares_functional(
         a: &Self,
         b: &Self,
-        x: Option<std::cmp::Ordering>,
-        y: Option<std::cmp::Ordering>,
+        x: Option<Ordering>,
+        y: Option<Ordering>,
     ) {
     }
 }
 
-#[thrust_macros::requires(x == P { a: 1, b: 5 } && y == P { a: 1, b: 4 })]
-#[thrust_macros::ensures(true)]
+#[requires(x == P { a: 1, b: 5 } && y == P { a: 1, b: 4 })]
+#[ensures(true)]
 fn check(x: P, y: P) {
     assert!(x <= y);
 }

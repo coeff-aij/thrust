@@ -4,6 +4,7 @@
 
 // The twin of `fail/ignored_reached_from_uncalled_fn.rs`: `S`'s `eq` is checked against the trait's
 // spec, which `g` relies on through `<&S as PartialEq>::eq`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -17,8 +18,8 @@ impl PartialEq for S {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn g(a: &S) {
     assert!(a == a);
 }

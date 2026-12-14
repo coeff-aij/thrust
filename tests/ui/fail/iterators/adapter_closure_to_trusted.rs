@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_VERIFY_ONLY=main
 // The twin of `pass/iterators/adapter_closure_to_trusted.rs`: the closure panics on items the
 // adapter yields, so `inv` does not hold at the call.
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{forall, Model, model::{Closure, Seq}};
 use thrust_models::model::Int;
 
@@ -31,20 +32,19 @@ impl<P: Fn(&i64) -> bool> Iterator for Keep<P> {
     }
 }
 
-#[thrust_macros::context]
 impl<P: Fn(&i64) -> bool> IteratorSpec for Keep<P> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.0 <= self.1
-            && forall(|x: Int| !(self.0 <= x && x < self.1) || thrust_macros::pre!(self.2(&x)))
+        && forall(|x: Int| !(self.0 <= x && x < self.1) || thrust_macros::pre!(self.2(&x)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.1 == o.1 && self.2 == o.2 && self.0 <= o.0 && o.0 <= o.1
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).0 >= (*self).1 && *self == !self
     }
@@ -62,8 +62,8 @@ impl<P: Fn(&i64) -> bool> IteratorSpec for Keep<P> {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(true)]
+#[requires(I::inv(it))]
+#[ensures(true)]
 fn consume<I: IteratorSpec<Item = i64>>(mut it: I)
 where
     I::Item: Model,

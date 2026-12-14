@@ -4,28 +4,26 @@
 
 // `big` at `u64` applied outside its parameter's range, at `n - 1`: its value there is a fixed
 // value of the result type, which raises no error where nothing is asserted of it.
+use thrust_macros::{ensures, logic, requires};
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait Mk: Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::logic]
+    #[logic]
     fn big(self, n: usize) -> Self;
 }
 
-#[thrust_macros::context]
 impl Mk for u64 {
-    #[thrust_macros::logic]
+    #[logic]
     fn big(self, n: usize) -> u64 {
         n
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == T::big(t, n - 1))]
+#[requires(true)]
+#[ensures(result == T::big(t, n - 1))]
 fn mk<T: Mk>(t: T, n: usize) -> Ghost<T>
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,

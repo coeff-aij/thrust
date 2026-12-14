@@ -3,16 +3,17 @@
 
 // Trusted contracts with unsigned results: the return value and the final value of the `&mut u32`
 // are taken as the contracts state them, and the values are non-negative as their type says.
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(n >= 1)]
-#[thrust_macros::ensures(result == n - 1)]
+#[requires(n >= 1)]
+#[ensures(result == n - 1)]
 fn pred(n: u32) -> u32 {
     n - 1
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(*x >= 1)]
-#[thrust_macros::ensures(!x == *x - 1)]
+#[requires(*x >= 1)]
+#[ensures(!x == *x - 1)]
 fn dec(x: &mut u32) {
     *x -= 1;
 }

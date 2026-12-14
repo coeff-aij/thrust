@@ -3,10 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A function generic over `T: ?Sized + Shape` used at a sized type.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
@@ -22,7 +22,7 @@ impl Shape for Tri {
     }
 }
 
-#[thrust_macros::ensures(result >= 3)]
+#[ensures(result >= 3)]
 fn g<T: ?Sized + Shape>(s: &T) -> u32 {
     s.sides()
 }

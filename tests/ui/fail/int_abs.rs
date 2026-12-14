@@ -4,8 +4,9 @@
 // `i32::MIN.abs()` overflows: it panics with overflow checks and returns `i32::MIN` without them,
 // so `abs` requires its argument above `i32::MIN`.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(true)]
 fn f(x: i32) {
     assert!(x.abs() >= 0);
 }

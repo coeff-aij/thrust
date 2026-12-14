@@ -5,11 +5,12 @@
 // `Zip` over `TrustedRandomAccess` iterators reads their sizes, 0 for the `Skip` here, and takes
 // nothing from either: the closure, which counts its calls, is not run on the item the `Skip`
 // would drop.
+use thrust_macros::closure;
 fn main() {
     let mut calls = 0i64;
     {
         let c = &mut calls;
-        let f = thrust_macros::closure!(
+        let f = closure!(
             captures(c: &mut &mut i64),
             requires(true),
             ensures(*!c == **c + 1 && result == x),

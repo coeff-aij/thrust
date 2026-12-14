@@ -55,13 +55,20 @@
 //! - a call with a closure that has a return type, as its only argument, does not overflow: it
 //!   is laid out as any other operand;
 //! - paths, literals, types, patterns, struct literals and macro calls (`old!(x)`) are printed as
-//!   written, and must be on one line.
+//!   written, and must be on one line;
+//! - a run of `//` comments on lines of their own is printed on lines of its own before the token
+//!   it stands before, at that token's indent, where a line starts there in the broken layout:
+//!   before the operator of a connective or a comparison, an argument of a call or a region, a
+//!   function body, the expression of a block and a closure's expression body. A comment between
+//!   two bounds of one operand keeps them apart. Each comment line breaks every group around
+//!   it. Rejected: placing a comment elsewhere, such as inside an arithmetic chain that is
+//!   filled, where it would have to move past tokens.
 //!
 //! The printer reads a formula parsed from the region's text with `==>` replaced by `>>=`, and
 //! prints every token from the original text, so `==>` comes back as written.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pretty::RcDoc;
@@ -69,6 +76,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr};
 
+use crate::comments::Comments;
 use crate::{LineIndex, GROUP_CLOSE, GROUP_OPEN};
 
 type Doc = RcDoc<'static, ()>;
@@ -93,15 +101,48 @@ pub(crate) struct Printer<'a> {
     /// in the depth. A printer serves one region, whose syntax tree stays where it is meanwhile,
     /// so the addresses are valid keys.
     chains: RefCell<ChainMemo>,
+    comments: Comments,
+    /// The offsets of the tokens whose comments a layout has printed.
+    placed: RefCell<HashSet<usize>>,
 }
 
 impl<'a> Printer<'a> {
-    /// A printer of formulas whose tokens are read from `text`.
-    pub(crate) fn new(text: &'a str) -> Self {
+    /// A printer of formulas whose tokens are read from `text`, which has `comments`.
+    pub(crate) fn new(text: &'a str, comments: Comments) -> Self {
         Printer {
             lines: LineIndex::new(text),
             chains: RefCell::default(),
+            comments,
+            placed: RefCell::default(),
         }
+    }
+
+    /// Whether every comment run is printed by the layouts made so far.
+    pub(crate) fn placed_every_comment(&self) -> bool {
+        self.placed.borrow().len() == self.comments.len()
+    }
+
+    fn has_comments_before(&self, node: &impl Spanned) -> bool {
+        let offset = self.lines.offset(node.span().start());
+        self.comments.contains_key(&offset)
+    }
+
+    /// The comment lines that stand before `node`, each followed by a line break.
+    fn comments_before(&self, node: &impl Spanned) -> Doc {
+        let offset = self.lines.offset(node.span().start());
+        let Some(run) = self.comments.get(&offset) else {
+            return RcDoc::nil();
+        };
+        self.placed.borrow_mut().insert(offset);
+        run.iter().fold(RcDoc::nil(), |doc, line| {
+            doc.append(RcDoc::text(line.clone()))
+                .append(RcDoc::hardline())
+        })
+    }
+
+    /// `expr` after the comments that stand before it.
+    fn commented(&self, expr: &Expr) -> Result<Doc, Unsupported> {
+        Ok(self.comments_before(expr).append(self.expr(expr)?))
     }
 
     /// `(args)suffix` of a region whose text, with `==>` stood in for, is `stand_in`.
@@ -114,7 +155,7 @@ impl<'a> Printer<'a> {
             return Err("it ends with a comma".to_owned());
         }
         if let [arg] = args.iter().collect::<Vec<_>>()[..] {
-            if ends_in_closure(arg) {
+            if ends_in_closure(arg) && !self.has_comments_before(arg) {
                 return Ok(RcDoc::text("(")
                     .append(self.expr(arg)?)
                     .append(")")
@@ -123,7 +164,7 @@ impl<'a> Printer<'a> {
         }
         let args = args
             .iter()
-            .map(|e| self.expr(e))
+            .map(|e| self.commented(e))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(list("(", args, ")")
             .append(RcDoc::text(suffix.to_owned()))
@@ -134,7 +175,7 @@ impl<'a> Printer<'a> {
     pub(crate) fn region_body(&self, stand_in: &str, suffix: &str) -> Result<Doc, Unsupported> {
         let body: Expr = syn::parse_str(stand_in).map_err(|e| format!("it does not parse: {e}"))?;
         Ok(RcDoc::text("{")
-            .append(RcDoc::hardline().append(self.expr(&body)?).nest(4))
+            .append(RcDoc::hardline().append(self.commented(&body)?).nest(4))
             .append(RcDoc::hardline())
             .append("}")
             .append(RcDoc::text(suffix.to_owned())))
@@ -348,9 +389,11 @@ impl<'a> Printer<'a> {
         let mut i = 0;
         while i < operands.len() {
             let start = i;
+            // A comment between two bounds keeps them apart, where it stands.
             let pair = matches!(binary.op, BinOp::And(_))
                 && i + 1 < operands.len()
-                && self.bound_pair(operands[i], operands[i + 1]);
+                && self.bound_pair(operands[i], operands[i + 1])
+                && !self.has_comments_before(ops[i]);
             let doc = if pair {
                 i += 2;
                 self.expr_at(operands[start], indent_set_by_head && start == 0)?
@@ -366,15 +409,27 @@ impl<'a> Printer<'a> {
                     indent_set_by_head && start == 0,
                 )?
             };
-            // The operator before a unit is the one before its first operand.
-            let op = match start {
-                0 => None,
-                _ => Some(self.text_of(ops[start - 1])?),
+            // The operator before a unit is the one before its first operand, and so are the
+            // comments before it.
+            let (op, comments) = match start {
+                0 => (None, RcDoc::nil()),
+                _ => (
+                    Some(self.text_of(ops[start - 1])?),
+                    self.comments_before(ops[start - 1]),
+                ),
             };
             let width = flat_width(&doc);
-            units.push(Unit { op, doc, width });
+            units.push(Unit {
+                op,
+                comments,
+                doc,
+                width,
+            });
         }
         let count = units.len();
+        if is_fill(&binary.op) && ops.iter().any(|op| self.has_comments_before(*op)) {
+            return Err("a comment stands in a chain of arithmetic or bit operators".to_owned());
+        }
         if !is_fill(&binary.op) {
             return Ok(Chain {
                 lines: one_per_line(units, is_logical(&binary.op), indent_set_by_head),
@@ -668,7 +723,7 @@ impl<'a> Printer<'a> {
             return Err("a block is not one expression".to_owned());
         };
         Ok(RcDoc::text("{")
-            .append(RcDoc::line().append(self.expr(expr)?).nest(4))
+            .append(RcDoc::line().append(self.commented(expr)?).nest(4))
             .append(RcDoc::line())
             .append("}"))
     }
@@ -698,11 +753,13 @@ impl<'a> Printer<'a> {
             return Err("an argument list ends with a comma".to_owned());
         }
         if let [Expr::Closure(closure)] = args.iter().collect::<Vec<_>>()[..] {
-            return Ok(RcDoc::text("(").append(self.closure(closure)?).append(")"));
+            if !self.has_comments_before(closure) {
+                return Ok(RcDoc::text("(").append(self.closure(closure)?).append(")"));
+            }
         }
         let args = args
             .iter()
-            .map(|e| self.expr(e))
+            .map(|e| self.commented(e))
             .collect::<Result<_, _>>()?;
         Ok(list("(", args, ")").group())
     }
@@ -740,7 +797,7 @@ impl<'a> Printer<'a> {
             syn::ReturnType::Default => match &*closure.body {
                 Expr::Block(block) => Ok(header.append(" ").append(self.block(block)?).group()),
                 body => {
-                    let body = RcDoc::line().append(self.expr(body)?).nest(4);
+                    let body = RcDoc::line().append(self.commented(body)?).nest(4);
                     Ok(header.append(body).group())
                 }
             },
@@ -908,6 +965,8 @@ struct Bracketed {
 /// line.
 struct Unit {
     op: Option<String>,
+    /// The comment lines before the operator.
+    comments: Doc,
     doc: Doc,
     width: usize,
 }
@@ -1011,7 +1070,13 @@ fn one_per_line(units: Vec<Unit>, flush: bool, indent_set_by_head: bool) -> Doc 
     let mut rest = RcDoc::nil();
     for unit in units {
         let op = unit.op.expect("a unit after the first has an operator");
-        rest = rest.append(RcDoc::line().append(op).append(" ").append(unit.doc));
+        rest = rest.append(
+            RcDoc::line()
+                .append(unit.comments)
+                .append(op)
+                .append(" ")
+                .append(unit.doc),
+        );
     }
     first.append(rest.nest(if flush {
         0

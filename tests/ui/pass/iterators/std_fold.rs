@@ -5,8 +5,9 @@
 // std's `fold` over a range with a concrete closure: the accumulator stays non-negative because
 // each call keeps it so, which the client derives from the chain `fold` ensures.
 
+use thrust_macros::closure;
 fn main() {
-    let c = thrust_macros::closure!(
+    let c = closure!(
         requires(a >= 0),
         ensures(result >= 0),
         |a: i64, x: i64| -> i64 { if x > a { x } else { a } },

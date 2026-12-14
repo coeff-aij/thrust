@@ -5,9 +5,10 @@
 // `partial_invariant!` is conjoined with the invariant inferred at its loop head: the written
 // part gives the nonlinear sum, inference keeps `i <= n` and `p >= 1` from the precondition.
 
-#[thrust_macros::requires(n >= 0 && m >= 1)]
-#[thrust_macros::ensures(2 * result.0 == n * (n - 1) && result.1 >= 1)]
-#[thrust_macros::context]
+use thrust_macros::{context, ensures, requires};
+#[requires(n >= 0 && m >= 1)]
+#[ensures(2 * result.0 == n * (n - 1) && result.1 >= 1)]
+#[context]
 fn sum_below(n: i64, m: i64) -> (i64, i64) {
     let mut i = 0_i64;
     let mut s = 0_i64;

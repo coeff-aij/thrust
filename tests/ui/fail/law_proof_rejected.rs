@@ -3,24 +3,24 @@
 // What would let a law's proof fail to terminate: its contract is assumed wherever the trait is
 // used through a type parameter, so a proof that does not return would prove anything.
 
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Pos
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn pos(self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::pos(*a))]
+    #[law]
+    #[requires(true)]
+    #[ensures(Self::pos(*a))]
     fn all_pos(a: &Self);
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::pos(*a))]
+    #[law]
+    #[requires(true)]
+    #[ensures(Self::pos(*a))]
     fn all_pos_again(a: &Self);
 }
 
@@ -31,9 +31,8 @@ impl Model for Spin {
     type Ty = Spin;
 }
 
-#[thrust_macros::context]
 impl Pos for Spin {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn pos(self) -> bool {
         self.0 > 0
     }
@@ -56,9 +55,8 @@ impl Model for Helped {
     type Ty = Helped;
 }
 
-#[thrust_macros::context]
 impl Pos for Helped {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn pos(self) -> bool {
         self.0 > 0
     }

@@ -2,6 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
 
+use thrust_macros::{ensures, law, predicate, requires};
+use thrust_models::{FnParam, Model};
 use thrust_models::model::{Int, Mut, Seq, UInt};
 use thrust_models::{exists, forall};
 pub struct Wrapped<T> {
@@ -13,65 +15,63 @@ pub struct Wrapped<T> {
 // predicates `produces`, `completed` and `invariant` (`true` unless the impl says otherwise), the
 // laws `produces_refl` and `produces_trans`, which every impl inherits and Thrust checks at each
 // impl, and `next` with Creusot's contract. It shadows std's `Iterator`.
-#[thrust_macros::context]
 trait Iterator
 where
-    Self: thrust_models::Model,
-    Self::Item: thrust_models::Model,
+    Self: Model,
+    Self::Item: Model,
 {
     type Item;
 
-    #[thrust_macros::predicate]
-    fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool;
+    #[predicate]
+    fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(
         a: &Self,
-        ab: Seq<<Self::Item as thrust_models::Model>::Ty>,
+        ab: Seq<<Self::Item as Model>::Ty>,
         b: &Self,
-        bc: Seq<<Self::Item as thrust_models::Model>::Ty>,
+        bc: Seq<<Self::Item as Model>::Ty>,
         c: &Self,
     ) {
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
-impl<T: thrust_models::Model> thrust_models::Model for Wrapped<T> {
-    type Ty = <[T] as thrust_models::Model>::Ty;
+impl<T: Model> Model for Wrapped<T> {
+    type Ty = <[T] as Model>::Ty;
 }
 
-#[thrust_macros::context]
 impl<T> Wrapped<T> {
     #[thrust::trusted]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures((!self).len() == (*self).len() + 1)]
+    #[requires(true)]
+    #[ensures((!self).len() == (*self).len() + 1)]
     fn push(&mut self, value: T) {
         self.raw.push(value);
     }
 
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == raw)]
+    #[requires(true)]
+    #[ensures(result == raw)]
     fn from_raw(raw: Vec<T>) -> Wrapped<T> {
         Wrapped { raw }
     }
@@ -80,29 +80,20 @@ impl<T> Wrapped<T> {
 
 // Rewrite (rewrites.md R8): `collect` with a verified body, in place of `Iterator::collect` into
 // the collection: the collection is what the iterator produced before it completed.
-#[thrust_macros::context]
-#[thrust_macros::requires(J::invariant(iter))]
-#[thrust_macros::ensures(
-    exists(|visited: Seq<<T as thrust_models::Model>::Ty>,
-           mid: <J as thrust_models::Model>::Ty,
-           fin: <J as thrust_models::Model>::Ty|
-        J::produces(iter, visited, mid)
-            && J::completed(Mut::new(mid, fin))
-            && result == visited)
-)]
+#[requires(J::invariant(iter))]
+#[ensures(exists(|visited: Seq<<T as Model>::Ty>, mid: <J as Model>::Ty, fin: <J as Model>::Ty|
+    J::produces(iter, visited, mid) && J::completed(Mut::new(mid, fin)) && result == visited))]
 fn collect_wrapped<T, J>(iter: J) -> Wrapped<T>
 where
-    T: thrust_models::Model,
+    T: Model,
     J: Iterator<Item = T>,
 {
     let mut it = iter;
     J::produces_refl(&it);
     let mut v: Vec<T> = Vec::new();
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: J, v: Vec<T>, iter: thrust_models::FnParam<J>|
-                J::invariant(it) && J::produces(iter.at_entry(), v, it)
-        );
+        thrust_macros::invariant!(|it: J, v: Vec<T>, iter: FnParam<J>|
+            J::invariant(it) && J::produces(iter.at_entry(), v, it));
         v.push(x);
     }
     Wrapped::from_raw(v)
@@ -113,12 +104,11 @@ pub struct SliceIter<'a, T> {
     pos: usize,
 }
 
-impl<'a, T: thrust_models::Model> thrust_models::Model for SliceIter<'a, T> {
-    type Ty = (<&'a [T] as thrust_models::Model>::Ty, UInt);
+impl<'a, T: Model> Model for SliceIter<'a, T> {
+    type Ty = (<&'a [T] as Model>::Ty, UInt);
 }
 
-#[thrust_macros::context]
-impl<'a, T: thrust_models::Model> Iterator for SliceIter<'a, T>
+impl<'a, T: Model> Iterator for SliceIter<'a, T>
 {
     type Item = &'a T;
 
@@ -126,21 +116,20 @@ impl<'a, T: thrust_models::Model> Iterator for SliceIter<'a, T>
         self.next_item()
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.1 <= self.0.len()
     }
 
-    #[thrust_macros::predicate]
-    fn produces(self, visited: Seq<<Self::Item as thrust_models::Model>::Ty>, o: Self) -> bool {
+    #[predicate]
+    fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.0 == o.0
-            && self.1 <= o.1
-            && o.1 <= self.0.len()
-            && visited.len() == o.1 - self.1
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
+        && self.1 <= o.1 && o.1 <= self.0.len()
+        && visited.len() == o.1 - self.1
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).1 >= (*self).0.len() && *self == !self
     }
@@ -148,15 +137,15 @@ impl<'a, T: thrust_models::Model> Iterator for SliceIter<'a, T>
 
 // The trusted stub behind `next`: Thrust trusts a function only on its own contract, and the
 // method of an impl of the local trait has the trait's.
-#[thrust_macros::context]
-impl<'a, T: thrust_models::Model> SliceIter<'a, T>
+impl<'a, T: Model> SliceIter<'a, T>
 {
     #[thrust::trusted]
-    #[thrust_macros::requires(<Self as Iterator>::invariant(*self))]
-    #[thrust_macros::ensures(
+    #[requires(<Self as Iterator>::invariant(*self))]
+    #[ensures(
         <Self as Iterator>::invariant(!self)
-            && (result == None ==> <Self as Iterator>::completed(self))
-            && forall(|x: <&'a T as thrust_models::Model>::Ty| result == Some(x) ==> <Self as Iterator>::produces(*self, Seq::singleton(x), !self))
+        && (result == None ==> <Self as Iterator>::completed(self))
+        && forall(|x: <&'a T as Model>::Ty|
+            result == Some(x) ==> <Self as Iterator>::produces(*self, Seq::singleton(x), !self))
     )]
     fn next_item(&mut self) -> Option<&'a T> {
         None
@@ -167,8 +156,8 @@ fn iter_of(raw: &[u32]) -> SliceIter<'_, u32> {
     SliceIter { raw, pos: 0 }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result.len() == (*xs).len() + 1)]
+#[requires(true)]
+#[ensures(result.len() == (*xs).len() + 1)]
 fn collect_all(xs: &[u32]) -> Wrapped<&u32> {
     collect_wrapped(iter_of(xs))
 }

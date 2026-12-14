@@ -5,6 +5,7 @@
 // `IteratorSpec`, so the premise `Bag`'s impl takes from `FromIterator::from_iter`'s specification
 // does not hold there.
 
+use thrust_macros::predicate;
 use thrust_models::{Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Good;
@@ -21,19 +22,18 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }
@@ -74,9 +74,8 @@ impl FromIterator<i64> for Bag {
     }
 }
 
-#[thrust_macros::context]
 impl FromIteratorSpec<i64> for Bag {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn from_iter_post(prod: Vec<i64>, res: Self) -> bool {
         res.0 == prod
     }

@@ -5,10 +5,11 @@
 // `generic_owner.rs` with the closure called from a generic function, at that function's type
 // parameter.
 
+use thrust_macros::closure;
 #[thrust::callable]
 fn mk<T>(_t: T) -> impl FnMut() -> i64 {
     let mut n: i64 = 0;
-    thrust_macros::closure!(
+    closure!(
         captures(n: &mut i64),
         requires(true),
         ensures(!n == *n + 1 && result == !n),

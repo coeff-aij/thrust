@@ -2,6 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{ensures, ghost, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::{Ghost, Model};
 
@@ -13,20 +14,20 @@ impl Model for Hist {
     type Ty = Hist;
 }
 
-#[thrust_macros::ensures((!h).produced == (*h).produced.push(x))]
+#[ensures((!h).produced == (*h).produced.push(x))]
 fn bump(h: &mut Hist, x: i64) {
     h.produced =
-        thrust_macros::ghost!(|h: &mut Hist, x: i64| -> Seq<Int> { (*h).produced.push(x) });
+        ghost!(|h: &mut Hist, x: i64| -> Seq<Int> { (*h).produced.push(x) });
 }
 
-#[thrust_macros::requires((*h).produced.len() == 2 && (*h).produced[1] == 2)]
+#[requires((*h).produced.len() == 2 && (*h).produced[1] == 2)]
 fn expect_two(h: &Hist) {
     let _ = h;
 }
 
 fn main() {
     let mut h = Hist {
-        produced: thrust_macros::ghost!(|| -> Seq<Int> { Seq::empty() }),
+        produced: ghost!(|| -> Seq<Int> { Seq::empty() }),
     };
     bump(&mut h, 1);
     bump(&mut h, 2);

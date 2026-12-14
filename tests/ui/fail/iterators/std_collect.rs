@@ -5,8 +5,9 @@
 // `collect` into a `Vec` holds what the iterator produced up to its completion.
 // Fail twin: the first item is the range's start.
 
-#[thrust_macros::requires(0 < n)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires(0 < n)]
+#[ensures(true)]
 fn range_vec(n: usize) {
     let v: Vec<usize> = (0..n).collect();
     assert!(v.len() == n);

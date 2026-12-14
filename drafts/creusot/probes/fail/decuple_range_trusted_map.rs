@@ -6,7 +6,7 @@ use thrust_models::{exists, forall, Model};
 // Creusot's `examples/decuple_range` with its positional property `v[i] == 10 * i`, in Creusot's
 // own form: the `Map` and `Range` of `map_creusot.rs` (Rust-syntax predicate bodies,
 // `produces_refl` / `produces_trans` as laws), and `collect` / `FromIterator for Vec<i64>` of
-// `tests/ui/pass/creusot/weaker/collect_mutref.rs`. `next`'s ensures are Creusot's extern spec
+// the removed `tests/ui/pass/creusot/weaker/collect_mutref.rs` (develop 2ff66060). `next`'s ensures are Creusot's extern spec
 // of `Iterator::next` (creusot-std `iter.rs`): `None => completed`, `Some(v) => produces(*self,
 // [v], ^self)`, with the invariant maintained. Creusot's example uses `map_inv`; the closure
 // ignores the history, so this is `map`.
@@ -45,7 +45,7 @@ where
     // Creusot's `collect` (iter.rs): `exists done prod. resolve(^done) && done.completed()
     // && self.produces(prod, *done) && B::from_iter_post(prod, result)`, with `from_iter_post`
     // for `Vec` (vec.rs) `prod == res@` folded in: `result` is the produced sequence. `&mut self`
-    // as in `creusot/weaker/collect_mutref.rs`.
+    // as in the removed `tests/ui/pass/creusot/weaker/collect_mutref.rs` (develop 2ff66060).
     #[thrust_macros::requires(Self::invariant(*self))]
     #[thrust_macros::ensures(exists(|pre: <Self as Model>::Ty|
         Self::produces(*self, result, pre) && Self::completed(Mut::new(pre, !self))))]

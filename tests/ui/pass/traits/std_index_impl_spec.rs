@@ -15,7 +15,6 @@ impl Model for Pair {
     type Ty = (Int, Int);
 }
 
-#[thrust_macros::context]
 impl std::ops::Index<usize> for Pair {
     type Output = i64;
 

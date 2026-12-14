@@ -12,6 +12,7 @@
 // `produces_refl` and `produces_trans`, and each `DoubleEndedIteratorSpec` impl `produces_back_refl`
 // and `produces_back_trans`, with an empty body, except the `produces_trans` of `Filter` and
 // `Chain`, which call the lemmas of their witnesses and their cases.
+#![allow(thrust::negated_implication, thrust::repeated_formula, reason = "std.rs is included as written; where the driver injects it, the lints skip it")]
 
 include!("../../../../std.rs");
 

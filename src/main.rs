@@ -32,6 +32,8 @@ struct CompilerCalls {}
 
 impl Callbacks for CompilerCalls {
     fn config(&mut self, config: &mut Config) {
+        // The user does not write `#[thrust_macros::context]` where the specification needs it.
+        config.file_loader = Some(Box::new(thrust::context_inject::ContextInjectingLoader));
         let attrs = &mut config.opts.unstable_opts.crate_attr;
         attrs.push("feature(register_tool)".to_owned());
         attrs.push("feature(marker_trait_attr)".to_owned());
@@ -121,7 +123,8 @@ impl Callbacks for CompilerCalls {
         compiler: &Compiler,
         krate: &mut rustc_ast::Crate,
     ) -> Compilation {
-        let enabled = crate_enables_specialization(krate);
+        enable_closure_attribute_features(compiler, krate);
+        let enabled = crate_enables_feature(krate, rustc_span::sym::specialization);
         thrust::CRATE_ENABLES_SPECIALIZATION.store(enabled, std::sync::atomic::Ordering::Relaxed);
         if matches!(std::env::var("THRUST_NO_INJECT_STD").as_deref(), Ok("1")) {
             return Compilation::Continue;
@@ -208,33 +211,58 @@ fn track_inputs(psess: &mut rustc_session::parse::ParseSess) {
 /// that says so is allowed only when Thrust enables it; the analysis then stops at
 /// specialization outside std.rs ([`thrust::CRATE_ENABLES_SPECIALIZATION`]).
 fn enable_spec_specialization(compiler: &Compiler, krate: &mut rustc_ast::Crate) {
-    for (name, word) in [
-        (rustc_span::sym::feature, rustc_span::sym::specialization),
-        (
-            rustc_span::sym::allow,
-            rustc_span::Symbol::intern("incomplete_features"),
-        ),
+    push_inner_attr(
+        compiler,
+        krate,
+        rustc_span::sym::feature,
+        rustc_span::sym::specialization,
+    );
+    push_inner_attr(
+        compiler,
+        krate,
+        rustc_span::sym::allow,
+        rustc_span::Symbol::intern("incomplete_features"),
+    );
+}
+
+/// Enables the features with which a contract attribute can sit on a closure expression
+/// (`#[thrust_macros::requires(..)] |x| ..`), each unless the crate enables it itself, which
+/// rustc rejects twice.
+fn enable_closure_attribute_features(compiler: &Compiler, krate: &mut rustc_ast::Crate) {
+    for feature in [
+        rustc_span::sym::stmt_expr_attributes,
+        rustc_span::sym::proc_macro_hygiene,
     ] {
-        krate.attrs.push(rustc_ast::attr::mk_attr_nested_word(
-            &compiler.sess.psess.attr_id_generator,
-            rustc_ast::AttrStyle::Inner,
-            rustc_ast::Safety::Default,
-            name,
-            word,
-            krate.spans.inner_span.shrink_to_lo(),
-        ));
+        if !crate_enables_feature(krate, feature) {
+            push_inner_attr(compiler, krate, rustc_span::sym::feature, feature);
+        }
     }
 }
 
-/// Whether the crate enables `specialization` itself.
-fn crate_enables_specialization(krate: &rustc_ast::Crate) -> bool {
+/// `#![name(word)]` at the start of the crate.
+fn push_inner_attr(
+    compiler: &Compiler,
+    krate: &mut rustc_ast::Crate,
+    name: rustc_span::Symbol,
+    word: rustc_span::Symbol,
+) {
+    krate.attrs.push(rustc_ast::attr::mk_attr_nested_word(
+        &compiler.sess.psess.attr_id_generator,
+        rustc_ast::AttrStyle::Inner,
+        rustc_ast::Safety::Default,
+        name,
+        word,
+        krate.spans.inner_span.shrink_to_lo(),
+    ));
+}
+
+/// Whether the crate enables the feature `feature` itself.
+fn crate_enables_feature(krate: &rustc_ast::Crate, feature: rustc_span::Symbol) -> bool {
     krate.attrs.iter().any(|attr| {
         attr.has_name(rustc_span::sym::feature)
-            && attr.meta_item_list().is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|item| item.has_name(rustc_span::sym::specialization))
-            })
+            && attr
+                .meta_item_list()
+                .is_some_and(|items| items.iter().any(|item| item.has_name(feature)))
     })
 }
 

@@ -2,9 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 // The fail twin of closure_captures_ref_param.rs: the body adds one more than the `ensures`
 // states of the captured `p`.
-#[thrust_macros::requires(*p == 5)]
+use thrust_macros::{closure, requires};
+#[requires(*p == 5)]
 fn add_to(p: &i32) -> i32 {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         captures(p: &i32),
         requires(x > 0),
         ensures(result == x + *p),

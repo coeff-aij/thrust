@@ -1432,6 +1432,54 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         (self.expr_ty(expr), self.to_term(expr))
     }
 
+    /// The value of a `ghost!` that leaves its value type to inference is compared with its term
+    /// at the types the formula is translated for, as rustc compares them for a written type: they
+    /// are one type, or the pair `LogEq` relates (two integers, a model and the type it is the
+    /// model of). Otherwise the term would be equated with a value of another sort.
+    fn check_inferred_ghost_value(
+        &self,
+        span: rustc_span::Span,
+        value_ty: mir_ty::Ty<'tcx>,
+        term_ty: mir_ty::Ty<'tcx>,
+    ) {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+        use rustc_trait_selection::traits::{Obligation, ObligationCause};
+
+        // At the analyzed item's bounds (`T: Model<Ty = Int>` makes the model of `T` an `Int`).
+        let typing_env = analyze::predicate_typing_env(
+            self.tcx,
+            self.type_builder.owner_fn_id(),
+            self.def_ids.model_ty(),
+        );
+        let normalize = |ty| {
+            self.tcx
+                .try_normalize_erasing_regions(typing_env, ty)
+                .unwrap_or(ty)
+        };
+        let (value_ty, term_ty) = (normalize(value_ty), normalize(term_ty));
+        if value_ty == term_ty {
+            return;
+        }
+        if let Some(log_eq) = self.def_ids.log_eq() {
+            let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
+            let trait_ref = mir_ty::TraitRef::new(self.tcx, log_eq, [value_ty, term_ty]);
+            let obligation =
+                Obligation::new(self.tcx, ObligationCause::dummy(), param_env, trait_ref);
+            if infcx.predicate_must_hold_modulo_regions(&obligation) {
+                return;
+            }
+        }
+        self.tcx.dcx().span_fatal(
+            span,
+            format!(
+                "this `ghost!` has no written value type, and the model type of its term, \
+                 `{term_ty}`, is not that of the value it is used as, `{value_ty}`; write the \
+                 value's type (`-> T`) or make the term the type it is used at"
+            ),
+        );
+    }
+
     /// A specification's `lhs == rhs` or `lhs != rhs` (`op`), the only place these atoms are
     /// built, from the operands' types (at the instance the formula is translated for, so a
     /// generic contract is checked at each type it is used at) and terms. It stops at an operand holding a value without
@@ -1961,24 +2009,24 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let instance =
             mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
         let Some(instance) = instance else {
-            let known = self
-                .analyzer
-                .trait_method_contract_written(def_id)
-                .then(|| {
+            if self.analyzer.trait_method_contract_written(def_id) {
+                if let Some(fn_ty) =
                     self.analyzer
                         .known_function_ty_with_args(def_id, generic_args, owner_fn_id)
-                })
-                .flatten();
-            if let Some(fn_ty) = known {
-                return fn_ty;
-            }
-            if self.analyzer.has_def_ty(def_id) {
-                // A trait method with a contract (written or a std.rs spec) is promised it here; a miss would silently
-                // leave the call unconstrained.
-                self.tcx.dcx().span_fatal(
-                    span,
-                    format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
-                );
+                {
+                    return fn_ty;
+                }
+                // A method of another crate without a spec counts as written but has no def
+                // type, and takes the unspecified type below. One with a contract (written or a
+                // std.rs spec) is promised it here; a miss would silently leave the formula
+                // unconstrained. A call at a type parameter takes the unspecified type on such a
+                // miss instead (basic_block.rs, `ResolvedCallable::Unresolved`; #538).
+                if self.analyzer.has_def_ty(def_id) {
+                    self.tcx.dcx().span_fatal(
+                        span,
+                        format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
+                    );
+                }
             }
             if names_precondition {
                 self.analyzer
@@ -2930,6 +2978,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             ExprKind::Lit(lit) => match lit.node {
                 rustc_ast::LitKind::Int(i, _) => FormulaOrTerm::Term(chc::Term::int(i.get())),
                 rustc_ast::LitKind::Bool(b) => FormulaOrTerm::Literal(b),
+                // A `char` is its code point and a byte literal its `u8` value, as for constants
+                // in `scalar_const_term`.
+                rustc_ast::LitKind::Char(c) => FormulaOrTerm::Term(chc::Term::int(u32::from(c))),
+                rustc_ast::LitKind::Byte(b) => FormulaOrTerm::Term(chc::Term::int(b)),
                 _ => unimplemented!("unsupported literal in formula: {:?}", lit),
             },
             ExprKind::Path(qpath) => match self.typeck.qpath_res(&qpath, hir.hir_id) {
@@ -3028,13 +3080,17 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
             ExprKind::MethodCall(method, receiver, args, _) => {
                 if let Some((lhs, rhs)) = self.log_eq_args(receiver) {
-                    let binop = match method.ident.as_str() {
-                        "log_eq" => AmbiguousBinOp::Eq,
-                        "log_ne" => AmbiguousBinOp::Ne,
+                    let (binop, inferred_value) = match method.ident.as_str() {
+                        "log_eq" => (AmbiguousBinOp::Eq, false),
+                        "log_ne" => (AmbiguousBinOp::Ne, false),
+                        "log_eq_open" => (AmbiguousBinOp::Eq, true),
                         name => panic!("unknown method of log_eq_args: {name}"),
                     };
                     let (lhs_ty, lhs) = self.log_eq_operand(lhs);
                     let (rhs_ty, rhs) = self.log_eq_operand(rhs);
+                    if inferred_value {
+                        self.check_inferred_ghost_value(hir.span, lhs_ty, rhs_ty);
+                    }
                     let (Some(lhs_term), Some(rhs_term)) =
                         (lhs.clone().into_term(), rhs.clone().into_term())
                     else {

@@ -1,5 +1,6 @@
 //@check-pass
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Index;
 use std::slice::SliceIndex;
@@ -36,8 +37,8 @@ impl<T, R: Key<T>> Index<R> for Seq<T> {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*result == 5)]
+#[requires(true)]
+#[ensures(*result == 5)]
 fn _extern_spec_seq_index<R: Key<i64, Output = usize> + Model>(
     s: &Seq<i64>,
     index: R,

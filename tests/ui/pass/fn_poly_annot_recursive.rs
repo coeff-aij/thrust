@@ -1,8 +1,9 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result == value)]
+use thrust_macros::{ensures, requires};
+#[requires(n >= 0)]
+#[ensures(result == value)]
 fn repeat<T>(n: i32, value: T) -> T {
     if n == 0 {
         value

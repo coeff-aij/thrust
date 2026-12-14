@@ -4,6 +4,7 @@
 // `t`'s `requires` states the `pre!` of `<T as Tr>::m`, which at the call is `S::m`. The trusted
 // body also runs `U::m`, another impl of the same trait method, whose `pre!` it does not state, so
 // `U::m` must accept every argument.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 trait Tr {
@@ -35,8 +36,8 @@ impl Tr for U {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(thrust_macros::pre!(<T as Tr>::m(a, x)))]
-#[thrust_macros::ensures(true)]
+#[requires(thrust_macros::pre!(<T as Tr>::m(a, x)))]
+#[ensures(true)]
 fn t<T: Tr, V: Tr>(a: &T, b: &V, x: i32) {
     a.m(x);
     b.m(x)

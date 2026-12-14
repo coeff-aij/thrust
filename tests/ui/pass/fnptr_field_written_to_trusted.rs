@@ -3,6 +3,7 @@
 // The twin of `fail/fnptr_field_written_to_trusted.rs`: the recursive enum holds data, not a
 // function pointer, so following its fields finds nothing to stop at.
 
+use thrust_macros::{ensures, requires};
 fn g(x: i32) {
     assert!(x > 0);
 }
@@ -21,8 +22,8 @@ fn install(t: &mut Table) {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn run() {
     let mut t = Table {
         first: Box::new(Handler::Done),

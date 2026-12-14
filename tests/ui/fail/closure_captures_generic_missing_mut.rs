@@ -1,9 +1,10 @@
 //@compile-flags: -C debug-assertions=off
+use thrust_macros::{context, ensures, requires};
 use thrust_models::{exists, Model, model::Mut};
 // `closure_captures_generic_impl.rs` with `t` restated without the `&mut` the `FnMut` kind adds:
 // the type parameter under it does not hide the missing `&mut`.
-#[thrust_macros::requires(thrust_macros::pre!(f(&x)))]
-#[thrust_macros::ensures(exists(|g| thrust_macros::post!(Mut::new(f, g)(&x), result)))]
+#[requires(thrust_macros::pre!(f(&x)))]
+#[ensures(exists(|g| thrust_macros::post!(Mut::new(f, g)(&x), result)))]
 fn call<F: FnMut(&i64) -> i64>(x: i64, mut f: F) -> i64 {
     f(&x)
 }
@@ -15,7 +16,7 @@ fn id<T>(t: &T) -> &T {
 struct S<C>(C);
 
 impl<C> S<C> {
-    #[thrust_macros::context]
+    #[context]
     fn g<T: Model>(&self, t: &T) -> i64 {
         call(
             1,

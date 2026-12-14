@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // A derived `clone` of a generic type keeps the invariant at an instance that has one, as a
 // non-generic one does (`pass/type_invariant/derive_clone.rs`).
@@ -10,16 +11,15 @@ impl<T: Model> Model for W<T> {
     type Ty = T::Ty;
 }
 
-#[thrust_macros::context]
 impl Invariant for W<u32> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self % 2 == 0
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result % 2 == 0)]
+#[requires(true)]
+#[ensures(result % 2 == 0)]
 fn get(w: &W<u32>) -> u32 {
     w.0
 }

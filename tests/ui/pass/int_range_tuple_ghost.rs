@@ -4,6 +4,7 @@
 
 // The twin of the soundness check of the same name: the ghost term's integers are in range, so its
 // obligation holds and the assertion is reached only where it holds.
+use thrust_macros::ghost;
 use thrust_models::model::UIntN;
 use thrust_models::Ghost;
 
@@ -14,7 +15,7 @@ fn take(g: Ghost<(UIntN<64>, UIntN<64>)>) {
 #[thrust::callable]
 fn f(x: usize) {
     if x == 0 {
-        let g = thrust_macros::ghost!(|x: usize| -> (UIntN<64>, UIntN<64>) { (x, x) });
+        let g = ghost!(|x: usize| -> (UIntN<64>, UIntN<64>) { (x, x) });
         take(g);
         assert!(x == 0);
     }

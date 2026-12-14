@@ -4,16 +4,19 @@
 // With `THRUST_INT_RANGE`, an opaque logic function keeps only the range of its result type, `u8`:
 // `widen(a) < 255` does not follow from it.
 
+use counts::widen;
+use thrust_macros::{ensures, requires};
 mod counts {
-    #[thrust_macros::logic]
+    use thrust_macros::logic;
+    #[logic]
     #[thrust::opaque]
     pub fn widen(a: u8) -> u8 {
         a
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(counts::widen(a) < 255)]
+#[requires(true)]
+#[ensures(widen(a) < 255)]
 fn main_with(a: u8) {}
 
 fn main() {

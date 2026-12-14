@@ -5,14 +5,15 @@
 // one written in the `requires` does: the closure need not accept other arguments. The predicate's
 // body is translated at the call's arguments, where its `G` is `F`.
 
-#[thrust_macros::predicate]
+use thrust_macros::{ensures, predicate, requires};
+#[predicate]
 fn pre_at<G: Fn(i32)>(g: G, x: i32) -> bool {
     thrust_macros::pre!(g(x))
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(pre_at(f, x))]
-#[thrust_macros::ensures(true)]
+#[requires(pre_at(f, x))]
+#[ensures(true)]
 fn apply_pre<F: Fn(i32)>(f: F, x: i32) {
     f(x)
 }

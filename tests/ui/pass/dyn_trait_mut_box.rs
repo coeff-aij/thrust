@@ -3,10 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // Calls through `&mut dyn Counter` and `Box<dyn Counter>`, to an impl whose model is not unit.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -29,12 +29,12 @@ impl Counter for C {
     }
 }
 
-#[thrust_macros::ensures(result <= 100)]
+#[ensures(result <= 100)]
 fn via_mut(c: &mut dyn Counter) -> u32 {
     c.bump()
 }
 
-#[thrust_macros::ensures(result <= 100)]
+#[ensures(result <= 100)]
 fn via_box(mut c: Box<dyn Counter>) -> u32 {
     c.bump()
 }

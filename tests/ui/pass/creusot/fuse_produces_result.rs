@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
@@ -12,7 +13,6 @@ use thrust_models::{exists, forall, Ghost, Model};
 // `produces(self, visited, o)`, `completed` and `invariant` (`true` unless the impl says otherwise),
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, proved by each
 // impl, and `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -20,46 +20,45 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self);
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self);
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
 // Creusot's `FusedIterator`: once `completed`, the iterator produces nothing and stays put.
-#[thrust_macros::context]
 trait FusedIterator: Iterator
 where
     Self: Model,
     Self::Item: Model,
 {
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::completed(Mut::new(*s, *t)))]
-    #[thrust_macros::requires(Self::produces(*t, steps, *next))]
-    #[thrust_macros::ensures(steps == Seq::empty() && *t == *next)]
+    #[law]
+    #[requires(Self::completed(Mut::new(*s, *t)))]
+    #[requires(Self::produces(*t, steps, *next))]
+    #[ensures(steps == Seq::empty() && *t == *next)]
     fn is_fused(s: &Self, t: &Self, steps: Seq<<Self::Item as Model>::Ty>, next: &Self);
 }
 
@@ -79,7 +78,6 @@ impl<I: Model + PartialEq> PartialEq for Fuse<I> {
     }
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Fuse<I>
 where
     I: Iterator + Model,
@@ -111,29 +109,32 @@ where
 
     fn produces_trans(a: &Fuse<I>, ab: Seq<<Self::Item as Model>::Ty>, b: &Fuse<I>, bc: Seq<<Self::Item as Model>::Ty>, c: &Fuse<I>) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         exists(|x: Ghost<<I as Model>::Ty>| (!self).iter == Err(x))
     }
 
     // Creusot's `match self.iter`, with `other.inner()` read as "`other.iter` is `Ok(k)` or `Err(k)`".
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
-        exists(|g: Ghost<<I as Model>::Ty>| self.iter == Err(g) && visited == Seq::empty() && o.iter == self.iter)
-            || exists(|i: <I as Model>::Ty| exists(|k: <I as Model>::Ty|
+        exists(|g: Ghost<<I as Model>::Ty>|
+            self.iter == Err(g) && visited == Seq::empty() && o.iter == self.iter)
+        || exists(|i: <I as Model>::Ty|
+            exists(|k: <I as Model>::Ty|
                 self.iter == Ok(i)
-                    && (o.iter == Ok(k) || exists(|gk: Ghost<<I as Model>::Ty>| o.iter == Err(gk) && *gk == k))
-                    && I::produces(i, visited, k)))
+                && (o.iter == Ok(k)
+                    || exists(|gk: Ghost<<I as Model>::Ty>| o.iter == Err(gk) && *gk == k))
+                && I::produces(i, visited, k)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         exists(|i: <I as Model>::Ty| self.iter == Ok(i) && I::invariant(i))
-            || exists(|g: Ghost<<I as Model>::Ty>| self.iter == Err(g) && I::invariant(*g))
+        || exists(|g: Ghost<<I as Model>::Ty>| self.iter == Err(g) && I::invariant(*g))
     }
 }
 
-#[thrust_macros::context]
+#[context]
 impl<I> FusedIterator for Fuse<I>
 where
     I: Iterator + Model,

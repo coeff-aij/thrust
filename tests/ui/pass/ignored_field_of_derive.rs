@@ -4,6 +4,7 @@
 
 // The twin of `fail/ignored_field_of_derive.rs`: `S`'s `eq` is checked against the trait's spec,
 // which the derived `eq` of `P` relies on.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 struct S(i32);
 
@@ -25,8 +26,8 @@ impl Model for P {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn h<T: PartialEq + Model>(a: &T) -> bool {
     a == a
 }
