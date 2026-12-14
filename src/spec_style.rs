@@ -471,7 +471,8 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     /// Whether `expr`, rewritten as an implication, needs parentheses where it stands. It needs
     /// none as an argument of a call written in the source, a closure's or a block's value, or a
     /// whole contract formula, which the contract macros join by `&&` in parentheses of their
-    /// own; `written_parens` says the author parenthesized the disjunction. The calls a formula macro writes (`implies` for a `==>`) take operators' operands.
+    /// own; `written_parens` says the author parenthesized the disjunction. The calls a formula
+    /// macro writes (`implies` for a `==>`) take operators' operands.
     fn implication_needs_parens(&self, expr: &Expr<'_>, written_parens: bool) -> bool {
         match self.cx.tcx.parent_hir_node(expr.hir_id) {
             // The `&&` that joins the formulas of a contract has the span of the macro's
