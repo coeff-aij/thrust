@@ -2685,83 +2685,68 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 old!(offsets): &mut IndexVec<FieldIdx, Size>,
                 old!(largest_niche): &mut Option<Niche>
             | {
-                (iter_old.0 == *in_memory_order.at_entry()
-                    && iter_old.1 == 0
-                    && !next_offset == !offset.at_entry()
-                    && !struct_align == !align.at_entry()
-                    && !offsets == !old!(offsets)
-                    && (*old!(offsets)).len() == (*fields).len()
-                    && !largest_niche == !old!(largest_niche)
-                    && Self::deref_functional::<FieldIdx, VariantIdx, F>()
-                    && ((*dl).default_address_space_pointer_spec.pointer_size.raw == 2
-                        || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
-                        || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8)
-                    && Self::fields_ok::<FieldIdx, VariantIdx, F>(fields, *dl)
-                    && Self::order_ok::<FieldIdx>(
-                        *in_memory_order.at_entry(),
-                        (*fields).len(),
-                        kind
-                    )
-                    && forall(|ts: Seq<Int>, k: USize|
-                        (0 <= k && k <= (*fields).len()
-                            && forall(|x: USize| 0 <= x && x < (*fields).len() ==> ts[x] >= 0))
-                        ==> (weight_at::<IndexVec<u32, FieldIdx>>(
+                iter_old.0 == *in_memory_order.at_entry()
+                && iter_old.1 == 0
+                && !next_offset == !offset.at_entry()
+                && !struct_align == !align.at_entry()
+                && !offsets == !old!(offsets)
+                && (*old!(offsets)).len() == (*fields).len()
+                && !largest_niche == !old!(largest_niche)
+                && Self::deref_functional::<FieldIdx, VariantIdx, F>()
+                && ((*dl).default_address_space_pointer_spec.pointer_size.raw == 2
+                    || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
+                    || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8)
+                && Self::fields_ok::<FieldIdx, VariantIdx, F>(fields, *dl)
+                && Self::order_ok::<FieldIdx>(*in_memory_order.at_entry(), (*fields).len(), kind)
+                && forall(|ts: Seq<Int>, k: USize|
+                    (0 <= k && k <= (*fields).len()
+                        && forall(|x: USize| 0 <= x && x < (*fields).len() ==> ts[x] >= 0))
+                    ==> (weight_at::<IndexVec<u32, FieldIdx>>(ts, *in_memory_order.at_entry(), k)
+                        <= weight_first(ts, (*fields).len())))
+                && (*offsets).len() == (*fields).len()
+                && (*next_offset).raw <= 4611686018427387904u64
+                && niche_ends_by(*largest_niche, *dl, *next_offset)
+                && forall(|ts: Seq<Int>, q: USize, q0: USize|
+                    !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
+                        && q == (*struct_align).pow2
+                        && q0 == (*align.at_entry()).pow2)
+                    || ((*next_offset).raw + pow2(q)
+                        <= ((*offset.at_entry()).raw + pow2(q0)
+                            + weight_at::<IndexVec<u32, FieldIdx>>(
                                 ts,
                                 *in_memory_order.at_entry(),
-                                k
-                            )
-                            <= weight_first(ts, (*fields).len())))
-                    && (*offsets).len() == (*fields).len()
-                    && (*next_offset).raw <= 4611686018427387904u64
-                    && niche_ends_by(*largest_niche, *dl, *next_offset)
-                    && forall(|ts: Seq<Int>, q: USize, q0: USize|
-                        !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
-                            && q == (*struct_align).pow2
-                            && q0 == (*align.at_entry()).pow2)
-                        || ((*next_offset).raw + pow2(q)
-                            <= ((*offset.at_entry()).raw + pow2(q0)
-                                + weight_at::<IndexVec<u32, FieldIdx>>(
-                                    ts,
-                                    *in_memory_order.at_entry(),
-                                    produced.len()
-                                ))))
-                    && (*largest_niche != None || *largest_niche_available == 0)
-                    && (*largest_niche == None
-                        || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
-                    && matches!(*niche_bias, NicheBias::End)
-                    && *largest_niche == None)
-                ==> (forall(|j: USize, i: USize, d: &&LayoutData<FieldIdx, VariantIdx>|
+                                produced.len()
+                            ))))
+                && (*largest_niche != None || *largest_niche_available == 0)
+                && (*largest_niche == None
+                    || Self::some_field_niche::<FieldIdx, VariantIdx, F>(fields))
+                && ((matches!(*niche_bias, NicheBias::End) && *largest_niche == None)
+                    ==> forall(|j: USize, i: USize, d: &&LayoutData<FieldIdx, VariantIdx>|
                         (0 <= j && j < produced.len()
                             && i == <FieldIdx as Idx>::index_logic((*in_memory_order.at_entry())[j])
                             && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d))
-                        ==> (**d).largest_niche == None)
-                    && (unsized_field != None
-                        || forall(|j: USize, i: USize, d: &&LayoutData<FieldIdx, VariantIdx>|
+                        ==> (**d).largest_niche == None))
+                && (unsized_field != None
+                    || forall(|j: USize, i: USize, d: &&LayoutData<FieldIdx, VariantIdx>|
+                        (0 <= j && j < produced.len()
+                            && (i
+                                == <FieldIdx as Idx>::index_logic((*in_memory_order.at_entry())[j]))
+                            && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d))
+                        ==> (**d).backend_repr != BackendRepr::Memory { sized: false }))
+                && (unsized_field == None
+                    || (matches!(kind, StructKind::MaybeUnsized)
+                        && produced.len() >= 1
+                        && forall(|j: USize, i: USize, d: &&LayoutData<FieldIdx, VariantIdx>|
                             (0 <= j && j < produced.len()
                                 && (i
                                     == <FieldIdx as Idx>::index_logic(
                                         (*in_memory_order.at_entry())[j]
                                     ))
                                 && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d))
-                            ==> (**d).backend_repr != BackendRepr::Memory { sized: false }))
-                    && (unsized_field == None
-                        || (matches!(kind, StructKind::MaybeUnsized)
-                            && produced.len() >= 1
-                            && forall(|j: USize, i: USize, d: &&LayoutData<FieldIdx, VariantIdx>|
-                                (0 <= j && j < produced.len()
-                                    && (i
-                                        == <FieldIdx as Idx>::index_logic(
-                                            (*in_memory_order.at_entry())[j]
-                                        ))
-                                    && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d))
-                                ==> ((j + 1 == produced.len())
-                                    == ((**d).backend_repr
-                                        == BackendRepr::Memory { sized: false })))
-                            && (produced.len() == (*fields).len()
-                                || Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(
-                                    fields,
-                                    kind
-                                )))))
+                            ==> ((j + 1 == produced.len())
+                                == ((**d).backend_repr == BackendRepr::Memory { sized: false })))
+                        && (produced.len() == (*fields).len()
+                            || Self::unsized_misplaced::<FieldIdx, VariantIdx, F>(fields, kind))))
             });
             let field = &fields[i];
             if let Some(unsized_field) = unsized_field {
