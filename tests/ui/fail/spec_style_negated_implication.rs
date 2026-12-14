@@ -31,4 +31,27 @@ fn invariant(n: i64) {
     }
 }
 
+struct Bound;
+
+impl Bound {
+    #[thrust_macros::predicate]
+    fn within<T>(n: i64, m: i64) -> bool {
+        n <= m
+    }
+
+    // A call of an associated predicate has no written span, so the parent `&&` cannot be
+    // matched to its source; the author's parentheses around the implication stay.
+    fn invariant_chain(n: i64, i: &mut i64) {
+        while *i < n {
+            thrust_macros::invariant!(|i: &mut i64, n: i64|
+                n >= 0
+                && Self::within::<i64>(n, n)
+                && (!(!i > 0 && n > 3) || !i <= n) //~ WARN: negated disjunct
+                && !i <= n + 1);
+            //~^^ HELP: write `(!i > 0 && n > 3 ==> !i <= n)`
+            *i += 1;
+        }
+    }
+}
+
 fn main() {}

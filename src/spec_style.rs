@@ -448,7 +448,7 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         let (suggestion, applicability) = match self.item {
             SpecItem::Formula => {
                 let implication = format!("{} ==> {rhs}", lhs.join(" && "));
-                let wrap = self.implication_needs_parens(expr);
+                let wrap = self.implication_needs_parens(expr, parenthesized);
                 (wrap_if(wrap, implication), Applicability::MachineApplicable)
             }
             // A call needs no parentheses around it, nor around an argument.
@@ -471,15 +471,18 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     /// Whether `expr`, rewritten as an implication, needs parentheses where it stands. It needs
     /// none as an argument of a call written in the source, a closure's or a block's value, or a
     /// whole contract formula, which the contract macros join by `&&` in parentheses of their
-    /// own. The calls a formula macro writes (`implies` for a `==>`) take operators' operands.
-    fn implication_needs_parens(&self, expr: &Expr<'_>) -> bool {
+    /// own; `written_parens` says the author parenthesized the disjunction. The calls a formula macro writes (`implies` for a `==>`) take operators' operands.
+    fn implication_needs_parens(&self, expr: &Expr<'_>, written_parens: bool) -> bool {
         match self.cx.tcx.parent_hir_node(expr.hir_id) {
             // The `&&` that joins the formulas of a contract has the span of the macro's
             // parentheses, and so does a `&&` written as the whole formula; only the written one
             // has `&&` written between its operands.
             Node::Expr(parent) if parent.span.from_expansion() => match parent.kind {
                 ExprKind::Binary(op, l, r) if op.node == BinOpKind::And => {
-                    self.chain_span(&[l, r], "&&").is_some()
+                    // Parentheses the author wrote stay in a `&&` chain whose operands are not
+                    // all written (an `old!` operand): without them `==>` would take the
+                    // whole chain before it as its premise.
+                    written_parens || self.chain_span(&[l, r], "&&").is_some()
                 }
                 // A call the author wrote keeps its callee's span, though the macro gives the
                 // call another; `implies` of a `==>` has no written callee.
