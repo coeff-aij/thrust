@@ -2032,6 +2032,24 @@ fn prefix_fits_in_any_order<
 ) {
 }
 
+// Temporary (triage): `distinct` of a list of locals after a push of a local none of the first `k`
+// entries is, for the `distinct` step of `promote_locals`' loop. It goes with that step
+// (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
+#[thrust_macros::lemma]
+#[thrust_macros::requires(lemmas::distinct::<IndexVec<u32, I>>(old, k))]
+#[thrust_macros::requires(forall(|j: USize|
+    0 <= j && j < k ==> <I as Idx>::index_logic(old[j]) != <I as Idx>::index_logic(x)))]
+#[thrust_macros::requires(forall(|j: USize| 0 <= j && j < k ==> new[j] == old[j]))]
+#[thrust_macros::requires(k < new.len() && new[k] == x)]
+#[thrust_macros::ensures(lemmas::distinct::<IndexVec<u32, I>>(new, k + 1))]
+fn distinct_after_push<I: Idx + thrust_models::Model>(
+    old: thrust_models::Ghost<IndexVec<u32, I>>,
+    new: thrust_models::Ghost<IndexVec<u32, I>>,
+    k: usize,
+    x: I,
+) {
+}
+
 // Rewrite (rewrites.md R15): the steps of `layout()` that append the tag's layout and the promoted
 // locals' layouts to the prefix's fields (`push`, and `extend` by the map of the ineligible set),
 // as a function whose contract states what `layout()` reads of them: P + 1 + c fields, c the set's
@@ -2288,6 +2306,15 @@ fn promote_locals<
                 produced!('promote),
                 iter!('promote)
             ));
+        // Temporary (triage): the new local is none of those picked so far (the history's entries
+        // are distinct), stated here and as `distinct` after the push below, for the invariant's
+        // `distinct` goal at the end of the body. They go once the solver answers that goal
+        // without them (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
+        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>, local: LocalIdx|
+            forall(|j: USize|
+                0 <= j && j < picked.len()
+                ==> (<LocalIdx as Idx>::index_logic(picked[j])
+                    != <LocalIdx as Idx>::index_logic(local))));
         let current_before = thrust_macros::ghost!(|
             current: &mut IndexVec<FieldIdx, F>
         | -> Seq<<F as Model>::Ty> { *current });
@@ -2316,6 +2343,11 @@ fn promote_locals<
         let picked_after = thrust_macros::ghost!(|
             picked: IndexVec<u32, LocalIdx>
         | -> IndexVec<u32, LocalIdx> { picked });
+        thrust_macros::use_lemma!(
+            distinct_after_push(picked_before, picked_after, picked_len, local)
+        );
+        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>|
+            lemmas::distinct::<IndexVec<u32, LocalIdx>>(picked, picked.len()));
         thrust_macros::use_lemma!(
             weights::weight_at_common_prefix(ts, picked_before, picked_after, picked_len)
         );
