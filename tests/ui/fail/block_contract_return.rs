@@ -9,7 +9,7 @@ fn rand() -> i64 {
 }
 
 fn f(x: i64) -> i64 {
-    let y = block_contract!( //~ ERROR: a path from `block_contract!` leaves the function before a `block_contract!` end marker
+    let y = block_contract!( //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
         |x: i64| -> i64
         ensures(result == x),
         {

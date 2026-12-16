@@ -1,11 +1,13 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-// wrong twin: a non-mut tuple param holding a `&mut` is written through; the outer tuple stays alive.
+// A tuple parameter holding a `&mut` is passed as a call passes it, so the write through it is
+// in the call's effect: `a == 0` does not follow.
 use thrust_macros::block_contract;
 fn main() {
     let mut a = 0i64;
     {
         let t = (&mut a, 0i64);
-        block_contract!( //~ ERROR: holds a `&mut` inside
+        block_contract!(
             |t: (&mut i64, i64)| -> () requires(true), ensures(true), { *t.0 = 5; }
         );
     }

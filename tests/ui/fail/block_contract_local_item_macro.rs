@@ -1,8 +1,10 @@
-// A macro declares the host's local `const K = 1`, which the hoisted function does not see.
+//@error-in-other-file: Unsat
+// A macro declares the host's local `const K = 1`, which the copy nested in the host sees as the
+// block in place does, so the contract written for the module's `K = 2` does not hold.
 const K: i64 = 2;
 macro_rules! local_k {
     () => {
-        const K: i64 = 1; //~ ERROR: has an item statement
+        const K: i64 = 1;
     };
 }
 

@@ -10,7 +10,7 @@ fn foo(a: i64) -> i64 {
 fn host() -> i64 {
     let foo = |a: i64| a + 1;
     thrust_macros::block_contract!(
-        || -> i64 requires(true), ensures(result == 11), { foo(1) //~ ERROR: uses the variable `foo`
+        || -> i64 requires(true), ensures(result == 11), { foo(1) //~ ERROR: can't capture dynamic environment in a fn item
         }
     )
 }

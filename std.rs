@@ -1154,23 +1154,28 @@ mod thrust_models {
     #[inline(never)]
     pub fn __assume_marker<F>(_f: F) {}
 
-    /// Opens the block of `block_contract!`, which `_f`, the function the block is
-    /// extracted into, stands for.
+    /// `false` when the program runs; Thrust takes it as `true` by its contract. A
+    /// `block_contract!` block expands to `if verifying() { call of the function the block is
+    /// verified as } else { the block }`, so the block runs in place and Thrust reads the call.
+    /// The driver turns MIR inlining off, and the call of a function that is not `const` is not
+    /// folded, so the branch stays in the MIR Thrust reads.
     #[doc(hidden)]
-    #[thrust::def::block_region_open_marker]
-    #[thrust::def::model_operation]
+    #[thrust::def::block_contract_verifying]
+    #[thrust::trusted]
+    #[thrust_macros::requires(true)]
+    #[thrust_macros::ensures(result)]
     #[inline(never)]
-    pub fn __block_region_open_marker<F>(_f: F) {}
+    pub fn verifying() -> bool {
+        false
+    }
 
-    /// Closes the block `__block_region_open_marker` opened. `_result` borrows the block's
-    /// value, which keeps it in its local up to here (`SingleUseConsts` moves a constant assigned
-    /// to a local that is only read into that read, which would put a constant value past the
-    /// region the analysis replaces by the call).
+    /// The type of `_x`, for `block_contract!`'s check that a parameter's written type is the
+    /// variable's (`let _: PhantomData<T> = __type_of(&x);` cannot coerce). Never run.
     #[doc(hidden)]
-    #[thrust::def::block_region_close_marker]
     #[thrust::def::model_operation]
-    #[inline(never)]
-    pub fn __block_region_close_marker<F, R>(_f: F, _result: &R) {}
+    pub fn __type_of<T: ?Sized>(_x: &T) -> std::marker::PhantomData<T> {
+        std::marker::PhantomData
+    }
 
     /// Proof-only data, introduced by `thrust_macros::ghost!`. In the logic it is its
     /// content, so a specification refers to a `Ghost<T>` as if it were a `T`.

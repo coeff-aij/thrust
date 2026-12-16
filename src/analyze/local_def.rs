@@ -2980,7 +2980,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);
         self.normalize_switch_int_discriminant_order();
-        analyze::block_contract::replace_regions_by_calls(self.ctx, &mut self.body);
         let move_data = self.move_data();
         self.reassign_local_mutabilities(&move_data);
         self.refine_basic_blocks(&move_data);

@@ -27,9 +27,7 @@ use crate::rty;
 pub(crate) mod annot;
 mod annot_fn;
 mod basic_block;
-mod block_callees;
 mod block_contract;
-mod block_region;
 mod closure_hist_inv;
 mod crate_;
 mod derive;
@@ -117,7 +115,8 @@ pub fn mir_borrowck_skip_formula_fn(
         return Ok(tcx.arena.alloc(dummy_result));
     }
 
-    analyze::block_contract::check_regions_use_only_parameters(tcx, local_def_id);
+    analyze::block_contract::check_blocks_stay_in_host(tcx, local_def_id);
+    analyze::block_contract::check_closure_parameters(tcx, local_def_id);
     (rustc_interface::DEFAULT_QUERY_PROVIDERS
         .queries
         .mir_borrowck)(tcx, local_def_id)

@@ -1,6 +1,6 @@
 //@compile-flags: -C debug-assertions=off
-// A declared bound picks the trait method in the extracted function while the body in place calls
-// the inherent method of the same name (at run time `y == 1`).
+// A type parameter of a block with a bound other than `Fn` is refused: the bound would pick the
+// trait method in the copy while the body in place calls the inherent method of the same name.
 use thrust_macros::block_contract;
 struct S;
 impl S {
@@ -19,10 +19,10 @@ impl Get for S {
 fn main() {
     let s = S;
     let y = block_contract!(
-        <P: Get> |s: P| -> i64
+        <P: Get> |s: P| -> i64 //~ ERROR: a type parameter of a block stands for a closure
         requires(true),
         ensures(result == 2),
-        { s.get() } //~ ERROR: the extracted function would call a different method
+        { s.get() }
     );
     assert!(y == 2);
 }

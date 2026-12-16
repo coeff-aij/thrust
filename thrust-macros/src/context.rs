@@ -16,9 +16,9 @@
 //! in-scope type parameter (and for `Self` when used), since each injected marker call
 //! instantiates a `Model`-bounded formula function with the host's own generics.
 //!
-//! A `thrust_macros::block_contract!(...)` in the body is hoisted into a sibling function with the
-//! host's generics, where clause and place in its impl (see [`mod@crate::block_contract`]), with
-//! the attributes written on the call.
+//! A `thrust_macros::block_contract!(...)` in the body is expanded in place with the function it is
+//! copied into nested at it, which re-declares the host's generics, where clause and `Self` (see
+//! [`mod@crate::block_contract`]).
 //!
 //! On an `impl`/`trait`, each method is stamped with the enclosing header — which is what
 //! method-level `requires`/`ensures` read to recover the outer generics — and with this
@@ -37,7 +37,6 @@ use syn::{
     Signature,
 };
 
-use crate::block_contract::HoistHost;
 use crate::formula_fn_lifting::EnclosingContext;
 use crate::{fn_outer_item::FnOuterItem, spec::FnItemWithSignature};
 
@@ -302,44 +301,14 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
 
     let host_sig = func.sig().clone();
     let inherited_attrs = crate::block_contract::inherited_attrs(func.attrs());
-    // A method may parse as a free function, so the place is read from the enclosing item.
-    let can_hoist = match &outer {
-        Some(outer) => hoists_into(outer),
-        None => !matches!(func, FnItemWithSignature::TraitItemFn(_)),
-    };
     let mut injector = ContextInjector {
         sig: &host_sig,
         outer: outer.as_ref(),
         injected: false,
-        hoist: can_hoist.then_some(HoistHost {
-            name: &host_sig.ident,
-            generics: &host_sig.generics,
-            outer_context: outer.as_ref(),
-            is_method: outer.is_some(),
-            inherited_attrs: inherited_attrs.clone(),
-        }),
-        hoisted: Vec::new(),
+        inherited_attrs: &inherited_attrs,
     };
-    let local_item = func.block_mut().and_then(|body| first_item_statement(body));
-    // the function as written, kept beside an error so that its callers still resolve
-    let as_written = local_item.map(|_| func.clone());
     if let Some(body) = func.block_mut() {
         injector.visit_block_mut(body);
-    }
-    let hoisted = std::mem::take(&mut injector.hoisted);
-    if let Some(item_span) = local_item {
-        if !hoisted.is_empty() {
-            let error = syn::Error::new(
-                item_span,
-                "a function with a `block_contract!` block has an item statement (a nested \
-                 `fn`, `const`, `static`, `use`, `struct`, `enum`, `trait`, `impl`, `mod` or \
-                 `macro_rules!`): the block is verified as a function next to its host, which \
-                 does not see local items, so a name could mean another item there. Move the item \
-                 out of the function",
-            )
-            .to_compile_error();
-            return quote!(#error #as_written).into();
-        }
     }
     if !injector.injected {
         return quote!(#func).into();
@@ -368,40 +337,7 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
             .extend(predicates);
     }
 
-    // The hoisted functions have the host's where clause as extended above.
-    let host = HoistHost {
-        name: &host_sig.ident,
-        generics: &func.sig().generics,
-        outer_context: outer.as_ref(),
-        is_method: outer.is_some(),
-        inherited_attrs,
-    };
-    let hoisted = hoisted
-        .iter()
-        .map(|(name, contract)| contract.hoisted_function(name, &host));
-    quote!(#func #(#hoisted)*).into()
-}
-
-/// The span of the first item statement in `block`, at any depth: the items a function declares
-/// locally, which shadow the module's items for the code written after them.
-fn first_item_statement(block: &syn::Block) -> Option<proc_macro2::Span> {
-    use syn::spanned::Spanned;
-    use syn::visit::Visit;
-    struct FirstItem(Option<proc_macro2::Span>);
-    impl<'ast> Visit<'ast> for FirstItem {
-        fn visit_item(&mut self, item: &'ast syn::Item) {
-            self.0.get_or_insert_with(|| item.span());
-        }
-    }
-    let mut finder = FirstItem(None);
-    finder.visit_block(block);
-    finder.0
-}
-
-/// Whether blocks of a method of `outer` are hoisted into it as associated functions: an
-/// inherent impl takes them, a trait or a trait impl cannot (its items are the trait's).
-fn hoists_into(outer: &FnOuterItem) -> bool {
-    matches!(outer, FnOuterItem::ItemImpl(item_impl) if item_impl.trait_.is_none())
+    quote!(#func).into()
 }
 
 /// Gives the context of `sig` (and `outer`) to the spec macros written in `expr`, as
@@ -413,8 +349,7 @@ pub(crate) fn inject_into_expr(sig: &Signature, outer: Option<&FnOuterItem>, exp
         sig,
         outer,
         injected: false,
-        hoist: None,
-        hoisted: Vec::new(),
+        inherited_attrs: &[],
     };
     injector.visit_expr_mut(expr);
 }
@@ -423,12 +358,9 @@ struct ContextInjector<'a> {
     sig: &'a Signature,
     outer: Option<&'a FnOuterItem>,
     injected: bool,
-    /// Where the `block_contract!`s of the body are hoisted to, or `None` where they stay
-    /// nested at their block.
-    hoist: Option<HoistHost<'a>>,
-    /// The blocks hoisted out of the body, with the names of their functions, to emit beside
-    /// the host.
-    hoisted: Vec<(syn::Ident, crate::block_contract::BlockContract)>,
+    /// The host's attributes that the functions its `block_contract!` blocks are copied into
+    /// carry too.
+    inherited_attrs: &'a [syn::Attribute],
 }
 
 impl ContextInjector<'_> {
@@ -446,71 +378,47 @@ impl ContextInjector<'_> {
     }
 }
 
-/// What a `block_contract!` call is replaced by.
-enum BlockExpansion {
-    /// The block at its place, its function hoisted next to the host: the body stays where it is
-    /// written and gets the context as the host's code does.
-    Hoisted(TokenStream2),
-    /// The block with its function nested at its place, or an error: the context is not given
-    /// to the body, whose spec macros and attributed closures see no generics of the host, as in
-    /// standalone expansion (the nested function cannot use them).
-    Nested(TokenStream2),
-}
-
-impl BlockExpansion {
-    fn tokens(&self) -> &TokenStream2 {
-        match self {
-            BlockExpansion::Hoisted(tokens) | BlockExpansion::Nested(tokens) => tokens,
-        }
-    }
-}
-
 impl ContextInjector<'_> {
-    /// What replaces `mac`, a `block_contract!` with the attributes `attrs` written on it; `None`
-    /// for any other macro, or for a call without attributes that stays as written (and that
-    /// standalone expansion reports if its form does not parse). The function of the block is
-    /// hoisted out of the body, or, where the host cannot have it next to it, nested at the
-    /// block, as standalone expansion nests it: an attribute is seen only here, as a macro does
-    /// not see those on its call.
+    /// What replaces `mac`, a `block_contract!` with the attributes `attrs` written on it, or
+    /// `None` for any other macro: the block in place with its copy nested at it, which
+    /// re-declares the host's generics and `Self` (an attribute is seen only here, as a macro does
+    /// not see those on its call). The host's spec macros in the block get the context as the
+    /// host's other code does; the copy has its own.
     fn expand_block_contract(
         &mut self,
         attrs: &[syn::Attribute],
         mac: &syn::Macro,
-    ) -> Option<BlockExpansion> {
+    ) -> Option<TokenStream2> {
         if !crate::block_contract::is_block_contract(&mac.path) {
-            return None;
-        }
-        if self.hoist.is_none() && attrs.is_empty() {
             return None;
         }
         let contract = match crate::block_contract::BlockContract::parse_attributed(attrs, mac) {
             Ok(contract) => contract,
             Err(_) if attrs.is_empty() => return None,
-            Err(e) => return Some(BlockExpansion::Nested(e.to_compile_error())),
+            Err(e) => return Some(e.to_compile_error()),
         };
-        let Some(host) = self.hoist.as_ref() else {
-            return Some(BlockExpansion::Nested(contract.expand_nested()));
-        };
-        let name = crate::block_contract::fresh_hoisted_name(host.name);
-        let call = contract.hoisted_block(&name, host);
-        self.hoisted.push((name, contract));
-        // the host's where clause gets the `Model` predicates the hoisted function needs
+        let context = EnclosingContext::new(self.sig.clone(), self.outer.cloned());
+        // the host's where clause gets the `Model` predicates, as for a spec macro
         self.injected = true;
-        Some(BlockExpansion::Hoisted(call))
+        Some(contract.expand_in_place(Some(&context), self.inherited_attrs))
     }
 }
 
 impl VisitMut for ContextInjector<'_> {
+    /// The function a `block_contract!` block is copied into has its own context.
+    fn visit_item_fn_mut(&mut self, item: &mut syn::ItemFn) {
+        if item.attrs.iter().any(is_extracted_block_attr) {
+            return;
+        }
+        syn::visit_mut::visit_item_fn_mut(self, item);
+    }
+
     fn visit_stmt_mut(&mut self, stmt: &mut syn::Stmt) {
         if let syn::Stmt::Macro(stmt_macro) = stmt {
-            if let Some(expansion) = self.expand_block_contract(&stmt_macro.attrs, &stmt_macro.mac)
-            {
-                let block = expansion.tokens();
+            if let Some(block) = self.expand_block_contract(&stmt_macro.attrs, &stmt_macro.mac) {
                 let block: syn::Expr = syn::parse_quote!(#block);
                 *stmt = syn::Stmt::Expr(block, stmt_macro.semi_token);
-                if let BlockExpansion::Hoisted(_) = expansion {
-                    syn::visit_mut::visit_stmt_mut(self, stmt);
-                }
+                syn::visit_mut::visit_stmt_mut(self, stmt);
                 return;
             }
         }
@@ -519,13 +427,9 @@ impl VisitMut for ContextInjector<'_> {
 
     fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
         if let syn::Expr::Macro(expr_macro) = expr {
-            if let Some(expansion) = self.expand_block_contract(&expr_macro.attrs, &expr_macro.mac)
-            {
-                let block = expansion.tokens();
+            if let Some(block) = self.expand_block_contract(&expr_macro.attrs, &expr_macro.mac) {
                 *expr = syn::parse_quote!(#block);
-                if let BlockExpansion::Hoisted(_) = expansion {
-                    syn::visit_mut::visit_expr_mut(self, expr);
-                }
+                syn::visit_mut::visit_expr_mut(self, expr);
                 return;
             }
         }
@@ -576,6 +480,12 @@ impl VisitMut for ContextInjector<'_> {
         mac.tokens = self.inject_context(&mac.tokens);
         mac.path = with_context;
     }
+}
+
+/// `#[thrust::extracted_block]`, which marks the function a `block_contract!` block is copied into.
+fn is_extracted_block_attr(attr: &syn::Attribute) -> bool {
+    let expected: syn::Path = syn::parse_quote!(thrust::extracted_block);
+    attr.path() == &expected
 }
 
 fn is_use_lemma(path: &syn::Path) -> bool {

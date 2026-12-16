@@ -11,7 +11,7 @@ fn main() {
         |x: i64| -> i64 { x + 1 },
     );
     let y = block_contract!(
-        |n: i64, f| -> i64
+        <F: Fn(i64) -> i64> |n: i64, f: F| -> i64
         requires(n == 5),
         ensures(result >= n),
         { n + 1 }
