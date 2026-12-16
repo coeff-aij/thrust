@@ -10,7 +10,8 @@
 //!   stamps the enclosing header on its methods), or with a method that needs it;
 //! - it is a function whose body has a `for` loop opening with `invariant!` or
 //!   `partial_invariant!`, a `block_contract!` (in a generic function or a method), or a specification macro whose tokens name a
-//!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`.
+//!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self` (a closure
+//!   with clause attributes counts as the `closure!` it stands for).
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
 //! `Model` bounds to it.
@@ -35,6 +36,8 @@ const FORMULA_MACROS: &[&str] = &[
     "choose",
     "closure",
 ];
+/// The attributes that give a closure expression the clauses of `closure!`.
+const CLOSURE_CLAUSE_ATTRS: &[&str] = &["requires", "ensures", "captures", "closure_hist_inv"];
 const LOOP_INVARIANT_MACROS: &[&str] = &["invariant", "partial_invariant"];
 const HOISTED_MACROS: &[&str] = &["block_contract"];
 const SPEC_ATTRS: &[&str] = &[
@@ -271,6 +274,25 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         {
             self.found = true;
         }
+    }
+
+    /// A closure with clause attributes is a `closure!` written another way, and needs the
+    /// context where the `closure!` would.
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        let has_clause = closure.attrs.iter().any(|attr| {
+            attr.path().segments.last().is_some_and(|segment| {
+                CLOSURE_CLAUSE_ATTRS
+                    .iter()
+                    .any(|name| segment.ident == name)
+            })
+        });
+        if has_clause {
+            self.has_formula = true;
+            if self.names_generic(closure.to_token_stream()) {
+                self.found = true;
+            }
+        }
+        syn::visit::visit_expr_closure(self, closure);
     }
 
     fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
