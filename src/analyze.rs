@@ -2506,9 +2506,13 @@ impl<'tcx> Analyzer<'tcx> {
         let analyze_body = may_analyze_body
             && (!is_generic
                 || self.per_instance_too.contains(&def_id)
-                || ((has_fn_mut_closure(generic_args) || fn_mut_bounded)
-                    && !self.reuse_fn_mut_generic(def_id, &expected, generic_args, caller_def_id))
-                || self.may_have_pred_var(&expected, generic_args, caller_def_id)
+                || self.needs_body_at_instance(
+                    def_id,
+                    &expected,
+                    generic_args,
+                    caller_def_id,
+                    fn_mut_bounded,
+                )
                 || narrower_spec);
         if is_generic && !analyze_body {
             self.reused_generic_instances
@@ -2621,6 +2625,25 @@ impl<'tcx> Analyzer<'tcx> {
         self.concrete_instances.borrow().contains(&local_def_id)
     }
 
+    /// Whether the instance of the generic `def_id` at `generic_args` is analyzed at its own
+    /// type arguments rather than using `expected`, its contract as instantiated. An instance at
+    /// an `FnMut` closure, or of an `FnMut`-bounded def, is not when it reuses the generic
+    /// analysis ([`Analyzer::reuse_fn_mut_generic`]), which allows unknowns of the closures'
+    /// inferred contracts; any other instance is when its contract may name an unknown.
+    fn needs_body_at_instance(
+        &mut self,
+        def_id: DefId,
+        expected: &rty::RefinedType,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        fn_mut_bounded: bool,
+    ) -> bool {
+        if has_fn_mut_closure(generic_args) || fn_mut_bounded {
+            return !self.reuse_fn_mut_generic(def_id, expected, generic_args, caller_def_id);
+        }
+        self.may_have_pred_var(expected, generic_args, caller_def_id)
+    }
+
     /// Whether a refinement in `rty`, a contract at `generic_args` made from `caller_def_id`,
     /// may name a predicate variable: directly, through the definition of a user-defined
     /// predicate it calls, or through a predicate instance not defined yet. Such an instance's
@@ -2632,7 +2655,19 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
     ) -> bool {
-        let reach = self.pred_var_reach(rty);
+        self.may_have_pred_var_except(rty, generic_args, caller_def_id, &HashSet::new())
+    }
+
+    /// [`Analyzer::may_have_pred_var`], with the predicate variables in `defined_elsewhere` not
+    /// counted.
+    fn may_have_pred_var_except(
+        &self,
+        rty: &rty::RefinedType,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        defined_elsewhere: &HashSet<chc::PredVarId>,
+    ) -> bool {
+        let reach = self.pred_var_reach_except(rty, defined_elsewhere);
         if reach.found {
             return true;
         }
@@ -2653,20 +2688,38 @@ impl<'tcx> Analyzer<'tcx> {
                 ) else {
                     return true;
                 };
-                let reach =
-                    self.pred_var_reach(&rty::RefinedType::<rty::Closed>::unrefined(fn_ty.into()));
+                let reach = self.pred_var_reach_except(
+                    &rty::RefinedType::<rty::Closed>::unrefined(fn_ty.into()),
+                    defined_elsewhere,
+                );
                 reach.found || reach.undefined
             })
         })
     }
 
     fn pred_var_reach<FV>(&self, rty: &rty::RefinedType<FV>) -> chc::PredVarReach {
+        self.pred_var_reach_except(rty, &HashSet::new())
+    }
+
+    /// [`Analyzer::pred_var_reach`], with the predicate variables in `defined_elsewhere` not
+    /// counted.
+    fn pred_var_reach_except<FV>(
+        &self,
+        rty: &rty::RefinedType<FV>,
+        defined_elsewhere: &HashSet<chc::PredVarId>,
+    ) -> chc::PredVarReach {
         let system = self.system.borrow();
         let mut reach = chc::PredVarReach::default();
         rty.any_pred(&mut |pred| {
             match pred {
-                chc::Pred::Var(id) if !system.is_self_defined(*id) => reach.found = true,
-                chc::Pred::UserDefined(p) => reach.join(system.pred_var_reach_of(p)),
+                chc::Pred::Var(id)
+                    if !system.is_self_defined(*id) && !defined_elsewhere.contains(id) =>
+                {
+                    reach.found = true
+                }
+                chc::Pred::UserDefined(p) => {
+                    reach.join(system.pred_var_reach_of_except(p, defined_elsewhere))
+                }
                 _ => {}
             }
             reach.found

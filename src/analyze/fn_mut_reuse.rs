@@ -112,7 +112,9 @@ impl<'tcx> Analyzer<'tcx> {
     ///   to be hist_inv-specified. Those defs then have
     ///   their own generic analysis emitted, so no def verified per instance is reached only
     ///   through this instance;
-    /// - no unknown reachable from the contract, and a known contract for each closure.
+    /// - no unknown named by the contract itself, a known contract for each closure, and a
+    ///   precondition of each closure whose unknowns, if any, are conjuncts of it
+    ///   ([`closure_hist_inv::instance_obligations`]).
     pub(super) fn reuse_fn_mut_generic(
         &mut self,
         def_id: DefId,
@@ -165,7 +167,13 @@ impl<'tcx> Analyzer<'tcx> {
             }
             reached.extend(defs);
         }
-        if self.may_have_pred_var(expected, generic_args, caller_def_id) {
+        // An unknown the contract names itself is defined by the callee's body, analyzed at
+        // the instance. An unknown of a closure's inferred contract, reached through a predicate
+        // instance at the closure, is defined by the closure's own body; the contract places it
+        // as at a re-analyzed instance, whose call site reads the same instantiated contract.
+        // A predicate instance not defined yet still counts, as for any other instance.
+        let closure_unknowns = self.closure_contract_unknowns(generic_args, caller_def_id);
+        if self.may_have_pred_var_except(expected, generic_args, caller_def_id, &closure_unknowns) {
             tracing::info!(
                 ?generic_args,
                 "FnMut instance analyzed again: unknowns reachable"
@@ -230,6 +238,37 @@ impl<'tcx> Analyzer<'tcx> {
             pending.pre.extend(pre);
         }
         true
+    }
+
+    /// The unknowns of the contracts, left to inference, of the closures among `generic_args`.
+    /// Each closure's own body is checked against its contract, which defines them.
+    fn closure_contract_unknowns(
+        &self,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> HashSet<chc::PredVarId> {
+        let mut unknowns = HashSet::new();
+        for ty in generic_args.types().flat_map(|ty| ty.walk()) {
+            let Some(mir_ty::TyKind::Closure(closure_def_id, closure_args)) =
+                ty.as_type().map(|ty| ty.kind())
+            else {
+                continue;
+            };
+            let Some(fn_ty) = self.known_function_ty_with_args(
+                *closure_def_id,
+                self.tcx.mk_args(closure_args.as_closure().parent_args()),
+                caller_def_id,
+            ) else {
+                continue;
+            };
+            rty::RefinedType::<rty::Closed>::unrefined(fn_ty.into()).any_pred(&mut |pred| {
+                if let chc::Pred::Var(id) = pred {
+                    unknowns.insert(*id);
+                }
+                false
+            });
+        }
+        unknowns
     }
 
     /// Whether the generic analysis or contract of `def`, reached through an instance that reuses
