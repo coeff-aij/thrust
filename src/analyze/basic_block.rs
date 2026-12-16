@@ -2792,7 +2792,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let func_ty = if let Some((def_id, args)) = func.const_fn_def() {
             self.record_called_fn(def_id, args);
             let ty = self.callable_ty(def_id, args);
-            if analyze::loop_heads_wanted() {
+            if self.ctx.pass_options.wants_loop_heads() {
                 self.record_called_fn_ty(&ty);
             }
             ty.vacuous()
@@ -3063,7 +3063,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.reject_ghost_fn_items_in(generic_args);
         self.record_called_fn(def_id, generic_args);
         let ty = self.callable_ty(def_id, generic_args);
-        if analyze::loop_heads_wanted() {
+        if self.ctx.pass_options.wants_loop_heads() {
             self.record_called_fn_ty(&ty);
         }
         let fn_ty = match ty {

@@ -225,7 +225,7 @@ impl System {
     /// which the query leaves out, so that every clause keeps its id. Of the definitions, it
     /// keeps those the clauses reach, so that a part declares no sort (a sequence) it does not
     /// use.
-    pub fn part(&self, ids: &[ClauseId]) -> System {
+    pub fn part(&self, ids: &[ClauseId], options: &Options) -> System {
         let kept: HashSet<ClauseId> = ids.iter().copied().collect();
         let mut system = self.clone();
         let reached = reached_definitions(self, ids);
@@ -249,7 +249,7 @@ impl System {
         }
         // An unknown the part's query does not declare has no sorts there, so that the part
         // declares no datatype (a sequence) only another part applies.
-        let emitted = prune::emitted_clauses(&system, Options::from_env().emit_all_clauses);
+        let emitted = prune::emitted_clauses(&system, options.emit_all_clauses);
         let mut declared = prune::pred_vars_of(emitted.iter().map(|&id| &system.clauses[id]));
         declared.extend(system.pred_vars_in_definitions());
         for (p, def) in system.pred_vars.iter_enumerated_mut() {

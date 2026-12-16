@@ -62,13 +62,15 @@ impl Solution {
 
     /// The solution of the parts each of `answers` solved, from those with a model, each read
     /// over its `symbols`; or why there is none, from the first. With `THRUST_SPLIT`, `asked`
-    /// gives the parts of `system` the answers are of.
+    /// gives the parts of `system` the answers are of. `models_map_back` says whether a model of
+    /// a query is one of the system ([`chc::passes::Options::models_map_back`]).
     pub(super) fn of_parts(
         answers: &[chc::Answer],
         asked: &[super::Asked],
         system: &chc::System,
         symbols: &[Symbols],
         names: &Names,
+        models_map_back: bool,
     ) -> Result<Self, String> {
         let config = chc::Config::from_env();
         let deriving = system.deriving_clauses();
@@ -78,7 +80,9 @@ impl Solution {
             .zip(symbols)
             .enumerate()
             .filter_map(|(i, (answer, symbols))| {
-                let (None, Some(model)) = (solution_unavailable(answer), &answer.model) else {
+                let (None, Some(model)) =
+                    (solution_unavailable(answer, models_map_back), &answer.model)
+                else {
                     return None;
                 };
                 let query = answer.query.as_deref().unwrap_or_default();
@@ -104,7 +108,7 @@ impl Solution {
         let mut solutions = solutions.into_iter();
         let first = solutions.next();
         if first.is_none() && asked.is_empty() {
-            let why = solution_unavailable(&answers[0]);
+            let why = solution_unavailable(&answers[0], models_map_back);
             return Err(why.unwrap_or_else(|| "no solution".to_owned()));
         }
         let mut solution = first.unwrap_or(Solution {
@@ -224,12 +228,12 @@ impl Solution {
 }
 
 /// Why there is no solution to show, if there is none.
-pub(super) fn solution_unavailable(answer: &chc::Answer) -> Option<String> {
+pub(super) fn solution_unavailable(answer: &chc::Answer, models_map_back: bool) -> Option<String> {
     // What the solver answered instead is the verification error.
     if answer.result.is_err() {
         return Some("no solution: the solver gave none".to_owned());
     }
-    if !chc::passes::Options::from_env().models_map_back() {
+    if !models_map_back {
         return Some(
             "no solution shown: `THRUST_FLAT_PRED_ARGS` or `THRUST_DEDUP_PRED_ARGS` rewrites the \
              arguments the solver interprets"

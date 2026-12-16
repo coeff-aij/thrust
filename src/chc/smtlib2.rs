@@ -1096,7 +1096,7 @@ pub struct System<'a> {
     ctx: FormatContext,
     inner: &'a chc::System,
     comments: Comments,
-    /// The clauses asserted, in order: by default every one that says something.
+    /// The clauses asserted, in order (see [`chc::passes::pruned_query`]).
     emitted: Vec<chc::ClauseId>,
 }
 
@@ -1349,14 +1349,13 @@ impl<'a> System<'a> {
         )
     }
 
-    pub fn new(inner: &'a chc::System, capabilities: chc::Capabilities) -> Self {
+    /// `inner` for a solver with `capabilities`, asserting the clauses `emitted`.
+    pub fn new(
+        inner: &'a chc::System,
+        capabilities: chc::Capabilities,
+        emitted: Vec<chc::ClauseId>,
+    ) -> Self {
         let ctx = FormatContext::from_system(inner, capabilities);
-        let emitted = inner
-            .clauses
-            .iter_enumerated()
-            .filter(|(_, clause)| !clause.is_nop())
-            .map(|(id, _)| id)
-            .collect();
         Self {
             ctx,
             inner,
@@ -1365,19 +1364,13 @@ impl<'a> System<'a> {
         }
     }
 
-    /// Asserts only `clauses`, in that order.
-    pub(crate) fn emitting(mut self, clauses: Vec<chc::ClauseId>) -> Self {
-        self.emitted = clauses;
-        self
-    }
-
     pub(crate) fn with_comments(mut self, comments: Comments) -> Self {
         self.comments = comments;
         self
     }
 }
 
-/// The forall predicates `atom` names, directly or through a user-defined predicate.
+/// The forall predicates `formula` names, directly or through a user-defined predicate.
 fn forall_preds_of<'a>(
     formula: &'a chc::Formula,
     user_defined: &'a [chc::UserDefinedPredDef],

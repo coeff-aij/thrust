@@ -23,7 +23,8 @@ pub struct LoopHead {
     /// The predicate variable of the head's precondition.
     pub pred: PredVarId,
     /// The facts of the head's precondition besides its predicate variable, over that
-    /// variable's arguments by position (`THRUST_CANDIDATE_ATOMS=2`).
+    /// variable's arguments by position; empty unless [`Options::wants_entry_facts`]
+    /// (`THRUST_CANDIDATE_ATOMS=2`).
     pub entry_facts: Vec<Formula>,
     /// The conjuncts of the contracts that hold around the loop, in the order their instances
     /// are declared.
@@ -59,15 +60,13 @@ impl ContractConjunct {
 }
 
 /// Declares the candidate atoms of each of `heads`: the prophecy equalities of the references
-/// the head carries, with `entry_facts` its facts where the loop is entered, and the instances of
-/// its contract conjuncts.
-pub(super) fn add_loop_head_atoms(system: &mut System, heads: Vec<LoopHead>, entry_facts: bool) {
+/// the head carries, its facts where the loop is entered, and the instances of its contract
+/// conjuncts.
+pub(super) fn add_loop_head_atoms(system: &mut System, heads: Vec<LoopHead>) {
     for head in heads {
         let terms = HeadTerms::new(&system.pred_vars[head.pred].sig);
         let mut atoms = terms.prophecy_atoms();
-        if entry_facts {
-            atoms.extend(head.entry_facts);
-        }
+        atoms.extend(head.entry_facts);
         for conjunct in &head.contract_conjuncts {
             let var_sort = |v: &TermVarIdx| conjunct.var_sorts[v.index()].clone();
             atoms.extend(instances(

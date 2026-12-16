@@ -2,20 +2,26 @@
 //! own: the analysis hands over the system and, for the candidate atoms, its loop heads
 //! ([`LoopHead`]), and nothing here calls back into the analysis.
 //!
-//! The passes run in this order, each a system to a system:
+//! The analysis reads [`Options`] once and hands them to every entry point here. Where each
+//! step runs:
 //!
-//! 1. [`add_candidate_atoms`]: the loop heads' candidate atoms (`THRUST_CANDIDATE_ATOMS`), on the
-//!    system as built, before it is split into parts ([`System::components`] keeps a candidate
-//!    atom with the unknown it is declared for);
-//! 2. the parts (`THRUST_SPLIT`): the classes of clauses that share an unknown
-//!    ([`components`]), the cones of the goals ([`cones`], `THRUST_SPLIT_GOALS`), each part
-//!    solved on its own with a query that declares only what it uses ([`standalone`]);
-//! 3. for each query ([`System::prepared`]): [`mod@unbox`]; [`flatten`] (`THRUST_FLAT_PRED_ARGS`);
-//!    [`dedup`] (`THRUST_DEDUP_PRED_ARGS`); the entry atoms of the candidate atoms
-//!    (`THRUST_CANDIDATE_ATOMS=2`); the clauses the query holds ([`prune`],
-//!    `THRUST_EMIT_ALL_CLAUSES`), given to the printer as a selection so that every clause keeps
-//!    its number;
-//! 4. for a refutation, the clauses tagged and the goals marked ([`refutation`]).
+//! 1. [`add_candidate_atoms`], at the start of the analysis's solving: the loop heads' candidate
+//!    atoms (`THRUST_CANDIDATE_ATOMS`), added to the system as built, so that the parts and the
+//!    report see them ([`System::components`] keeps a candidate atom with its unknown).
+//! 2. [`split`], with `THRUST_SPLIT`: the parts, the classes of clauses that share an unknown
+//!    ([`components`]) or the cones of the goals ([`cones`], `THRUST_SPLIT_GOALS`). Each part is
+//!    a copy of the system with the other clauses made empty ([`System::part`]).
+//! 3. For a refutation ([`refutation`]): each clause tagged and each goal marked, on the system or
+//!    the part before step 4, so that the refutation's names are those of the query its verdict
+//!    was taken of.
+//! 4. For each query, on a copy of the system, a part or a marked system, in `prepared`:
+//!    [`mod@unbox`]; [`flatten`] (`THRUST_FLAT_PRED_ARGS`); [`dedup`]
+//!    (`THRUST_DEDUP_PRED_ARGS`); the entry atoms of the candidate atoms
+//!    (`THRUST_CANDIDATE_ATOMS=2`).
+//! 5. When the query is printed ([`pruned_query`], the only way to print one): the clauses it
+//!    asserts ([`prune`], `THRUST_EMIT_ALL_CLAUSES`), given to the printer as a selection so
+//!    that every clause keeps its number. A part's query then declares only what it uses and
+//!    numbers its names within it ([`standalone`]).
 //!
 //! As in Eldarica's and Golem's preprocessors, a pass that changes the candidate atoms' predicate
 //! variables rewrites the candidate atoms with them, and whether a model of the query is one of
@@ -41,7 +47,8 @@ pub use cones::NotHorn;
 pub use prune::{derivable_clause_ids, pred_vars_of};
 pub use unbox::{unbox, unbox_formula, unbox_sort};
 
-/// The options of the passes, each read from its environment variable.
+/// The options of the passes, each read from its environment variable by [`Options::from_env`]
+/// once, when the analysis starts; the default has every option off.
 #[derive(Debug, Clone)]
 pub struct Options {
     /// `THRUST_FLAT_PRED_ARGS` set: the tuple, `Box` and `Mut` arguments of the loop heads are
@@ -90,7 +97,7 @@ impl Options {
                 Ok("1")
             ),
             split_jobs: split_jobs_from_env(),
-            split_goals: split_goals_enabled(),
+            split_goals: std::env::var("THRUST_SPLIT_GOALS").is_ok_and(|value| value.trim() == "1"),
             pretty_output: std::env::var("THRUST_PRETTY_OUTPUT").ok(),
         }
     }
@@ -98,6 +105,11 @@ impl Options {
     /// Whether the analysis is to hand over its loop heads ([`LoopHead`]).
     pub fn wants_loop_heads(&self) -> bool {
         self.candidate_atoms != CandidateAtomsMode::Off
+    }
+
+    /// Whether a loop head is to come with its entry facts ([`LoopHead::entry_facts`]).
+    pub fn wants_entry_facts(&self) -> bool {
+        self.candidate_atoms == CandidateAtomsMode::ContractsAndEntry
     }
 
     /// Whether a model of the query is one of the system: not when the loop heads' arguments are
@@ -122,9 +134,18 @@ fn split_jobs_from_env() -> Result<Option<usize>, String> {
     }
 }
 
-/// [`Options::split_goals`], read alone for each goal a clause builder makes.
-pub(super) fn split_goals_enabled() -> bool {
-    std::env::var("THRUST_SPLIT_GOALS").is_ok_and(|value| value.trim() == "1")
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            flatten_loop_args: false,
+            dedup_loop_args: false,
+            candidate_atoms: CandidateAtomsMode::Off,
+            emit_all_clauses: false,
+            split_jobs: Ok(None),
+            split_goals: false,
+            pretty_output: None,
+        }
+    }
 }
 
 /// Declares the candidate atoms of `heads` in `system`, the analysis's (the first pass).
@@ -132,8 +153,7 @@ pub fn add_candidate_atoms(system: &mut System, heads: Vec<LoopHead>, options: &
     if !options.wants_loop_heads() {
         return;
     }
-    let entry_facts = options.candidate_atoms == CandidateAtomsMode::ContractsAndEntry;
-    candidate_atoms::add_loop_head_atoms(system, heads, entry_facts);
+    candidate_atoms::add_loop_head_atoms(system, heads);
 }
 
 /// What the parts of a split run are.
@@ -153,9 +173,9 @@ pub enum Parts {
 pub struct Split {
     pub parts: Vec<Vec<ClauseId>>,
     pub kind: Parts,
-    /// Why the cones asked for are not taken, with what asked for them; the parts are then the
-    /// classes.
-    pub not_horn: Option<(NotHorn, Parts)>,
+    /// Why the cones asked for are not taken, with what asked for them (`THRUST_SPLIT_GOALS` or
+    /// `#[thrust::split_goals]`); the parts are then the classes.
+    pub not_horn: Option<(NotHorn, &'static str)>,
 }
 
 /// The parts of `system` to solve on their own: with `THRUST_SPLIT_GOALS=1`, the cone of each
@@ -163,10 +183,18 @@ pub struct Split {
 /// an unknown, with each goal `apart` marks set apart in its cone (see
 /// [`System::goals_apart`]). When the clauses are not definite, the parts are the classes.
 pub fn split(system: &System, options: &Options, apart: impl Fn(ClauseId) -> bool) -> Split {
-    let (cones, kind) = if options.split_goals {
-        (system.goal_cones(), Parts::GoalCones)
+    let (cones, kind, asked_by) = if options.split_goals {
+        (
+            system.goal_cones(),
+            Parts::GoalCones,
+            "`THRUST_SPLIT_GOALS`",
+        )
     } else if system.clauses.indices().any(&apart) {
-        (system.goals_apart(apart), Parts::GoalsApart)
+        (
+            system.goals_apart(apart),
+            Parts::GoalsApart,
+            "`#[thrust::split_goals]`",
+        )
     } else {
         return Split {
             parts: system.components(),
@@ -183,26 +211,26 @@ pub fn split(system: &System, options: &Options, apart: impl Fn(ClauseId) -> boo
         Err(why) => Split {
             parts: system.components(),
             kind: Parts::Classes,
-            not_horn: Some((why, kind)),
+            not_horn: Some((why, asked_by)),
         },
     }
 }
 
-/// `system` printed with the clauses the pruning keeps.
-fn printed<'a>(
+/// The query of `system` for a solver with `capabilities`: the system printed with the clauses
+/// the pruning keeps ([`prune::emitted_clauses`]). Every query is printed through this.
+pub(crate) fn pruned_query<'a>(
     system: &'a System,
     capabilities: Capabilities,
     options: &Options,
 ) -> smtlib2::System<'a> {
     let emitted = prune::emitted_clauses(system, options.emit_all_clauses);
-    system.smtlib2(capabilities).emitting(emitted)
+    smtlib2::System::new(system, capabilities, emitted)
 }
 
 impl System {
-    /// The query `config`'s solver is given, with the comments `config` decided on, holding the
-    /// clauses the pruning keeps ([`prune::emitted_clauses`]).
+    /// The query `config`'s solver is given, with the comments `config` decided on.
     fn query(&self, config: &Config, options: &Options) -> smtlib2::System<'_> {
-        printed(self, config.capabilities(), options).with_comments(config.comments)
+        pruned_query(self, config.capabilities(), options).with_comments(config.comments)
     }
 
     /// Solves the CHC using an external SMT solver.
@@ -213,15 +241,15 @@ impl System {
     /// variables
     /// (see <https://github.com/coord-e/thrust?tab=readme-ov-file#configuration>).
     pub fn solve(&self) -> Result<(), CheckSatError> {
-        self.solve_with(Requests::default()).result
+        self.solve_with(Requests::default(), &Options::from_env())
+            .result
     }
 
     /// Solves the system, also asking the solver for the evidence `requests` names (see
     /// [`Config::answers`]).
-    pub fn solve_with(&self, requests: Requests) -> Answer {
+    pub fn solve_with(&self, requests: Requests, options: &Options) -> Answer {
         let config = Config::from_env();
-        let options = Options::from_env();
-        let system = self.clone().prepared(&options);
+        let system = self.clone().prepared(options);
         if let Some(file) = &options.pretty_output {
             let mut f = std::fs::File::create(file).unwrap();
             for (idx, c) in system.clauses.iter_enumerated() {
@@ -230,31 +258,41 @@ impl System {
                 writeln!(f, "{:?}: {}", idx, c.display()).unwrap();
             }
         }
-        let query = system.query(&config, &options).to_string();
+        let query = system.query(&config, options).to_string();
         if let Err(err) = config.save_query("thrust_output.smt2", &[], &query) {
             return Answer::of(Err(err.into()));
         }
-        self.answer(&config, query, requests)
+        self.answer(&config, query, requests, options)
     }
 
     /// Solves a part of the system (see [`System::part`]) once more for the evidence `requests`
     /// names. Its query was saved when its verdict was taken ([`System::solve_parts`]), so this
     /// writes no file.
-    pub fn solve_part_with(&self, config: &Config, requests: Requests) -> Answer {
-        let query = self.clone().part_query(config);
-        self.answer(config, query, requests)
+    pub fn solve_part_with(
+        &self,
+        config: &Config,
+        requests: Requests,
+        options: &Options,
+    ) -> Answer {
+        let query = self.clone().part_query(config, options);
+        self.answer(config, query, requests, options)
     }
 
     /// The query `config`'s solver is given for a part ([`System::part`]) and for a refutation,
     /// which declares only what its clauses use and numbers its names within it
     /// ([`standalone::standalone_query`]).
-    fn part_query(self, config: &Config) -> String {
-        let options = Options::from_env();
-        standalone::standalone_query(&self.prepared(&options).query(config, &options).to_string())
+    fn part_query(self, config: &Config, options: &Options) -> String {
+        standalone::standalone_query(&self.prepared(options).query(config, options).to_string())
     }
 
     /// The answer to `query`, the system's, with the evidence `requests` names.
-    fn answer(&self, config: &Config, query: String, requests: Requests) -> Answer {
+    fn answer(
+        &self,
+        config: &Config,
+        query: String,
+        requests: Requests,
+        options: &Options,
+    ) -> Answer {
         // A verdict alone may be that of an earlier run (`THRUST_CACHE_DIR`); the cache keeps no
         // model or refutation.
         let mut answer = if config.answers(requests) {
@@ -269,10 +307,10 @@ impl System {
         // the verdict is the one the query alone gets.
         let refuted = matches!(answer.result, Err(CheckSatError::Unsat));
         if requests.proof && refuted && config.answers(requests) {
-            self.refute(config, &mut answer);
+            self.refute(config, &mut answer, options);
         }
         if refuted && config.asks_z3_to_refute(requests) {
-            self.refute_by_z3(&mut answer);
+            self.refute_by_z3(&mut answer, options);
         }
         answer
     }
@@ -281,11 +319,11 @@ impl System {
     /// clauses tagged and its goals marked. The query is made as a part's is
     /// ([`System::part_query`]), so a part is refuted on the text its verdict was taken of; a
     /// whole query left with fewer declarations is refuted whenever the whole one is.
-    fn refute(&self, config: &Config, answer: &mut Answer) {
+    fn refute(&self, config: &Config, answer: &mut Answer, options: &Options) {
         let mut marked = self.clone();
         answer.clause_tags = marked.tag_clauses();
         answer.goal_markers = marked.mark_goals();
-        match config.refute(marked.part_query(config)) {
+        match config.refute(marked.part_query(config, options)) {
             Ok(proof) => answer.proof = Some(proof),
             Err(refused) => answer.z3_refused = Some(refused),
         }
@@ -293,11 +331,11 @@ impl System {
 
     /// Asks `z3` for the refutation of the system, which another solver refuted (PCSat, which
     /// gives none), when `z3` reads its query.
-    pub fn refute_by_z3(&self, answer: &mut Answer) {
+    pub fn refute_by_z3(&self, answer: &mut Answer, options: &Options) {
         if !self.z3_reads_same_query() {
             return;
         }
-        self.refute(&Config::z3_in_place_of_solver(), answer);
+        self.refute(&Config::z3_in_place_of_solver(), answer, options);
         answer.proof_by_z3 = true;
     }
 
@@ -312,11 +350,12 @@ impl System {
         jobs: usize,
         parts: Vec<Vec<ClauseId>>,
         goals: &[Vec<String>],
+        options: &Options,
     ) -> Vec<Part> {
         let config = Config::from_env();
         let cache = cache::Cache::from_env();
         let solve = |i: usize| {
-            let query = self.part(&parts[i]).part_query(&config);
+            let query = self.part(&parts[i], options).part_query(&config, options);
             let file = format!("thrust_output_part{}.smt2", i + 1);
             let notes: Vec<String> = goals[i]
                 .iter()
@@ -395,6 +434,9 @@ pub struct Part {
 mod tests {
     use super::*;
 
+    /// Of `p(x) ⇐ x = 0`, `r(x) ⇐ p(x)`, `p(x) ⇒ x = 0` and `q(x) ⇒ x = 0`, only the
+    /// definition of `p` and its goal are emitted: `q` has no defining clause, and nothing reads
+    /// `r`.
     #[test]
     fn leaves_out_underivable_and_unused_clauses() {
         let mut system = System::default();
@@ -432,8 +474,7 @@ mod tests {
         let pcsat = Capabilities {
             dependency_aware_declarations: true,
         };
-        let emitted = prune::emitted_clauses(&system, false);
-        let smt = system.smtlib2(pcsat).emitting(emitted).to_string();
+        let smt = pruned_query(&system, pcsat, &Options::default()).to_string();
         assert_eq!(smt.matches("(assert ").count(), 2);
         assert_eq!(smt.matches("(declare-dep-exists-fun p0 ").count(), 1);
         assert!(!smt.contains("p1") && !smt.contains("p2"));

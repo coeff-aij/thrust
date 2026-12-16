@@ -2940,7 +2940,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     conjuncts.extend(contract_conjuncts(callee, ContractSource::Callee));
                 }
             }
-            let entry_facts = self.precondition_facts(bb);
+            let entry_facts = if self.ctx.pass_options.wants_entry_facts() {
+                self.precondition_facts(bb)
+            } else {
+                Vec::new()
+            };
             self.ctx.push_loop_head(chc::passes::LoopHead {
                 pred,
                 entry_facts,
@@ -2956,7 +2960,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             def_index = self.local_def_id.local_def_index.as_u32()
         );
         let _guard = span.enter();
-        let split = matches!(chc::passes::Options::from_env().split_jobs, Ok(Some(_)));
+        let split = matches!(self.ctx.pass_options.split_jobs, Ok(Some(_)));
         let marked = analyze::splits_goals(self.tcx, self.local_def_id);
         let hoisted_block =
             analyze::selection::is_extracted_block(self.tcx, self.local_def_id.to_def_id());
@@ -2984,7 +2988,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let checked = self.contract_checked_by_body(expected);
         self.analyze_basic_blocks(&checked);
         self.assert_entry(expected);
-        if analyze::loop_heads_wanted() {
+        if self.ctx.pass_options.wants_loop_heads() {
             self.hand_over_loop_heads(expected);
         }
         self.ctx.exit_body();

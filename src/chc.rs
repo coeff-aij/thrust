@@ -21,7 +21,7 @@ mod smtlib2;
 mod solver;
 mod visit;
 
-pub use clause_builder::{split_conjuncts_in_body, ClauseBuilder, Var};
+pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilder, Var};
 pub use debug::DebugInfo;
 pub use passes::{unbox_formula, unbox_sort};
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
@@ -3426,7 +3426,6 @@ impl PredVarReach {
     }
 }
 
-/// A CHC system.
 /// The candidate atoms declared for one predicate variable, over its arguments by position.
 #[derive(Debug, Clone)]
 pub struct CandidateAtoms {
@@ -3434,6 +3433,7 @@ pub struct CandidateAtoms {
     pub atoms: Vec<Formula>,
 }
 
+/// A CHC system.
 #[derive(Debug, Clone, Default)]
 pub struct System {
     pub raw_commands: Vec<RawCommand>,
@@ -4412,10 +4412,6 @@ impl System {
         format_context::FormatContext::from_system(self, capabilities).declared_symbols()
     }
 
-    pub fn smtlib2(&self, capabilities: Capabilities) -> smtlib2::System<'_> {
-        smtlib2::System::new(self, capabilities)
-    }
-
     /// Whether the query uses what `z3` does not read: a forall sort or a sequence in a clause,
     /// an unknown's signature or a definition's.
     pub fn needs_pcsat(&self) -> bool {
@@ -4517,7 +4513,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             smt.matches("(declare-forall-fun default_a0 () a0)").count(),
             1
@@ -4543,7 +4539,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             smt.matches("(declare-forall-fun default_a0 () a0)").count(),
             1
@@ -4556,14 +4552,11 @@ mod tests {
         system.new_forall_sort(DebugInfo::default());
         system.new_forall_sort(DebugInfo::default());
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-fun default_").count(), 0);
         assert_eq!(smt.matches("(declare-forall-sort").count(), 0);
     }
 
-    /// Of `p(x) ⇐ x = 0`, `r(x) ⇐ p(x)`, `p(x) ⇒ x = 0` and `q(x) ⇒ x = 0`, only the
-    /// definition of `p` and its goal are emitted: `q` has no defining clause, and nothing reads
-    /// `r`.
     #[test]
     fn declares_an_empty_dependency_set_explicitly_only_to_a_dependency_aware_solver() {
         let mut system = System::default();
@@ -4587,7 +4580,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let pcsat = system.smtlib2(PCSAT).to_string();
+        let pcsat = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             pcsat
                 .matches("(declare-dep-exists-fun p0 () (Int) Bool)")
@@ -4596,7 +4589,12 @@ mod tests {
         );
         assert_eq!(pcsat.matches("(declare-fun p0 ").count(), 0);
 
-        let z3 = system.smtlib2(Config::default().capabilities()).to_string();
+        let z3 = passes::pruned_query(
+            &system,
+            Config::default().capabilities(),
+            &passes::Options::default(),
+        )
+        .to_string();
         assert_eq!(z3.matches("(declare-fun p0 (Int) Bool)").count(), 1);
         assert_eq!(z3.matches("declare-dep-exists-fun").count(), 0);
     }
@@ -4646,7 +4644,7 @@ mod tests {
             vec![Sort::forall(used)],
         ));
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-sort a0)").count(), 1);
         assert_eq!(smt.matches("(declare-forall-sort a1)").count(), 0);
     }
@@ -4659,7 +4657,7 @@ mod tests {
             command: "(declare-fun opaque (a0) Bool)".to_string(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-sort a0)").count(), 1);
     }
 
@@ -4677,8 +4675,7 @@ mod tests {
         ));
 
         // The query carries the debug info in comments only at the full comment level.
-        let smt = system
-            .smtlib2(PCSAT)
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default())
             .with_comments(smtlib2::Comments::Full)
             .to_string();
         assert!(smt.contains("; type_param=ParamTy T/#0 (decl=DefId(...))"));
@@ -4697,7 +4694,7 @@ mod tests {
             vec![tuple, Sort::int()],
         ));
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         let declared = smt
             .find("(A0_Tuple<a0-Int> 0)")
             .expect("tuple datatype declared");
@@ -4719,7 +4716,7 @@ mod tests {
             "true".into(),
         );
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         let declared = smt
             .find("(A0_Tuple<Int-Int> 0)")
             .expect("tuple datatype declared");

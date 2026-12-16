@@ -708,7 +708,7 @@ mod tests {
             .push_clause(clause(Atom::bottom(), vec![atom(p)], Formula::top()))
             .unwrap();
         assert_eq!(system.goal_cones().unwrap(), vec![vec![c0], vec![c0, c1]]);
-        let part = system.part(&[c0, c1]);
+        let part = system.part(&[c0, c1], &Options::default());
         assert_eq!(
             super::super::prune::emitted_clauses(&part, false),
             vec![c0, c1]

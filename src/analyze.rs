@@ -715,11 +715,13 @@ pub struct Analyzer<'tcx> {
     /// The generic defs of a crate with an `Invariant` impl that are verified once over their
     /// type parameters for their written contract and analyzed at each instance as well.
     per_instance_too: HashSet<DefId>,
-    /// The types of the functions each basic block calls, recorded only when
-    /// [`loop_heads_wanted`], whose contracts are handed over with a loop head.
+    /// The options of the passes the system goes through, read once when the analysis starts.
+    pass_options: chc::passes::Options,
+    /// The types of the functions each basic block calls, recorded only when the passes want
+    /// the loop heads ([`chc::passes::Options::wants_loop_heads`]), whose contracts are handed
+    /// over with a loop head.
     called_fn_tys: HashMap<(AnalysisKey<'tcx>, BasicBlock), Vec<rty::FunctionType>>,
-    /// The loop heads handed to the passes ([`chc::passes::LoopHead`]), when
-    /// [`loop_heads_wanted`].
+    /// The loop heads handed to the passes ([`chc::passes::LoopHead`]).
     loop_heads: Vec<chc::passes::LoopHead>,
     /// The local methods of trait impls that carry a contract of their own, given by an
     /// extern-spec wrapper; see [`Analyzer::has_own_impl_contract`].
@@ -949,12 +951,6 @@ pub struct ContractAnnotations {
     pub params: BTreeMap<rty::FunctionParamIdx, Vec<rustc_span::Span>>,
 }
 
-/// Whether the passes make candidate atoms from the loop heads, which the analysis then hands
-/// over ([`chc::passes::Options::wants_loop_heads`]).
-pub fn loop_heads_wanted() -> bool {
-    chc::passes::Options::from_env().wants_loop_heads()
-}
-
 impl<'tcx> crate::refine::TemplateRegistry for Analyzer<'tcx> {
     fn register_template<V: chc::Var>(&mut self, tmpl: rty::Template<V>) -> rty::RefinedType<V> {
         tmpl.into_refined_type(|pred_sig, args| {
@@ -1022,6 +1018,8 @@ impl<'tcx> Analyzer<'tcx> {
 
 impl<'tcx> Analyzer<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>) -> Self {
+        let pass_options = chc::passes::Options::from_env();
+        chc::split_every_goal(pass_options.split_goals);
         let defs = Default::default();
         let formula_fns = Default::default();
         let system = Default::default();
@@ -1064,6 +1062,7 @@ impl<'tcx> Analyzer<'tcx> {
             fn_mut_instances_in_analysis: Default::default(),
             contract_written: Default::default(),
             per_instance_too: Default::default(),
+            pass_options,
             called_fn_tys: Default::default(),
             loop_heads: Vec::new(),
             impl_methods_with_own_contract: Default::default(),
@@ -2843,7 +2842,7 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     pub fn solve(&mut self) {
-        let options = chc::passes::Options::from_env();
+        let options = self.pass_options.clone();
         let loop_heads = std::mem::take(&mut self.loop_heads);
         chc::passes::add_candidate_atoms(&mut self.system.borrow_mut(), loop_heads, &options);
         let mut reverse = HashMap::new();
@@ -2871,7 +2870,7 @@ impl<'tcx> Analyzer<'tcx> {
             .as_ref()
             .map(crate::report::Config::requests)
             .unwrap_or_default();
-        let answer = self.system.borrow().solve_with(requests);
+        let answer = self.system.borrow().solve_with(requests, &options);
         let refuted = match &config {
             Some(config) => {
                 let system = self.system.borrow();
@@ -3264,7 +3263,7 @@ impl<'tcx> Analyzer<'tcx> {
                 clauses.iter().map(locate).collect()
             }
         };
-        let parts = system.solve_parts(jobs, clauses, &goals);
+        let parts = system.solve_parts(jobs, clauses, &goals, &self.pass_options);
         let summaries: Vec<crate::report::Part> = parts
             .iter()
             .zip(goals)
@@ -3287,8 +3286,11 @@ impl<'tcx> Analyzer<'tcx> {
             // Without a refutation, the error is at the code of the part: its first function,
             // the others labelled.
             let code = summary.functions.first().map(|f| f.head);
-            let mut diag =
-                self.verification_error(&system.part(&part.clauses), err, refuted.or(code));
+            let mut diag = self.verification_error(
+                &system.part(&part.clauses, &self.pass_options),
+                err,
+                refuted.or(code),
+            );
             if refuted.is_none() {
                 for f in summary.functions.iter().skip(1) {
                     diag.span_label(f.head, format!("`{}` is in this part too", f.r#fn));
@@ -3312,12 +3314,8 @@ impl<'tcx> Analyzer<'tcx> {
                 .def
                 .is_some_and(|def| splits_goals(self.tcx, def))
         };
-        let split = chc::passes::split(system, &chc::passes::Options::from_env(), marked);
-        if let Some((why, asked)) = split.not_horn {
-            let asked_by = match asked {
-                crate::report::Parts::GoalCones => "`THRUST_SPLIT_GOALS`",
-                _ => "`#[thrust::split_goals]`",
-            };
+        let split = chc::passes::split(system, &self.pass_options, marked);
+        if let Some((why, asked_by)) = split.not_horn {
             crate::report::emit_not_horn_note(self.tcx, system, why, asked_by);
         }
         (split.parts, split.kind)
@@ -3364,14 +3362,15 @@ impl<'tcx> Analyzer<'tcx> {
             })
             .collect();
         // A refuted part of a solver that gives no refutation is refuted by `z3` when it reads it.
+        let options = &self.pass_options;
         let mut answers = chc::passes::in_parallel(jobs, asked.len(), |i| {
-            let part = system.part(&asked[i].clauses);
+            let part = system.part(&asked[i].clauses, options);
             if evidence {
-                return part.solve_part_with(&solver, requests);
+                return part.solve_part_with(&solver, requests, options);
             }
             let mut answer = chc::Answer::of(Err(chc::CheckSatError::Unsat));
             if solver.asks_z3_to_refute(requests) {
-                part.refute_by_z3(&mut answer);
+                part.refute_by_z3(&mut answer, options);
             }
             answer
         });
@@ -3432,6 +3431,7 @@ impl<'tcx> Analyzer<'tcx> {
             body_checks: &body_checks,
             called_fns: &called_fns,
             parts,
+            pass_options: &self.pass_options,
         };
         crate::report::emit(self.tcx, config, &input)
     }

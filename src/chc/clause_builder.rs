@@ -18,7 +18,15 @@ use super::debug;
 use super::{Atom, Body, Clause, DebugInfo, Sort, TermVarIdx};
 
 thread_local! {
+    static SPLIT_EVERY_GOAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SPLIT_CONJUNCTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether every goal made from now on that is a conjunction is one goal per conjunct
+/// (`THRUST_SPLIT_GOALS=1`, [`super::passes::Options::split_goals`]); set when the analysis
+/// starts.
+pub fn split_every_goal(split: bool) {
+    SPLIT_EVERY_GOAL.set(split);
 }
 
 /// Restores, when dropped, whether the body analyzed before it split its goals' conjunctions.
@@ -42,7 +50,7 @@ impl Drop for SplitConjunctsGuard {
 /// [`ClauseBuilder::head`]). The goals are split when the clause is built: once built, a goal is
 /// `body ∧ ¬goal`, simplified, and no longer split back.
 fn goals_by_conjunct() -> bool {
-    super::passes::split_goals_enabled() || SPLIT_CONJUNCTS.get()
+    SPLIT_EVERY_GOAL.get() || SPLIT_CONJUNCTS.get()
 }
 
 /// A convenience trait to represent constraints on variables used in [`ClauseBuilder`] at once.
