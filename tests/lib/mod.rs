@@ -1,5 +1,6 @@
 //! Lemma libraries that do not depend on the type that uses them. A sequence of indices is
-//! anything that implements `IndexSeq`; `index_count` counts and `index_weight` sums over it.
+//! anything that implements `IndexSeq`; `index_count` counts and `index_weight` sums over it, and
+//! `index_sum` sums its indices.
 //! A crate includes this file with `#[path]` and the modules it needs.
 
 use thrust_macros::{ensures, law};
@@ -7,6 +8,7 @@ use crate::thrust_models;
 
 pub mod index_count;
 pub mod index_weight;
+pub mod index_sum;
 
 /// The model of `usize` and `u64`, which carries its width while `THRUST_INT_RANGE` is set.
 #[cfg(not(thrust_int_range))]

@@ -2982,29 +2982,37 @@ fn seq_sum(
     if n <= 0 { 0 } else { seq_sum(s, n - 1) + s[n - 1] }
 }
 
-// `Iterator::sum` of `usize` items into a `usize`: core's `Sum` for an integer folds the items
+// `Iterator::sum` of `usize` (or `u128`) items into their type: core's `Sum` for an integer folds the items
 // with `+` (core/src/iter/traits/accum.rs), running the iterator to its end, as Creusot states of
 // `collect` (creusot-std/src/std/iter.rs 172-175). `+` is unbounded here, as everywhere without
 // `THRUST_INT_RANGE`, under which `sum` has no specification. Nor has it one with overflow checks
 // on, where core's `+` panics past `usize::MAX` (`#[rustc_inherit_overflow_checks]`): a bound on
 // every sum the iterator can produce, as Creusot's `enumerate` bounds what its iterator produces,
 // gets no answer even for two items.
-#[cfg(all(not(thrust_int_range), not(overflow_checks)))]
-#[thrust::extern_spec_fn]
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(
-    thrust_models::exists(|prod: thrust_models::model::Seq<<usize as thrust_models::Model>::Ty>,
-                           done: <I as thrust_models::Model>::Ty,
-                           fin: <I as thrust_models::Model>::Ty|
-        I::produces(it, prod, done)
-            && I::fold_completed(thrust_models::model::Mut::new(done, fin))
-            && result == seq_sum(prod, prod.len()))
-)]
-fn _extern_spec_iterator_sum_usize<I>(it: I) -> usize
-    where I: IteratorSpec<Item = usize>
-{
-    <I as std::iter::Iterator>::sum::<usize>(it)
+macro_rules! iterator_sum_spec {
+    ($($t:ty => $name:ident),*) => {
+        $(
+            #[cfg(all(not(thrust_int_range), not(overflow_checks)))]
+            #[thrust::extern_spec_fn]
+            #[thrust_macros::requires(I::inv(it))]
+            #[thrust_macros::ensures(
+                thrust_models::exists(|prod: thrust_models::model::Seq<<$t as thrust_models::Model>::Ty>,
+                                       done: <I as thrust_models::Model>::Ty,
+                                       fin: <I as thrust_models::Model>::Ty|
+                    I::produces(it, prod, done)
+                        && I::fold_completed(thrust_models::model::Mut::new(done, fin))
+                        && result == seq_sum(prod, prod.len()))
+            )]
+            fn $name<I>(it: I) -> $t
+                where I: IteratorSpec<Item = $t>
+            {
+                <I as std::iter::Iterator>::sum::<$t>(it)
+            }
+        )*
+    };
 }
+
+iterator_sum_spec!(usize => _extern_spec_iterator_sum_usize, u128 => _extern_spec_iterator_sum_u128);
 
 // `Iterator::max_by_key`: core maps each item to its key and keeps the later of two items whose
 // keys are equal (core/src/iter/traits/iterator.rs, `max_by_key`, and `cmp::max_by`), so the

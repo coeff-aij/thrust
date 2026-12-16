@@ -7,11 +7,13 @@ use std::marker::PhantomData;
 use std::ops::{Index, IndexMut};
 use std::slice::{self, SliceIndex};
 
-use thrust_models::forall;
+use thrust_models::{forall, Ghost};
 use thrust_models::model::Seq;
 
 use crate::rustc_index::{Idx, IdxRange, IndexVec, IntoSliceIdx};
 use crate::case_study::USize;
+use crate::case_study::index_lib::index_sum::permutation_sum;
+use crate::case_study::lemmas::inverse_permutation;
 use crate::IteratorSpec;
 
 #[derive(PartialEq, Eq, Hash)]
@@ -178,25 +180,93 @@ impl<I: Idx, T: Model> IndexSlice<I, T>
     }
 }
 
+#[context]
 impl<I: Idx + Model, J: Idx + Model> IndexSlice<I, J> {
-    // `debug_assert_eq!` calls dropped (debug assertions are off; rewrites.md S6). The body
-    // panics when an element is not below the length (`inverse[i2]`) or an index up to the length
-    // cannot be built (`iter_enumerated`).
+    // rustc's two `debug_assert_eq!`s are `assert_eq!`s without their messages: the indices of
+    // `self` and of the inverse each sum to `0 + 1 + ... + (len - 1)`. The body also panics when an
+    // element is not below the length (`inverse[i2]`) or an index up to the length cannot be built
+    // (`iter_enumerated`). The first assertion holds when `self` is a permutation of `0..len`:
+    // indices below the length and distinct.
     #[requires(forall(|k: USize| 0 <= k && k <= (*self).len() ==> <I as Idx>::can_new(k)))]
     #[requires(forall(|k: USize, i: USize|
         0 <= k && k < (*self).len() && <J as Idx>::index_is((*self)[k], i) ==> i < (*self).len()))]
+    #[requires(forall(|k: USize, k2: USize|
+        0 <= k && k < k2 && k2 < (*self).len()
+        ==> <J as Idx>::index_logic((*self)[k]) != <J as Idx>::index_logic((*self)[k2])))]
     // The inverse has the same length, and each entry is a position of `self` (or the `new(0)` it
     // starts from), so below the length.
     #[ensures(result.len() == (*self).len())]
     #[ensures(forall(|k: USize, i: USize|
         0 <= k && k < result.len() && <I as Idx>::index_is(result[k], i) ==> i < result.len()))]
     pub fn invert_bijective_mapping(&self) -> IndexVec<J, I> {
+        // The sums are those of `permutation_sum`'s two sequences: the items the `Map` yields, the
+        // indices of `self` in order, and those the range yields, `0..len`.
+        thrust_macros::use_lemma!(forall(|m: Ghost<Seq<USize>>, r: Ghost<Seq<USize>>| permutation_sum(
+            thrust_macros::ghost!(|self: &Self| -> IndexVec<I, J> { *self }),
+            self.len(),
+            m,
+            r,
+        )));
+        // The closure is bound before the assertion so that its contract can name `J`, which an
+        // annotation inside the arguments of `assert_eq!` cannot.
+        let index_of = #[ensures(result == <J as Idx>::index_logic(*x))] |x: &J| -> u128 {
+            x.index() as u128
+        };
+        assert_eq!(
+            self.iter().map(index_of).sum::<u128>(),
+            (0..self.len() as u128).sum::<u128>(),
+        );
+
         let mut inverse = IndexVec::from_elem_n(Idx::new(0), self.len());
         for (i1, &i2) in self.iter_enumerated() {
-            // The structural invariant of `for` slows the solver here (https://github.com/coeff-aij/thrust/issues/442).
-            thrust_macros::no_structural_invariant!();
+            // `self` is a permutation (the `requires`), and entry `index(self[p])` of the inverse is
+            // `p` for the positions `p` produced so far.
+            thrust_macros::invariant!(|
+                iter: IterEnumerated<'_, I, J>,
+                iter_old: Ghost<IterEnumerated<'_, I, J>>,
+                produced: Ghost<Seq<<(I, &J) as Model>::Ty>>,
+                inverse: IndexVec<J, I>,
+                self: &Self
+            |
+                *iter_old.0 == *self
+                && iter_old.1 == 0
+                && forall(|k: USize, i: USize|
+                    0 <= k && k < (*self).len() && <J as Idx>::index_is((*self)[k], i)
+                    ==> i < (*self).len())
+                && forall(|k: USize, k2: USize|
+                    0 <= k && k < k2 && k2 < (*self).len()
+                    ==> <J as Idx>::index_logic((*self)[k]) != <J as Idx>::index_logic((*self)[k2]))
+                && inverse.len() == (*self).len()
+                && forall(|k: USize, i: USize|
+                    0 <= k && k < inverse.len() && <I as Idx>::index_is(inverse[k], i)
+                    ==> i < inverse.len())
+                && forall(|p: USize|
+                    0 <= p && p < produced.len()
+                    ==> (<I as Idx>::index_logic(inverse[<J as Idx>::index_logic((*self)[p])])
+                        == p)));
             inverse[i2] = i1;
         }
+
+        // The inverse of a permutation is one, and its indices sum as those of `self`.
+        thrust_macros::use_lemma!(inverse_permutation(
+            thrust_macros::ghost!(|self: &Self| -> IndexVec<I, J> { *self }),
+            thrust_macros::ghost!(|inverse: IndexVec<J, I>| -> IndexVec<J, I> { inverse }),
+            self.len(),
+        ));
+        thrust_macros::use_lemma!(forall(|m: Ghost<Seq<USize>>, r: Ghost<Seq<USize>>| permutation_sum(
+            thrust_macros::ghost!(|inverse: IndexVec<J, I>| -> IndexVec<J, I> { inverse }),
+            inverse.len(),
+            m,
+            r,
+        )));
+        let index_of = #[ensures(result == <I as Idx>::index_logic(*x))] |x: &I| -> u128 {
+            x.index() as u128
+        };
+        assert_eq!(
+            inverse.iter().map(index_of).sum::<u128>(),
+            (0..inverse.len() as u128).sum::<u128>(),
+        );
+
         inverse
     }
 }
