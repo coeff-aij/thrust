@@ -82,7 +82,6 @@ pub const ENV_VARS: &[&str] = &[
     "THRUST_SPLIT",
     "THRUST_SPLIT_GOALS",
     "THRUST_TRY_SPECS",
-    "THRUST_UNSPECIFIED_UNREACHABLE",
     "THRUST_VERIFY_ONLY",
 ];
 
