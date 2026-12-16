@@ -106,11 +106,11 @@ fn kept_pred_vars(system: &System) -> HashSet<PredVarId> {
 }
 
 /// The clauses left after removing the underivable and then the unused ones, in order; with
-/// `THRUST_EMIT_ALL_CLAUSES=1`, every clause.
-pub fn emitted_clauses(system: &System) -> Vec<ClauseId> {
+/// `all` (`THRUST_EMIT_ALL_CLAUSES=1`), every clause.
+pub fn emitted_clauses(system: &System, all: bool) -> Vec<ClauseId> {
     // A clause whose head is `true` or whose body is `false` says nothing, as `push_clause` knows;
     // `System::part` leaves the clauses out of a part as such.
-    if all_clauses_emitted() {
+    if all {
         return meaningful_clauses(system).map(|(id, _)| id).collect();
     }
     let kept = kept_pred_vars(system);
@@ -359,14 +359,6 @@ fn occurrences_of(system: &System) -> Vec<(ClauseId, Vec<Occurrence>)> {
         .collect()
 }
 
-/// Whether `THRUST_EMIT_ALL_CLAUSES=1` asks for the query to hold every clause, for a solver that
-/// answers the whole system but not the clauses left after removing the others. The whole system
-/// is the one the analysis built, which the module comment shows equisatisfiable with the
-/// remaining clauses, so the verdict is the same and the option is sound.
-fn all_clauses_emitted() -> bool {
-    matches!(std::env::var("THRUST_EMIT_ALL_CLAUSES").as_deref(), Ok("1"))
-}
-
 fn derivable_clauses<'a>(
     clauses: &'a [(ClauseId, Vec<Occurrence>)],
     kept: &HashSet<PredVarId>,
@@ -505,7 +497,7 @@ mod tests {
     fn a_clause_against_a_constant_argument_is_contradicted() {
         let (system, goal) = system_with(|_| vec![]);
         assert!(contradicted_clauses(&system).contains(&goal));
-        assert!(!emitted_clauses(&system).contains(&goal));
+        assert!(!emitted_clauses(&system, false).contains(&goal));
     }
 
     #[test]
@@ -519,7 +511,7 @@ mod tests {
             )]
         });
         assert!(contradicted_clauses(&system).is_empty());
-        assert!(emitted_clauses(&system).contains(&goal));
+        assert!(emitted_clauses(&system, false).contains(&goal));
     }
 
     /// `⊥ ⇐ ¬p(y)` puts `p` in a head position other than a clause's head.
