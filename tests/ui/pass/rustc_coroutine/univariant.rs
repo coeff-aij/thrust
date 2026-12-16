@@ -7,11 +7,6 @@
 // Generated root: the call graph of `layout()` reaches `rustc_abi::layout::LayoutCalculator::univariant`; see README.md.
 #![feature(new_range_api)]
 
-use core::fmt::Debug;
-use core::ops::Deref;
-use rustc_abi::Weighted;
-use thrust_macros::{context, ensures, requires};
-use thrust_models::Model;
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]

@@ -1,9 +1,9 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
-//@rustc-env: THRUST_VERIFY_ONLY=case_study::selection_weights::sel_list_nth,case_study::selection_weights::sel_list_distinct
-//@rustc-env: THRUST_TRY_SPECS=1 THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
-// Generated root: the call graph of `layout()` reaches the functions of row layout this root selects; see README.md.
+//@rustc-env: THRUST_VERIFY_ONLY=case_study::lemmas::permutation_split_le,case_study::lemmas::distinct_of_injective
+//@rustc-env: THRUST_TRY_SPECS=1
+// Generated root: the call graph of `layout()` reaches the functions of row standins this root selects; see README.md.
 #![feature(new_range_api)]
 
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]

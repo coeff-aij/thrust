@@ -1,6 +1,6 @@
 --- pass/lemmas.rs
 +++ fail/lemmas.rs
-@@ -1,11 +1,11 @@
+@@ -1,14 +1,14 @@
 -//@check-pass
  //@compile-flags: -Adead_code -C debug-assertions=off
 +//@no-rustfix
@@ -21,7 +21,8 @@
 +use lemmas::{cnt_ge, cnt_lt, distinct};
  use thrust_macros::{ensures, lemma, requires};
  #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
-@@ -20,8 +20,10 @@
+ pub mod rustc_hashes;
+@@ -22,8 +22,10 @@
  fn main() {}
  
  use case_study::lemmas;
@@ -33,8 +34,8 @@
 +use thrust_models::{exists, forall, Ghost};
  
  // Of `n` distinct indices, at least `n - b` are at least `b`.
- #[thrust_macros::lemma]
-@@ -30,3 +32,44 @@
+ #[lemma]
+@@ -32,3 +34,44 @@
  fn split(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) {
      lemmas::permutation_split(s, n, b);
  }

@@ -26,19 +26,19 @@
  // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
  #![feature(new_range_api)]
  
-@@ -63,7 +60,7 @@
- #[thrust_macros::ensures(result.len() == n)]
- #[thrust_macros::ensures(forall(|k: USize| 0 <= k && k < n ==> result[k] == elem))]
- #[thrust_macros::context]
+@@ -64,7 +61,7 @@
+ #[ensures(result.len() == n)]
+ #[ensures(forall(|k: USize| 0 <= k && k < n ==> result[k] == elem))]
+ #[context]
 -fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> {
 +fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> { //~ ERROR: Unsat
      let mut v: IndexVec<usize, i64> = IndexVec::new();
      let mut i = 0;
      while i < n {
-@@ -76,7 +73,9 @@
-                     && i <= n.at_entry()
-                     && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry())
-         );
+@@ -77,7 +74,9 @@
+             v.len() == i
+             && i <= n.at_entry()
+             && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry()));
 -        v.push(elem);
 +        // Every entry is one more than the element asked for, so `filled` no
 +        // longer returns `n` copies of `elem`.
@@ -46,10 +46,10 @@
          i += 1;
      }
      v
-@@ -97,15 +96,16 @@
- #[thrust_macros::requires(BitMatrix::<usize, usize>::wf(*m) && 0 < (*m).num_rows && *(*m).col_bound == 5
-     && BitMatrix::<usize, usize>::cols_below(*m, *(*m).col_bound))]
- #[thrust_macros::ensures(true)]
+@@ -102,15 +101,16 @@
+     && BitMatrix::<usize, usize>::cols_below(*m, *(*m).col_bound)
+ )]
+ #[ensures(true)]
 -fn column_bound(m: &BitMatrix<usize, usize>) {
 +fn column_bound(m: &BitMatrix<usize, usize>) { //~ ERROR: Unsat
      let mut it = m.iter(0);
@@ -66,7 +66,7 @@
      drive_iterators();
      drive_index_vec();
      drive_bit_sets();
-@@ -118,7 +118,8 @@
+@@ -123,7 +123,8 @@
      // Verified via the `next` contract above: `Idx for usize` reads
      // `index_is(self, i)` as `self == i`, so the k-th call yields `Some(k)`.
      let a = range.next();

@@ -1,6 +1,6 @@
 --- pass/univariant_caller.rs
 +++ fail/univariant.rs
-@@ -1,14 +1,19 @@
+@@ -1,16 +1,26 @@
 -//@check-pass
  //@edition: 2024
  //@compile-flags: -Adead_code -C debug-assertions=off
@@ -25,27 +25,50 @@
 +// `HasDataLayout::dl` keeps its definition.
  #![feature(new_range_api)]
  
++use core::fmt::Debug;
++use core::ops::Deref;
++use rustc_abi::Weighted;
++use thrust_macros::{context, ensures, requires};
++use thrust_models::Model;
  #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
-@@ -23,16 +28,16 @@
+ pub mod rustc_hashes;
+ #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
+@@ -23,21 +33,26 @@
  use rustc_abi::{HasDataLayout, LayoutCalculator, LayoutData, ReprOptions, StructKind};
  use rustc_index::{Idx, IndexSlice};
  
 -// A caller of `univariant` that establishes its precondition, the size bound included.
+-#[thrust_macros::context]
+-#[thrust_macros::requires(
 +// The fail twin: the caller of `univariant` does not establish that `F`'s `deref` is a function
 +// and the weight graph (`deref_functional`), which `univariant`'s `requires` demands.
- #[context]
- #[requires(
++#[context]
++#[requires(
      LayoutCalculator::<Cx>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind)
-@@ -42,11 +44,10 @@
-         repr,
-         kind
-     )
--    && LayoutCalculator::<Cx>::deref_functional::<FieldIdx, VariantIdx, F>()
-     && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
+-        && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, fields, repr, kind)
+-        && LayoutCalculator::<Cx>::deref_functional::<FieldIdx, VariantIdx, F>()
+-        && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
++    && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
++        *calc,
++        fields,
++        repr,
++        kind
++    )
++    && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
  )]
- #[ensures(true)]
+-#[thrust_macros::ensures(true)]
 -fn drive<
++#[ensures(true)]
 +fn drive< //~ ERROR: Unsat
      'a,
-     Cx: HasDataLayout + Model<Ty: PartialEq>,
-     FieldIdx: Idx + Model<Ty: PartialEq>,
+-    Cx: HasDataLayout + thrust_models::Model<Ty: PartialEq>,
+-    FieldIdx: Idx + thrust_models::Model<Ty: PartialEq>,
+-    VariantIdx: Idx + thrust_models::Model<Ty: PartialEq>,
+-    F: core::ops::Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + core::fmt::Debug + Copy + rustc_abi::Weighted<Ty: PartialEq>,
++    Cx: HasDataLayout + Model<Ty: PartialEq>,
++    FieldIdx: Idx + Model<Ty: PartialEq>,
++    VariantIdx: Idx + Model<Ty: PartialEq>,
++    F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Debug + Copy + Weighted<Ty: PartialEq>,
+ >(
+     calc: &LayoutCalculator<Cx>,
+     fields: &IndexSlice<FieldIdx, F>,
