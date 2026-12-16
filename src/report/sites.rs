@@ -486,7 +486,7 @@ fn render_refinement(
         .iter()
         .cloned()
         .map(chc::Formula::Atom);
-    // A `Box` is read as its content, as the solver is given it (see `chc::unbox`).
+    // A `Box` is read as its content, as the solver is given it (see `chc::passes::unbox`).
     let body = chc::unbox_formula(chc::Formula::And(
         atoms.chain([refinement.body.formula.clone()]).collect(),
     ));

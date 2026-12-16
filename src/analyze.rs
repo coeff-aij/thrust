@@ -721,8 +721,11 @@ pub struct Analyzer<'tcx> {
     /// type parameters for their written contract and analyzed at each instance as well.
     per_instance_too: HashSet<DefId>,
     /// The types of the functions each basic block calls, recorded only when
-    /// [`candidate_atoms_enabled`], whose contracts give a loop head candidate atoms.
+    /// [`loop_heads_wanted`], whose contracts are handed over with a loop head.
     called_fn_tys: HashMap<(AnalysisKey<'tcx>, BasicBlock), Vec<rty::FunctionType>>,
+    /// The loop heads handed to the passes ([`chc::passes::LoopHead`]), when
+    /// [`loop_heads_wanted`].
+    loop_heads: Vec<chc::passes::LoopHead>,
     /// The local methods of trait impls that carry a contract of their own, given by an
     /// extern-spec wrapper; see [`Analyzer::has_own_impl_contract`].
     impl_methods_with_own_contract: rustc_data_structures::fx::FxIndexSet<DefId>,
@@ -955,10 +958,10 @@ pub struct ContractAnnotations {
     pub params: BTreeMap<rty::FunctionParamIdx, Vec<rustc_span::Span>>,
 }
 
-/// Whether loop heads get candidate atoms (`THRUST_CANDIDATE_ATOMS`, see
-/// [`chc::CandidateAtomsMode`]).
-pub fn candidate_atoms_enabled() -> bool {
-    chc::CandidateAtomsMode::from_env() != chc::CandidateAtomsMode::Off
+/// Whether the passes make candidate atoms from the loop heads, which the analysis then hands
+/// over ([`chc::passes::Options::wants_loop_heads`]).
+pub fn loop_heads_wanted() -> bool {
+    chc::passes::Options::from_env().wants_loop_heads()
 }
 
 impl<'tcx> crate::refine::TemplateRegistry for Analyzer<'tcx> {
@@ -979,22 +982,6 @@ impl<'tcx> crate::refine::TemplateRegistry for Analyzer<'tcx> {
 pub fn splits_goals(tcx: mir_ty::TyCtxt<'_>, def: LocalDefId) -> bool {
     let root = tcx.typeck_root_def_id(def.to_def_id());
     analyze::annot::has_thrust_attr(tcx, root, &annot::split_goals_path())
-}
-
-/// `THRUST_SPLIT`: the number of parts of the system solved at a time, when the parts are solved
-/// on their own; `None` when unset, empty or `0`, and an error for anything but a number.
-fn split_jobs() -> Result<Option<usize>, String> {
-    let Ok(value) = std::env::var("THRUST_SPLIT") else {
-        return Ok(None);
-    };
-    match value.trim() {
-        "" => Ok(None),
-        jobs => match jobs.parse::<usize>() {
-            Ok(0) => Ok(None),
-            Ok(n) => Ok(Some(n)),
-            Err(_) => Err(format!("`THRUST_SPLIT`: `{jobs}` is no number of parts")),
-        },
-    }
 }
 
 /// Where the analysis makes a template, and so its predicate variables: a function's contract,
@@ -1087,6 +1074,7 @@ impl<'tcx> Analyzer<'tcx> {
             contract_written: Default::default(),
             per_instance_too: Default::default(),
             called_fn_tys: Default::default(),
+            loop_heads: Vec::new(),
             impl_methods_with_own_contract: Default::default(),
             derived_preds: Default::default(),
             inherited_laws_checked: Default::default(),
@@ -1127,12 +1115,8 @@ impl<'tcx> Analyzer<'tcx> {
             .unwrap_or(&[])
     }
 
-    pub fn pred_var_sig(&self, pred: chc::PredVarId) -> chc::PredSig {
-        self.system.borrow().pred_vars[pred].sig.clone()
-    }
-
-    pub fn push_candidate_atoms(&mut self, pred: chc::PredVarId, atoms: Vec<chc::Formula>) {
-        self.system.borrow_mut().push_candidate_atoms(pred, atoms);
+    pub fn push_loop_head(&mut self, head: chc::passes::LoopHead) {
+        self.loop_heads.push(head);
     }
 
     pub fn add_clause(&mut self, clause: chc::Clause) {
@@ -2976,6 +2960,9 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     pub fn solve(&mut self) {
+        let options = chc::passes::Options::from_env();
+        let loop_heads = std::mem::take(&mut self.loop_heads);
+        chc::passes::add_candidate_atoms(&mut self.system.borrow_mut(), loop_heads, &options);
         let mut reverse = HashMap::new();
         for (tp, &idx) in self.type_params.borrow().iter() {
             if let TypeParam::GenericType { local_idx, .. } = tp {
@@ -2986,7 +2973,7 @@ impl<'tcx> Analyzer<'tcx> {
         self.mark_opaque_predicates();
         self.check_split_goals_attributes();
         let config = crate::report::Config::from_env(self.tcx);
-        match split_jobs() {
+        match options.split_jobs {
             Ok(None) => {}
             Ok(Some(jobs)) => {
                 self.solve_parts(jobs, config.as_ref());
@@ -3431,43 +3418,27 @@ impl<'tcx> Analyzer<'tcx> {
         crate::report::emit_part_notes(self.tcx, &summaries, kind);
     }
 
-    /// The parts of `system` to solve on their own: with `THRUST_SPLIT_GOALS=1`, the cone of each
-    /// goal when every clause is a definite Horn clause; otherwise the classes of clauses that
-    /// share an unknown, with each goal of a function marked `#[thrust::split_goals]` set apart
-    /// in its cone (see [`chc::System::goals_apart`]). When the clauses are not definite, a note
-    /// says why and the parts are the classes.
+    /// The parts of `system` to solve on their own ([`chc::passes::split`]), each goal of a
+    /// function marked `#[thrust::split_goals]` set apart. When the cones asked for are not taken,
+    /// a note says why.
     fn parts_to_solve(
         &self,
         system: &chc::System,
     ) -> (Vec<Vec<chc::ClauseId>>, crate::report::Parts) {
-        use crate::report::Parts;
         let marked = |id: chc::ClauseId| {
             crate::report::Provenance::of(&system.clauses[id].debug_info)
                 .def
                 .is_some_and(|def| splits_goals(self.tcx, def))
         };
-        let (parts, kind, asked_by) = if chc::split_goals() {
-            (
-                system.goal_cones(),
-                Parts::GoalCones,
-                "`THRUST_SPLIT_GOALS`",
-            )
-        } else if system.clauses.indices().any(marked) {
-            (
-                system.goals_apart(marked),
-                Parts::GoalsApart,
-                "`#[thrust::split_goals]`",
-            )
-        } else {
-            return (system.components(), Parts::Classes);
-        };
-        match parts {
-            Ok(parts) => (parts, kind),
-            Err(why) => {
-                crate::report::emit_not_horn_note(self.tcx, system, why, asked_by);
-                (system.components(), Parts::Classes)
-            }
+        let split = chc::passes::split(system, &chc::passes::Options::from_env(), marked);
+        if let Some((why, asked)) = split.not_horn {
+            let asked_by = match asked {
+                crate::report::Parts::GoalCones => "`THRUST_SPLIT_GOALS`",
+                _ => "`#[thrust::split_goals]`",
+            };
+            crate::report::emit_not_horn_note(self.tcx, system, why, asked_by);
         }
+        (split.parts, split.kind)
     }
 
     /// Reports the parts refuted, as without `THRUST_SPLIT`: each is solved once more on its own,
@@ -3477,7 +3448,7 @@ impl<'tcx> Analyzer<'tcx> {
         config: &crate::report::Config,
         jobs: usize,
         system: &chc::System,
-        parts: &[chc::Part],
+        parts: &[chc::passes::Part],
         summaries: &[crate::report::Part],
     ) -> Vec<crate::report::Refuted> {
         // Each part refuted is solved once more on its own, for its refutation, and each part
@@ -3487,7 +3458,7 @@ impl<'tcx> Analyzer<'tcx> {
         let requests = config.requests();
         let solver = chc::Config::from_env();
         let evidence = solver.answers(requests);
-        let shown = |part: &chc::Part| {
+        let shown = |part: &chc::passes::Part| {
             let defs = system
                 .pred_vars_of(&part.clauses)
                 .into_iter()
@@ -3511,7 +3482,7 @@ impl<'tcx> Analyzer<'tcx> {
             })
             .collect();
         // A refuted part of a solver that gives no refutation is refuted by `z3` when it reads it.
-        let mut answers = chc::in_parallel(jobs, asked.len(), |i| {
+        let mut answers = chc::passes::in_parallel(jobs, asked.len(), |i| {
             let part = system.part(&asked[i].clauses);
             if evidence {
                 return part.solve_part_with(&solver, requests);

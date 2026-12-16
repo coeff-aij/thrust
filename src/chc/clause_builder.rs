@@ -17,6 +17,34 @@ use rustc_index::IndexVec;
 use super::debug;
 use super::{Atom, Body, Clause, DebugInfo, Sort, TermVarIdx};
 
+thread_local! {
+    static SPLIT_CONJUNCTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Restores, when dropped, whether the body analyzed before it split its goals' conjunctions.
+pub struct SplitConjunctsGuard(bool);
+
+/// Whether the goals of the body about to be analyzed are split per conjunct, as with
+/// `THRUST_SPLIT_GOALS=1`: those of a function marked `#[thrust::split_goals]` are, and those of
+/// a body analyzed while it is (a callee at an instance) are not unless it is marked too. Holds
+/// until the guard is dropped.
+pub fn split_conjuncts_in_body(split: bool) -> SplitConjunctsGuard {
+    SplitConjunctsGuard(SPLIT_CONJUNCTS.replace(split))
+}
+
+impl Drop for SplitConjunctsGuard {
+    fn drop(&mut self) {
+        SPLIT_CONJUNCTS.set(self.0);
+    }
+}
+
+/// Whether a goal made now that is a conjunction is one goal per conjunct (see
+/// [`ClauseBuilder::head`]). The goals are split when the clause is built: once built, a goal is
+/// `body ∧ ¬goal`, simplified, and no longer split back.
+fn goals_by_conjunct() -> bool {
+    super::passes::split_goals_enabled() || SPLIT_CONJUNCTS.get()
+}
+
 /// A convenience trait to represent constraints on variables used in [`ClauseBuilder`] at once.
 pub trait Var: Eq + Ord + Hash + Copy + Debug + Send + Sync + 'static {}
 impl<T: Eq + Ord + Hash + Copy + Debug + Send + Sync + 'static> Var for T {}
@@ -135,7 +163,7 @@ impl ClauseBuilder {
 
     /// The clauses deriving each atom of `head`, and the goal that its formula holds. With
     /// `THRUST_SPLIT_GOALS=1`, or in a function marked `#[thrust::split_goals]` (see
-    /// [`super::split_conjuncts_in_body`]), a formula that is a conjunction is one goal per conjunct, as Why3's
+    /// [`split_conjuncts_in_body`]), a formula that is a conjunction is one goal per conjunct, as Why3's
     /// `split_goal` splits a goal: `body ⇒ e1 ∧ e2` holds exactly when `body ⇒ e1` and
     /// `body ⇒ e2` do, and each conjunct then has its own cone.
     pub fn head(&self, head: Body<TermVarIdx>, origin: debug::origin::Entry) -> Vec<Clause> {
@@ -144,7 +172,7 @@ impl ClauseBuilder {
             .into_iter()
             .map(|atom| self.clause(atom, &origin))
             .collect::<Vec<_>>();
-        let goals = if super::goals_by_conjunct() {
+        let goals = if goals_by_conjunct() {
             super::conjuncts(&formula)
         } else {
             vec![formula]

@@ -5,30 +5,95 @@
 //! sort (liquid types' qualifier instantiation), and the instances are declared as candidates of
 //! the head's predicate variable. They are hints for the solver's hypothesis space and are never
 //! asserted, so they do not change the set of solutions.
+//!
+//! The analysis gives the loop heads and the contract conjuncts as data ([`LoopHead`]), as Flux
+//! gives liquid-fixpoint its kvars and qualifiers, and this module makes the instances.
 
 use std::collections::HashMap;
 
 use super::*;
 
+/// At most this many instances of one contract conjunct, and candidate atoms of one loop head.
+const MAX_INSTANCES_PER_CONJUNCT: usize = 256;
+const MAX_CANDIDATE_ATOMS: usize = 512;
+
+/// What the analysis knows of a loop head that its candidate atoms are made from.
+#[derive(Debug, Clone)]
+pub struct LoopHead {
+    /// The predicate variable of the head's precondition.
+    pub pred: PredVarId,
+    /// The facts of the head's precondition besides its predicate variable, over that
+    /// variable's arguments by position (`THRUST_CANDIDATE_ATOMS=2`).
+    pub entry_facts: Vec<Formula>,
+    /// The conjuncts of the contracts that hold around the loop, in the order their instances
+    /// are declared.
+    pub contract_conjuncts: Vec<ContractConjunct>,
+}
+
+/// A conjunct of a contract over variables of its own: variable `i` has sort `var_sorts[i]`,
+/// or an unknown sort (`None`), which gives the conjunct no instance.
+#[derive(Debug, Clone)]
+pub struct ContractConjunct {
+    pub formula: Formula,
+    pub var_sorts: Vec<Option<Sort>>,
+}
+
+impl ContractConjunct {
+    /// `conjunct` over its own variables, numbered in the order they first occur, each with the
+    /// sort `var_sort` gives it.
+    pub fn new<V>(conjunct: Formula<V>, var_sort: impl Fn(&V) -> Option<Sort>) -> Self
+    where
+        V: Clone + Eq + Hash,
+    {
+        let mut index: HashMap<V, TermVarIdx> = HashMap::new();
+        let mut var_sorts = Vec::new();
+        for v in conjunct.fv() {
+            if !index.contains_key(v) {
+                index.insert(v.clone(), TermVarIdx::from_usize(var_sorts.len()));
+                var_sorts.push(var_sort(v));
+            }
+        }
+        let formula = conjunct.map_var(|v| index[&v]);
+        ContractConjunct { formula, var_sorts }
+    }
+}
+
+/// Declares the candidate atoms of each of `heads`: the prophecy equalities of the references
+/// the head carries, with `entry_facts` its facts where the loop is entered, and the instances of
+/// its contract conjuncts.
+pub(super) fn add_loop_head_atoms(system: &mut System, heads: Vec<LoopHead>, entry_facts: bool) {
+    for head in heads {
+        let terms = HeadTerms::new(&system.pred_vars[head.pred].sig);
+        let mut atoms = terms.prophecy_atoms();
+        if entry_facts {
+            atoms.extend(head.entry_facts);
+        }
+        for conjunct in &head.contract_conjuncts {
+            let var_sort = |v: &TermVarIdx| conjunct.var_sorts[v.index()].clone();
+            atoms.extend(instances(
+                &conjunct.formula,
+                &var_sort,
+                &terms,
+                MAX_INSTANCES_PER_CONJUNCT,
+            ));
+        }
+        atoms.truncate(MAX_CANDIDATE_ATOMS);
+        system.push_candidate_atoms(head.pred, atoms);
+    }
+}
+
 /// How deep the terms over a head argument go (`cur`, `final`, a tuple field; a box, which
 /// the emitted system does not have, is not counted).
 const TERM_DEPTH: usize = 3;
 
-/// The candidate atoms declared for one predicate variable, over its arguments by position.
-#[derive(Debug, Clone)]
-pub struct CandidateAtoms {
-    pub pred: PredVarId,
-    pub atoms: Vec<Formula>,
-}
-
 /// The terms over a predicate variable's arguments, each with its sort.
 #[derive(Debug, Clone)]
-pub struct HeadTerms {
+struct HeadTerms {
     terms: Vec<(Term, Sort)>,
 }
 
 impl HeadTerms {
-    pub fn new(sig: &[Sort]) -> Self {
+    fn new(sig: &[Sort]) -> Self {
         let mut terms = Vec::new();
         for (idx, sort) in sig.iter().enumerate() {
             push_projections(
@@ -72,7 +137,7 @@ impl HeadTerms {
 
     /// `^x = ^y` for every two head terms of the same `&mut` sort: the prophecy of a reference
     /// that the loop carries along with its entry value.
-    pub fn prophecy_atoms(&self) -> Vec<Formula> {
+    fn prophecy_atoms(&self) -> Vec<Formula> {
         let mut atoms = Vec::new();
         for (i, (x, xs)) in self.terms.iter().enumerate() {
             if !matches!(xs, Sort::Mut(_)) {
@@ -117,15 +182,6 @@ fn push_projections(terms: &mut Vec<(Term, Sort)>, term: Term, sort: Sort, depth
     }
 }
 
-/// The top-level conjuncts of `formula`.
-pub fn conjuncts<V: Clone>(formula: &Formula<V>) -> Vec<Formula<V>> {
-    match formula {
-        Formula::And(fs) => fs.iter().flat_map(conjuncts).collect(),
-        f if f.is_top() => Vec::new(),
-        f => vec![f.clone()],
-    }
-}
-
 /// A variable of a contract conjunct that an instance fixes: a free variable of the contract, or
 /// a variable bound by the conjunct's outermost `exists`, skolemised at a head term.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -139,7 +195,7 @@ enum Slot<V> {
 /// Every free variable is replaced by a head term of its sort (`var_sort`; a variable with no
 /// sort gives no instance). An outermost `exists` is kept as written and also opened: each
 /// conjunct of its body is instantiated with the bound variables as further slots.
-pub fn instances<V>(
+fn instances<V>(
     conjunct: &Formula<V>,
     var_sort: &dyn Fn(&V) -> Option<Sort>,
     head: &HeadTerms,
@@ -327,69 +383,10 @@ fn simplify_term(term: Term) -> Term {
     }
 }
 
-/// Rewrites every term of `formula` bottom-up with `f`.
-pub(super) fn map_formula_terms<V>(
-    mut formula: Formula<V>,
-    f: &mut dyn FnMut(Term<V>) -> Term<V>,
-) -> Formula<V> {
-    MapTerms(f).visit_formula(&mut formula);
-    formula
-}
-
-/// Rewrites every term bottom-up with the function.
-struct MapTerms<'f, V>(&'f mut dyn FnMut(Term<V>) -> Term<V>);
-
-impl<V> VisitMut<V> for MapTerms<'_, V> {
-    fn visit_term(&mut self, term: &mut Term<V>) {
-        walk_term(self, term);
-        *term = (self.0)(std::mem::replace(term, Term::Null));
-    }
-}
-
-/// The forall predicates `atom` names, directly or through a user-defined predicate.
-pub(super) fn forall_preds_of<'a>(
-    formula: &'a Formula,
-    user_defined: &'a [UserDefinedPredDef],
-) -> Vec<&'a ForallPred> {
-    let mut preds = Vec::new();
-    for atom in formula.iter_atoms() {
-        preds.extend(atom.args.iter().flat_map(Term::forall_fns));
-        match &atom.pred {
-            Pred::ForallPred(p) => preds.push(p),
-            Pred::UserDefined(sym) => {
-                for def in user_defined.iter().filter(|d| &d.symbol == sym) {
-                    preds.extend(def.dependencies.iter());
-                }
-            }
-            _ => {}
-        }
-    }
-    preds
-}
-
-/// Which candidate atoms loop heads get: `THRUST_CANDIDATE_ATOMS=1` from contracts,
-/// `THRUST_CANDIDATE_ATOMS=2` also from the facts that hold where the loop is entered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CandidateAtomsMode {
-    Off,
-    Contracts,
-    ContractsAndEntry,
-}
-
-impl CandidateAtomsMode {
-    pub fn from_env() -> Self {
-        match std::env::var("THRUST_CANDIDATE_ATOMS").as_deref() {
-            Ok("1") => CandidateAtomsMode::Contracts,
-            Ok("2") => CandidateAtomsMode::ContractsAndEntry,
-            _ => CandidateAtomsMode::Off,
-        }
-    }
-}
-
 impl System {
     /// Adds to each declared predicate variable the atoms of its entry clauses
     /// ([`entry_atoms`]). Run on the unboxed system.
-    pub fn add_entry_candidate_atoms(&mut self) {
+    pub(super) fn add_entry_candidate_atoms(&mut self) {
         let mut added = Vec::new();
         for candidates in &self.candidate_atoms {
             added.push(entry_atoms(self, candidates.pred));

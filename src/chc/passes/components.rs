@@ -211,7 +211,7 @@ fn reached_definitions(system: &System, ids: &[ClauseId]) -> HashSet<UserDefined
 }
 
 impl System {
-    /// The classes of the clauses that share an unknown (see [`components`]).
+    /// The classes of the clauses that share an unknown (see [`components()`]).
     pub fn components(&self) -> Vec<Vec<ClauseId>> {
         components(self)
     }
@@ -249,7 +249,7 @@ impl System {
         }
         // An unknown the part's query does not declare has no sorts there, so that the part
         // declares no datatype (a sequence) only another part applies.
-        let emitted = prune::emitted_clauses(&system);
+        let emitted = prune::emitted_clauses(&system, Options::from_env().emit_all_clauses);
         let mut declared = prune::pred_vars_of(emitted.iter().map(|&id| &system.clauses[id]));
         declared.extend(system.pred_vars_in_definitions());
         for (p, def) in system.pred_vars.iter_enumerated_mut() {

@@ -113,7 +113,7 @@ impl Solution {
             unanswered: HashMap::new(),
         });
         // A predicate variable in several parts (the cones of `THRUST_SPLIT_GOALS`) is
-        // interpreted by the conjunction of theirs, a model of the system (see `chc::cones`).
+        // interpreted by the conjunction of theirs, a model of the system (see `chc::passes::cones`).
         for other in solutions {
             for (pred, interpretation) in other.by_pred {
                 match solution.by_pred.entry(pred) {
@@ -169,7 +169,7 @@ impl Solution {
     }
 
     /// Whether the solver interprets `p`: not when the query leaves it out (see
-    /// `crate::chc::prune`).
+    /// `crate::chc::passes::prune`).
     pub(super) fn interprets(&self, p: chc::PredVarId) -> bool {
         self.by_pred.contains_key(&p)
     }
@@ -229,7 +229,7 @@ pub(super) fn solution_unavailable(answer: &chc::Answer) -> Option<String> {
     if answer.result.is_err() {
         return Some("no solution: the solver gave none".to_owned());
     }
-    if chc::pred_args_rewritten() {
+    if !chc::passes::Options::from_env().models_map_back() {
         return Some(
             "no solution shown: `THRUST_FLAT_PRED_ARGS` or `THRUST_DEDUP_PRED_ARGS` rewrites the \
              arguments the solver interprets"
