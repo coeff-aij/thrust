@@ -98,3 +98,22 @@ where
     visitor.visit_atom(&mut clause.head);
     walk_body(visitor, &mut clause.body);
 }
+
+/// Rewrites every term of `formula` bottom-up with `f`.
+pub(crate) fn map_formula_terms<V>(
+    mut formula: Formula<V>,
+    f: &mut dyn FnMut(Term<V>) -> Term<V>,
+) -> Formula<V> {
+    MapTerms(f).visit_formula(&mut formula);
+    formula
+}
+
+/// Rewrites every term bottom-up with the function.
+struct MapTerms<'f, V>(&'f mut dyn FnMut(Term<V>) -> Term<V>);
+
+impl<V> VisitMut<V> for MapTerms<'_, V> {
+    fn visit_term(&mut self, term: &mut Term<V>) {
+        walk_term(self, term);
+        *term = (self.0)(std::mem::replace(term, Term::Null));
+    }
+}
