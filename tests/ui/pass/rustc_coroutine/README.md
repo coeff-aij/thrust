@@ -39,10 +39,11 @@ function that makes the instance (outside the selection it is trusted unread, se
 `THRUST_VERIFY_ONLY`), so a root also selects those its functions run at their instances, directly
 or through a call of a trait method at a type parameter (every impl of that method), and through
 such functions in turn, and a function can be selected by several roots. A function with a root
-of its own is not added to its callers' roots. Six calls are left out so: `layout()` calling
+of its own is not added to its callers' roots. Seven calls are left out so: `layout()` calling
 `coroutine_saved_local_eligibility` and `univariant`, `variant_layout` calling `univariant`,
-`univariant` calling `univariant_biased`, `univariant_biased` calling `univariant_biased_place`
-(parked), and `drive` in `univariant_caller.rs` calling `univariant`. Each passes the caller's own
+`univariant` calling `univariant_biased`, `univariant_biased` calling `univariant_biased_place`,
+`univariant_biased_place` calling `place_fields`, and `drive` in `univariant_caller.rs` calling
+`univariant`. Each passes the caller's own
 type parameters through unchanged (`FieldIdx`, `VariantIdx`, `LocalIdx`, `F`, and `C` as the
 calculator's `Cx`), so what the callee assumes at its type parameters becomes an assumption of the
 caller at the same parameters, and the chain ends at `layout()` and `drive`, which no function of
