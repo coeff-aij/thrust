@@ -78,8 +78,9 @@ impl<'tcx> Analyzer<'tcx> {
     /// assumed of their type parameters; those obligations are recorded here. It requires:
     ///
     /// - the def, if `FnMut`-bounded, to be hist_inv-specified ([`Analyzer::is_hist_inv_specified`]);
-    /// - each type argument that is an `FnMut` closure to sit at one of its `FnMut`-bounded
-    ///   parameters;
+    /// - every `FnMut`-bounded def that a closure among the type arguments reaches through the
+    ///   trait bounds of its parameter ([`Analyzer::fn_mut_defs_reached_by_bounds`]) to be
+    ///   hist_inv-specified;
     /// - each type argument that nests an `FnMut` closure (`Map<Range, F>` given to `collect`) to
     ///   nest it in local ADTs only, and every `FnMut`-bounded def reachable through them
     ///   ([`Analyzer::fn_mut_defs_reached_through`]) to be hist_inv-specified. Those defs then have
@@ -109,7 +110,6 @@ impl<'tcx> Analyzer<'tcx> {
             return false;
         }
         drop(once_post_params);
-        let generics = self.tcx.generics_of(def_id);
         let mut reached = Vec::new();
         for (idx, arg) in generic_args.iter().enumerate() {
             let Some(ty) = arg.as_type() else {
@@ -118,22 +118,17 @@ impl<'tcx> Analyzer<'tcx> {
             if !has_fn_mut_closure(self.tcx.mk_args(&[arg])) {
                 continue;
             }
-            if matches!(ty.kind(), mir_ty::TyKind::Closure(..)) {
-                if !callee_bounded.contains(&generics.param_at(idx, self.tcx).def_id) {
+            let defs = if matches!(ty.kind(), mir_ty::TyKind::Closure(..)) {
+                self.fn_mut_defs_reached_by_bounds(def_id, idx)
+            } else {
+                let Some(defs) = self.fn_mut_defs_reached_through(ty) else {
                     tracing::info!(
                         ?ty,
-                        "FnMut instance analyzed again: closure not at an FnMut-bounded parameter"
+                        "FnMut instance analyzed again: closure nested in a type other than a local ADT"
                     );
                     return false;
-                }
-                continue;
-            }
-            let Some(defs) = self.fn_mut_defs_reached_through(ty) else {
-                tracing::info!(
-                    ?ty,
-                    "FnMut instance analyzed again: closure nested in a type other than a local ADT"
-                );
-                return false;
+                };
+                defs
             };
             if let Some(def) = defs.iter().find(|def| !self.is_hist_inv_specified(**def)) {
                 tracing::info!(
@@ -253,6 +248,42 @@ impl<'tcx> Analyzer<'tcx> {
         fn_mut_bounded_params(self.tcx, def_id)
             .iter()
             .any(|param| self.tcx.parent(*param) == def_id)
+    }
+
+    /// The local `FnMut`-bounded defs a closure given as the type argument at `idx` of `def_id`
+    /// can reach through the trait bounds that name that parameter: the items of the local impls
+    /// of those traits and their supertraits (`impl<F: FnMut()> Tr for F`). A body reaches the
+    /// closure's type otherwise only by calling it, which the instance obligations cover. The
+    /// instance a call through such a bound resolves to is found only where the reused instance
+    /// is checked (`Analyzer::expand_dispatched_instances`), after D34 has chosen which defs to
+    /// verify per instance.
+    fn fn_mut_defs_reached_by_bounds(&self, def_id: DefId, idx: usize) -> Vec<DefId> {
+        let param = self.tcx.generics_of(def_id).param_at(idx, self.tcx);
+        let param_arg = self.tcx.mk_param_from_def(param);
+        let traits: HashSet<DefId> = self
+            .tcx
+            .predicates_of(def_id)
+            .instantiate_identity(self.tcx)
+            .predicates
+            .iter()
+            .filter_map(|clause| clause.as_trait_clause())
+            .map(|pred| pred.skip_binder().trait_ref)
+            .filter(|trait_ref| trait_ref.self_ty().walk().any(|arg| arg == param_arg))
+            .flat_map(|trait_ref| {
+                rustc_trait_selection::traits::supertrait_def_ids(self.tcx, trait_ref.def_id)
+            })
+            .collect();
+        self.fn_mut_reuse
+            .fn_mut_bounded_defs
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|def| {
+                self.enclosing_impl(*def)
+                    .and_then(|impl_did| self.tcx.impl_trait_ref(impl_did))
+                    .is_some_and(|trait_ref| traits.contains(&trait_ref.skip_binder().def_id))
+            })
+            .collect()
     }
 
     /// The local `FnMut`-bounded defs an `FnMut` closure nested in `ty` can reach as the value of
