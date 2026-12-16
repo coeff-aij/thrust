@@ -2,9 +2,9 @@
 //@no-rustfix
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 //@rustc-env: THRUST_VERIFY_ONLY=rustc_index::vec,rustc_index::slice::IndexSlice,rustc_index::slice::IterEnumerated::next,rustc_index::slice::IterEnumerated::produces_refl,rustc_index::slice::IterEnumerated::produces_trans,filled,IndexVec::at
-//@rustc-env: THRUST_INT_RANGE=conversions
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions
 //@rustc-env: THRUST_SPLIT=1
-// rustc_index's `IndexVec` and `IndexSlice` under `THRUST_INT_RANGE=conversions`, where the model
+// rustc_index's `IndexVec` and `IndexSlice` under `THRUST_CHECK_OVERFLOW=conversions`, where the model
 // of each integer type carries its width: the module tree type-checks with the option, which
 // bounds unsigned values above. A check of the option, not a run of the case study: `index.rs`
 // verifies these modules; with the option `count_ones` of bit_set.rs has no specification of `sum`.

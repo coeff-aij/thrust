@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `big` at an enum with a `UIntN<64>` payload is `E::A(n)`, which has the result's facts wherever
 // `n` has those of `usize`, and the generic `mk` applies it at `n + 2^64`, outside them. A logic

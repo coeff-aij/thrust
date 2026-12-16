@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -Adead_code -Aunused
-//@rustc-env: THRUST_UNSPECIFIED_UNREACHABLE=1 THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 use thrust_macros::predicate;
 use thrust_models::Model;
 // A trusted function stores the borrow of its `&mut Even` parameter in a `Cell` named by a shared
@@ -29,10 +29,16 @@ fn take<'a>(c: &Cell<Option<&'a mut Even>>) -> &'a mut i64 {
     &mut c.take().unwrap().0
 }
 
+#[thrust::trusted]
+#[thrust::callable]
+fn new_cell<'a>() -> Cell<Option<&'a mut Even>> {
+    Cell::new(None)
+}
+
 fn main() {
     let mut e = Even(0);
     {
-        let c = Cell::new(None);
+        let c = new_cell();
         stash(&mut e, &c);
         let r = take(&c);
         *r = 1;

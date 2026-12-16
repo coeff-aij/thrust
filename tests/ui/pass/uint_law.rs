@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// Without `THRUST_INT_RANGE`, a law variable of an unsigned type is non-negative, as its proof
+// Without `THRUST_CHECK_OVERFLOW`, a law variable of an unsigned type is non-negative, as its proof
 // assumes.
 use thrust_macros::{context, ensures, law, logic, requires};
 use thrust_models::model::Int;

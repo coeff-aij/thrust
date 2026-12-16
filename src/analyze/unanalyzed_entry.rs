@@ -243,7 +243,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     }
 
     /// Walks the instances the verified functions can run, as
-    /// [`analyze::Analyzer::stop_ignored_reached`] does from `roots`, and returns the
+    /// [`analyze::Analyzer::stop_invariant_assumed_unanalyzed`] does from `roots`, and returns the
     /// edges from an instance whose body Thrust does not analyze into a crate function or method
     /// it analyzes that the analyzed call leading into the unanalyzed code on its path does not
     /// cover ([`StatedFunctionPre`]); a closure is not an entry (the module's documentation). A
