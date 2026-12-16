@@ -563,7 +563,7 @@ struct BasicBlockDef {
 }
 
 /// The definitions of the enums the crate's types name: those whose datatypes the query declares
-/// ([`Analyzer::get_or_register_enum_def`]) and, under `THRUST_INT_RANGE`, every enum a type built
+/// ([`Analyzer::get_or_register_enum_def`]) and, under `THRUST_CHECK_OVERFLOW`, every enum a type built
 /// so far names, whose definition the facts of its payloads read
 /// ([`refine::TypeBuilder::register_enum_def`]). Without the option the facts of a payload, those of
 /// its `char`s, are read only of the enums registered ([`rty::EnumDefProvider::has_enum_def`]).
@@ -2070,13 +2070,13 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// The facts of `ret`, the result type of the logic function `pred`, stated of its value at its
-    /// parameters: `>= 0` of an unsigned type, and with `THRUST_INT_RANGE` its range, but not those
+    /// parameters: `>= 0` of an unsigned type, and with `THRUST_CHECK_OVERFLOW` its range, but not those
     /// of the elements of sequences (`rty::logic_fn_value_formula`), which hold under a premise
     /// ([`Self::logic_fn_elem_law`]) and join them in an opaque declaration's `:law`. Its
     /// definition has them at every argument ([`Self::checked_logic_fn_body`]), so they hold of
     /// every interpretation an opaque declaration stands for, as the value of an opaque function in
     /// Dafny or Verus keeps the constraint of its result type. `None` when the type states none,
-    /// and when stating them needs an existential (the payload of an enum with `THRUST_INT_RANGE`):
+    /// and when stating them needs an existential (the payload of an enum with `THRUST_CHECK_OVERFLOW`):
     /// a law of the form `forall params. exists payload. ..` has no test with PCSat, so that
     /// declaration keeps no law.
     fn logic_fn_result_facts(
@@ -2213,7 +2213,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// when `ret` states none. The premise is that of a Creusot logic function whose `requires` is
     /// the premise and whose `ensures` is the conclusion: its axiom states the `ensures` where the
     /// `requires` holds. An argument whose elements lack the facts, such as a value a quantifier
-    /// binds without `THRUST_INT_RANGE`, may give a value whose elements lack them (an identity
+    /// binds without `THRUST_CHECK_OVERFLOW`, may give a value whose elements lack them (an identity
     /// function), so the facts are not stated of every value, unlike those outside sequences
     /// (`rty::logic_fn_value_facts`). Where `guard`, the domain of the definition, does not make
     /// it total ([`Self::checked_logic_fn_body`]), the premise includes it, since the body is

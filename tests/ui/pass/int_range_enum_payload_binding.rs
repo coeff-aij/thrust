@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=all THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=all THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The payload of an enum value is in its type's range wherever the value is bound, not only where
 // a `match` takes it out: the quantifier over `UIntN<64>` in `none`'s postcondition rules out every

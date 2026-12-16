@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=conversions
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions
 
 // The range of an integer type is assumed of its values: a `u8` widened to `u32` is below 256,
 // and an `i16` is at least -32768.

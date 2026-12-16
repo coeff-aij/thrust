@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
 use thrust_macros::ensures;
 use thrust_models::model::Int;
 // The twin of `pass/int_range_seq_elem.rs`: an element of a `Vec<u64>` may be `2^64 - 1`.

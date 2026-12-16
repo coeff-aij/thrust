@@ -3,7 +3,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
 //@rustc-env: THRUST_VERIFY_ONLY=IndexVec::at
-//@rustc-env: THRUST_INT_RANGE=conversions
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions
 #![feature(new_range_api)]
 
 use thrust_macros::{ensures, requires};
