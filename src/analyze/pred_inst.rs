@@ -578,6 +578,11 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                     result.clone(),
                     final_state,
                     None,
+                    !analyze::drop_runs_local_destructor(
+                        self.tcx(),
+                        mir_ty::TypingEnv::post_analysis(self.tcx(), owner_fn_id),
+                        closure_ty,
+                    ),
                     &mut parts,
                 )
             }

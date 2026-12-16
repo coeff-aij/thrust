@@ -2443,11 +2443,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut uninit = MaybeUninitializedPlaces::new(self.tcx, &self.body, move_data)
             .iterate_to_fixpoint(self.tcx, &self.body, None)
             .into_results_cursor(&self.body);
+        let resolved_at_drops = self
+            .ctx
+            .params_resolved_at_drops(&self.type_builder, &self.body.local_decls);
+        let holds_param_resolved_at_drops = |ty: mir_ty::Ty<'tcx>| {
+            ty.walk().any(|arg| {
+                matches!(arg.as_type().map(|ty| *ty.kind()),
+                    Some(mir_ty::TyKind::Param(param)) if resolved_at_drops.contains(&param))
+            })
+        };
         let mut moves = analyze::basic_block::MoveState {
             tcx: self.tcx,
             typing_env: self.analysis_key().typing_env(self.tcx),
             move_data,
             uninit: &mut uninit,
+            holds_param_resolved_at_drops: &holds_param_resolved_at_drops,
         };
 
         let mut builder = analyze::basic_block::DropPoints::builder(&self.body);

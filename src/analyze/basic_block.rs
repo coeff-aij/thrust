@@ -584,6 +584,26 @@ pub fn names_binding(
         && binding.normalize_to_macro_rules() == name.normalize_to_macro_rules()
 }
 
+/// The opaque resolution, by forall sort, of each closure type parameter among the types of
+/// `local_decls` that drops resolve abstractly ([`analyze::Analyzer::params_resolved_at_drops`]),
+/// which a drop of a value holding one assumes of it.
+fn param_resolutions<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    type_builder: &TypeBuilder<'tcx>,
+    local_decls: &IndexVec<Local, mir::LocalDecl<'tcx>>,
+) -> HashMap<chc::ForallSortIdx, chc::Pred> {
+    let mut resolutions = HashMap::new();
+    for param in ctx.params_resolved_at_drops(type_builder, local_decls) {
+        let chc::Sort::Forall(idx) = type_builder.build(param.to_ty(ctx.tcx)).ty.to_sort() else {
+            continue;
+        };
+        resolutions
+            .entry(idx)
+            .or_insert_with(|| type_builder.closure_resolve_pred(param).into());
+    }
+    resolutions
+}
+
 /// Whether `elem` takes an element or a subslice out of a slice or an array by its position, as a
 /// slice pattern does.
 fn is_slice_pattern_elem(elem: mir::PlaceElem<'_>) -> bool {
@@ -4521,6 +4541,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.register_enum_defs();
         let places = self.enum_places_to_expand();
         self.env.set_enum_places_to_expand(places);
+        let resolutions = param_resolutions(self.ctx, &self.type_builder, &self.local_decls);
+        self.env.set_param_resolutions(resolutions);
 
         let outer_fn_param_vars = self.bind_locals(&expected.as_ref().params);
         self.alloc_prophecies();
