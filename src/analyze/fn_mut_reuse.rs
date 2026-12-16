@@ -5,6 +5,8 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use rustc_index::IndexVec;
+use rustc_middle::mir;
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
@@ -26,8 +28,8 @@ pub(super) struct FnMutReuse {
     fn_mut_bounded_defs: Rc<RefCell<Vec<DefId>>>,
     /// See [`Analyzer::record_once_post_param`].
     once_post_params: Rc<RefCell<HashSet<DefId>>>,
-    /// See [`Analyzer::resolves_abstractly`].
-    abstractly_resolved_params: Rc<RefCell<HashSet<DefId>>>,
+    /// See [`Analyzer::params_resolved_at_drops`].
+    params_resolved_at_drops: Rc<RefCell<HashSet<DefId>>>,
     /// See [`Analyzer::closure_contract_readers`].
     closure_contract_readers: Rc<OnceCell<ClosureContractReaders>>,
 }
@@ -238,8 +240,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// `hist_inv!`, as Creusot's specifications of std's adapters do (`map_inv.rs`).
     ///
     /// For such a def the test is syntactic: which items reach `pre!`/`post!` and `hist_inv!`
-    /// through the HIR ([`Analyzer::closure_contract_readers`]). [`Analyzer::is_hist_inv_specified`]
-    /// is decided from the parameters a translated contract relates by `hist_inv!`, and `std.rs`
+    /// through the HIR ([`Analyzer::closure_contract_readers`]).
+    /// [`Analyzer::is_hist_inv_specified`] is decided from the parameters a translated contract relates by `hist_inv!`, and `std.rs`
     /// states its adapters' contracts through predicates of its spec traits (`IteratorSpec` of
     /// `Map<I, F>`), which read `hist_inv!` in their bodies and are never translated at the
     /// def's own `F`, so it never holds of them. With no body analyzed there is no generic
@@ -331,10 +333,13 @@ impl<'tcx> Analyzer<'tcx> {
     /// The local `FnMut`-bounded defs a closure given as the type argument at `idx` of `def_id`
     /// can reach through the trait bounds that name that parameter: the items of the local impls
     /// of those traits and their supertraits (`impl<F: FnMut()> Tr for F`). A body reaches the
-    /// closure's type otherwise only by calling it, which the instance obligations cover. The
-    /// instance a call through such a bound resolves to is found only where the reused instance
-    /// is checked (`Analyzer::expand_dispatched_instances`), after D34 has chosen which defs to
-    /// verify per instance.
+    /// closure's type otherwise only by calling it, which the instance obligations cover.
+    ///
+    /// Only bounds whose self type names the parameter are read: a bound `U: Tr<T>` names the
+    /// closure at `T` as a trait argument, and `impl<F: FnMut()> Tr<F> for S` is not found here.
+    /// What keeps that sound is `Analyzer::expand_dispatched_instances`, which analyzes the impl
+    /// method a call through the bound dispatches to at the instance, where the reused instance
+    /// is checked; this check only chooses reuse for the impls it does find.
     fn fn_mut_defs_reached_by_bounds(&self, def_id: DefId, idx: usize) -> Vec<DefId> {
         let param = self.tcx.generics_of(def_id).param_at(idx, self.tcx);
         let param_arg = self.tcx.mk_param_from_def(param);
@@ -368,8 +373,9 @@ impl<'tcx> Analyzer<'tcx> {
     /// one of their type parameters: the items (and the closures in them) of the local impls
     /// that name an ADT on the path from `ty` to the closure ([`Analyzer::enclosing_impl`]), and
     /// the extern specs whose signature names one (`Iterator::map`'s, which makes a `Map`). The
-    /// predicates among them (and the closures in them) are left out: they are definitions, never analyzed, and read the
-    /// closure only through its contract and `hist_inv!`, as the instance obligations check.
+    /// predicates among them (and the closures in them) are left out: they are definitions,
+    /// never analyzed, and read the closure only through its contract and `hist_inv!`, as the
+    /// instance obligations check.
     /// `None` if the path passes through anything but an ADT.
     ///
     /// A generic body receives the closure only inside such an ADT, so it reaches the closure's
@@ -504,7 +510,7 @@ impl<'tcx> Analyzer<'tcx> {
             }
         }
         drop(system);
-        *self.fn_mut_reuse.abstractly_resolved_params.borrow_mut() =
+        *self.fn_mut_reuse.params_resolved_at_drops.borrow_mut() =
             self.fn_mut_reuse.once_post_params.borrow().clone();
         *self.fn_mut_reuse.hist_inv_specified_params.borrow_mut() = specified;
         *self.fn_mut_reuse.fn_mut_bounded_defs.borrow_mut() = fn_mut_bounded_defs;
@@ -522,7 +528,10 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// Records that a specification states `post!` of a state of the `FnMut`-bounded type
     /// parameter `param` held as a value. That call ends in a final state the call drops, whose
-    /// resolution is opaque at the type parameter ([`crate::refine::TypeBuilder::closure_resolve_pred`]).
+    /// resolution is opaque at the type parameter
+    /// ([`crate::refine::TypeBuilder::closure_resolve_pred`]). Only the records made while the
+    /// written contracts are translated count: [`Analyzer::params_resolved_at_drops`] reads a
+    /// snapshot taken before any body is analyzed.
     pub fn record_once_post_param(&self, param: DefId) {
         self.fn_mut_reuse
             .once_post_params
@@ -530,16 +539,28 @@ impl<'tcx> Analyzer<'tcx> {
             .insert(param);
     }
 
-    /// Whether a body that drops a value of the closure type parameter `param` assumes its opaque
-    /// resolution there: when the written contracts, translated before any body is analyzed,
-    /// state `post!` of a state of `param` held as a value, which needs that resolution. Taken
-    /// then, so the choice does not depend on the order bodies are analyzed in; a body that
-    /// assumes nothing at a drop only knows less.
-    pub fn resolves_abstractly(&self, param: DefId) -> bool {
-        self.fn_mut_reuse
-            .abstractly_resolved_params
-            .borrow()
-            .contains(&param)
+    /// The closure type parameters among the types of `local_decls` whose values a body resolves
+    /// by their opaque resolution where it drops them: those of which the written contracts,
+    /// translated before any body is analyzed, state `post!` of a state held as a value, which
+    /// needs that resolution. Taken then, so the choice does not depend on the order bodies are
+    /// analyzed in; a body that assumes nothing at a drop only knows less. `local_decls` are those
+    /// of the body as analyzed, instantiated at the analysis' owner, whose generics
+    /// `type_builder` indexes.
+    pub fn params_resolved_at_drops(
+        &self,
+        type_builder: &crate::refine::TypeBuilder<'tcx>,
+        local_decls: &IndexVec<mir::Local, mir::LocalDecl<'tcx>>,
+    ) -> HashSet<mir_ty::ParamTy> {
+        let resolved = self.fn_mut_reuse.params_resolved_at_drops.borrow();
+        local_decls
+            .iter()
+            .flat_map(|decl| decl.ty.walk())
+            .filter_map(|arg| match arg.as_type()?.kind() {
+                mir_ty::TyKind::Param(param) => Some(*param),
+                _ => None,
+            })
+            .filter(|param| resolved.contains(&type_builder.param_def_id(param)))
+            .collect()
     }
 
     /// Whether an instance has used the contract of `local_def_id` as instantiated, so its
