@@ -1103,10 +1103,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         };
         let model_trait = self.tcx.parent(model_ty);
         for &impl_did in self.tcx.local_trait_impls(model_trait) {
-            let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
-            if self_ty.ty_adt_def().map(|adt| adt.did()) == self.ctx.def_ids().dyn_model() {
-                continue;
-            }
             let Some(assoc) = self
                 .tcx
                 .associated_items(impl_did.to_def_id())
@@ -1116,6 +1112,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             };
             let ty = self.tcx.type_of(assoc.def_id).instantiate_identity();
+            // A model that is wholly the opaque `Dyn` makes the type itself one without a model,
+            // which `modelless_part` finds in it.
+            if ty.ty_adt_def().map(|adt| adt.did()) == self.ctx.def_ids().dyn_model() {
+                continue;
+            }
             if let Some(part) = analyze::model_eq::modelless_part(self.tcx, model_trait, ty) {
                 self.tcx.dcx().span_fatal(
                     self.tcx.def_span(impl_did),

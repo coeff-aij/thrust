@@ -23,8 +23,10 @@ mod thrust_models {
         #[thrust::def::no_model]
         pub struct NoModel;
 
-        /// The model a contract gives a trait object (`dyn Tr`): opaque, so all trait objects
-        /// have one model, which a specification can neither compare nor read.
+        /// The model a contract gives a trait object (`dyn Tr`), and the model of a std type
+        /// that holds one or raw pointers behind private fields (`fmt::Formatter`): opaque, so
+        /// all values of such a type have one model, which a specification can neither compare
+        /// nor read.
         #[thrust::def::dyn_model]
         #[thrust::def::no_model]
         pub struct Dyn;
@@ -953,6 +955,22 @@ mod thrust_models {
 
     impl Model for core::num::TryFromIntError {
         type Ty = ();
+    }
+
+    impl Model for core::fmt::Error {
+        type Ty = ();
+    }
+
+    // A `Formatter` holds the writer it formats into as a trait object, and `Arguments` raw and
+    // function pointers, behind private fields: their models are opaque, as Creusot and Verus
+    // (`external_body`) type them abstractly, so a specification can neither compare nor read
+    // them.
+    impl<'a> Model for core::fmt::Formatter<'a> {
+        type Ty = model::Dyn;
+    }
+
+    impl<'a> Model for core::fmt::Arguments<'a> {
+        type Ty = model::Dyn;
     }
 
     impl<B, C> Model for core::ops::ControlFlow<B, C> where B: Model, C: Model {

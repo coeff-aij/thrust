@@ -43,8 +43,9 @@ pub(super) fn model_eq_bound<'tcx>(
 
 /// Whether `==` on values of `ty` is equality of their models, decided from the structure of
 /// `ty`. It is not when `ty` holds a `&mut` (its model also has the final value, which `==` does
-/// not read), a float (NaN), a raw or function pointer (compared by address), a trait object or
-/// a `str` (opaque, of the null sort, so all values of one have one model), or a `Ghost` (which
+/// not read), a float (NaN), a raw or function pointer (compared by address), a trait object, a
+/// `str` or a type whose model is std.rs's opaque `Dyn` (of the null sort, so all values of one
+/// have one model), or a `Ghost` (which
 /// has no `PartialEq`, so a hand-written `eq` of a type holding one leaves it out). A type
 /// parameter or an unresolved projection in `ty` makes it assumed. `model_trait` is
 /// `thrust_models::Model`.
@@ -63,6 +64,15 @@ pub(super) fn model_eq<'tcx>(
             | mir_ty::TyKind::Dynamic(..)
             | mir_ty::TyKind::Str => return SpecBound::Fails,
             mir_ty::TyKind::Adt(adt, _) if is_ghost(tcx, adt.did()) => return SpecBound::Fails,
+            mir_ty::TyKind::Adt(adt, _)
+                if analyze::annot::has_thrust_attr(
+                    tcx,
+                    adt.did(),
+                    &analyze::annot::dyn_model_path(),
+                ) =>
+            {
+                return SpecBound::Fails
+            }
             mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) => assumed = true,
             _ => {}
         }
@@ -75,7 +85,8 @@ pub(super) fn model_eq<'tcx>(
 }
 
 /// The first type in `ty` whose values have no model, as [`model_eq`] looks into `ty`: a `str`, a
-/// raw or function pointer, a trait object (all of the null sort) or std.rs's `NoModel`, the
+/// raw or function pointer, a trait object, a type whose model is std.rs's opaque `Dyn` (all of
+/// the null sort) or std.rs's `NoModel`, the
 /// formula type of a parameter whose type has no model. A specification may not compare a value
 /// holding one, and a `Model` impl may not make one part of a model: `==` would hold of any two
 /// values and `!=` of none. `model_trait` is `thrust_models::Model`.
@@ -128,6 +139,9 @@ fn compared_tys<'tcx>(
             let Some(ty) = arg.as_type() else {
                 continue;
             };
+            if let Some(model) = model_trait.and_then(|t| opaque_model(tcx, t, ty)) {
+                compared.push(model);
+            }
             match ty.kind() {
                 mir_ty::TyKind::Adt(adt, _)
                     if tcx.is_lang_item(adt.did(), LangItem::PhantomData) =>
@@ -160,6 +174,36 @@ fn compared_tys<'tcx>(
         }
     }
     compared
+}
+
+/// The model of `ty` when its `Model` impl makes it wholly std.rs's opaque `Dyn`, as for
+/// `fmt::Formatter`, which holds a trait object behind private fields: its values are then as
+/// indistinguishable as a trait object's.
+fn opaque_model<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    model_trait: DefId,
+    ty: mir_ty::Ty<'tcx>,
+) -> Option<mir_ty::Ty<'tcx>> {
+    let adt = ty.ty_adt_def()?;
+    tcx.all_impls(model_trait)
+        .filter(|&impl_did| {
+            tcx.type_of(impl_did)
+                .instantiate_identity()
+                .ty_adt_def()
+                .is_some_and(|impl_adt| impl_adt.did() == adt.did())
+        })
+        .flat_map(|impl_did| tcx.associated_items(impl_did).in_definition_order())
+        .filter(|item| item.is_type())
+        .map(|item| tcx.type_of(item.def_id).instantiate_identity())
+        .find(|model| {
+            model.ty_adt_def().is_some_and(|model_adt| {
+                analyze::annot::has_thrust_attr(
+                    tcx,
+                    model_adt.did(),
+                    &analyze::annot::dyn_model_path(),
+                )
+            })
+        })
 }
 
 /// Whether an impl of `model_trait` (`thrust_models::Model`) is for the ADT `adt`, at any type
