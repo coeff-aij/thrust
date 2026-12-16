@@ -420,8 +420,9 @@ type Obligation = (chc::Formula<chc::TermVarIdx>, chc::Formula<chc::TermVarIdx>)
 ///   `refine::template`), while the closure's body is checked assuming it of the pair.
 ///
 /// Returns the law clauses and the precondition clauses apart, since the laws are assumed only
-/// where a generic analysis uses `hist_inv!`. `None` when the precondition names an unknown,
-/// which such a clause cannot state in Horn form; the instance is then analyzed again.
+/// where a generic analysis uses `hist_inv!`. `None` when the precondition applies an unknown
+/// other than as one of its conjuncts (under a negation, a disjunction or a quantifier), which
+/// such a clause cannot state in Horn form; the instance is then analyzed again.
 pub fn instance_obligations(
     closure_ty: mir_ty::Ty<'_>,
     contract: &rty::FunctionType,
@@ -501,22 +502,60 @@ pub fn instance_obligations(
         .map(|idx| chc::Term::var(chc::TermVarIdx::from_usize(idx)))
         .collect();
     let probe = pre(&probe_vars, probe_vars.last().unwrap().clone());
-    if probe
+    if !unknowns_only_as_conjuncts(&probe) {
+        return None;
+    }
+    let mut builder = chc::ClauseBuilder::default();
+    let vars: Vec<_> = pre_sorts
+        .into_iter()
+        .map(|sort| chc::Term::var(builder.add_var(sort)))
+        .collect();
+    let final_ = vars.last().unwrap().clone();
+    let current = vars[0].clone().mut_current();
+    let origin = crate::chc::debug::origin::Entry::described(format!(
+        "precondition independent of the receiver's final state of {closure_ty:?}, assumed by a \
+         generic analysis"
+    ));
+    builder.add_body(pre(&vars, current).into(), origin.clone());
+    let pre_clauses = builder.head(horn_head(pre(&vars, final_)), origin);
+    Some((law_clauses, pre_clauses))
+}
+
+/// Whether every unknown `formula` applies is one of its conjuncts, so that the formula stated
+/// as a clause's head, or assumed in its body, keeps the clause Horn.
+fn unknowns_only_as_conjuncts(formula: &chc::Formula<chc::TermVarIdx>) -> bool {
+    chc::conjuncts(formula)
+        .iter()
+        .all(|conjunct| match conjunct {
+            chc::Formula::Atom(_) => true,
+            conjunct => !conjunct
+                .iter_atoms()
+                .any(|atom| matches!(atom.pred, chc::Pred::Var(_))),
+        })
+}
+
+/// `formula` as a clause head: its unknowns as head atoms, one clause each, and the rest as a
+/// goal. `formula` applies unknowns only as conjuncts ([`unknowns_only_as_conjuncts`]).
+fn horn_head(formula: chc::Formula<chc::TermVarIdx>) -> chc::Body<chc::TermVarIdx> {
+    if !formula
         .iter_atoms()
         .any(|atom| matches!(atom.pred, chc::Pred::Var(_)))
     {
-        return None;
+        return formula.into();
     }
-    let pre_clauses = obligation(
-        pre_sorts,
-        &|v| {
-            let final_ = v.last().unwrap().clone();
-            let current = v[0].clone().mut_current();
-            (pre(v, current), pre(v, final_))
-        },
-        "precondition independent of the receiver's final state",
-    );
-    Some((law_clauses, pre_clauses))
+    let (atoms, rest): (Vec<_>, Vec<_>) = chc::conjuncts(&formula)
+        .into_iter()
+        .partition(|conjunct| {
+            matches!(conjunct, chc::Formula::Atom(atom) if matches!(atom.pred, chc::Pred::Var(_)))
+        });
+    let atoms = atoms
+        .into_iter()
+        .map(|atom| match atom {
+            chc::Formula::Atom(atom) => atom,
+            _ => unreachable!(),
+        })
+        .collect();
+    chc::Body::new(atoms, chc::Formula::And(rest))
 }
 
 impl<'tcx> Analyzer<'tcx> {

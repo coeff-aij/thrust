@@ -4,8 +4,10 @@
 
 // The closure reads `layout`, captured by `&`, and counts its calls in `calls`, captured by
 // `&mut`. Its body assumes that `layout` keeps its value, which its postcondition still states,
-// so `count_twice` proves `hist_inv!`; what the body does to `calls` is still checked.
-use thrust_macros::ensures;
+// so `count_twice` proves `hist_inv!`; what the body does to `calls` is still checked. The call
+// uses `count_twice`'s analysis over `F`, which calls `f` only under the `requires`.
+use thrust_macros::{ensures, requires};
+use thrust_models::{forall, model::Closure};
 struct Align {
     abi: u64,
     pref: u64,
@@ -30,6 +32,7 @@ impl Layout {
     }
 }
 
+#[requires(forall(|c: Closure<F>, kind: u64| thrust_macros::pre!(c(kind))))]
 #[ensures(thrust_macros::hist_inv!(*f, !f))]
 fn count_twice<F: FnMut(u64) -> u64>(f: &mut F) {
     f(0);
