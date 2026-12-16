@@ -41,6 +41,7 @@ mod ghost_const;
 mod invariant_args;
 mod lemma;
 mod local_def;
+mod loop_entry_facts;
 mod model_eq;
 mod pred_inst;
 mod reconstruct_slice_indexing;
@@ -2789,6 +2790,59 @@ impl<'tcx> Analyzer<'tcx> {
             def.ty.set_param_type(idx, ty);
         }
         def.has_param_types = true;
+    }
+
+    /// Adds `facts` to the precondition of `bb` (see [`BasicBlockType::conjoin_precondition_facts`]).
+    pub fn conjoin_basic_block_precondition_facts(
+        &mut self,
+        key: AnalysisKey<'tcx>,
+        bb: BasicBlock,
+        facts: Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
+    ) {
+        let def = self
+            .basic_blocks
+            .get_mut(&key)
+            .unwrap()
+            .get_mut(&bb)
+            .unwrap();
+        assert!(
+            def.has_precondition,
+            "basic block does not have precondition"
+        );
+        def.ty.conjoin_precondition_facts(facts);
+    }
+
+    /// The clauses so far whose head applies one of `preds`.
+    pub fn clauses_defining(&self, preds: &HashSet<chc::PredVarId>) -> Vec<chc::Clause> {
+        self.system
+            .borrow()
+            .clauses
+            .iter()
+            .filter(|clause| matches!(clause.head.pred, chc::Pred::Var(p) if preds.contains(&p)))
+            .cloned()
+            .collect()
+    }
+
+    /// The predicate variables of the templates of `blocks`, those of `key` with a precondition of
+    /// their own.
+    pub fn basic_block_template_preds(
+        &self,
+        key: AnalysisKey<'tcx>,
+        blocks: &HashSet<BasicBlock>,
+    ) -> HashSet<chc::PredVarId> {
+        let Some(defs) = self.basic_blocks.get(&key) else {
+            return HashSet::new();
+        };
+        defs.iter()
+            .filter(|(bb, def)| def.has_precondition && blocks.contains(bb))
+            .map(|(_, def)| def)
+            .flat_map(|def| def.ty.as_ref().params.iter())
+            .flat_map(|param| param.refinement.body.atoms.iter())
+            .filter_map(|atom| match atom.pred {
+                chc::Pred::Var(pred) => Some(pred),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn basic_block_ty_with_precondition(

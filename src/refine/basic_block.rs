@@ -7,6 +7,7 @@ use rustc_index::IndexVec;
 use rustc_middle::mir::Local;
 use rustc_middle::ty as mir_ty;
 
+use crate::chc;
 use crate::rty;
 
 #[derive(Debug, Clone)]
@@ -199,6 +200,30 @@ impl BasicBlockType {
             .unwrap()
             .refinement
             .push_conj(mapped);
+    }
+
+    /// Adds each of `facts` that is not a conjunct of the precondition already.
+    pub fn conjoin_precondition_facts(
+        &mut self,
+        facts: Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
+    ) {
+        let last_param_idx = self.ty.params.last_index().unwrap();
+        let precondition = &mut self.ty.params.raw.last_mut().unwrap().refinement;
+        for fact in facts {
+            let fact = fact.map_var(|v| {
+                if v == rty::RefinedTypeVar::Free(last_param_idx) {
+                    rty::RefinedTypeVar::Value
+                } else {
+                    v
+                }
+            });
+            if !chc::conjuncts(&precondition.body.formula).contains(&fact) {
+                precondition.push_conj(rty::Refinement::new(
+                    Default::default(),
+                    chc::Body::from(fact),
+                ));
+            }
+        }
     }
 
     /// Inner function type of BasicBlockType contains extra parameters that carry original
