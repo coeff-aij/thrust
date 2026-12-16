@@ -143,6 +143,14 @@ impl BlockContract {
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
         for attr in attrs {
+            if attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr") {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "a `block_contract!` call cannot be configured out: the analysis reads its \
+                     place through markers that name its function; put the `#[cfg(..)]` on a \
+                     block or a statement around the call",
+                ));
+            }
             match contract_clause(attr) {
                 Some(Clause::Requires) => requires.push(attr.meta.require_list()?.tokens.clone()),
                 Some(Clause::Ensures) => ensures.push(attr.meta.require_list()?.tokens.clone()),
@@ -218,17 +226,7 @@ enum Clause {
 /// The clause `attr` is: `requires` or `ensures`, bare (taken to be ours, as on a closure) or
 /// under `thrust_macros`.
 fn contract_clause(attr: &syn::Attribute) -> Option<Clause> {
-    let path = attr.path();
-    let segments = &path.segments;
-    let in_crate = match segments.len() {
-        1 => path.leading_colon.is_none(),
-        2 => segments[0].ident == "thrust_macros",
-        _ => false,
-    };
-    if !in_crate {
-        return None;
-    }
-    match segments.last()?.ident.to_string().as_str() {
+    match crate::own_attribute_name(attr)?.to_string().as_str() {
         "requires" => Some(Clause::Requires),
         "ensures" => Some(Clause::Ensures),
         _ => None,

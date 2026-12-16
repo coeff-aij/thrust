@@ -393,12 +393,7 @@ const CLAUSE_ATTRIBUTES: [(&str, &str); 4] = [
 /// The clause an attribute on a closure expression stands for, or `None` for another attribute:
 /// `thrust_macros::requires` or a bare `requires`, which is taken to be ours.
 fn clause_of_attribute(attr: &syn::Attribute) -> Option<&'static str> {
-    let path = attr.path();
-    let name = match path.segments.len() {
-        1 if path.leading_colon.is_none() => &path.segments[0].ident,
-        2 if path.segments[0].ident == "thrust_macros" => &path.segments[1].ident,
-        _ => return None,
-    };
+    let name = crate::own_attribute_name(attr)?;
     CLAUSE_ATTRIBUTES
         .iter()
         .find(|(written, _)| name == written)

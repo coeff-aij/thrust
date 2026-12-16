@@ -453,19 +453,37 @@ impl ContextInjector<'_> {
     }
 }
 
+/// What a `block_contract!` call is replaced by.
+enum BlockExpansion {
+    /// The block at its place, its function hoisted next to the host: the body stays where it is
+    /// written and gets the context as the host's code does.
+    Hoisted(TokenStream2),
+    /// The block with its function nested at its place, or an error: the context is not given
+    /// to the body, whose spec macros and attributed closures see no generics of the host, as in
+    /// standalone expansion (the nested function cannot use them).
+    Nested(TokenStream2),
+}
+
+impl BlockExpansion {
+    fn tokens(&self) -> &TokenStream2 {
+        match self {
+            BlockExpansion::Hoisted(tokens) | BlockExpansion::Nested(tokens) => tokens,
+        }
+    }
+}
+
 impl ContextInjector<'_> {
-    /// The block that replaces `mac`, a `block_contract!` with the attributes `attrs` written on
-    /// it, and whether the context is still to be given to its body; `None` for any other macro,
-    /// or for a call without attributes that stays as written (and that standalone expansion
-    /// reports if its form does not parse). The function of the block is hoisted out of the
-    /// body, or, where the host cannot have it next to it, nested at the block, as standalone
-    /// expansion nests it: an attribute is seen only here, as a macro does not see those on its
-    /// call.
+    /// What replaces `mac`, a `block_contract!` with the attributes `attrs` written on it; `None`
+    /// for any other macro, or for a call without attributes that stays as written (and that
+    /// standalone expansion reports if its form does not parse). The function of the block is
+    /// hoisted out of the body, or, where the host cannot have it next to it, nested at the
+    /// block, as standalone expansion nests it: an attribute is seen only here, as a macro does
+    /// not see those on its call.
     fn expand_block_contract(
         &mut self,
         attrs: &[syn::Attribute],
         mac: &syn::Macro,
-    ) -> Option<(TokenStream2, bool)> {
+    ) -> Option<BlockExpansion> {
         if !crate::block_contract::is_block_contract(&mac.path) {
             return None;
         }
@@ -475,30 +493,29 @@ impl ContextInjector<'_> {
         let contract = match crate::block_contract::BlockContract::parse_attributed(attrs, mac) {
             Ok(contract) => contract,
             Err(_) if attrs.is_empty() => return None,
-            Err(e) => return Some((e.to_compile_error(), false)),
+            Err(e) => return Some(BlockExpansion::Nested(e.to_compile_error())),
         };
         let Some(host) = self.hoist.as_ref() else {
-            return Some((contract.expand_nested(), false));
+            return Some(BlockExpansion::Nested(contract.expand_nested()));
         };
         let name = crate::block_contract::fresh_hoisted_name(host.name);
         let call = contract.hoisted_block(&name, host);
         self.hoisted.push((name, contract));
         // the host's where clause gets the `Model` predicates the hoisted function needs
         self.injected = true;
-        Some((call, true))
+        Some(BlockExpansion::Hoisted(call))
     }
 }
 
 impl VisitMut for ContextInjector<'_> {
     fn visit_stmt_mut(&mut self, stmt: &mut syn::Stmt) {
         if let syn::Stmt::Macro(stmt_macro) = stmt {
-            if let Some((block, hoisted)) =
-                self.expand_block_contract(&stmt_macro.attrs, &stmt_macro.mac)
+            if let Some(expansion) = self.expand_block_contract(&stmt_macro.attrs, &stmt_macro.mac)
             {
+                let block = expansion.tokens();
                 let block: syn::Expr = syn::parse_quote!(#block);
                 *stmt = syn::Stmt::Expr(block, stmt_macro.semi_token);
-                if hoisted {
-                    // the body stays where it is written, which gets the context as the host does
+                if let BlockExpansion::Hoisted(_) = expansion {
                     syn::visit_mut::visit_stmt_mut(self, stmt);
                 }
                 return;
@@ -509,11 +526,11 @@ impl VisitMut for ContextInjector<'_> {
 
     fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
         if let syn::Expr::Macro(expr_macro) = expr {
-            if let Some((block, hoisted)) =
-                self.expand_block_contract(&expr_macro.attrs, &expr_macro.mac)
+            if let Some(expansion) = self.expand_block_contract(&expr_macro.attrs, &expr_macro.mac)
             {
+                let block = expansion.tokens();
                 *expr = syn::parse_quote!(#block);
-                if hoisted {
+                if let BlockExpansion::Hoisted(_) = expansion {
                     syn::visit_mut::visit_expr_mut(self, expr);
                 }
                 return;
