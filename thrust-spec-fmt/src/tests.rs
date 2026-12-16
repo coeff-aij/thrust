@@ -89,6 +89,15 @@ fn formats_the_contract_of_a_block_contract_but_not_its_block() {
 }
 
 #[test]
+fn formats_a_contract_attribute_of_a_block_contract() {
+    let src = "fn f(mut a: i64) {\n    thrust_macros::block_contract!(\n        #[thrust::trusted]\n        #[thrust_macros::ensures(a  >  old!(a))]\n        |mut a: i64|\n        requires(a  >=  0),\n        {  a  +=  1;  }\n    );\n}\n";
+    assert_formats(
+        src,
+        "fn f(mut a: i64) {\n    thrust_macros::block_contract!(\n        #[thrust::trusted]\n        #[thrust_macros::ensures(a > old!(a))]\n        |mut a: i64|\n        requires(a >= 0),\n        {  a  +=  1;  }\n    );\n}\n",
+    );
+}
+
+#[test]
 fn reads_bare_names_only_where_imported() {
     let imported = "use thrust_macros::{requires, ensures};\n#[requires(a  ==  b)]\nfn f() {}\n";
     assert_eq!(

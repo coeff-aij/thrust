@@ -3,12 +3,19 @@
 //!
 //! ```ignore
 //! block_contract!(
+//!     #[ATTR]*
 //!     |a1: T1, mut a2: T2, a3: &mut T3| -> R
 //!     requires(REQUIRES),
 //!     ensures(ENSURES),
 //!     { BODY }
 //! )
 //! ```
+//!
+//! Outer attributes written before the parameters (`block_contract!(#[thrust::trusted] |..| ..)`)
+//! are the function's: each is put on it as written, so that a block is `#[thrust::trusted]` or
+//! `#[thrust::callable]` as a function is. A `#[thrust_macros::requires(..)]` or
+//! `#[thrust_macros::ensures(..)]` among them is the clause `requires(..)` or `ensures(..)`, read
+//! with the names `ensures` has here.
 //!
 //! The body runs in place between two markers that name the extracted function, and the analysis
 //! reads the region as a call of it. The function has exactly that signature and contract and is
@@ -37,8 +44,10 @@ mod kw {
     syn::custom_keyword!(ensures);
 }
 
-/// The parsed form: the parameters, the result type, the contract and the block.
+/// The parsed form: the attributes, the parameters, the result type, the contract and the block.
 pub struct BlockContract {
+    /// The attributes of the extracted function other than `requires` and `ensures`.
+    attrs: Vec<syn::Attribute>,
     /// The type parameters the block declares, `<P: Bound>`, that its parameters' types and its
     /// contract name; they are generics of the extracted function.
     generics: syn::Generics,
@@ -117,6 +126,16 @@ impl BlockContract {
     }
 
     fn parse_in(input: ParseStream) -> syn::Result<Self> {
+        let mut attrs = Vec::new();
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        for attr in input.call(syn::Attribute::parse_outer)? {
+            match contract_clause(&attr) {
+                Some(Clause::Requires) => requires.push(attr.meta.require_list()?.tokens.clone()),
+                Some(Clause::Ensures) => ensures.push(attr.meta.require_list()?.tokens.clone()),
+                None => attrs.push(attr),
+            }
+        }
         let generics = match input.peek(syn::Token![<]) {
             true => input.parse()?,
             false => syn::Generics::default(),
@@ -136,8 +155,6 @@ impl BlockContract {
         input.parse::<syn::Token![|]>()?;
         let output = input.parse()?;
 
-        let mut requires = Vec::new();
-        let mut ensures = Vec::new();
         loop {
             if input.peek(kw::requires) {
                 requires.push(clause::<kw::requires>(input)?);
@@ -151,6 +168,7 @@ impl BlockContract {
         let body = input.parse()?;
         input.parse::<Option<syn::Token![,]>>()?;
         Ok(BlockContract {
+            attrs,
             generics,
             params,
             output,
@@ -158,6 +176,27 @@ impl BlockContract {
             ensures,
             body,
         })
+    }
+}
+
+/// A contract clause written as an attribute.
+enum Clause {
+    Requires,
+    Ensures,
+}
+
+/// The clause `attr` is: `requires` or `ensures`, alone (imported) or under `thrust_macros`.
+fn contract_clause(attr: &syn::Attribute) -> Option<Clause> {
+    let segments = &attr.path().segments;
+    let in_crate =
+        segments.len() == 1 || (segments.len() == 2 && segments[0].ident == "thrust_macros");
+    if !in_crate {
+        return None;
+    }
+    match segments.last()?.ident.to_string().as_str() {
+        "requires" => Some(Clause::Requires),
+        "ensures" => Some(Clause::Ensures),
+        _ => None,
     }
 }
 
@@ -179,7 +218,10 @@ impl BlockContract {
         generics: &syn::Generics,
     ) -> TokenStream {
         let BlockContract {
-            params, requires, ..
+            attrs: own_attrs,
+            params,
+            requires,
+            ..
         } = self;
         let (output, ensures, body) = self.in_out_form();
         let params_tokens = params.iter().map(|Param { pat, ty, .. }| quote!(#pat: #ty));
@@ -192,6 +234,7 @@ impl BlockContract {
         quote! {
             #(#[::thrust_macros::requires(#requires)])*
             #(#[::thrust_macros::ensures(#ensures)])*
+            #(#own_attrs)*
             #attrs
             #[thrust::extracted_block]
             // a `mut` `&mut` parameter is written through only, which rustc takes for an unused `mut`

@@ -493,10 +493,30 @@ impl RegionFinder<'_> {
         }
     }
 
-    /// The `requires(..)` and `ensures(..)` among the arguments of a `block_contract!`.
+    /// The arguments of a specification attribute.
+    fn attribute_args(&mut self, meta: &syn::Meta) {
+        if let syn::Meta::List(list) = meta {
+            if let syn::MacroDelimiter::Paren(paren) = &list.delimiter {
+                if self.names(&list.path, SPEC_ATTRS) {
+                    self.push(paren.span, Kind::Args);
+                }
+            }
+        }
+    }
+
+    /// The `requires(..)` and `ensures(..)` among the arguments of a `block_contract!`, written
+    /// as clauses or as its attributes.
     fn block_contract(&mut self, tokens: &TokenStream) {
         let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
         for pair in tokens.windows(2) {
+            if let [TokenTree::Punct(pound), TokenTree::Group(group)] = pair {
+                if pound.as_char() == '#' && group.delimiter() == proc_macro2::Delimiter::Bracket {
+                    if let Ok(meta) = syn::parse2::<syn::Meta>(group.stream()) {
+                        self.attribute_args(&meta);
+                    }
+                }
+                continue;
+            }
             let [TokenTree::Ident(ident), TokenTree::Group(group)] = pair else {
                 continue;
             };
@@ -510,13 +530,7 @@ impl RegionFinder<'_> {
 
 impl<'ast> Visit<'ast> for RegionFinder<'_> {
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if let syn::Meta::List(list) = &attr.meta {
-            if let syn::MacroDelimiter::Paren(paren) = &list.delimiter {
-                if self.names(&list.path, SPEC_ATTRS) {
-                    self.push(paren.span, Kind::Args);
-                }
-            }
-        }
+        self.attribute_args(&attr.meta);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {

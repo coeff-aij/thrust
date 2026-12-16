@@ -219,7 +219,9 @@ pub fn assume(input: TokenStream) -> TokenStream {
 /// contract, and its parameters have exactly the types of the outer variables of their names. A
 /// parameter written `mut` may be changed by the body, and `ensures` names its final value as `x`
 /// and its entry value as `old!(x)`; any other parameter keeps its value. `return`, `?` and a
-/// `break` that leave the block are errors. See [`mod@block_contract`].
+/// `break` that leave the block are errors. Attributes written before the parameters
+/// (`#[thrust::trusted]`, `#[thrust::callable]`, ...) apply to the block as to a function. See
+/// [`mod@block_contract`].
 #[proc_macro]
 pub fn block_contract(input: TokenStream) -> TokenStream {
     block_contract::expand(input)
