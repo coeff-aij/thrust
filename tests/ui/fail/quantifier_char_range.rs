@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 
 // A variable a quantifier binds at `char` ranges over the Unicode scalar values, also without
-// `THRUST_INT_RANGE`, so assuming a statement true of every `char` assumes nothing false.
+// `THRUST_CHECK_OVERFLOW`, so assuming a statement true of every `char` assumes nothing false.
 use thrust_macros::assume;
 use thrust_models::forall;
 

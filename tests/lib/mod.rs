@@ -8,10 +8,10 @@ use crate::thrust_models;
 pub mod index_count;
 pub mod index_weight;
 
-/// The model of `usize` and `u64`, which carries its width while `THRUST_INT_RANGE` is set.
-#[cfg(not(thrust_int_range))]
+/// The model of `usize` and `u64`, which carries its width while `THRUST_CHECK_OVERFLOW` is set.
+#[cfg(not(thrust_check_overflow))]
 pub type USize = thrust_models::model::UInt;
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 pub type USize = thrust_models::model::UIntN<64>;
 
 /// A sequence whose entries each hold an index, as a vector of indices of a client type does:

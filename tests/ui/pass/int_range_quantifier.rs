@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A variable quantified over a model with a width ranges over its type: `[0, 2^w)` for
 // `UIntN<w>`, `[-2^(w-1), 2^(w-1))` for `IntN<w>`.

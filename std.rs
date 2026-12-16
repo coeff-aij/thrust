@@ -131,7 +131,7 @@ mod thrust_models {
         integer_model_ops!(UInt);
 
         /// The model of an unsigned integer of `BITS` bits: the same mathematical integers as
-        /// [`UInt`], below `2^BITS`. With `THRUST_INT_RANGE` set (`cfg(thrust_int_range)`), it is
+        /// [`UInt`], below `2^BITS`. With `THRUST_CHECK_OVERFLOW` set (`cfg(thrust_check_overflow)`), it is
         /// the model of each `BITS`-bit unsigned type, so the model of `Vec<u64>` is
         /// `Seq<UIntN<64>>`; Thrust then assumes the bound of every such value (each element of
         /// such a sequence) and checks it where a value of another type enters. Unset, those
@@ -167,8 +167,8 @@ mod thrust_models {
         impl<const BITS: usize> IndexModel<UInt> for UIntN<BITS> {}
 
         /// The model of a signed integer of `BITS` bits: the same mathematical integers as
-        /// [`Int`], in `[-2^(BITS-1), 2^(BITS-1))`. With `THRUST_INT_RANGE` set
-        /// (`cfg(thrust_int_range)`), it is the model of each `BITS`-bit signed type, as
+        /// [`Int`], in `[-2^(BITS-1), 2^(BITS-1))`. With `THRUST_CHECK_OVERFLOW` set
+        /// (`cfg(thrust_check_overflow)`), it is the model of each `BITS`-bit signed type, as
         /// [`UIntN`] is of the unsigned ones; unset, those models are [`Int`].
         #[thrust::def::int_n_model]
         pub struct IntN<const BITS: usize>;
@@ -528,11 +528,11 @@ mod thrust_models {
                 unimplemented!()
             }
 
-            // With `THRUST_INT_RANGE` the length has the type of a `usize` model, so that it is
+            // With `THRUST_CHECK_OVERFLOW` the length has the type of a `usize` model, so that it is
             // passed where a specification takes a `usize`; a term is not assumed in the range of
             // its type, so this states nothing.
             #[allow(dead_code)]
-            #[cfg(not(thrust_int_range))]
+            #[cfg(not(thrust_check_overflow))]
             #[thrust::def::seq_len]
             #[thrust::def::model_operation]
             pub fn len(&self) -> UInt {
@@ -540,7 +540,7 @@ mod thrust_models {
             }
 
             #[allow(dead_code)]
-            #[cfg(thrust_int_range)]
+            #[cfg(thrust_check_overflow)]
             #[thrust::def::seq_len]
             #[thrust::def::model_operation]
             pub fn len(&self) -> UIntN<64> {
@@ -724,53 +724,53 @@ mod thrust_models {
         };
     }
 
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(isize, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(isize, model::IntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i32, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i32, model::IntN<32>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i64, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i64, model::IntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(usize, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(usize, model::UIntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u32, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u32, model::UIntN<32>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u64, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u64, model::UIntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i8, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i8, model::IntN<8>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i16, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i16, model::IntN<16>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i128, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i128, model::IntN<128>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u8, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u8, model::UIntN<8>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u16, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u16, model::UIntN<16>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u128, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u128, model::UIntN<128>);
 
     impl Model for bool {
@@ -880,9 +880,9 @@ mod thrust_models {
     // The iterator it wraps and the number of items handed out. It has the shape of the struct,
     // so the refinement type builder needs no special case.
     impl<I> Model for core::iter::Enumerate<I> where I: Model {
-        #[cfg(not(thrust_int_range))]
+        #[cfg(not(thrust_check_overflow))]
         type Ty = (<I as Model>::Ty, model::UInt);
-        #[cfg(thrust_int_range)]
+        #[cfg(thrust_check_overflow)]
         type Ty = (<I as Model>::Ty, model::UIntN<64>);
     }
 
@@ -894,16 +894,16 @@ mod thrust_models {
     // The iterator it wraps and the number of items still to skip (`Skip`) or to hand out
     // (`Take`): the fields of the struct.
     impl<I> Model for core::iter::Skip<I> where I: Model {
-        #[cfg(not(thrust_int_range))]
+        #[cfg(not(thrust_check_overflow))]
         type Ty = (<I as Model>::Ty, model::UInt);
-        #[cfg(thrust_int_range)]
+        #[cfg(thrust_check_overflow)]
         type Ty = (<I as Model>::Ty, model::UIntN<64>);
     }
 
     impl<I> Model for core::iter::Take<I> where I: Model {
-        #[cfg(not(thrust_int_range))]
+        #[cfg(not(thrust_check_overflow))]
         type Ty = (<I as Model>::Ty, model::UInt);
-        #[cfg(thrust_int_range)]
+        #[cfg(thrust_check_overflow)]
         type Ty = (<I as Model>::Ty, model::UIntN<64>);
     }
 
@@ -2985,11 +2985,11 @@ fn seq_sum(
 // `Iterator::sum` of `usize` items into a `usize`: core's `Sum` for an integer folds the items
 // with `+` (core/src/iter/traits/accum.rs), running the iterator to its end, as Creusot states of
 // `collect` (creusot-std/src/std/iter.rs 172-175). `+` is unbounded here, as everywhere without
-// `THRUST_INT_RANGE`, under which `sum` has no specification. Nor has it one with overflow checks
+// `THRUST_CHECK_OVERFLOW`, under which `sum` has no specification. Nor has it one with overflow checks
 // on, where core's `+` panics past `usize::MAX` (`#[rustc_inherit_overflow_checks]`): a bound on
 // every sum the iterator can produce, as Creusot's `enumerate` bounds what its iterator produces,
 // gets no answer even for two items.
-#[cfg(all(not(thrust_int_range), not(overflow_checks)))]
+#[cfg(all(not(thrust_check_overflow), not(overflow_checks)))]
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(I::inv(it))]
 #[thrust_macros::ensures(
@@ -3058,14 +3058,14 @@ impl<'a, T> IteratorSpec for core::slice::Iter<'a, T>
 where
     T: thrust_models::Model,
 {
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len()
     }
 
     // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len() && self.0.len() <= <usize>::MAX
@@ -3138,14 +3138,14 @@ impl<'a, T> IteratorSpec for core::slice::IterMut<'a, T>
 where
     T: thrust_models::Model,
 {
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.2 <= self.0.len() && self.1.len() == self.0.len()
     }
 
     // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.2 <= self.0.len() && self.1.len() == self.0.len() && self.0.len() <= <usize>::MAX
@@ -3215,14 +3215,14 @@ impl<T> IteratorSpec for std::vec::IntoIter<T>
 where
     T: thrust_models::Model,
 {
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len()
     }
 
     // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len() && self.0.len() <= <usize>::MAX
@@ -3348,9 +3348,9 @@ where
 }
 
 // std counts with the checked crate's overflow checks, so the count wraps after `usize::MAX`
-// items. Without `THRUST_INT_RANGE` integers are unbounded and overflow is not modelled; with it,
+// items. Without `THRUST_CHECK_OVERFLOW` integers are unbounded and overflow is not modelled; with it,
 // the precondition bounds what the iterator can produce, as Creusot's does.
-#[cfg(not(thrust_int_range))]
+#[cfg(not(thrust_check_overflow))]
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result.0 == it && result.1 == 0)]
@@ -3361,7 +3361,7 @@ fn _extern_spec_iterator_enumerate<I>(it: I) -> core::iter::Enumerate<I>
     <I as std::iter::Iterator>::enumerate(it)
 }
 
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(
     I::inv(it)

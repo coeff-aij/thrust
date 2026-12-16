@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A quantified variable that stands for the payload of an enum value, without `THRUST_INT_RANGE`:
+// A quantified variable that stands for the payload of an enum value, without `THRUST_CHECK_OVERFLOW`:
 // `Result::expect`'s `requires(exists(|x| res == Ok(x)))` holds of a call's result known only to
 // be `Ok`, and an iterator-like `next` contract `forall(|i| result == Some(i) ==> ..)` gives its
 // conclusion about the payload the caller binds.

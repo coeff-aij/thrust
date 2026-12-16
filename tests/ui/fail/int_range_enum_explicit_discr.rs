@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=all THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=all THRUST_SOLVER=tests/thrust-pcsat-wrapper
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 // An enum with explicit, negative discriminants: the payload facts of a value are guarded by its
