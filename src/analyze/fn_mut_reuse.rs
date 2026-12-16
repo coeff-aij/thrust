@@ -1,7 +1,7 @@
 //! Reusing the generic analysis of a def at an instance whose type arguments are `FnMut`
 //! closures, and the obligations that reuse records.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -26,6 +26,15 @@ pub(super) struct FnMutReuse {
     fn_mut_bounded_defs: Rc<RefCell<Vec<DefId>>>,
     /// See [`Analyzer::record_once_post_param`].
     once_post_params: Rc<RefCell<HashSet<DefId>>>,
+    /// See [`Analyzer::closure_contract_readers`].
+    closure_contract_readers: Rc<OnceCell<ClosureContractReaders>>,
+}
+
+/// The items whose definitions read a closure's contract (`pre!`, `post!` or `hist_inv!`), and
+/// those that read `hist_inv!`, through the predicates they call.
+struct ClosureContractReaders {
+    contract: HashSet<DefId>,
+    hist_inv: HashSet<DefId>,
 }
 
 /// See [`Analyzer::reuse_fn_mut_generic`].
@@ -39,6 +48,15 @@ struct FnMutInstanceObligations {
 
 /// The type parameters in scope of `def_id` (its own or an enclosing item's) bounded by `FnMut`.
 pub fn fn_mut_bounded_params(tcx: TyCtxt<'_>, def_id: DefId) -> Vec<DefId> {
+    closure_bounded_params(tcx, def_id, |kind| kind == mir_ty::ClosureKind::FnMut)
+}
+
+/// The type parameters in scope of `def_id` bounded by a closure trait whose kind `kind` accepts.
+fn closure_bounded_params(
+    tcx: TyCtxt<'_>,
+    def_id: DefId,
+    kind: impl Fn(mir_ty::ClosureKind) -> bool,
+) -> Vec<DefId> {
     let generics = tcx.generics_of(def_id);
     let predicates = tcx.predicates_of(def_id).instantiate_identity(tcx);
     predicates
@@ -46,7 +64,10 @@ pub fn fn_mut_bounded_params(tcx: TyCtxt<'_>, def_id: DefId) -> Vec<DefId> {
         .iter()
         .filter_map(|clause| {
             let trait_ref = clause.as_trait_clause()?.skip_binder().trait_ref;
-            if tcx.fn_trait_kind_from_def_id(trait_ref.def_id) != Some(mir_ty::ClosureKind::FnMut) {
+            if !tcx
+                .fn_trait_kind_from_def_id(trait_ref.def_id)
+                .is_some_and(&kind)
+            {
                 return None;
             }
             let mir_ty::TyKind::Param(param_ty) = trait_ref.self_ty().kind() else {
@@ -82,8 +103,9 @@ impl<'tcx> Analyzer<'tcx> {
     ///   trait bounds of its parameter ([`Analyzer::fn_mut_defs_reached_by_bounds`]) to be
     ///   hist_inv-specified;
     /// - each type argument that nests an `FnMut` closure (`Map<Range, F>` given to `collect`) to
-    ///   nest it in local ADTs only, and every `FnMut`-bounded def reachable through them
-    ///   ([`Analyzer::fn_mut_defs_reached_through`]) to be hist_inv-specified. Those defs then have
+    ///   nest it in ADTs only, at a parameter the callee does not call as a closure, and every
+    ///   `FnMut`-bounded def reachable through them ([`Analyzer::fn_mut_defs_reached_through`])
+    ///   to be hist_inv-specified. Those defs then have
     ///   their own generic analysis emitted, so no def verified per instance is reached only
     ///   through this instance;
     /// - no unknown reachable from the contract, and a known contract for each closure.
@@ -121,16 +143,27 @@ impl<'tcx> Analyzer<'tcx> {
             let defs = if matches!(ty.kind(), mir_ty::TyKind::Closure(..)) {
                 self.fn_mut_defs_reached_by_bounds(def_id, idx)
             } else {
+                let param = self.tcx.generics_of(def_id).param_at(idx, self.tcx).def_id;
+                if closure_bounded_params(self.tcx, def_id, |_| true).contains(&param) {
+                    tracing::info!(
+                        ?ty,
+                        "FnMut instance analyzed again: closure nested in a type the callee calls"
+                    );
+                    return false;
+                }
                 let Some(defs) = self.fn_mut_defs_reached_through(ty) else {
                     tracing::info!(
                         ?ty,
-                        "FnMut instance analyzed again: closure nested in a type other than a local ADT"
+                        "FnMut instance analyzed again: closure nested in a type other than an ADT"
                     );
                     return false;
                 };
                 defs
             };
-            if let Some(def) = defs.iter().find(|def| !self.is_hist_inv_specified(**def)) {
+            if let Some(def) = defs
+                .iter()
+                .find(|def| !self.stands_for_reused_instance(**def))
+            {
                 tracing::info!(
                     ?ty,
                     ?def,
@@ -205,6 +238,51 @@ impl<'tcx> Analyzer<'tcx> {
             pending.pre.extend(pre);
         }
         true
+    }
+
+    /// Whether the generic analysis or contract of `def`, reached through an instance that reuses
+    /// a generic def, stands for that instance. A def whose body Thrust analyzes must be
+    /// hist_inv-specified, or it is verified per instance (D34). A def whose body it never
+    /// analyzes (an extern spec, a trusted fn, an item of the injected `std.rs`) has its written
+    /// contract only, which must read the closure's behaviour, if at all, together with
+    /// `hist_inv!`, as Creusot's specifications of std's adapters do (`map_inv.rs`).
+    fn stands_for_reused_instance(&self, def: DefId) -> bool {
+        if self.is_hist_inv_specified(def) {
+            return true;
+        }
+        let unanalyzed = crate::analyze::annot::has_thrust_attr(
+            self.tcx,
+            def,
+            &crate::analyze::annot::extern_spec_fn_path(),
+        ) || crate::analyze::is_trusted(self.tcx, def)
+            || def
+                .as_local()
+                .is_some_and(|local| crate::analyze::is_injected_std(self.tcx, local));
+        if !unanalyzed {
+            return false;
+        }
+        let readers = self.closure_contract_readers();
+        !readers.contract.contains(&def) || readers.hist_inv.contains(&def)
+    }
+
+    /// The items of the crate that read a closure's contract, and those that read `hist_inv!`,
+    /// computed once.
+    fn closure_contract_readers(&self) -> &ClosureContractReaders {
+        self.fn_mut_reuse.closure_contract_readers.get_or_init(|| {
+            let readers = |fns: &[Option<DefId>]| {
+                let seeds = fns.iter().flatten().copied().collect();
+                super::derived_pred::dependency::dependent_items(self.tcx, &seeds)
+            };
+            let hist_inv = self.def_ids.closure_hist_inv();
+            ClosureContractReaders {
+                contract: readers(&[
+                    self.def_ids.closure_precondition(),
+                    self.def_ids.closure_postcondition(),
+                    hist_inv,
+                ]),
+                hist_inv: readers(&[hist_inv]),
+            }
+        })
     }
 
     /// Records that an instance of the `FnMut`-bounded def `def_id` uses its analysis over its type
@@ -288,13 +366,17 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// The local `FnMut`-bounded defs an `FnMut` closure nested in `ty` can reach as the value of
     /// one of their type parameters: the items (and the closures in them) of the local impls
-    /// that name an ADT on the path from `ty` to the closure ([`Analyzer::enclosing_impl`]).
-    /// `None` if the path passes through
-    /// anything but a local ADT, whose impls are not all in view here.
+    /// that name an ADT on the path from `ty` to the closure ([`Analyzer::enclosing_impl`]), and
+    /// the extern specs whose signature names one (`Iterator::map`'s, which makes a `Map`). The
+    /// predicates among them (and the closures in them) are left out: they are definitions, never analyzed, and read the
+    /// closure only through its contract and `hist_inv!`, as the instance obligations check.
+    /// `None` if the path passes through anything but an ADT.
     ///
     /// A generic body receives the closure only inside such an ADT, so it reaches the closure's
     /// type only through the ADT's impls; any other call it makes at the closure's type is made
-    /// at its own type parameters and is analyzed within its own generic analysis.
+    /// at its own type parameters and is analyzed within its own generic analysis. The impls of a
+    /// std ADT outside this crate are std's, whose contracts are the extern specs of `std.rs` and
+    /// its impls of the spec traits (`IteratorSpec for Map<I, F>`), local items both.
     fn fn_mut_defs_reached_through(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<DefId>> {
         let mut adts = Vec::new();
         if !self.collect_adts_to_fn_mut_closures(ty, &mut adts) {
@@ -307,6 +389,9 @@ impl<'tcx> Analyzer<'tcx> {
                 })
             })
         };
+        let has_attr = |def: DefId, path: [rustc_span::Symbol; 2]| {
+            crate::analyze::annot::has_thrust_attr(self.tcx, def, &path)
+        };
         let defs = self
             .fn_mut_reuse
             .fn_mut_bounded_defs
@@ -314,8 +399,21 @@ impl<'tcx> Analyzer<'tcx> {
             .iter()
             .copied()
             .filter(|def| {
+                let root = self.tcx.typeck_root_def_id(*def);
+                !has_attr(root, crate::analyze::annot::predicate_path())
+                    && !has_attr(root, crate::analyze::annot::formula_fn_path())
+            })
+            .filter(|def| {
                 let Some(impl_did) = self.enclosing_impl(*def) else {
-                    return false;
+                    return has_attr(*def, crate::analyze::annot::extern_spec_fn_path())
+                        && self
+                            .tcx
+                            .fn_sig(*def)
+                            .instantiate_identity()
+                            .skip_binder()
+                            .inputs_and_output
+                            .iter()
+                            .any(names_adt);
                 };
                 let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
                 let trait_args_name_adt = self
@@ -329,14 +427,14 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Collects the ADTs on the paths from `ty` to the `FnMut` closures in it; false if such a
-    /// path passes through a type other than a local ADT.
+    /// path passes through a type other than an ADT.
     fn collect_adts_to_fn_mut_closures(&self, ty: mir_ty::Ty<'tcx>, adts: &mut Vec<DefId>) -> bool {
         if !has_fn_mut_closure(self.tcx.mk_args(&[ty.into()])) {
             return true;
         }
         match ty.kind() {
             mir_ty::TyKind::Closure(..) => true,
-            mir_ty::TyKind::Adt(adt, args) if adt.did().is_local() => {
+            mir_ty::TyKind::Adt(adt, args) => {
                 adts.push(adt.did());
                 args.types()
                     .all(|ty| self.collect_adts_to_fn_mut_closures(ty, adts))
