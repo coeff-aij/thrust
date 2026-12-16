@@ -24,7 +24,7 @@ use thrust_models::model::{Array, BitVec, Int, Seq, UInt};
 use thrust_models::{exists, forall, Ghost};
 
 use crate::rustc_abi::{
-    AbiAlign, Align, AddressSpace, BackendRepr, FieldsShape, HasDataLayout, LayoutData, Niche,
+    align_up, AbiAlign, Align, AddressSpace, BackendRepr, FieldsShape, HasDataLayout, LayoutData, Niche,
     PointerSpec, Primitive, ReprOptions, Scalar, Size, StructKind, TargetDataLayout, Variants,
 };
 use crate::rustc_hashes::Hash64;
@@ -111,6 +111,67 @@ pub(crate) fn shl_is_pow2(q: u64) {
 pub trait Weighted: Copy + Model {
     #[logic]
     fn weight_of(x: Self) -> Int;
+
+    /// The size in bytes of the layout the field dereferences to.
+    #[logic]
+    fn size_of(x: Self) -> Int;
+
+    /// The ABI alignment of the layout the field dereferences to.
+    #[logic]
+    fn align_of(x: Self) -> Align;
+}
+
+/// The alignment `a` once `pack` lowers it, as `min` with the pack gives. A logic body reads no
+/// range fact of an `Option`'s payload, so the pack is taken where its `pow2` is that of a `u8`.
+#[logic]
+pub(crate) fn packed(a: Align, pack: Option<Align>) -> Align {
+    match pack {
+        Some(p) => if 0 <= p.pow2 && p.pow2 < a.pow2 { p } else { a },
+        None => a,
+    }
+}
+
+/// The greater of two alignments, as `Align::max` gives.
+#[logic]
+pub(crate) fn align_max(a: Align, b: Align) -> Align {
+    if a.pow2 < b.pow2 { b } else { a }
+}
+
+/// The sizes of the first `k` fields of `s`: entry `i` is `F::size_of(s[i])`.
+#[context]
+#[logic]
+#[thrust_macros::variant(k)]
+fn size_seq<F: Weighted>(s: Seq<<F as Model>::Ty>, k: USize) -> Seq<Int> {
+    if k <= 0 { Seq::empty() } else { size_seq::<F>(s, k - 1).push(F::size_of(s[k - 1])) }
+}
+
+/// The greatest of `a` and the alignments, lowered by `pack`, of the first `k` fields of `s`.
+#[context]
+#[logic]
+#[thrust_macros::variant(k)]
+fn align_max_first<F: Weighted>(s: Seq<<F as Model>::Ty>, k: USize, pack: Option<Align>, a: Align) -> Align {
+    if k <= 0 {
+        a
+    } else {
+        align_max(align_max_first::<F>(s, k - 1, pack, a), packed(F::align_of(s[k - 1]), pack))
+    }
+}
+
+/// The end of the first `k` fields of `s` placed in their order from `start`: each at the offset
+/// rounded up to its alignment (lowered by `pack`), the next after it.
+#[context]
+#[logic]
+#[thrust_macros::variant(k)]
+fn placed_first<F: Weighted>(s: Seq<<F as Model>::Ty>, k: USize, start: Int, pack: Option<Align>) -> Int {
+    if k <= 0 {
+        start
+    } else {
+        align_up(
+            BitVec::<64, false>::from_int(placed_first::<F>(s, k - 1, start, pack)),
+            packed(F::align_of(s[k - 1]), pack)
+        )
+            + F::size_of(s[k - 1])
+    }
 }
 
 /// The weights of the first `k` fields of `s`: entry `i` is `F::weight_of(s[i])`.
@@ -1256,7 +1317,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         let alt_tail_space =
                             alt_layout.size.bytes() - alt_head_space - alt_niche_len;
 
-                        debug_assert_eq!(layout.size.bytes(), alt_layout.size.bytes());
+                        // Rewrite: rustc's `debug_assert_eq!` as `assert_eq!`, so that the
+                        // equality is checked with debug assertions off; it reads
+                        // `unbiased_size` of `univariant_biased_post`.
+                        assert_eq!(layout.size.bytes(), alt_layout.size.bytes());
 
                         let prefer_alt_layout =
                             alt_head_space > head_space && alt_head_space > tail_space;
@@ -1288,7 +1352,110 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         layout
     }
 
-    /// `univariant_biased`'s postcondition, the conjunction of its nine `ensures`, named so that
+    /// The offset the fields start at: 0, or after a prefix, its size rounded up to its alignment
+    /// lowered by `pack`.
+    #[logic]
+    fn fields_start(kind: StructKind, pack: Option<Align>) -> Int {
+        match kind {
+            StructKind::Prefixed(ps, pa) => align_up(BitVec::<64, false>::from_int(ps.raw), packed(pa, pack)),
+            _ => 0,
+        }
+    }
+
+    /// The alignment before the fields: the `i8` alignment with `pack`, the aggregate one without,
+    /// and the prefix's, lowered by `pack`.
+    #[logic]
+    fn start_align(kind: StructKind, pack: Option<Align>, dl: TargetDataLayout) -> Align {
+        match kind {
+            StructKind::Prefixed(_, pa) => align_max(
+                match pack {
+                    Some(_) => dl.i8_align,
+                    None => dl.aggregate_align,
+                },
+                packed(pa, pack)
+            ),
+            _ => match pack {
+                Some(_) => dl.i8_align,
+                None => dl.aggregate_align,
+            },
+        }
+    }
+
+    /// The struct's alignment: the greatest of the alignment before the fields, the fields'
+    /// (lowered by `pack`) and the `repr` alignment.
+    #[logic]
+    fn struct_align<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >(
+        fields: &IndexSlice<FieldIdx, F>,
+        repr: &ReprOptions,
+        kind: StructKind,
+        dl: TargetDataLayout,
+    ) -> Align {
+        match (*repr).align {
+            Some(ra) => align_max(
+                align_max_first::<F>(
+                    *fields,
+                    (*fields).len(),
+                    (*repr).pack,
+                    Self::start_align(kind, (*repr).pack, dl)
+                ),
+                ra
+            ),
+            None => align_max_first::<F>(
+                *fields,
+                (*fields).len(),
+                (*repr).pack,
+                Self::start_align(kind, (*repr).pack, dl)
+            ),
+        }
+    }
+
+    /// The size `univariant_biased` gives a struct that is not `MaybeUnsized`, whichever its niche
+    /// bias: with the field order optimized (`field_order_fixed` false, more than one field), the
+    /// fields' sizes added from the fields' start, rounded up to the struct's alignment, as the
+    /// sort groups the fields by a pseudo-alignment that leaves no padding between them;
+    /// otherwise the end of the fields placed in their declared order, rounded up so.
+    #[logic]
+    #[thrust::opaque]
+    pub(crate) fn unbiased_size<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >(
+        fields: &IndexSlice<FieldIdx, F>,
+        repr: &ReprOptions,
+        kind: StructKind,
+        dl: TargetDataLayout,
+    ) -> Int {
+        if !ReprOptions::field_order_fixed(*repr) && (*fields).len() > 1 {
+            align_up(
+                BitVec::<64, false>::from_int(
+                    Self::fields_start(kind, (*repr).pack)
+                        + weight_first(size_seq::<F>(*fields, (*fields).len()), (*fields).len())
+                ),
+                Self::struct_align::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl)
+            )
+        } else {
+            align_up(
+                BitVec::<64, false>::from_int(
+                    placed_first::<F>(
+                        *fields,
+                        (*fields).len(),
+                        Self::fields_start(kind, (*repr).pack),
+                        (*repr).pack
+                    )
+                ),
+                Self::struct_align::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl)
+            )
+        }
+    }
+
+    /// `univariant_biased`'s postcondition, the conjunction of its ten `ensures`, named so that
     /// it reaches `univariant_biased`'s return from `univariant_biased_place`'s as one atom.
     #[predicate]
     #[thrust::opaque]
@@ -1357,9 +1524,19 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     n.offset.raw + s.raw <= l.size.raw
                 )
             ))
+        && forall(|l: LayoutData<FieldIdx, VariantIdx>|
+            result != Ok(l)
+            || matches!(kind, StructKind::MaybeUnsized)
+            || (l.size.raw
+                == Self::unbiased_size::<FieldIdx, VariantIdx, F>(
+                    fields,
+                    repr,
+                    kind,
+                    Cx::dl(self)
+                )))
     }
 
-    /// Temporary (triage): `univariant_biased_post` from its nine conjuncts, for the returns of
+    /// Temporary (triage): `univariant_biased_post` from its ten conjuncts, for the returns of
     /// `univariant_biased_place`, where the solver does not fold the conjuncts it proves.
     #[lemma]
     #[requires(forall(|l: LayoutData<FieldIdx, VariantIdx>|
@@ -1400,6 +1577,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         ==> (Niche::wf_in(n, Cx::dl(*me))
             && (Primitive::size_in(n.value, Cx::dl(*me), s)
                 ==> n.offset.raw + s.raw <= l.size.raw))))]
+    #[requires(forall(|l: LayoutData<FieldIdx, VariantIdx>|
+        *res != Ok(l)
+        || matches!(kind, StructKind::MaybeUnsized)
+        || (l.size.raw
+            == Self::unbiased_size::<FieldIdx, VariantIdx, F>(fields, repr, kind, Cx::dl(*me)))))]
     #[ensures(
         Self::univariant_biased_post::<FieldIdx, VariantIdx, F>(
             *me,

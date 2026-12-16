@@ -61,6 +61,11 @@ impl ReprFlags {
     }
 
     #[thrust::callable]
+    #[thrust_macros::ensures(
+        result
+            == ((BitVec::<8, false>::from_int((*self).0) & BitVec::<8, false>::from_int(other.0))
+                != BitVec::<8, false>::from_int(0))
+    )]
     pub const fn intersects(&self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
@@ -129,7 +134,17 @@ impl ReprOptions {
         self.flags.intersects(ReprFlags::ABI_UNOPTIMIZABLE)
     }
 
+    /// `inhibit_struct_field_reordering`'s result: a flag of `FIELD_ORDER_UNOPTIMIZABLE`
+    /// (`IS_C | IS_SIMD | IS_LINEAR | IS_SCALABLE`, the bits 75) or an integer representation.
+    #[logic]
+    pub(crate) fn field_order_fixed(self) -> bool {
+        ((BitVec::<8, false>::from_int(self.flags.0) & BitVec::<8, false>::from_int(75))
+            != BitVec::<8, false>::from_int(0))
+        || self.int != None
+    }
+
     #[thrust::callable]
+    #[thrust_macros::ensures(result == Self::field_order_fixed(*self))]
     pub fn inhibit_struct_field_reordering(&self) -> bool {
         self.flags.intersects(ReprFlags::FIELD_ORDER_UNOPTIMIZABLE) || self.int.is_some()
     }
@@ -437,6 +452,12 @@ impl Size {
                 << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int())
             && self.raw + b - 1 <= u64::MAX)
         ==> (self.raw <= result.raw && result.raw < self.raw + b)))]
+    #[thrust_macros::ensures(forall(|b: USize|
+        ((b
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int())
+            && self.raw + b - 1 <= u64::MAX)
+        ==> result.raw == align_up(BitVec::<64, false>::from_int(self.raw), align)))]
     pub fn align_to(self, align: Align) -> Size {
         let mask = align.bytes() - 1;
         thrust_macros::use_lemma!(round_up(self.bytes(), mask, align.pow2 as u64));
@@ -470,6 +491,20 @@ impl Size {
     pub fn unsigned_int_max(&self) -> u128 {
         u128::MAX >> (128 - self.bits())
     }
+}
+
+/// The mask of the alignment `a`: its bytes, as `Align::bytes` gives them, less one.
+#[logic]
+pub(crate) fn align_mask(a: Align) -> BitVec<64, false> {
+    (BitVec::<64, false>::from_int(1) << (BitVec::from_int(a.pow2) & BitVec::from_int(63)))
+        - BitVec::<64, false>::from_int(1)
+}
+
+/// The offset `Size::align_to` rounds `x` up to for the alignment `a`: `x` plus the alignment's
+/// mask, with the mask's bits cleared, on 64-bit words.
+#[logic]
+pub(crate) fn align_up(x: BitVec<64, false>, a: Align) -> Int {
+    ((x + align_mask(a)) & !align_mask(a)).to_int()
 }
 
 impl Add for Size {
