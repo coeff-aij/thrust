@@ -11,6 +11,7 @@ use crate::analyze::selection::ItemPath;
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
+use crate::rty;
 use crate::rty::ClauseBuilderExt as _;
 
 /// An implementation of local crate analysis.
@@ -1171,6 +1172,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         self.analyze_local_defs();
         self.fix_entered_preconditions();
+        self.fix_unnamed_fn_preconditions();
         self.check_instance_laws();
         self.ctx.emit_pending_pred_instances();
         self.ctx.emit_pending_laws();
@@ -1460,8 +1462,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// does not analyze can run ([`analyze::unanalyzed_entry`]): a function or method entered
     /// so is checked under its precondition holding of every argument, unless the entering
     /// contract names it with `pre!`. A closure is not fixed: the entering contract states its
-    /// `pre!`, which the analyzed call discharges. A function that no other code of the crate
-    /// names is fixed so too ([`Self::uncalled_entries`]).
+    /// `pre!`, which the analyzed call discharges.
     fn fix_entered_preconditions(&mut self) {
         let entries = self.unanalyzed_entries();
         for (callee, from, ty) in &entries.escaping_fn_ptrs {
@@ -1492,17 +1493,29 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             tracing::debug!(%callee, %from, "entered from code Thrust does not analyze");
             let receiver = through_vtable
                 .then(|| self.ctx.receiver_invariant(*callee))
-                .flatten();
-            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, receiver);
+                .flatten()
+                .map(|receiver| {
+                    let receiver_idx = rty::FunctionParamIdx::from_usize(0);
+                    (receiver_idx, receiver.map_free_var(|var| match var {}))
+                });
+            let assumed: Vec<_> = receiver.into_iter().collect();
+            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, &assumed);
             self.ctx.extend_clauses(clauses);
         }
-        for def_id in self.uncalled_entries() {
+    }
+
+    /// Fixes the precondition of each function that no other code of the crate names
+    /// ([`Self::unnamed_entries`]): it is checked for every argument of which its parameters'
+    /// type invariants hold, as a written `requires(true)` or `#[thrust::callable]` has it.
+    fn fix_unnamed_fn_preconditions(&mut self) {
+        for def_id in self.unnamed_entries() {
             let instance = mir_ty::Instance::mono(self.tcx, def_id);
             let Some(fn_ty) = self.ctx.entered_inferred_fn_ty(instance) else {
                 continue;
             };
             tracing::debug!(%instance, "named by no other code of the crate");
-            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, None);
+            let invariants = self.ctx.required_type_invariants(def_id.expect_local());
+            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, &invariants);
             self.ctx.extend_clauses(clauses);
         }
     }
@@ -1581,17 +1594,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// The crate functions that no other code of the crate names and whose precondition is
-    /// inferred, checked as entries ([`Self::fix_entered_preconditions`]): Creusot, Verus and
+    /// inferred, checked as entries ([`Self::fix_unnamed_fn_preconditions`]): Creusot, Verus and
     /// Prusti check every function, one without a `requires` for every argument, and the
     /// precondition of such a function would otherwise be derived by no clause, its body left
-    /// unchecked. Only a plain function or an inherent method without type or const parameters is
-    /// one: a closure is not fixed (the module documentation of [`analyze::unanalyzed_entry`]), a
-    /// generic function and a trait method or a trait impl's method are reached through instances
-    /// and trait calls the scan does not resolve, and the entry function is required of every
-    /// argument already ([`Self::assert_callable_entry`]). A function outside `THRUST_VERIFY_ONLY`,
-    /// one Thrust does not analyze, and a lemma variant's wrapper, which carries a specification,
-    /// are not entries.
-    fn uncalled_entries(&self) -> Vec<rustc_span::def_id::DefId> {
+    /// unchecked. Only a plain function or an inherent method without type or const parameters,
+    /// its own or its impl's, is one. A closure is not fixed (the module documentation of
+    /// [`analyze::unanalyzed_entry`]). A generic function is left out as a limit of scope, not
+    /// of the scan, which sees its calls: the entry is built at the function's one instance
+    /// (`Instance::mono`), which a generic function has not, and in a crate with an `Invariant`
+    /// impl generic bodies are analyzed per instance only, while Creusot, Prusti and Verus check
+    /// it once over its type parameters. A trait method or a trait impl's method is left out: a
+    /// call resolved to it through the trait does not name it. The entry function is required of
+    /// every argument already ([`Self::assert_callable_entry`]). A function outside
+    /// `THRUST_VERIFY_ONLY`, one Thrust does not analyze, and a lemma variant's wrapper, which
+    /// carries a specification, are not entries.
+    fn unnamed_entries(&self) -> Vec<rustc_span::def_id::DefId> {
         let mentioned = self.fns_mentioned_by_others();
         let entry_fn = self.tcx.entry_fn(()).map(|(def_id, _)| def_id);
         let wrapper_path = analyze::annot::lemma_variant_wrapper_path();

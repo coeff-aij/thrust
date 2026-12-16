@@ -3662,6 +3662,19 @@ impl<'tcx> Analyzer<'tcx> {
         analyzer.ensures_final_invariant(idx)
     }
 
+    /// The type invariants the contract of the non-generic `local_def_id` requires of its
+    /// parameters ([`local_def::Analyzer::required_type_invariants`]).
+    pub fn required_type_invariants(
+        &mut self,
+        local_def_id: LocalDefId,
+    ) -> Vec<(
+        rty::FunctionParamIdx,
+        rty::Refinement<rty::FunctionParamIdx>,
+    )> {
+        self.local_def_analyzer(local_def_id)
+            .required_type_invariants()
+    }
+
     /// The defs whose expected types give the contract of `def_id`: itself, or the extern specs
     /// of it. Empty for a def with no body-carried contract.
     pub fn contract_spec_defs(&self, def_id: DefId) -> Vec<LocalDefId> {
