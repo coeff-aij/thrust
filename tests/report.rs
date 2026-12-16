@@ -751,8 +751,9 @@ fn a_function_line_says_why_a_body_is_not_checked() {
 }
 
 /// A checked body is `entered` when a clause made at it is derivable, so that a goal in it would
-/// be in the query: a function with no contract that nothing analyzed calls is not, one that is
-/// called is, also when no goal depends on its result.
+/// be in the query: functions with no contract that only call each other are not, one that is
+/// called is, also when no goal depends on its result, and so is one that no other code names,
+/// which is checked as an entry.
 #[test]
 fn a_function_line_says_whether_the_body_is_entered() {
     let lines = function_lines("entered.rs", &[]);
@@ -765,6 +766,10 @@ fn a_function_line_says_whether_the_body_is_entered() {
     let entered = checked(true);
     assert!(
         function_line(&lines, "uncalled").ends_with(&never),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "entry").ends_with(&entered),
         "{lines:?}"
     );
     assert!(
