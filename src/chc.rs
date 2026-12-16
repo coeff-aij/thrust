@@ -21,11 +21,13 @@ mod flatten;
 pub(crate) mod format_context;
 mod hoice;
 mod prune;
+pub use prune::derivable_clause_ids;
 pub mod sexp;
 mod smtlib2;
 mod solver;
 mod standalone;
 mod unbox;
+mod visit;
 
 pub use candidate_atoms::{conjuncts, instances, CandidateAtoms, CandidateAtomsMode, HeadTerms};
 pub use clause_builder::{ClauseBuilder, Var};
@@ -35,6 +37,7 @@ pub use dedup::dedup_pred_args;
 pub use flatten::flatten_recursive_pred_args;
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
 pub use unbox::{unbox, unbox_formula, unbox_sort};
+pub(crate) use visit::{walk_atom, walk_body, walk_clause, walk_sort, walk_term, VisitMut};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///
@@ -517,24 +520,21 @@ impl Sort {
                     *self = args[local_idx].clone();
                 }
             }
-            Sort::Box(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Mut(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Seq(s) => s.instantiate_params(args, forall_sort_resolver),
-            Sort::Tuple(ss) => {
-                for s in ss {
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Box(_)
+            | Sort::Mut(_)
+            | Sort::Seq(_)
+            | Sort::Tuple(_)
+            | Sort::Array(..)
+            | Sort::Datatype(_) => {
+                for s in self.children_mut() {
                     s.instantiate_params(args, forall_sort_resolver);
                 }
             }
-            Sort::Array(s1, s2) => {
-                s1.instantiate_params(args, forall_sort_resolver);
-                s2.instantiate_params(args, forall_sort_resolver);
-            }
-            Sort::Datatype(sort) => {
-                for s in &mut sort.args {
-                    s.instantiate_params(args, forall_sort_resolver);
-                }
-            }
-            Sort::Null | Sort::Int | Sort::BitVec { .. } | Sort::Bool | Sort::String => {}
         }
     }
 }
@@ -982,19 +982,30 @@ fn payload_equality<V: Clone>(
 /// The user-defined predicates and functions a rewrite replaces, by the symbol replacing each.
 pub type UserDefinedRenaming = HashMap<UserDefinedPred, UserDefinedPred>;
 
-impl<V> Term<V> {
-    /// Replaces the user-defined functions `renaming` maps, in this term and its subterms.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Term::UserDefinedFn(symbol, _, _) = self {
-            if let Some(to) = renaming.get(symbol) {
+/// Replaces the user-defined predicates and functions a renaming maps.
+struct RenameUserDefined<'a>(&'a UserDefinedRenaming);
+
+impl<V> VisitMut<V> for RenameUserDefined<'_> {
+    fn visit_atom(&mut self, atom: &mut Atom<V>) {
+        if let Pred::UserDefined(symbol) = &mut atom.pred {
+            if let Some(to) = self.0.get(symbol) {
                 *symbol = to.clone();
             }
         }
-        for t in self.subterms_mut() {
-            t.rename_user_defined(renaming);
-        }
+        walk_atom(self, atom);
     }
 
+    fn visit_term(&mut self, term: &mut Term<V>) {
+        if let Term::UserDefinedFn(symbol, _, _) = term {
+            if let Some(to) = self.0.get(symbol) {
+                *symbol = to.clone();
+            }
+        }
+        walk_term(self, term);
+    }
+}
+
+impl<V> Term<V> {
     fn pretty_atom<'b, 'a, D>(
         &'b self,
         allocator: &'a D,
@@ -1188,6 +1199,42 @@ impl<V> Term<V> {
             | Term::ArrayEmpty(_, _)
             | Term::SeqEmpty(_)
             | Term::UserQuantifiedVar(_, _) => Vec::new(),
+        }
+    }
+
+    /// The sorts this term states itself, to modify in place: not those of its subterms, nor
+    /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
+    pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
+        match self {
+            Term::ArrayEmpty(s1, s2) => vec![s1, s2],
+            Term::SeqEmpty(s)
+            | Term::UserDefinedFn(_, s, _)
+            | Term::UserQuantifiedVar(s, _)
+            | Term::ArrayLambda(_, s, _) => vec![s],
+            Term::DatatypeCtor(sort, _, _) => sort.args_mut().iter_mut().collect(),
+            Term::DatatypeSelector(sel, _) => {
+                let Selector { sort, field, .. } = &mut **sel;
+                let mut sorts: Vec<&mut Sort> = sort.args_mut().iter_mut().collect();
+                sorts.push(field);
+                sorts
+            }
+            Term::Null
+            | Term::ForallDefault(_)
+            | Term::Var(_)
+            | Term::Bool(_)
+            | Term::Int(_)
+            | Term::String(_)
+            | Term::Box(_)
+            | Term::Mut(..)
+            | Term::BoxCurrent(_)
+            | Term::MutCurrent(_)
+            | Term::MutFinal(_)
+            | Term::App(..)
+            | Term::Tuple(_)
+            | Term::TupleProj(..)
+            | Term::DatatypeDiscr(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. } => Vec::new(),
         }
     }
 
@@ -2210,6 +2257,24 @@ impl TryFrom<Pred> for ForallPred {
     }
 }
 
+/// The polarity of a position in a clause, read as `body ⇒ head`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Position {
+    /// A body position: a solution of the clause stays one when the variable is lowered.
+    Body,
+    /// A head position: a solution of the clause stays one when the variable is raised.
+    Head,
+}
+
+impl Position {
+    pub(crate) fn flip(self) -> Self {
+        match self {
+            Position::Body => Position::Head,
+            Position::Head => Position::Body,
+        }
+    }
+}
+
 /// An atom is a predicate applied to a list of terms.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Atom<V = TermVarIdx> {
@@ -2265,27 +2330,22 @@ where
 }
 
 impl<V> Atom<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Pred::UserDefined(symbol) = &mut self.pred {
-            if let Some(to) = renaming.get(symbol) {
-                *symbol = to.clone();
-            }
-        }
-        if let Some(guard) = &mut self.guard {
-            guard.rename_user_defined(renaming);
-        }
-        self.args
-            .iter_mut()
-            .for_each(|t| t.rename_user_defined(renaming));
-    }
-
     pub fn new(pred: Pred, args: Vec<Term<V>>) -> Self {
         Atom {
             guard: None,
             pred,
             args,
         }
+    }
+
+    /// The guard of this atom, `guard ⇒ pred(args)`, with its polarity when the atom is at
+    /// `position`: a premise, so the flipped one. For the walks that follow polarity into
+    /// guards.
+    pub(crate) fn guard_with_polarity(
+        &self,
+        position: Position,
+    ) -> Option<(&Formula<V>, Position)> {
+        self.guard.as_deref().map(|guard| (guard, position.flip()))
     }
 
     pub fn with_guard(guard: Formula<V>, pred: Pred, args: Vec<Term<V>>) -> Self {
@@ -2483,16 +2543,6 @@ where
 }
 
 impl<V> Formula<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Formula::Atom(atom) = self {
-            atom.rename_user_defined(renaming);
-        }
-        for f in self.subformulas_mut() {
-            f.rename_user_defined(renaming);
-        }
-    }
-
     /// The immediate subformulas of this formula, in order. An atom has none, though its guard
     /// is a formula.
     pub fn subformulas(&self) -> Vec<&Formula<V>> {
@@ -2504,6 +2554,45 @@ impl<V> Formula<V> {
         }
     }
 
+    /// The immediate subformulas of this formula, in order, each with its polarity when this
+    /// formula is at `position`: the operand of `¬` and the premise of `⇒` flip, the other
+    /// subformulas keep it. The one statement of the polarity rule for the walks that only need
+    /// each subformula's position (after Why3's `t_map_sign`); a walk that reads each connective
+    /// differently at each polarity, as `Definitions::formula_heads` in `cones` does, matches
+    /// on its own.
+    pub(crate) fn subformulas_with_polarity(
+        &self,
+        position: Position,
+    ) -> Vec<(&Formula<V>, Position)> {
+        match self {
+            Formula::Atom(_) => Vec::new(),
+            Formula::Not(f) => vec![(&**f, position.flip())],
+            Formula::And(fs) | Formula::Or(fs) => fs.iter().map(|f| (f, position)).collect(),
+            Formula::Implies(lhs, rhs) => vec![(&**lhs, position.flip()), (&**rhs, position)],
+            Formula::Exists(_, f) | Formula::Forall(_, f) => vec![(&**f, position)],
+        }
+    }
+
+    /// The atoms of this formula in order, each with its polarity when this formula is at
+    /// `position` (see [`Self::subformulas_with_polarity`]), for the walks that collect the
+    /// predicates a clause applies in head or body positions. The guards of the atoms are not
+    /// entered; [`Atom::guard_with_polarity`] gives theirs.
+    pub(crate) fn atoms_with_polarity(&self, position: Position) -> Vec<(&Atom<V>, Position)> {
+        match self {
+            Formula::Atom(atom) => vec![(atom, position)],
+            Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..)
+            | Formula::Exists(..)
+            | Formula::Forall(..) => self
+                .subformulas_with_polarity(position)
+                .into_iter()
+                .flat_map(|(f, position)| f.atoms_with_polarity(position))
+                .collect(),
+        }
+    }
+
     /// The immediate subformulas of this formula, in order, to modify in place.
     pub fn subformulas_mut(&mut self) -> Vec<&mut Formula<V>> {
         match self {
@@ -2511,6 +2600,20 @@ impl<V> Formula<V> {
             Formula::Not(f) | Formula::Exists(_, f) | Formula::Forall(_, f) => vec![&mut **f],
             Formula::And(fs) | Formula::Or(fs) => fs.iter_mut().collect(),
             Formula::Implies(lhs, rhs) => vec![&mut **lhs, &mut **rhs],
+        }
+    }
+
+    /// The sorts of the variables this formula binds, to modify in place.
+    pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
+        match self {
+            Formula::Exists(vars, _) | Formula::Forall(vars, _) => {
+                vars.iter_mut().map(|(_, sort)| sort).collect()
+            }
+            Formula::Atom(_)
+            | Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..) => Vec::new(),
         }
     }
 
@@ -2870,14 +2973,6 @@ impl<V> From<Formula<V>> for Body<V> {
 }
 
 impl<V> Body<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        self.atoms
-            .iter_mut()
-            .for_each(|a| a.rename_user_defined(renaming));
-        self.formula.rename_user_defined(renaming);
-    }
-
     pub fn new(atoms: Vec<Atom<V>>, formula: Formula<V>) -> Self {
         Body { atoms, formula }
     }
@@ -3053,12 +3148,6 @@ where
 }
 
 impl Clause {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        self.head.rename_user_defined(renaming);
-        self.body.rename_user_defined(renaming);
-    }
-
     pub fn is_nop(&self) -> bool {
         self.head.is_top() || self.body.is_bottom()
     }
@@ -3147,8 +3236,10 @@ impl UserDefinedPredBody {
     /// is left as written.
     fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
         match self {
-            UserDefinedPredBody::Formula(formula) => formula.rename_user_defined(renaming),
-            UserDefinedPredBody::Term(_, term) => term.rename_user_defined(renaming),
+            UserDefinedPredBody::Formula(formula) => {
+                RenameUserDefined(renaming).visit_formula(formula)
+            }
+            UserDefinedPredBody::Term(_, term) => RenameUserDefined(renaming).visit_term(term),
             UserDefinedPredBody::Raw(_) | UserDefinedPredBody::Derived => {}
         }
     }
@@ -3468,7 +3559,7 @@ impl System {
             .extend(copies.iter().map(|c| c.symbol.clone()));
         self.user_defined_pred_defs.extend(copies);
         for &id in ids {
-            self.clauses[id].rename_user_defined(&renaming);
+            walk_clause(&mut RenameUserDefined(&renaming), &mut self.clauses[id]);
         }
     }
 
@@ -4068,36 +4159,27 @@ impl System {
     ) -> Vec<PredVarId> {
         struct Walk<'a, 'b> {
             bodies: &'b HashMap<&'a UserDefinedPred, &'a Formula>,
-            entered: HashSet<(&'a UserDefinedPred, bool)>,
+            entered: HashSet<(&'a UserDefinedPred, Position)>,
             heads: Vec<PredVarId>,
         }
         impl<'a> Walk<'a, '_> {
-            fn atom(&mut self, atom: &'a Atom<TermVarIdx>, positive: bool) {
+            fn atom(&mut self, atom: &'a Atom<TermVarIdx>, position: Position) {
                 match &atom.pred {
-                    Pred::Var(id) if !positive => self.heads.push(*id),
+                    Pred::Var(id) if position == Position::Head => self.heads.push(*id),
                     Pred::UserDefined(pred) => {
                         let Some(body) = self.bodies.get(pred).copied() else {
                             return;
                         };
-                        if self.entered.insert((pred, positive)) {
-                            self.formula(body, positive);
+                        if self.entered.insert((pred, position)) {
+                            self.formula(body, position);
                         }
                     }
                     _ => {}
                 }
             }
-            fn formula(&mut self, formula: &'a Formula, positive: bool) {
-                match formula {
-                    Formula::Atom(atom) => self.atom(atom, positive),
-                    Formula::Not(f) => self.formula(f, !positive),
-                    Formula::And(fs) | Formula::Or(fs) => {
-                        fs.iter().for_each(|f| self.formula(f, positive))
-                    }
-                    Formula::Implies(lhs, rhs) => {
-                        self.formula(lhs, !positive);
-                        self.formula(rhs, positive);
-                    }
-                    Formula::Exists(_, f) | Formula::Forall(_, f) => self.formula(f, positive),
+            fn formula(&mut self, formula: &'a Formula, position: Position) {
+                for (atom, position) in formula.atoms_with_polarity(position) {
+                    self.atom(atom, position);
                 }
             }
         }
@@ -4113,8 +4195,8 @@ impl System {
             .body
             .atoms
             .iter()
-            .for_each(|atom| walk.atom(atom, true));
-        walk.formula(&clause.body.formula, true);
+            .for_each(|atom| walk.atom(atom, Position::Body));
+        walk.formula(&clause.body.formula, Position::Body);
         let mut seen = HashSet::new();
         walk.heads.retain(|id| seen.insert(*id));
         walk.heads
@@ -4129,31 +4211,16 @@ impl System {
         clause: &Clause,
         udp_deps: &HashMap<&UserDefinedPred, &HashSet<ForallPred>>,
     ) -> HashSet<ForallPred> {
-        fn walk(
-            formula: &Formula,
-            positive: bool,
-            udp_deps: &HashMap<&UserDefinedPred, &HashSet<ForallPred>>,
-            preds: &mut HashSet<ForallPred>,
-        ) {
-            match formula {
-                Formula::Atom(atom) if !positive => {
-                    preds.extend(System::atom_forall_preds(atom, udp_deps))
-                }
-                Formula::Atom(_) => {}
-                Formula::Not(f) => walk(f, !positive, udp_deps, preds),
-                Formula::And(fs) | Formula::Or(fs) => {
-                    fs.iter().for_each(|f| walk(f, positive, udp_deps, preds))
-                }
-                Formula::Implies(lhs, rhs) => {
-                    walk(lhs, !positive, udp_deps, preds);
-                    walk(rhs, positive, udp_deps, preds);
-                }
-                Formula::Exists(_, f) | Formula::Forall(_, f) => walk(f, positive, udp_deps, preds),
-            }
-        }
-        let mut preds: HashSet<ForallPred> =
-            Self::atom_forall_preds(&clause.head, udp_deps).collect();
-        walk(&clause.body.formula, true, udp_deps, &mut preds);
+        let in_body = clause
+            .body
+            .formula
+            .atoms_with_polarity(Position::Body)
+            .into_iter()
+            .filter(|(_, position)| *position == Position::Head)
+            .flat_map(|(atom, _)| Self::atom_forall_preds(atom, udp_deps));
+        let preds: HashSet<ForallPred> = Self::atom_forall_preds(&clause.head, udp_deps)
+            .chain(in_body)
+            .collect();
         self.with_law_dependencies(preds, udp_deps)
     }
 
@@ -4971,5 +5038,93 @@ mod tests {
         assert!(declared < used);
         assert!(!smt.contains(" Tuple<Int-Int>"));
         assert!(!smt.contains("(Tuple<Int-Int>"));
+    }
+
+    fn named_atom(name: &str) -> Atom {
+        Atom::new(Pred::UserDefined(UserDefinedPred::new(name.into())), vec![])
+    }
+
+    fn named(name: &str) -> Formula {
+        Formula::Atom(named_atom(name))
+    }
+
+    fn atom_names(atoms: Vec<(&Atom, Position)>) -> Vec<(String, Position)> {
+        atoms
+            .into_iter()
+            .map(|(atom, position)| match &atom.pred {
+                Pred::UserDefined(symbol) => (symbol.to_string(), position),
+                pred => panic!("unexpected predicate {pred:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn subformula_polarity_flips_under_not_and_implies_premise() {
+        let not = Formula::Not(Box::new(named("p")));
+        assert_eq!(
+            not.subformulas_with_polarity(Position::Body),
+            vec![(&named("p"), Position::Head)]
+        );
+        let implies = Formula::Implies(Box::new(named("p")), Box::new(named("q")));
+        assert_eq!(
+            implies.subformulas_with_polarity(Position::Head),
+            vec![(&named("p"), Position::Body), (&named("q"), Position::Head)]
+        );
+        for connective in [Formula::And, Formula::Or] {
+            let formula = connective(vec![named("p"), named("q")]);
+            assert_eq!(
+                formula.subformulas_with_polarity(Position::Head),
+                vec![(&named("p"), Position::Head), (&named("q"), Position::Head)]
+            );
+        }
+        assert!(named("p")
+            .subformulas_with_polarity(Position::Body)
+            .is_empty());
+    }
+
+    #[test]
+    fn atoms_with_polarity_in_order_without_guards() {
+        // ¬(p ∧ (q ⇒ r)) ∨ ∀x. (g ⇒ s)
+        let guarded = Atom::with_guard(
+            named("g"),
+            Pred::UserDefined(UserDefinedPred::new("s".into())),
+            vec![],
+        );
+        let formula = Formula::Or(vec![
+            Formula::Not(Box::new(Formula::And(vec![
+                named("p"),
+                Formula::Implies(Box::new(named("q")), Box::new(named("r"))),
+            ]))),
+            Formula::Forall(Vec::new(), Box::new(Formula::Atom(guarded))),
+        ]);
+        for position in [Position::Head, Position::Body] {
+            assert_eq!(
+                atom_names(formula.atoms_with_polarity(position)),
+                vec![
+                    ("p".to_string(), position.flip()),
+                    ("q".to_string(), position),
+                    ("r".to_string(), position.flip()),
+                    ("s".to_string(), position),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn guard_has_the_flipped_polarity() {
+        let guarded = Atom::with_guard(
+            named("g"),
+            Pred::UserDefined(UserDefinedPred::new("s".into())),
+            vec![],
+        );
+        assert_eq!(
+            guarded.guard_with_polarity(Position::Head),
+            Some((&named("g"), Position::Body))
+        );
+        assert_eq!(
+            guarded.guard_with_polarity(Position::Body),
+            Some((&named("g"), Position::Head))
+        );
+        assert_eq!(named_atom("s").guard_with_polarity(Position::Head), None);
     }
 }

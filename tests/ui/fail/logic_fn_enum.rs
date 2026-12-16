@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, logic};
 use thrust_models::Model;
 #[derive(PartialEq)]
 enum Wrapped {
@@ -12,12 +13,12 @@ impl Model for Wrapped {
     type Ty = Wrapped;
 }
 
-#[thrust_macros::logic]
+#[logic]
 fn reset(_w: Wrapped) -> Wrapped {
     Wrapped::Zero
 }
 
-#[thrust_macros::ensures(result == reset(w))]
+#[ensures(result == reset(w))]
 fn clear(w: Wrapped) -> Wrapped {
     w
 }

@@ -3,11 +3,12 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // The twin of `fail/block_contract_unlisted_capture.rs`: the block lists the captured
 // variable it uses.
+use thrust_macros::context;
 fn foo(a: i64) -> i64 {
     a + 10
 }
 
-#[thrust_macros::context]
+#[context]
 fn host(n: i64) -> i64 {
     let c = move |k: i64| {
         thrust_macros::block_contract!(

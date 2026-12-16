@@ -3,12 +3,13 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of the pass file: the postcondition is off by one.
-#[thrust_macros::logic]
+use thrust_macros::{ensures, logic};
+#[logic]
 fn pair<T>(t: T, n: usize) -> (usize, T) {
     (n, t)
 }
 
-#[thrust_macros::ensures(result == pair::<T>(t, n).0 + 1)]
+#[ensures(result == pair::<T>(t, n).0 + 1)]
 fn g<T>(t: T, n: usize) -> usize {
     n
 }

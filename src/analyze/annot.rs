@@ -32,6 +32,7 @@ thrust_paths! {
     attr;
     trusted_path = "trusted";
     sealed_path = "sealed";
+    crate_types_only_path = "crate_types_only";
     opaque_path = "opaque";
     split_goals_path = "split_goals";
     reveal_path = "reveal";
@@ -47,7 +48,7 @@ thrust_paths! {
     lemma_variant_companion_path = "lemma_variant_companion";
     derived_path = "derived";
     law_path = "law";
-    ignored_path = "ignored";
+    unreachable_path = "unreachable";
     /// `#[thrust::extracted_block]` on the function a `block_contract!` block is extracted into.
     extracted_block_path = "extracted_block";
     formula_fn_path = "formula_fn";
@@ -84,6 +85,9 @@ thrust_paths! {
     partial_ord_spec_path = "partial_ord_spec";
     model_eq_path = "model_eq";
     no_model_path = "no_model";
+    /// `#[thrust::def::model_operation]` on a function of `std.rs` that only specifications use, an
+    /// operation on models (`Int + Int`, `Mut::new`): it is neither typed nor run.
+    model_operation_path = "model_operation";
     dyn_model_path = "dyn_model";
     ghost_model_path = "ghost_model";
     mut_model_new_path = "mut_new";
@@ -109,6 +113,7 @@ thrust_paths! {
     forall_path = "forall";
     implies_path = "implies";
     log_eq_args_path = "log_eq_args";
+    log_eq_path = "log_eq";
     invariant_marker_path = "invariant_marker";
     partial_invariant_marker_path = "partial_invariant_marker";
     for_loop_history_marker_path = "for_loop_history_marker";

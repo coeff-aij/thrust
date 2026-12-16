@@ -384,13 +384,15 @@ impl<T> PatCond<T> {
     }
 }
 
-/// The quantified variables of an `exists` / `forall` closure, the range they range over, and
-/// the body.
-type QuantifiedBody = (
-    Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
-    Option<chc::Formula<rty::FunctionParamIdx>>,
-    chc::Formula<rty::FunctionParamIdx>,
-);
+/// The quantified variables of an `exists` / `forall` closure, the facts of their types, over
+/// which they range, the variables those facts state as existentials (the payloads of enums),
+/// and the body.
+struct QuantifiedBody {
+    vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
+    facts: Option<chc::Formula<rty::FunctionParamIdx>>,
+    fact_vars: rty::QuantifiedVars,
+    body: chc::Formula<rty::FunctionParamIdx>,
+}
 
 #[derive(Clone)]
 pub struct AnnotFnTranslator<'a, 'tcx> {
@@ -1225,10 +1227,17 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let rustc_hir::ExprKind::Closure(closure) = closure.kind else {
             panic!("exists argument must be a closure");
         };
-        let (vars, range, body) =
-            self.to_formula_with_quantified_vars(self.tcx.hir_body(closure.body));
-        let body = match range {
-            Some(range) => range.and(body),
+        let QuantifiedBody {
+            vars,
+            facts,
+            fact_vars,
+            body,
+        } = self.to_formula_with_quantified_vars(self.tcx.hir_body(closure.body));
+        // `exists x. (exists f. facts) && body`: the variables of the facts are bound inside, so
+        // `vars` stay the written binders that a `witness` and `exists_over_payload` match.
+        let body = match facts {
+            Some(facts) if fact_vars.is_empty() => facts.and(body),
+            Some(facts) => chc::Formula::exists(fact_vars, facts).and(body),
             None => body,
         };
         (vars, body)
@@ -1421,6 +1430,54 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         expr: &'tcx rustc_hir::Expr<'tcx>,
     ) -> (mir_ty::Ty<'tcx>, chc::Term<rty::FunctionParamIdx>) {
         (self.expr_ty(expr), self.to_term(expr))
+    }
+
+    /// The value of a `ghost!` that leaves its value type to inference is compared with its term
+    /// at the types the formula is translated for, as rustc compares them for a written type: they
+    /// are one type, or the pair `LogEq` relates (two integers, a model and the type it is the
+    /// model of). Otherwise the term would be equated with a value of another sort.
+    fn check_inferred_ghost_value(
+        &self,
+        span: rustc_span::Span,
+        value_ty: mir_ty::Ty<'tcx>,
+        term_ty: mir_ty::Ty<'tcx>,
+    ) {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+        use rustc_trait_selection::traits::{Obligation, ObligationCause};
+
+        // At the analyzed item's bounds (`T: Model<Ty = Int>` makes the model of `T` an `Int`).
+        let typing_env = analyze::predicate_typing_env(
+            self.tcx,
+            self.type_builder.owner_fn_id(),
+            self.def_ids.model_ty(),
+        );
+        let normalize = |ty| {
+            self.tcx
+                .try_normalize_erasing_regions(typing_env, ty)
+                .unwrap_or(ty)
+        };
+        let (value_ty, term_ty) = (normalize(value_ty), normalize(term_ty));
+        if value_ty == term_ty {
+            return;
+        }
+        if let Some(log_eq) = self.def_ids.log_eq() {
+            let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
+            let trait_ref = mir_ty::TraitRef::new(self.tcx, log_eq, [value_ty, term_ty]);
+            let obligation =
+                Obligation::new(self.tcx, ObligationCause::dummy(), param_env, trait_ref);
+            if infcx.predicate_must_hold_modulo_regions(&obligation) {
+                return;
+            }
+        }
+        self.tcx.dcx().span_fatal(
+            span,
+            format!(
+                "this `ghost!` has no written value type, and the model type of its term, \
+                 `{term_ty}`, is not that of the value it is used as, `{value_ty}`; write the \
+                 value's type (`-> T`) or make the term the type it is used at"
+            ),
+        );
     }
 
     /// A specification's `lhs == rhs` or `lhs != rhs` (`op`), the only place these atoms are
@@ -1952,24 +2009,24 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let instance =
             mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
         let Some(instance) = instance else {
-            let known = self
-                .analyzer
-                .trait_method_contract_written(def_id)
-                .then(|| {
+            if self.analyzer.trait_method_contract_written(def_id) {
+                if let Some(fn_ty) =
                     self.analyzer
                         .known_function_ty_with_args(def_id, generic_args, owner_fn_id)
-                })
-                .flatten();
-            if let Some(fn_ty) = known {
-                return fn_ty;
-            }
-            if self.analyzer.has_def_ty(def_id) {
-                // A trait method with a contract (written or a std.rs spec) is promised it here; a miss would silently
-                // leave the call unconstrained.
-                self.tcx.dcx().span_fatal(
-                    span,
-                    format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
-                );
+                {
+                    return fn_ty;
+                }
+                // A method of another crate without a spec counts as written but has no def
+                // type, and takes the unspecified type below. One with a contract (written or a
+                // std.rs spec) is promised it here; a miss would silently leave the formula
+                // unconstrained. A call at a type parameter takes the unspecified type on such a
+                // miss instead (basic_block.rs, `ResolvedCallable::Unresolved`; #538).
+                if self.analyzer.has_def_ty(def_id) {
+                    self.tcx.dcx().span_fatal(
+                        span,
+                        format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
+                    );
+                }
             }
             if names_precondition {
                 self.analyzer
@@ -2357,14 +2414,13 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         term
     }
 
-    /// The parameters of an `exists` / `forall` closure as quantified variables, the domain of
-    /// their types (the range of an integer type in use ([`rty::int_range`]), the length of an
-    /// array: [`rty::binder_domain`]) and the code points of the `char`s they hold
-    /// ([`rty::char_domain_formula`]), over which they range, and the body.
+    /// The parameters of an `exists` / `forall` closure as quantified variables, the facts of
+    /// their types they range over ([`rty::binder_facts_formula`]), and the body.
     fn to_formula_with_quantified_vars(&self, closure: &rustc_hir::Body<'tcx>) -> QuantifiedBody {
         let mut inner_translator = self.clone();
         let mut vars = Vec::new();
-        let mut range: Option<chc::Formula<rty::FunctionParamIdx>> = None;
+        let mut facts: Option<chc::Formula<rty::FunctionParamIdx>> = None;
+        let mut fact_vars = Vec::new();
         for param in closure.params {
             let rustc_hir::PatKind::Binding(_, hir_id, ident, None) = param.pat.kind else {
                 panic!(
@@ -2383,10 +2439,13 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .analyzer
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
-            let domain = rty::binder_domain(&param_rty.ty, term.clone());
             let closed_ty = param_rty.ty.clone().strip_refinement();
-            let char_facts =
-                rty::char_domain_formula(&closed_ty, term.clone(), &self.analyzer.enum_defs)
+            let fresh = || {
+                self.analyzer
+                    .generate_user_quantified_var(format!("a payload of {ident}"))
+            };
+            let binder_facts =
+                rty::binder_facts_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
                     .unwrap_or_else(|enum_ty| {
                         self.tcx.dcx().span_fatal(
                             param.pat.span,
@@ -2398,17 +2457,25 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                             ),
                         )
                     });
-            for fact in domain.into_iter().chain(char_facts) {
-                range = Some(match range {
-                    Some(range) => range.and(fact),
+            if let Some((payloads, fact)) = binder_facts {
+                fact_vars.extend(payloads);
+                facts = Some(match facts {
+                    Some(facts) => facts.and(fact),
                     None => fact,
                 });
             }
-            inner_translator.env.insert(hir_id, term);
+            inner_translator
+                .env
+                .insert(hir_id, chc::Term::UserQuantifiedVar(sort.clone(), var));
             vars.push((var, sort));
         }
-        let body_formula = inner_translator.to_formula(closure.value);
-        (vars, range, body_formula)
+        let body = inner_translator.to_formula(closure.value);
+        QuantifiedBody {
+            vars,
+            facts,
+            fact_vars,
+            body,
+        }
     }
 
     /// The body of a one-parameter closure as a term, with the parameter bound to a fresh
@@ -2911,6 +2978,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             ExprKind::Lit(lit) => match lit.node {
                 rustc_ast::LitKind::Int(i, _) => FormulaOrTerm::Term(chc::Term::int(i.get())),
                 rustc_ast::LitKind::Bool(b) => FormulaOrTerm::Literal(b),
+                // A `char` is its code point and a byte literal its `u8` value, as for constants
+                // in `scalar_const_term`.
+                rustc_ast::LitKind::Char(c) => FormulaOrTerm::Term(chc::Term::int(u32::from(c))),
+                rustc_ast::LitKind::Byte(b) => FormulaOrTerm::Term(chc::Term::int(b)),
                 _ => unimplemented!("unsupported literal in formula: {:?}", lit),
             },
             ExprKind::Path(qpath) => match self.typeck.qpath_res(&qpath, hir.hir_id) {
@@ -3009,13 +3080,17 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
             ExprKind::MethodCall(method, receiver, args, _) => {
                 if let Some((lhs, rhs)) = self.log_eq_args(receiver) {
-                    let binop = match method.ident.as_str() {
-                        "log_eq" => AmbiguousBinOp::Eq,
-                        "log_ne" => AmbiguousBinOp::Ne,
+                    let (binop, inferred_value) = match method.ident.as_str() {
+                        "log_eq" => (AmbiguousBinOp::Eq, false),
+                        "log_ne" => (AmbiguousBinOp::Ne, false),
+                        "log_eq_open" => (AmbiguousBinOp::Eq, true),
                         name => panic!("unknown method of log_eq_args: {name}"),
                     };
                     let (lhs_ty, lhs) = self.log_eq_operand(lhs);
                     let (rhs_ty, rhs) = self.log_eq_operand(rhs);
+                    if inferred_value {
+                        self.check_inferred_ghost_value(hir.span, lhs_ty, rhs_ty);
+                    }
                     let (Some(lhs_term), Some(rhs_term)) =
                         (lhs.clone().into_term(), rhs.clone().into_term())
                     else {
@@ -3156,16 +3231,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                             };
                             let closure_body = self.tcx.hir_body(closure.body);
 
-                            let (vars, range, body_formula) =
-                                self.to_formula_with_quantified_vars(closure_body);
-                            let body_formula = match range {
-                                Some(range) => range.implies(body_formula),
-                                None => body_formula,
+                            let QuantifiedBody {
+                                mut vars,
+                                facts,
+                                fact_vars,
+                                body,
+                            } = self.to_formula_with_quantified_vars(closure_body);
+                            // `forall x. (exists f. facts) => body` is
+                            // `forall x f. facts => body`.
+                            let body = match facts {
+                                Some(facts) => facts.implies(body),
+                                None => body,
                             };
-                            return FormulaOrTerm::Formula(chc::Formula::forall(
-                                vars,
-                                body_formula,
-                            ));
+                            vars.extend(fact_vars);
+                            return FormulaOrTerm::Formula(chc::Formula::forall(vars, body));
                         }
                         if Some(def_id) == self.def_ids.array_model_from_fn() {
                             assert_eq!(args.len(), 1, "Array::from_fn takes exactly 1 argument");

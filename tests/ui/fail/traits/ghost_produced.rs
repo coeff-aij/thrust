@@ -1,19 +1,19 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, requires};
 use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
     #[thrust_macros::predicate]
@@ -43,26 +43,22 @@ where
     type Ty = (<I as Model>::Ty, Seq<<I::Item as Model>::Ty>);
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(I::invariant((*r).0) && (*r).1.len() == 0)]
-#[thrust_macros::ensures(
-    forall(|k: Int| 0 <= k && k < (!r).1.len() ==> I::item_ok((!r).1[k]))
-)]
+#[requires(I::invariant((*r).0) && (*r).1.len() == 0)]
+#[ensures(forall(|k: Int| 0 <= k && k < (!r).1.len() ==> I::item_ok((!r).1[k])))]
 fn drain<I: Iterator + Model>(r: &mut Run<I>)
 where
     I::Item: Model,
 {
     let rr = r;
     while let Some(x) = rr.iter.next() {
-        thrust_macros::invariant!(
-            |rr: &mut Run<I>, r: FnParam<&mut Run<I>>|
+        thrust_macros::invariant!(|rr: &mut Run<I>, r: FnParam<&mut Run<I>>|
             I::invariant((*rr).0)
-                && !rr == !r.at_entry()
-                && forall(|k: Int| 0 <= k && k < (*rr).1.len() ==> I::item_ok((*rr).1[k]))
-        );
-        rr.produced = thrust_macros::ghost!(
-            |rr: &mut Run<I>, x: I::Item| -> Seq<<I::Item as Model>::Ty> { (*rr).1.push(x) }
-        );
+            && !rr == !r.at_entry()
+            && forall(|k: Int| 0 <= k && k < (*rr).1.len() ==> I::item_ok((*rr).1[k])));
+        rr.produced = thrust_macros::ghost!(|
+            rr: &mut Run<I>,
+            x: I::Item
+        | -> Seq<<I::Item as Model>::Ty> { (*rr).1.push(x) });
     }
 }
 

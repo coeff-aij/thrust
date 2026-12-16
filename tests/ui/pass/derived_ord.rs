@@ -5,6 +5,7 @@
 // A type whose `PartialOrd` is derived and that has no `PartialOrdSpec` impl is ordered by its
 // fields' orders, lexicographically, and a fieldless enum by its discriminants; `<`, `cmp` and
 // `max` are specified through that order.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Align {
@@ -28,8 +29,8 @@ enum Integer {
     I32,
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result.pow2 >= a.pow2 && result.pow2 >= b.pow2)]
+#[requires(true)]
+#[ensures(result.pow2 >= a.pow2 && result.pow2 >= b.pow2)]
 fn larger(a: Align, b: Align) -> Align {
     a.max(b)
 }

@@ -4,7 +4,7 @@
 
 // `&s` of an `s: &mut [i64]`, coerced to `&[i64]` at a trait's logic function or predicate called
 // at a type parameter, is the current value, of the same sort as `&*s`.
-#[thrust_macros::context]
+use thrust_macros::{ensures, requires};
 trait Measure {
     #[thrust_macros::logic]
     fn head(s: &[i64]) -> i64;
@@ -13,8 +13,8 @@ trait Measure {
     fn good(s: &[i64]) -> bool;
 }
 
-#[thrust_macros::requires(T::good(&*s))]
-#[thrust_macros::ensures(T::head(&s) == T::head(&*s) && T::good(&s))]
+#[requires(T::good(&*s))]
+#[ensures(T::head(&s) == T::head(&*s) && T::good(&s))]
 fn f<T: Measure>(s: &mut [i64]) {}
 
 fn main() {}

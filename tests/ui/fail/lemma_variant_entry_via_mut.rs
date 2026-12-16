@@ -4,10 +4,11 @@
 
 // The variant at the recursive call's argument is compared with the variant at the parameter's
 // value on entry, not with a value the body re-pointed a reference to: `n + 1` does not decrease.
-#[thrust_macros::lemma]
+use thrust_macros::{ensures, lemma, requires};
+#[lemma]
 #[thrust_macros::variant(n)]
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(false)]
+#[requires(n >= 0)]
+#[ensures(false)]
 fn bad(n: i64) {
     let big = n + 1;
     let mut r = &n;

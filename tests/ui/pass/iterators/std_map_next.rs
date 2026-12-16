@@ -5,8 +5,9 @@
 // std's `Map` with a concrete closure: each `next` calls the closure on the next item of the
 // inner iterator.
 
+use thrust_macros::closure;
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(0 <= x && x < 1000),
         ensures(result == x * 2),
         |x: i64| -> i64 { x * 2 }

@@ -2,9 +2,9 @@
 //@no-rustfix
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 //@rustc-env: THRUST_VERIFY_ONLY=rustc_index::vec,rustc_index::slice::IndexSlice,rustc_index::slice::IterEnumerated::next,rustc_index::slice::IterEnumerated::produces_refl,rustc_index::slice::IterEnumerated::produces_trans,filled,IndexVec::at
-//@rustc-env: THRUST_INT_RANGE=conversions
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions
 //@rustc-env: THRUST_SPLIT=1
-// rustc_index's `IndexVec` and `IndexSlice` under `THRUST_INT_RANGE=conversions`, where the model
+// rustc_index's `IndexVec` and `IndexSlice` under `THRUST_CHECK_OVERFLOW=conversions`, where the model
 // of each integer type carries its width: the module tree type-checks with the option, which
 // bounds unsigned values above. A check of the option, not a run of the case study: `index.rs`
 // verifies these modules; with the option `count_ones` of bit_set.rs has no specification of `sum`.
@@ -15,6 +15,8 @@
 // drives it.
 #![feature(new_range_api)]
 
+use thrust_macros::{context, ensures, requires};
+use thrust_models::FnParam;
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -29,14 +31,13 @@ use thrust_models::forall;
 use case_study::USize;
 use rustc_index::{Idx, IndexVec};
 
-#[thrust_macros::context]
 impl<I: Idx, T> IndexVec<I, T> {
     // rustc reaches the elements through `Index<R: IntoSliceIdx<I, [T]>>` on
     // `IndexSlice`; that path is the part of stage 2 that waits on generic
     // slices, so the element read is spelled out on `IndexVec` here.
     #[inline]
-    #[thrust_macros::requires(forall(|i: USize| <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
-    #[thrust_macros::ensures(forall(|i: USize| <I as Idx>::index_is(index, i) ==> *result == (*self)[i]))]
+    #[requires(forall(|i: USize| <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
+    #[ensures(forall(|i: USize| <I as Idx>::index_is(index, i) ==> *result == (*self)[i]))]
     fn at(&self, index: I) -> &T {
         &self.raw[index.index()]
     }
@@ -49,23 +50,23 @@ impl<I: Idx, T> IndexVec<I, T> {
 // `coroutine_saved_local_eligibility` needs of its `assignments` vector, and
 // what its `IndexVec::from_elem_n(Unassigned, nb_locals)` stands for.
 
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result.len() == n)]
-#[thrust_macros::ensures(forall(|k: USize| 0 <= k && k < n ==> result[k] == elem))]
-#[thrust_macros::context]
+#[requires(n >= 0)]
+#[ensures(result.len() == n)]
+#[ensures(forall(|k: USize| 0 <= k && k < n ==> result[k] == elem))]
+#[context]
 fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> { //~ ERROR: Unsat
     let mut v: IndexVec<usize, i64> = IndexVec::new();
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |v: IndexVec<usize, i64>,
-             i: usize,
-             n: thrust_models::FnParam<usize>,
-             elem: thrust_models::FnParam<i64>|
-                v.len() == i
-                    && i <= n.at_entry()
-                    && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry())
-        );
+        thrust_macros::invariant!(|
+            v: IndexVec<usize, i64>,
+            i: usize,
+            n: FnParam<usize>,
+            elem: FnParam<i64>
+        |
+            v.len() == i
+            && i <= n.at_entry()
+            && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry()));
         // Every entry is one more than the element asked for, so `filled` no
         // longer returns `n` copies of `elem`.
         v.push(elem + 1);

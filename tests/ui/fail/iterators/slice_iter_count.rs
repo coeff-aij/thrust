@@ -5,15 +5,16 @@
 // The loop visits each element of the slice exactly once, so it counts the length and not one
 // more than the length. A slice of length 0 already refutes the claim.
 
-#[thrust_macros::context]
-#[thrust_macros::requires((*s).len() >= 0)]
-#[thrust_macros::ensures(result == (*s).len() + 1)]
+use core::slice::Iter;
+use thrust_macros::{ensures, requires};
+#[requires((*s).len() >= 0)]
+#[ensures(result == (*s).len() + 1)]
 fn count<T>(s: &[T]) -> usize
 {
     let mut it = s.iter();
     let mut n = 0;
     while let Some(_x) = it.next() {
-        thrust_macros::invariant!(|it: core::slice::Iter<'_, T>, n: usize, s: &[T]|
+        thrust_macros::invariant!(|it: Iter<'_, T>, n: usize, s: &[T]|
             it.0 == *s && n == it.1 && it.1 <= it.0.len());
         n = n + 1;
     }

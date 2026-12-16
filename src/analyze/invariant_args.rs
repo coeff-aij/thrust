@@ -153,7 +153,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         def_id
             .as_local()
             .is_some_and(|local| !analyze::is_injected_std(self.tcx, local))
-            && analyze::annot::has_thrust_attr(self.tcx, def_id, &analyze::annot::trusted_path())
+            && analyze::is_trusted(self.tcx, def_id)
     }
 
     /// Whether `def_id` is the `clone` of a derived `Clone`, which keeps the invariant: its
@@ -171,8 +171,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     /// `Option::<C>::clone` running `C::clone`, a derived `PartialEq` of a struct running its field's
     /// `eq`, a trusted function calling one), or a generic destructor, checked once over its type
     /// parameters, at an instance that holds a type with an invariant (std's `unwrap_or` dropping a
-    /// `W<C>`), whose calls at a type parameter run impls that assume it. The walk is the one of
-    /// [`Self::stop_ignored_reached`], from the same roots: a body is analyzed when `analyzed`
+    /// `W<C>`), whose calls at a type parameter run impls that assume it. From the roots
+    /// ([`Self::walk_roots`]) it follows the calls, trait methods, vtables, drop glue, function
+    /// pointers and closures each instance uses, as rustc's monomorphization collector does
+    /// (`items_of_instance`), static initializers excepted: a body is analyzed when `analyzed`
     /// says so of its def and, for a generic def, when it was analyzed at that instance; drop glue or a shim that forwards a call (to a function pointer, a
     /// closure, a vtable entry) runs its callees on behalf of whoever entered it. The `clone` of a
     /// tuple or an array is a shim that Thrust does not analyze.

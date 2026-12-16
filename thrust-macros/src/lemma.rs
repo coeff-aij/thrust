@@ -1,4 +1,4 @@
-//! Expansion of `#[thrust_macros::lemma]` and `thrust_macros::proof!`.
+//! Expansion of `#[thrust_macros::lemma]` and `thrust_macros::use_lemma!`.
 //!
 //! A lemma is an ordinary function whose contract is the statement and whose body is the proof.
 //! With `#[thrust_macros::variant(e)]`, each call the body makes to the lemma itself is redirected
@@ -28,7 +28,7 @@ pub fn expand(item: TokenStream) -> TokenStream {
         Err(e) => return error_with(e, &func),
     };
     func.attrs.push(syn::parse_quote!(#[thrust::lemma]));
-    // A lemma is a statement the program uses only through `proof!`.
+    // A lemma is a statement the program uses only through `use_lemma!`.
     func.attrs.push(syn::parse_quote!(#[allow(dead_code)]));
     let Some(variant) = variant else {
         return func.into_token_stream().into();
@@ -50,7 +50,8 @@ fn expand_recursive(mut func: syn::ItemFn, variant: TokenStream2) -> syn::Result
     let rec_name = format_ident!("_thrust_lemma_rec_{}", name);
     let variant_name = format_ident!("_thrust_lemma_variant_{}", name);
     let wrapper_name = format_ident!("_thrust_lemma_variant_of_{}", name);
-    let variant_fn = variant_fn(&variant_name, &func.sig, variant);
+    let lint_levels = crate::spec::companion_lint_levels(&func.attrs);
+    let variant_fn = variant_fn(&variant_name, &func.sig, variant, &lint_levels);
     let wrapper = variant_wrapper(&wrapper_name, &variant_name, &rec_name, &func.sig);
 
     RedirectSelfCalls {
@@ -77,6 +78,7 @@ fn expand_recursive(mut func: syn::ItemFn, variant: TokenStream2) -> syn::Result
         #wrapper
 
         #(#contract)*
+        #(#lint_levels)*
         #[thrust::lemma_rec]
         #[allow(dead_code, non_snake_case, unused_variables, path_statements)]
         fn #rec_name #generics(#(#call_params),*) #output #where_clause {
@@ -125,13 +127,19 @@ fn variant_where_clause(sig: &syn::Signature) -> TokenStream2 {
 /// for a recursive logic function (`spec::expand_spec_fn`). The analyzer instantiates it at the
 /// parameters' values on entry and at a recursive call's arguments (`analyze::basic_block`), so
 /// rustc resolves the variant's names, binders and macros.
-fn variant_fn(name: &syn::Ident, sig: &syn::Signature, variant: TokenStream2) -> TokenStream2 {
+fn variant_fn(
+    name: &syn::Ident,
+    sig: &syn::Signature,
+    variant: TokenStream2,
+    lint_levels: &[syn::Attribute],
+) -> TokenStream2 {
     let generics = generic_params_tokens(&sig.generics);
     let type_lowering = FormulaFnTypeLowering::new(sig);
     let model_params = type_lowering.lower_params(&sig.inputs);
     let where_clause = variant_where_clause(sig);
     let variant = crate::formula::expand(variant);
     quote! {
+        #(#lint_levels)*
         #[allow(dead_code, unused_variables, non_snake_case)]
         #[thrust::formula_fn]
         #[thrust::logic]
@@ -191,10 +199,35 @@ impl VisitMut for RedirectSelfCalls<'_> {
     }
 }
 
-/// `proof!(lemma(args))`: the arguments are evaluated, and the call is made in a branch the
+/// `use_lemma!(lemma(args))`: the arguments are evaluated, and the call is made in a branch the
 /// analysis takes and the program does not.
-pub fn expand_proof(input: TokenStream) -> TokenStream {
+pub fn expand_use_lemma(input: TokenStream) -> TokenStream {
     let call = syn::parse_macro_input!(input as syn::ExprCall);
+    expand_use_call(call)
+}
+
+/// `_use_lemma_with_context!(#outer_attr #sig; call)`, the form `#[thrust_macros::context]` rewrites a
+/// `use_lemma!` into when an argument holds a `ghost!` or `choose!`: the enclosing context is
+/// given to those, as to any other formula macro written in the function, and the use is expanded
+/// as [`expand_use_lemma`] does.
+pub fn expand_use_lemma_with_context(input: TokenStream) -> TokenStream {
+    let parser = |input: syn::parse::ParseStream| {
+        let context: crate::formula_fn_lifting::EnclosingContext = input.parse()?;
+        let call: syn::ExprCall = input.parse()?;
+        Ok((context, call))
+    };
+    let (context, call) = match syn::parse::Parser::parse(parser, input) {
+        Ok(parsed) => parsed,
+        Err(e) => return e.to_compile_error().into(),
+    };
+    let mut call = call;
+    for arg in &mut call.args {
+        context.inject_into(arg);
+    }
+    expand_use_call(call)
+}
+
+fn expand_use_call(call: syn::ExprCall) -> TokenStream {
     if let Some(closure) = quantified_closure(&call) {
         return match expand_quantified_proof(closure) {
             Ok(tokens) => tokens.into(),
@@ -218,8 +251,8 @@ pub fn expand_proof(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// The closure of `proof!(forall(closure))`, the quantified use of a lemma; `None` for a plain
-/// `proof!(lemma(args))`.
+/// The closure of `use_lemma!(forall(closure))`, the quantified use of a lemma; `None` for a plain
+/// `use_lemma!(lemma(args))`.
 fn quantified_closure(call: &syn::ExprCall) -> Option<&syn::ExprClosure> {
     let syn::Expr::Path(func) = &*call.func else {
         return None;
@@ -233,9 +266,9 @@ fn quantified_closure(call: &syn::ExprCall) -> Option<&syn::ExprClosure> {
     }
 }
 
-/// `proof!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the closure's
+/// `use_lemma!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the closure's
 /// parameters `xs`. An argument is a parameter itself or an expression that names none, which is
-/// evaluated before the branch as in `proof!(lemma(args))`. The call is made in a closure of the
+/// evaluated before the branch as in `use_lemma!(lemma(args))`. The call is made in a closure of the
 /// parameters, as a tuple whose type has a model, passed to a marker in the branch the analysis
 /// takes and the program does not (`analyze::lemma::QuantifiedUse` reads it).
 fn expand_quantified_proof(closure: &syn::ExprClosure) -> syn::Result<TokenStream2> {
@@ -243,7 +276,7 @@ fn expand_quantified_proof(closure: &syn::ExprClosure) -> syn::Result<TokenStrea
     let syn::Expr::Call(call) = &*closure.body else {
         return Err(syn::Error::new_spanned(
             &closure.body,
-            "the body of `forall` in `proof!` is a call of a lemma, `lemma(args)`",
+            "the body of `forall` in `use_lemma!` is a call of a lemma, `lemma(args)`",
         ));
     };
     let names: Vec<&syn::Ident> = binders.iter().map(|(name, _)| name).collect();
@@ -259,7 +292,7 @@ fn expand_quantified_proof(closure: &syn::ExprClosure) -> syn::Result<TokenStrea
             return Err(syn::Error::new_spanned(
                 arg,
                 format!(
-                    "an argument of a lemma in `proof!(forall(..))` is a quantified value itself \
+                    "an argument of a lemma in `use_lemma!(forall(..))` is a quantified value itself \
                      or names none; this one uses `{name}`"
                 ),
             ));
@@ -291,13 +324,13 @@ fn closure_binders(closure: &syn::ExprClosure) -> syn::Result<Vec<(syn::Ident, s
     if closure.inputs.is_empty() {
         return Err(syn::Error::new_spanned(
             closure,
-            "`forall` in `proof!` binds at least one value; write `proof!(lemma(args))` otherwise",
+            "`forall` in `use_lemma!` binds at least one value; write `use_lemma!(lemma(args))` otherwise",
         ));
     }
     if !matches!(closure.output, syn::ReturnType::Default) {
         return Err(syn::Error::new_spanned(
             &closure.output,
-            "the closure of `forall` in `proof!` has no return type",
+            "the closure of `forall` in `use_lemma!` has no return type",
         ));
     }
     closure
@@ -318,7 +351,7 @@ fn closure_binders(closure: &syn::ExprClosure) -> syn::Result<Vec<(syn::Ident, s
                 }
                 _ => Err(syn::Error::new_spanned(
                     pat,
-                    "a value `forall` binds in `proof!` is named by a plain identifier",
+                    "a value `forall` binds in `use_lemma!` is named by a plain identifier",
                 )),
             }
         })

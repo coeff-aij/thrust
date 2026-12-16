@@ -13,7 +13,6 @@ impl Model for S {
     type Ty = ();
 }
 
-#[thrust_macros::context]
 impl Inc for S {
     #[thrust_macros::requires(x < 100)]
     #[thrust_macros::ensures(result == x + 1)]

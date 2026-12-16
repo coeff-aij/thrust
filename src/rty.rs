@@ -1341,20 +1341,7 @@ where
     }
 }
 
-/// An underlying type of a refinement type.
-/// Whether the unsigned-fact check mode is on (`THRUST_CHECK_UINT_FACTS` set).
-///
-/// A value of [`Type::UInt`] is assumed non-negative, and the places where a value may leave the
-/// range are checked: a subtraction without overflow checks, a ghost term, an integer that becomes
-/// an unsigned value. The mode also checks the result of the other unsigned arithmetic operations,
-/// which stays in range by arithmetic, so that every place that makes an unsigned value is checked
-/// once; an obligation that fails points at a place that should be checked by default.
-pub fn check_uint_facts_mode() -> bool {
-    static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| std::env::var_os("THRUST_CHECK_UINT_FACTS").is_some())
-}
-
-/// How the range of a value of a Rust integer type is used (`THRUST_INT_RANGE`): `[0, 2^w)` for
+/// How the range of a value of a Rust integer type is used (`THRUST_CHECK_OVERFLOW`): `[0, 2^w)` for
 /// an unsigned type of `w` bits, `[-2^(w-1), 2^(w-1))` for a signed one. Without it only the lower
 /// bound of an unsigned value is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1372,20 +1359,22 @@ pub enum IntRange {
     All,
 }
 
-pub fn int_range_mode() -> IntRange {
+pub fn check_overflow_mode() -> IntRange {
     static MODE: std::sync::OnceLock<IntRange> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("THRUST_INT_RANGE").as_deref() {
+    *MODE.get_or_init(|| match std::env::var("THRUST_CHECK_OVERFLOW").as_deref() {
         Err(_) => IntRange::Off,
         Ok("conversions") => IntRange::Conversions,
         Ok("all") => IntRange::All,
-        Ok(other) => panic!("THRUST_INT_RANGE: expected `conversions` or `all`, got `{other}`"),
+        Ok(other) => {
+            panic!("THRUST_CHECK_OVERFLOW: expected `conversions` or `all`, got `{other}`")
+        }
     })
 }
 
-/// The range `[min, end)` of an integer of `width` bits, when [`int_range_mode`] is on and the type
+/// The range `[min, end)` of an integer of `width` bits, when [`check_overflow_mode`] is on and the type
 /// has a width.
 pub fn int_range(signed: bool, width: Option<u32>) -> Option<(BigInt, BigInt)> {
-    if int_range_mode() == IntRange::Off {
+    if check_overflow_mode() == IntRange::Off {
         return None;
     }
     let width = width?;
@@ -1511,8 +1500,9 @@ fn char_seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
 /// `value` but for the elements of a sequence: through tuples, pointers (the current and final
 /// values of a `&mut`), the payloads of enums, each variant's as `is_C(v) => facts(sel_C(v))`, and
 /// the elements of sequences, as `forall k. 0 <= k < len(v) => facts(v[k])`. `Ok(None)` when it
-/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them in every
-/// mode, as every value of `ty` has them; the enums of `ty` are registered (`defs`).
+/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them, and is
+/// rejected where this is an error ([`binder_facts_formula`]); the enums of `ty` are registered
+/// (`defs`).
 ///
 /// An enum met again inside its own payload, or nested past [`ENUM_NESTING_LIMIT`], cannot be
 /// followed by a finite formula: when a `char` is in it, the error names it, as
@@ -1703,32 +1693,14 @@ fn holds_char(
     }
 }
 
-/// The range of a value `x` of the integer type `ty` as a formula, when [`int_range`] is in use for
-/// `ty`; `None` otherwise.
-pub fn int_range_formula<T, V>(ty: &Type<T>, x: chc::Term<V>) -> Option<chc::Formula<V>>
-where
-    V: Clone,
-{
-    let (signed, width) = match ty {
-        Type::Int(width) => (true, *width),
-        Type::UInt(width) => (false, *width),
-        _ => return None,
-    };
-    int_range(signed, width)?;
-    int_range_atoms(ty, x)?
-        .into_iter()
-        .map(chc::Formula::Atom)
-        .reduce(chc::Formula::and)
-}
-
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
-/// every value of `ty` when [`int_range_mode`] is on, and only those of the `char`s it holds when it
+/// every value of `ty` when [`check_overflow_mode`] is on, and only those of the `char`s it holds when it
 /// is off, as [`enum_payload_facts`] states them; `None` when there are none.
 pub fn int_range_type_facts<FV>(ty: &Type<FV>, defs: &dyn EnumDefProvider) -> Option<Refinement<FV>>
 where
     FV: chc::Var,
 {
-    if int_range_mode() != IntRange::Off {
+    if check_overflow_mode() != IntRange::Off {
         return Some(RefinedType::unrefined(ty.clone()).formula_with(Some(defs)));
     }
     // The refinements inside `ty` are the place's own, not facts of its type.
@@ -1743,7 +1715,7 @@ pub type QuantifiedVars = Vec<(chc::UserQuantifiedVarId, chc::Sort)>;
 
 /// The facts [`RefinedType::formula_with`] states of every value of `ty`, as a formula about
 /// `value`: the ranges of its integers through tuples, pointers, sequences and enum payloads when
-/// [`int_range_mode`] is on, and `0 <=` of the unsigned integers `ty` holds through tuples,
+/// [`check_overflow_mode`] is on, and `0 <=` of the unsigned integers `ty` holds through tuples,
 /// pointers and sequences when it is off; and in every mode the code points of its `char`s. `None`
 /// when there are none.
 ///
@@ -1908,10 +1880,10 @@ impl<'a> FactsCx<'a> {
     }
 
     /// Whether the facts of the integers at the position are stated: everywhere when
-    /// [`int_range_mode`] is on, and outside enum payloads when it is off, unless only those of
+    /// [`check_overflow_mode`] is on, and outside enum payloads when it is off, unless only those of
     /// `char`s are. Those of a `char` are stated everywhere.
     fn states_int_facts(&self) -> bool {
-        !self.chars_only && (int_range_mode() != IntRange::Off || self.enclosing.is_empty())
+        !self.chars_only && (check_overflow_mode() != IntRange::Off || self.enclosing.is_empty())
     }
 }
 
@@ -2074,20 +2046,36 @@ where
     }
 }
 
-/// The values a quantifier's binder of type `ty` ranges over, as a formula about `value`: the
-/// range of an integer type in use, and the length of an array, also through tuples and pointers,
-/// so that the binder's domain is the type's, as a binding's is. `None` when the type has none.
-/// The code points of a binder's `char`s are stated by [`char_domain_formula`], which also follows
-/// enums and sequences.
-pub fn binder_domain<V>(ty: &Type<Closed>, value: chc::Term<V>) -> Option<chc::Formula<V>>
+/// The values a variable an annotation's `forall` or `exists` binds at type `ty` ranges over, as
+/// a formula about `value`, with the variables it states as existentials (the payloads of enums).
+/// With [`check_overflow_mode`] on, they are the facts of every value of `ty`
+/// ([`int_range_type_formula`]), which values have in enum payloads too. With it off, a value's
+/// enum payloads have no facts of their integers, so a variable matched against one (`exists(|x|
+/// r == Ok(x))`, `forall(|i| r == Some(i) ==> ..)`) ranges over every integer, and only the
+/// lengths of arrays, through tuples and pointers, and the code points of `char`s
+/// ([`char_domain_formula`]) are stated. An error names an enum whose `char`s cannot be stated.
+pub fn binder_facts_formula<V>(
+    ty: &Type<Closed>,
+    value: chc::Term<V>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> Result<Option<(QuantifiedVars, chc::Formula<V>)>, Type<Closed>>
 where
-    V: Clone,
+    V: chc::Var,
 {
-    if let Some(range) = int_range_formula(ty, value.clone()) {
-        return Some(range);
+    // With the option on, the facts below state the code points too, so `chars` is computed only
+    // for its error.
+    let chars = char_domain_formula(ty, value.clone(), defs)?;
+    if check_overflow_mode() != IntRange::Off {
+        return Ok(int_range_type_formula(ty, value, fresh, defs));
     }
-    let guard = facts_guard(ty, value, false)?;
-    Some(chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))))
+    let lengths = facts_guard(ty, value, false)
+        .map(|guard| chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))));
+    let facts = match (lengths, chars) {
+        (Some(lengths), Some(chars)) => Some(lengths.and(chars)),
+        (lengths, chars) => lengths.or(chars),
+    };
+    Ok(facts.map(|facts| (Vec::new(), facts)))
 }
 
 /// A value of `ty` that has the facts of its type (`type_fact_checks`), for the value of a logic
@@ -2207,7 +2195,7 @@ fn enum_value<V: Clone>(
 }
 
 /// The facts of the payloads of a value of the enum type `ty` when `cx` has the definitions, for each
-/// variant whose fields have facts: all of them when [`int_range_mode`] is on, and those of the
+/// variant whose fields have facts: all of them when [`check_overflow_mode`] is on, and those of the
 /// `char`s when it is off ([`FactsCx::states_int_facts`]). Assumed:
 /// `exists f. discr(v) = d => v = C(f) && facts(f)`, quantifier-free in a clause body; where the
 /// variant is the value's, `f` is its payload, and elsewhere the implication holds for any `f`.
@@ -2226,7 +2214,7 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         return Refinement::top();
     };
     let enum_ty = Type::Enum(ty.clone());
-    if int_range_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
+    if check_overflow_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
         return Refinement::top();
     }
     if cx.enclosing.contains(ty) || cx.enclosing.len() >= ENUM_NESTING_LIMIT {
@@ -2326,15 +2314,15 @@ fn enum_payload_var(depth: usize, field: usize) -> chc::UserQuantifiedVarId {
 }
 
 /// Whether the payloads of the enum type `ty` have facts to state: those of [`has_range_facts`]
-/// when [`int_range_mode`] is on, and only those of a `char` when it is off.
+/// when [`check_overflow_mode`] is on, and only those of a `char` when it is off.
 pub(super) fn has_payload_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
-    if int_range_mode() == IntRange::Off {
+    if check_overflow_mode() == IntRange::Off {
         return holds_char(ty, defs, &mut Vec::new());
     }
     has_range_facts(ty, defs, &mut Vec::new())
 }
 
-/// Whether a value of `ty` has facts: an integer with facts under [`int_range_mode`], a `char`, or an
+/// Whether a value of `ty` has facts: an integer with facts under [`check_overflow_mode`], a `char`, or an
 /// array of a fixed length, through tuples, pointers, sequences and enum payloads; an integer in an
 /// enum's payload has none when the mode is off ([`FactsCx::states_int_facts`]), nor does an enum
 /// whose definition is not registered ([`EnumDefProvider::has_enum_def`]). An enum met again on the
@@ -2361,7 +2349,7 @@ fn has_facts_within(
     match ty {
         // `visited` holds the enums whose payloads enclose the position.
         Type::Int(_) | Type::UInt(_)
-            if int_range_mode() == IntRange::Off && !visited.is_empty() =>
+            if check_overflow_mode() == IntRange::Off && !visited.is_empty() =>
         {
             false
         }
@@ -2381,7 +2369,9 @@ fn has_facts_within(
             .args
             .iter()
             .any(|arg| has_facts_within(&arg.ty, defs, visited, in_elem)),
-        Type::Enum(ty) if int_range_mode() == IntRange::Off && !defs.has_enum_def(&ty.symbol) => {
+        Type::Enum(ty)
+            if check_overflow_mode() == IntRange::Off && !defs.has_enum_def(&ty.symbol) =>
+        {
             false
         }
         Type::Enum(ty) => {
@@ -2402,18 +2392,18 @@ fn has_facts_within(
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type<T> {
     /// An integer, with the width in bits of the signed Rust type it comes from; the model type
-    /// `Int` and the unbounded results of arithmetic have none. When [`int_range_mode`] is on, a
+    /// `Int` and the unbounded results of arithmetic have none. When [`check_overflow_mode`] is on, a
     /// value of a type with a width is in [`int_range`], as for [`Type::UInt`].
     Int(Option<u32>),
     /// An integer of an unsigned type, with the width in bits of the Rust type it comes from; the
     /// model type `UInt` has none. Every value of it is non-negative, and below `2^width` when
-    /// [`int_range_mode`] is on: the facts are assumed wherever such a value is in the environment
+    /// [`check_overflow_mode`] is on: the facts are assumed wherever such a value is in the environment
     /// (see [`RefinedType::formula`]) and are checked only where a value may leave the range
     /// (subtraction without overflow checks, an integer that becomes an unsigned value, and in
     /// [`IntRange::All`] the arithmetic operations).
     UInt(Option<u32>),
     /// A `char`, modelled as its code point. Every value of it is a Unicode scalar value
-    /// ([`char_code_point_formula`]), in every [`int_range_mode`], as every value of a
+    /// ([`char_code_point_formula`]), in every [`check_overflow_mode`], as every value of a
     /// [`Type::UInt`] is non-negative: no arithmetic makes a `char`, and the only cast to it is
     /// from `u8`. The fact is assumed wherever such a value is in the environment and checked of a
     /// value made from a logical term ([`type_fact_checks`]).
@@ -3296,10 +3286,11 @@ impl<FV> Refinement<FV> {
     }
 
     pub fn subst_ty_params_in_sorts<T>(&mut self, subst: &TypeParamSubst<T>) {
+        let mut visitor = SubstTypeParams(subst);
         for sort in &mut self.existentials {
-            subst_ty_params_in_sort(sort, subst);
+            chc::VisitMut::<RefinedTypeVar<FV>>::visit_sort(&mut visitor, sort);
         }
-        subst_ty_params_in_body(&mut self.body, subst);
+        chc::walk_body(&mut visitor, &mut self.body);
     }
 }
 
@@ -3785,99 +3776,19 @@ impl RefinedType<Closed> {
     }
 }
 
-/// Substitutes type parameters in a sort.
-fn subst_ty_params_in_sort<T>(sort: &mut chc::Sort, subst: &TypeParamSubst<T>) {
-    if let chc::Sort::Param(idx) = sort {
-        let type_param_idx = TypeParamIdx::from_usize(*idx);
-        if let Some(rty) = subst.get(type_param_idx) {
-            *sort = rty.ty.to_sort();
-        }
-        return;
-    }
-    for s in sort.children_mut() {
-        subst_ty_params_in_sort(s, subst);
-    }
-}
+/// Replaces the type parameters a substitution maps, in every sort of a constraint.
+struct SubstTypeParams<'a, T>(&'a TypeParamSubst<T>);
 
-/// Substitutes type parameters in all sorts appearing in a body.
-fn subst_ty_params_in_body<T, V>(body: &mut chc::Body<V>, subst: &TypeParamSubst<T>) {
-    for atom in &mut body.atoms {
-        subst_ty_params_in_atom(atom, subst);
-    }
-    subst_ty_params_in_formula(&mut body.formula, subst);
-}
-
-/// Substitutes type parameters in all sorts appearing in an atom.
-fn subst_ty_params_in_atom<T, V>(atom: &mut chc::Atom<V>, subst: &TypeParamSubst<T>) {
-    if let Some(guard) = &mut atom.guard {
-        subst_ty_params_in_formula(guard, subst);
-    }
-    for term in &mut atom.args {
-        subst_ty_params_in_term(term, subst);
-    }
-}
-
-/// Substitutes type parameters in all sorts appearing in a formula.
-fn subst_ty_params_in_formula<T, V>(formula: &mut chc::Formula<V>, subst: &TypeParamSubst<T>) {
-    match formula {
-        chc::Formula::Atom(atom) => subst_ty_params_in_atom(atom, subst),
-        chc::Formula::Exists(vars, _) | chc::Formula::Forall(vars, _) => {
-            for (_, sort) in vars {
-                subst_ty_params_in_sort(sort, subst);
+impl<T, V> chc::VisitMut<V> for SubstTypeParams<'_, T> {
+    fn visit_sort(&mut self, sort: &mut chc::Sort) {
+        if let chc::Sort::Param(idx) = sort {
+            let type_param_idx = TypeParamIdx::from_usize(*idx);
+            if let Some(rty) = self.0.get(type_param_idx) {
+                *sort = rty.ty.to_sort();
             }
+            return;
         }
-        chc::Formula::Not(_)
-        | chc::Formula::And(_)
-        | chc::Formula::Or(_)
-        | chc::Formula::Implies(..) => {}
-    }
-    for f in formula.subformulas_mut() {
-        subst_ty_params_in_formula(f, subst);
-    }
-}
-
-/// Substitutes type parameters in all sorts appearing in a term.
-fn subst_ty_params_in_term<T, V>(term: &mut chc::Term<V>, subst: &TypeParamSubst<T>) {
-    match term {
-        chc::Term::DatatypeSelector(sel, _) => {
-            for arg in sel.sort.args_mut() {
-                subst_ty_params_in_sort(arg, subst);
-            }
-            subst_ty_params_in_sort(&mut sel.field, subst);
-        }
-        chc::Term::UserDefinedFn(_, sort, _)
-        | chc::Term::SeqEmpty(sort)
-        | chc::Term::UserQuantifiedVar(sort, _)
-        | chc::Term::ArrayLambda(_, sort, _) => subst_ty_params_in_sort(sort, subst),
-        chc::Term::ArrayEmpty(s1, s2) => {
-            subst_ty_params_in_sort(s1, subst);
-            subst_ty_params_in_sort(s2, subst);
-        }
-        chc::Term::DatatypeCtor(s, _, _) => {
-            for arg in s.args_mut() {
-                subst_ty_params_in_sort(arg, subst);
-            }
-        }
-        chc::Term::Null
-        | chc::Term::ForallDefault(_)
-        | chc::Term::Var(_)
-        | chc::Term::Bool(_)
-        | chc::Term::Int(_)
-        | chc::Term::String(_)
-        | chc::Term::Box(_)
-        | chc::Term::Mut(..)
-        | chc::Term::BoxCurrent(_)
-        | chc::Term::MutCurrent(_)
-        | chc::Term::MutFinal(_)
-        | chc::Term::App(..)
-        | chc::Term::Tuple(_)
-        | chc::Term::TupleProj(..)
-        | chc::Term::DatatypeDiscr(..)
-        | chc::Term::ForallFn(..)
-        | chc::Term::IntToBitVec { .. } => {}
-    }
-    for t in term.subterms_mut() {
-        subst_ty_params_in_term(t, subst);
+        chc::walk_sort::<V, _>(self, sort);
     }
 }
 

@@ -14,7 +14,6 @@ impl Model for Big {
     type Ty = Big;
 }
 
-#[thrust_macros::context]
 impl From<Small> for Big {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result.0 == e.0)]

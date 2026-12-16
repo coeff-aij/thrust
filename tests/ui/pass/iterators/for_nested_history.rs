@@ -6,11 +6,11 @@
 // is conjoined at the heads of the loops inside it: the annotated one, whose written invariant
 // cannot name the outer ghosts, and the one left to inference.
 
+use thrust_macros::{ensures, requires};
 use core::ops::Range;
 
-#[thrust_macros::context]
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result >= 0)]
+#[requires(n >= 0)]
+#[ensures(result >= 0)]
 fn f(n: i64) -> i64 {
     let mut c = 0;
     for _i in 0..n {

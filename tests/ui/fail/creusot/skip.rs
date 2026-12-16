@@ -12,6 +12,7 @@
 // entry, `old!(self)`. Creusot's third invariant
 // and the `resolve` of the skipped items in `completed` and `produces` have no counterpart: Thrust
 // has no `resolve` predicate (fork issue #156).
+use thrust_macros::predicate;
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, Ghost, Model};
 
@@ -28,51 +29,56 @@ impl<I: Model> Model for Skip<I> {
     type Ty = Skip<<I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<I> Iterator for Skip<I>
 where
     I: Iterator,
 {
     type Item = I::Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (!self).n == 0
-            && exists(|s: Seq<<Self::Item as Model>::Ty>| exists(|i: <I as Model>::Ty|
+        && exists(|s: Seq<<Self::Item as Model>::Ty>|
+            exists(|i: <I as Model>::Ty|
                 s.len() <= (*self).n
-                    && I::produces((*self).iter, s, i)
-                    && I::completed(Mut::new(i, (!self).iter))))
+                && I::produces((*self).iter, s, i)
+                && I::completed(Mut::new(i, (!self).iter))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         (visited.len() == 0 && self == o)
-            || (o.n == 0
-                && visited.len() > 0
-                && exists(|s: Seq<<Self::Item as Model>::Ty>|
-                    s.len() == self.n
-                        && I::produces(self.iter, s.concat(visited), o.iter)))
+        || (o.n == 0
+            && visited.len() > 0
+            && exists(|s: Seq<<Self::Item as Model>::Ty>|
+                s.len() == self.n && I::produces(self.iter, s.concat(visited), o.iter)))
     }
 
     fn next(&mut self) -> Option<I::Item> {
         let old_self = thrust_macros::ghost!(|self: &mut Self| -> Self { *self });
         let mut n = std::mem::take(&mut self.n);
-        let mut skipped = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { Seq::empty() });
+        let mut skipped = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+            Seq::empty()
+        });
         loop {
-            thrust_macros::invariant!(
-                |self: &mut Self, n: usize, old_self: Ghost<Self>, skipped: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, old!(self): &mut Self|
-                    skipped.len() + n == old_self.n
-                        && I::produces(old_self.iter, skipped, (*self).iter)
-                        && (*self).n == 0
-                        && I::invariant((*self).iter)
-                        && !self == !old!(self)
-                        && old_self == *old!(self)
-            );
+            thrust_macros::invariant!(|
+                self: &mut Self,
+                n: usize,
+                old_self: Ghost<Self>,
+                skipped: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
+                old!(self): &mut Self
+            |
+                skipped.len() + n == old_self.n
+                && I::produces(old_self.iter, skipped, (*self).iter)
+                && (*self).n == 0
+                && I::invariant((*self).iter)
+                && !self == !old!(self)
+                && old_self == *old!(self));
             let r = self.iter.next();
             // Unsat: one item fewer is skipped.
             if n <= 1 || r.is_none() {

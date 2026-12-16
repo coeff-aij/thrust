@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::ghost;
 use thrust_models::Model;
 // A generic enum's field fixed in its definition (the second of `W::A`), at an instance: under the
 // guard the ghost term puts `2^64` there; the expected error is the obligation on the term.
@@ -23,9 +24,7 @@ fn take(g: Ghost<W<UIntN<8>>>) {
 #[thrust::callable]
 fn f(x: usize, y: u8) {
     if x == 0 {
-        let g = thrust_macros::ghost!(|x: usize, y: u8| -> W<UIntN<8>> {
-            W::A(y, x + 18446744073709551616u128)
-        });
+        let g = ghost!(|x: usize, y: u8| -> W<UIntN<8>> { W::A(y, x + 18446744073709551616u128) });
         take(g);
         // Keeps `y` live up to the ghost term, which reads it.
         let z = y;

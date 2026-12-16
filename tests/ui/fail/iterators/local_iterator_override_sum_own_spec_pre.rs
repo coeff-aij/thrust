@@ -1,0 +1,100 @@
+//@error-in-other-file: Unsat
+//@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+
+// `local_iterator_override_sum_own_spec` (pass) with an own spec whose precondition std.rs's
+// `sum` contract does not imply.
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::{exists, forall, Model, model::{Int, Mut, Seq}};
+#[derive(PartialEq)]
+struct Up {
+    n: usize,
+}
+
+impl Model for Up {
+    type Ty = Up;
+}
+
+impl Iterator for Up {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.n < 3 {
+            let x = self.n;
+            self.n += 1;
+            Some(x)
+        } else {
+            None
+        }
+    }
+
+    fn sum<S: std::iter::Sum<usize>>(self) -> S {
+        S::sum(self)
+    }
+}
+
+impl IteratorSpec for Up {
+    #[predicate]
+    fn inv(self) -> bool {
+        self.n <= 3
+    }
+
+    #[predicate]
+    fn produces(self, visited: Vec<usize>, o: Self) -> bool {
+        self.n <= o.n && o.n <= 3
+        && visited.len() == o.n - self.n
+        && forall(|i: Int| { !(0 <= i && i < visited.len()) || visited[i] == self.n + i })
+    }
+
+    #[predicate]
+    fn completed(&mut self) -> bool {
+        (*self).n >= 3 && *self == !self
+    }
+
+    fn produces_refl(a: &Self) {}
+    fn produces_trans(
+        a: &Self,
+        ab: Seq<<usize as Model>::Ty>,
+        b: &Self,
+        bc: Seq<<usize as Model>::Ty>,
+        c: &Self,
+    ) {
+    }
+}
+
+#[thrust::extern_spec_fn]
+#[requires(I::inv(it))]
+#[ensures(exists(|prod: Seq<<usize as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
+    I::produces(it, prod, done)
+    && I::completed(Mut::new(done, fin))
+    && result == seq_sum(prod, prod.len())))]
+fn _extern_spec_usize_sum<I>(it: I) -> usize
+where
+    I: IteratorSpec<Item = usize>,
+{
+    <usize as std::iter::Sum<usize>>::sum(it)
+}
+
+#[thrust::extern_spec_fn]
+#[requires(it.n == 0)]
+#[ensures(exists(|prod: Seq<<usize as Model>::Ty>, done: Up, fin: Up|
+    <Up as IteratorSpec>::produces(it, prod, done)
+    && <Up as IteratorSpec>::completed(Mut::new(done, fin))
+    && result == seq_sum(prod, prod.len())))]
+fn _extern_spec_up_sum(it: Up) -> usize {
+    <Up as Iterator>::sum::<usize>(it)
+}
+
+#[requires(I::inv(it))]
+#[ensures(exists(|prod: Seq<<usize as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
+    I::produces(it, prod, done)
+    && I::fold_completed(Mut::new(done, fin))
+    && result == seq_sum(prod, prod.len())))]
+fn sum_all<I: IteratorSpec<Item = usize>>(it: I) -> usize {
+    it.sum()
+}
+
+fn main() {
+    let s = sum_all(Up { n: 0 });
+    assert!(s == 3);
+}

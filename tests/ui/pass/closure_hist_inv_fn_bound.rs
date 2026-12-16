@@ -4,8 +4,9 @@
 
 // At a type parameter bounded by `Fn`, `hist_inv!` is the equality of states, as no call
 // changes an `Fn` closure.
-#[thrust_macros::requires(thrust_macros::hist_inv!(f, g))]
-#[thrust_macros::ensures(f == g)]
+use thrust_macros::{ensures, requires};
+#[requires(thrust_macros::hist_inv!(f, g))]
+#[ensures(f == g)]
 fn same<F: Fn() -> i64>(f: F, g: F) {}
 
 fn main() {}

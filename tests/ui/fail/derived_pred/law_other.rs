@@ -6,15 +6,15 @@
 // inherits it with `ok` true: the law, checked for `Unit`, and `next`'s rule contradict each
 // other whatever relation is inferred, since the derived predicate depends on no forall predicate
 // and so cannot be chosen after `ok`.
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -28,7 +28,7 @@ impl Model for Small {
     type Ty = Small;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Small {
     type Item = isize;
 
@@ -43,13 +43,12 @@ impl Iter for Small {
     }
 }
 
-#[thrust_macros::context]
 trait Other {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::ok(*a) ==> !Small::produces(*r, k))]
+    #[law]
+    #[ensures(Self::ok(*a) ==> !Small::produces(*r, k))]
     fn nothing(a: &Self, r: &Small, k: isize) {}
 }
 
@@ -60,16 +59,15 @@ impl Model for Unit {
     type Ty = Unit;
 }
 
-#[thrust_macros::context]
 impl Other for Unit {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         true
     }
 }
 
-#[thrust_macros::requires(T::ok(*t))]
-#[thrust_macros::ensures(!Small::produces(*r, k))]
+#[requires(T::ok(*t))]
+#[ensures(!Small::produces(*r, k))]
 fn g<T: Other + Model>(t: &T, r: &Small, k: isize) where <T as Model>::Ty: Model<Ty = <T as Model>::Ty> {}
 
 fn main() {

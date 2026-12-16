@@ -2,79 +2,76 @@
 
 use super::*;
 
-fn unbox_term<V>(term: Term<V>) -> Term<V> {
-    let term = match term {
-        Term::Box(t) | Term::BoxCurrent(t) => return unbox_term(*t),
-        Term::ArrayEmpty(s1, s2) => Term::ArrayEmpty(unbox_sort(s1), unbox_sort(s2)),
-        Term::SeqEmpty(s) => Term::SeqEmpty(unbox_sort(s)),
-        Term::DatatypeCtor(s1, s2, args) => Term::DatatypeCtor(unbox_datatype_sort(s1), s2, args),
-        Term::DatatypeSelector(sel, arg) => {
-            let sel = Selector {
-                sort: unbox_datatype_sort(sel.sort),
-                field: unbox_sort(sel.field),
-                ..*sel
-            };
-            Term::DatatypeSelector(Box::new(sel), arg)
-        }
-        Term::UserDefinedFn(symbol, sort, args) => {
-            Term::UserDefinedFn(symbol, unbox_sort(sort), args)
-        }
-        Term::ForallFn(pred, args) => Term::ForallFn(unbox_forall_pred_var_def(pred), args),
-        Term::UserQuantifiedVar(sort, var) => Term::UserQuantifiedVar(unbox_sort(sort), var),
-        Term::ArrayLambda(var, sort, t) => Term::ArrayLambda(var, unbox_sort(sort), t),
-        term @ (Term::Null
-        | Term::ForallDefault(_)
-        | Term::Var(_)
-        | Term::Bool(_)
-        | Term::Int(_)
-        | Term::String(_)
-        | Term::Mut(..)
-        | Term::MutCurrent(_)
-        | Term::MutFinal(_)
-        | Term::App(..)
-        | Term::Tuple(_)
-        | Term::TupleProj(..)
-        | Term::DatatypeDiscr(..)
-        | Term::IntToBitVec { .. }) => term,
-    };
-    term.map_subterms(unbox_term)
-}
+/// Removes `Box` sorts and `Box`/`BoxCurrent` terms.
+struct Unbox;
 
-fn unbox_matcher_pred(pred: MatcherPred) -> Pred {
-    let MatcherPred {
-        datatype_symbol,
-        datatype_args,
-    } = pred;
-    let datatype_args = datatype_args.into_iter().map(unbox_sort).collect();
-    Pred::Matcher(MatcherPred {
-        datatype_symbol,
-        datatype_args,
-    })
-}
+impl<V> VisitMut<V> for Unbox {
+    fn visit_term(&mut self, term: &mut Term<V>) {
+        match term {
+            Term::Box(t) | Term::BoxCurrent(t) => {
+                let inner = std::mem::replace(&mut **t, Term::Null);
+                *term = inner;
+                self.visit_term(term);
+                return;
+            }
+            Term::ForallFn(pred, _) => unbox_forall_pred(pred),
+            Term::Null
+            | Term::ForallDefault(_)
+            | Term::Var(_)
+            | Term::Bool(_)
+            | Term::Int(_)
+            | Term::String(_)
+            | Term::Mut(..)
+            | Term::MutCurrent(_)
+            | Term::MutFinal(_)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(_)
+            | Term::Tuple(_)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..) => {}
+        }
+        walk_term(self, term);
+    }
 
-fn unbox_pred(pred: Pred) -> Pred {
-    match pred {
-        Pred::Known(pred) => Pred::Known(pred),
-        Pred::Var(pred) => Pred::Var(pred),
-        Pred::Matcher(pred) => unbox_matcher_pred(pred),
-        Pred::UserDefined(pred) => Pred::UserDefined(pred),
-        Pred::ForallPred(pred) => Pred::ForallPred(unbox_forall_pred_var_def(pred)),
-        Pred::Tester(ctor) => Pred::Tester(ctor),
+    fn visit_atom(&mut self, atom: &mut Atom<V>) {
+        unbox_pred(&mut atom.pred);
+        walk_atom(self, atom);
+    }
+
+    fn visit_sort(&mut self, sort: &mut Sort) {
+        unbox_sort_in_place(sort);
     }
 }
 
-fn unbox_atom<V>(atom: Atom<V>) -> Atom<V> {
-    let Atom { guard, pred, args } = atom;
-    let guard = guard.map(|fo| Box::new(unbox_formula(*fo)));
-    let pred = unbox_pred(pred);
-    let args = args.into_iter().map(unbox_term).collect();
-    Atom { guard, pred, args }
+fn unbox_term<V>(mut term: Term<V>) -> Term<V> {
+    Unbox.visit_term(&mut term);
+    term
 }
 
-fn unbox_datatype_sort(sort: DatatypeSort) -> DatatypeSort {
-    let DatatypeSort { symbol, args } = sort;
-    let args = args.into_iter().map(unbox_sort).collect();
-    DatatypeSort { symbol, args }
+fn unbox_forall_pred(pred: &mut ForallPred) {
+    let sorts = pred.type_parameters.iter_mut().chain(&mut pred.params);
+    for sort in sorts.chain([&mut pred.result]) {
+        unbox_sort_in_place(sort);
+    }
+}
+
+fn unbox_pred(pred: &mut Pred) {
+    match pred {
+        Pred::Known(_) | Pred::Var(_) | Pred::UserDefined(_) | Pred::Tester(_) => {}
+        Pred::Matcher(MatcherPred { datatype_args, .. }) => {
+            for sort in datatype_args {
+                unbox_sort_in_place(sort);
+            }
+        }
+        Pred::ForallPred(pred) => unbox_forall_pred(pred),
+    }
 }
 
 pub fn unbox_sort(sort: Sort) -> Sort {
@@ -95,49 +92,18 @@ pub fn unbox_sort(sort: Sort) -> Sort {
     }
 }
 
-pub fn unbox_formula<V>(formula: Formula<V>) -> Formula<V> {
-    let formula = match formula {
-        Formula::Atom(atom) => return Formula::Atom(unbox_atom(atom)),
-        Formula::Exists(vars, fo) => Formula::Exists(unbox_quantified_vars(vars), fo),
-        Formula::Forall(vars, fo) => Formula::Forall(unbox_quantified_vars(vars), fo),
-        formula @ (Formula::Not(_) | Formula::And(_) | Formula::Or(_) | Formula::Implies(..)) => {
-            formula
-        }
-    };
-    formula.map_subformulas(unbox_formula)
+fn unbox_sort_in_place(sort: &mut Sort) {
+    *sort = unbox_sort(std::mem::replace(sort, Sort::Null));
 }
 
-fn unbox_quantified_vars(
-    vars: Vec<(UserQuantifiedVarId, Sort)>,
-) -> Vec<(UserQuantifiedVarId, Sort)> {
-    vars.into_iter().map(|(v, s)| (v, unbox_sort(s))).collect()
+pub fn unbox_formula<V>(mut formula: Formula<V>) -> Formula<V> {
+    Unbox.visit_formula(&mut formula);
+    formula
 }
 
-fn unbox_body(body: Body) -> Body {
-    let Body { atoms, formula } = body;
-    let atoms = atoms.into_iter().map(unbox_atom).collect();
-    let formula = unbox_formula(formula);
-    Body { atoms, formula }
-}
-
-fn unbox_clause(clause: Clause) -> Clause {
-    let Clause {
-        vars,
-        head,
-        body,
-        debug_info,
-        origin,
-    } = clause;
-    let vars = vars.into_iter().map(unbox_sort).collect();
-    let head = unbox_atom(head);
-    let body = unbox_body(body);
-    Clause {
-        vars,
-        head,
-        body,
-        debug_info,
-        origin,
-    }
+fn unbox_clause(mut clause: Clause) -> Clause {
+    walk_clause(&mut Unbox, &mut clause);
+    clause
 }
 
 fn unbox_pred_var_def(pred_var_def: PredVarDef) -> PredVarDef {
@@ -219,16 +185,9 @@ fn unbox_user_defined_pred_def(user_defined_pred_def: UserDefinedPredDef) -> Use
     }
 }
 
-fn unbox_forall_pred_var_def(pred: ForallPred) -> ForallPred {
-    let type_parameters = pred.type_parameters.into_iter().map(unbox_sort).collect();
-    let params = pred.params.into_iter().map(unbox_sort).collect();
-    ForallPred {
-        inner: pred.inner,
-        type_arguments: pred.type_arguments,
-        type_parameters,
-        params,
-        result: unbox_sort(pred.result),
-    }
+fn unbox_forall_pred_var_def(mut pred: ForallPred) -> ForallPred {
+    unbox_forall_pred(&mut pred);
+    pred
 }
 
 /// Remove all `Box` sorts and `Box`/`BoxCurrent` terms from the system.

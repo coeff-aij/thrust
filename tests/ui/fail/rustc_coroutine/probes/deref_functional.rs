@@ -10,6 +10,8 @@
 
 // The fail twin: `end` does not require that `deref` is a function.
 
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use std::ops::Deref;
 use thrust_models::{exists, forall};
 
@@ -44,33 +46,35 @@ impl<'a> Deref for Layout<'a> {
     }
 }
 
-#[thrust_macros::predicate]
+#[predicate]
 fn deref_functional<'a, F: Deref<Target = &'a LayoutData> + Copy>() -> bool {
     forall(|x: F, d1: &&LayoutData, d2: &&LayoutData|
-        !(thrust_macros::post!(<F as Deref>::deref(&x), d1)
-            && thrust_macros::post!(<F as Deref>::deref(&x), d2))
-            || **d1 == **d2)
+        implies(
+            thrust_macros::post!(<F as Deref>::deref(&x), d1)
+            && thrust_macros::post!(<F as Deref>::deref(&x), d2),
+            **d1 == **d2
+        ))
 }
 
-#[thrust_macros::predicate]
+#[predicate]
 fn has_niche<'a, F: Deref<Target = &'a LayoutData> + Copy>(f: F) -> bool {
     exists(|d: &&LayoutData| thrust_macros::post!(<F as Deref>::deref(&f), d) && (**d).niche >= 0)
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(!result || has_niche::<F>(f))]
+#[requires(true)]
+#[ensures(result ==> has_niche::<F>(f))]
 fn start<'a, F: Deref<Target = &'a LayoutData> + Copy>(f: F) -> bool {
     (**f).niche >= 0
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(!has_niche::<F>(f) || result)]
+#[requires(true)]
+#[ensures(has_niche::<F>(f) ==> result)]
 fn end<'a, F: Deref<Target = &'a LayoutData> + Copy>(f: F) -> bool {
     (**f).niche >= 0
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn calculate(l: Layout) -> bool {
     end(l)
 }

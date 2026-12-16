@@ -1,19 +1,19 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
-#[thrust_macros::context]
 trait A {
-    #[thrust_macros::requires(Self::p(x))]
-    #[thrust_macros::ensures(Self::p(result))]
+    #[requires(Self::p(x))]
+    #[ensures(Self::p(result))]
     fn f(&self, x: i64) -> i64;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(x: i64) -> bool;
 }
 
-#[thrust_macros::requires(T::p(x))]
-#[thrust_macros::ensures(T::p(result))]
+#[requires(T::p(x))]
+#[ensures(T::p(result))]
 fn target<T: A>(a: &T, x: i64) -> i64 {
     let mut v = x;
     let mut i = 0;
@@ -32,13 +32,12 @@ impl Model for B {
     type Ty = B;
 }
 
-#[thrust_macros::context]
 impl A for B {
     fn f(&self, x: i64) -> i64{
         x
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn p(x: i64) -> bool {
         x > 0
     }

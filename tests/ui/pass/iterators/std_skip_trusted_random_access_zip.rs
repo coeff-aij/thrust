@@ -4,8 +4,9 @@
 
 // `Zip` over `TrustedRandomAccess` iterators reads their sizes, 0 for the `Skip` here, and takes
 // nothing from either: the closure, which never returns on 0, is not run.
+use thrust_macros::closure;
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(true),
         ensures(x != 0 && result == x),
         |x: i64| -> i64 { if x == 0 { loop {} } x },

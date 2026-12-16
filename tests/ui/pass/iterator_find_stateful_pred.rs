@@ -3,12 +3,13 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // As the fail twin, over one item: the predicate is called once.
+use thrust_macros::closure;
 fn main() {
     let mut v: Vec<u64> = Vec::new();
     v.push(1);
     let mut n = 0u64;
     let mut it = v.iter();
-    let m = it.find(thrust_macros::closure!(
+    let m = it.find(closure!(
         captures(n: &mut &mut u64),
         requires(*(*n) + 1 <= 1),
         ensures(*(!n) == *(*n) + 1 && !(!n) == !(*n) && !result),

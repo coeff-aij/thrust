@@ -2,9 +2,9 @@
 
 // `Invariant` is implemented only for a type of the crate: std's `Option::<i64>::is_some` returns
 // a `bool`, whose invariant std never keeps.
-#[thrust_macros::context]
+use thrust_macros::predicate;
 impl Invariant for bool { //~ ERROR: `Invariant` can be implemented only for a type defined in this crate
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self
     }

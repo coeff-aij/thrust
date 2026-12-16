@@ -5,7 +5,6 @@
 // A generic impl's method with a precondition of its own, which the trait's has to imply: a call
 // through the trait checks only the trait's.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Get {
     #[thrust_macros::requires(x > 0)]
     #[thrust_macros::ensures(true)]
@@ -21,7 +20,6 @@ where
     type Ty = (<T as Model>::Ty,);
 }
 
-#[thrust_macros::context]
 impl<T> Get for W<T>
 where
     T: Model,

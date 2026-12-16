@@ -2,8 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A generic impl method's spec bound, reached through a trait method called at a type parameter,
-// holds at the instance: `Good` implements `IteratorSpec`.
+// A generic impl method's spec bound is stated on its impl, the item whose where-clause a trait
+// impl's method takes, so rustc checks it at every instance, also one reached only through a trait
+// method called at a type parameter (`step`'s `it.next()` at `W<Good>`).
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Good;
@@ -20,19 +22,18 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }
@@ -55,7 +56,7 @@ impl<J: Model> Model for W<J> {
     type Ty = Option<<J as Model>::Ty>;
 }
 
-impl<J: Iterator<Item = i64> + Model> Iterator for W<J> {
+impl<J: Iterator<Item = i64> + IteratorSpec> Iterator for W<J> {
     type Item = i64;
 
     fn next(&mut self) -> Option<i64> {
@@ -66,19 +67,18 @@ impl<J: Iterator<Item = i64> + Model> Iterator for W<J> {
     }
 }
 
-#[thrust_macros::context]
-impl<J: Iterator<Item = i64> + Model> IteratorSpec for W<J> {
-    #[thrust_macros::predicate]
+impl<J: Iterator<Item = i64> + IteratorSpec> IteratorSpec for W<J> {
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         true
     }
@@ -95,9 +95,9 @@ impl<J: Iterator<Item = i64> + Model> IteratorSpec for W<J> {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(I::inv(*it))]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(I::inv(*it))]
+#[ensures(true)]
 fn step<I: IteratorSpec>(it: &mut I)
 where
     I::Item: Model,

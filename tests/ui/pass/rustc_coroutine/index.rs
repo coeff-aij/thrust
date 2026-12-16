@@ -15,6 +15,8 @@
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]
 
+use thrust_macros::{context, ensures, requires};
+use thrust_models::{FnParam, Model};
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -30,14 +32,13 @@ use case_study::USize;
 use rustc_index::bit_set::{BitMatrix, DenseBitSet, WordIter};
 use rustc_index::{Idx, IdxRange, IndexSlice, IndexVec};
 
-#[thrust_macros::context]
 impl<I: Idx, T> IndexVec<I, T> {
     // rustc reaches the elements through `Index<R: IntoSliceIdx<I, [T]>>` on
     // `IndexSlice`; that path is the part of stage 2 that waits on generic
     // slices, so the element read is spelled out on `IndexVec` here.
     #[inline]
-    #[thrust_macros::requires(forall(|i: USize| <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
-    #[thrust_macros::ensures(forall(|i: USize| <I as Idx>::index_is(index, i) ==> *result == (*self)[i]))]
+    #[requires(forall(|i: USize| <I as Idx>::index_is(index, i) ==> (0 <= i && i < (*self).len())))]
+    #[ensures(forall(|i: USize| <I as Idx>::index_is(index, i) ==> *result == (*self)[i]))]
     fn at(&self, index: I) -> &T {
         &self.raw[index.index()]
     }
@@ -45,10 +46,10 @@ impl<I: Idx, T> IndexVec<I, T> {
 
 // A read through `Index` on `IndexSlice`, as rustc's code reads `variant_fields[v]`: the call
 // that checks `IndexSlice::index`'s body against its extern specification.
-#[thrust_macros::context]
-#[thrust_macros::requires(<I as Idx>::index_logic(index) < (*slice).len())]
-#[thrust_macros::ensures(*result == (*slice)[<I as Idx>::index_logic(index)])]
-fn read_entry<I: Idx + thrust_models::Model, T: thrust_models::Model>(slice: &IndexSlice<I, T>, index: I) -> &T {
+#[context]
+#[requires(<I as Idx>::index_logic(index) < (*slice).len())]
+#[ensures(*result == (*slice)[<I as Idx>::index_logic(index)])]
+fn read_entry<I: Idx + Model, T: Model>(slice: &IndexSlice<I, T>, index: I) -> &T {
     &slice[index]
 }
 
@@ -59,23 +60,23 @@ fn read_entry<I: Idx + thrust_models::Model, T: thrust_models::Model>(slice: &In
 // `coroutine_saved_local_eligibility` needs of its `assignments` vector, and
 // what its `IndexVec::from_elem_n(Unassigned, nb_locals)` stands for.
 
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result.len() == n)]
-#[thrust_macros::ensures(forall(|k: USize| 0 <= k && k < n ==> result[k] == elem))]
-#[thrust_macros::context]
+#[requires(n >= 0)]
+#[ensures(result.len() == n)]
+#[ensures(forall(|k: USize| 0 <= k && k < n ==> result[k] == elem))]
+#[context]
 fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> {
     let mut v: IndexVec<usize, i64> = IndexVec::new();
     let mut i = 0;
     while i < n {
-        thrust_macros::invariant!(
-            |v: IndexVec<usize, i64>,
-             i: usize,
-             n: thrust_models::FnParam<usize>,
-             elem: thrust_models::FnParam<i64>|
-                v.len() == i
-                    && i <= n.at_entry()
-                    && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry())
-        );
+        thrust_macros::invariant!(|
+            v: IndexVec<usize, i64>,
+            i: usize,
+            n: FnParam<usize>,
+            elem: FnParam<i64>
+        |
+            v.len() == i
+            && i <= n.at_entry()
+            && forall(|k: USize| 0 <= k && k < i ==> v[k] == elem.at_entry()));
         v.push(elem);
         i += 1;
     }
@@ -83,7 +84,7 @@ fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> {
 }
 
 // The count of members, through `insert`'s contract: inserting 1 twice counts once.
-#[thrust_macros::ensures(DenseBitSet::<usize>::card(result) == 2)]
+#[ensures(DenseBitSet::<usize>::card(result) == 2)]
 fn two_members() -> DenseBitSet<usize> {
     let mut set: DenseBitSet<usize> = DenseBitSet::new_empty(5);
     set.insert(1);
@@ -94,9 +95,13 @@ fn two_members() -> DenseBitSet<usize> {
 
 // Every column a row of a matrix yields is below its column bound, given that no bit is set at
 // or past it.
-#[thrust_macros::requires(BitMatrix::<usize, usize>::wf(*m) && 0 < (*m).num_rows && *(*m).col_bound == 5
-    && BitMatrix::<usize, usize>::cols_below(*m, *(*m).col_bound))]
-#[thrust_macros::ensures(true)]
+#[requires(
+    BitMatrix::<usize, usize>::wf(*m)
+    && 0 < (*m).num_rows
+    && *(*m).col_bound == 5
+    && BitMatrix::<usize, usize>::cols_below(*m, *(*m).col_bound)
+)]
+#[ensures(true)]
 fn column_bound(m: &BitMatrix<usize, usize>) {
     let mut it = m.iter(0);
     match it.next() {
@@ -140,13 +145,8 @@ fn drive_iterators() {
     assert!(wi.pos == 2);
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(
-    (*result).len() == 3
-        && (*result)[0] == 10
-        && (*result)[1] == 20
-        && (*result)[2] == 30
-)]
+#[requires(true)]
+#[ensures((*result).len() == 3 && (*result)[0] == 10 && (*result)[1] == 20 && (*result)[2] == 30)]
 fn words() -> &'static [u64] {
     &[10, 20, 30]
 }

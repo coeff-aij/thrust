@@ -6,8 +6,9 @@
 // call it makes: the closure accepts every item of the range.
 // Fail twin: the closure rejects the last item, which `extend` reaches after nine calls.
 
+use thrust_macros::closure;
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(0 <= x && x < 9),
         ensures(result == x),
         |x: i64| -> i64 { x }

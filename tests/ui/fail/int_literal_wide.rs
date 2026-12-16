@@ -1,16 +1,17 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
+use thrust_macros::{ensures, requires};
 const BIG: u128 = 1u128 << 100;
 
-#[thrust_macros::requires(x < 1267650600228229401496703205376u128)]
-#[thrust_macros::ensures(result == x + 1267650600228229401496703205377u128)]
+#[requires(x < 1267650600228229401496703205376u128)]
+#[ensures(result == x + 1267650600228229401496703205377u128)]
 fn add_big(x: u128) -> u128 {
     x + BIG
 }
 
-#[thrust_macros::requires(x < 18446744073709551615usize)]
-#[thrust_macros::ensures(result == x + 1)]
+#[requires(x < 18446744073709551615usize)]
+#[ensures(result == x + 1)]
 fn succ(x: usize) -> usize {
     x + 1
 }

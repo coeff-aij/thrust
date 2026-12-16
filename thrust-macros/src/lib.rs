@@ -219,7 +219,9 @@ pub fn assume(input: TokenStream) -> TokenStream {
 /// contract, and its parameters have exactly the types of the outer variables of their names. A
 /// parameter written `mut` may be changed by the body, and `ensures` names its final value as `x`
 /// and its entry value as `old!(x)`; any other parameter keeps its value. `return`, `?` and a
-/// `break` that leave the block are errors. See [`mod@block_contract`].
+/// `break` that leave the block are errors. The attributes written on the call
+/// (`#[thrust::trusted]`, `#[thrust_macros::ensures(..)]`, ...) apply to the block as to a
+/// function. See [`mod@block_contract`].
 #[proc_macro]
 pub fn block_contract(input: TokenStream) -> TokenStream {
     block_contract::expand(input)
@@ -271,16 +273,24 @@ pub fn lemma(_attr: TokenStream, item: TokenStream) -> TokenStream {
     lemma::expand(item)
 }
 
-/// `proof!(lemma(args))` uses a lemma in executable code: the analysis checks its precondition
+/// `use_lemma!(lemma(args))` uses a lemma in executable code: the analysis checks its precondition
 /// and assumes its postcondition, and the program does not run it.
 ///
-/// `proof!(forall(|m: usize| lemma(a, m)))` uses it at every value of the closure's parameters:
+/// `use_lemma!(forall(|m: usize| lemma(a, m)))` uses it at every value of the closure's parameters:
 /// the analysis assumes the lemma's contract there, `forall m. pre(a, m) ==> post(a, m)` with the
 /// facts of `m`'s type, and checks nothing. Each argument is a parameter of the closure or an
 /// expression that names none, evaluated before the use.
 #[proc_macro]
-pub fn proof(input: TokenStream) -> TokenStream {
-    lemma::expand_proof(input)
+pub fn use_lemma(input: TokenStream) -> TokenStream {
+    lemma::expand_use_lemma(input)
+}
+
+/// Context-carrying counterpart of `use_lemma!`, emitted by `#[thrust_macros::context]` for a use
+/// whose arguments hold a `ghost!` or `choose!`. Not intended to be written by hand.
+#[doc(hidden)]
+#[proc_macro]
+pub fn _use_lemma_with_context(input: TokenStream) -> TokenStream {
+    lemma::expand_use_lemma_with_context(input)
 }
 
 /// Marks a trait function as a law: its `requires`/`ensures` are assumed of every
@@ -299,14 +309,93 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     apit::expand_names(attr, item)
 }
 
+/// The name of an attribute this crate reads by name where it is written on an expression: a bare
+/// name, taken to be ours, or one under `thrust_macros::` (`::thrust_macros::` included).
+fn own_attribute_name(attr: &syn::Attribute) -> Option<&syn::Ident> {
+    let path = attr.path();
+    match path.segments.len() {
+        1 if path.leading_colon.is_none() => Some(&path.segments[0].ident),
+        2 if path.segments[0].ident == "thrust_macros" => Some(&path.segments[1].ident),
+        _ => None,
+    }
+}
+
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item.clone()) {
+        Ok(closure::Subject::Closure(closure)) => {
+            return closure::expand_attribute("requires", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("requires", attr, call)
+        }
+        Ok(closure::Subject::Other) => {
+            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
+                return closure::error(
+                    "`#[thrust_macros::requires]` applies to a function, a closure expression or a \
+                     `block_contract!`",
+                    Some(e),
+                );
+            }
+        }
+        Err(e) => return e.to_compile_error().into(),
+    }
     spec::expand_requires(attr, item)
 }
 
 #[proc_macro_attribute]
 pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item.clone()) {
+        Ok(closure::Subject::Closure(closure)) => {
+            return closure::expand_attribute("ensures", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("ensures", attr, call)
+        }
+        Ok(closure::Subject::Other) => {
+            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
+                return closure::error(
+                    "`#[thrust_macros::ensures]` applies to a function, a closure expression or a \
+                     `block_contract!`",
+                    Some(e),
+                );
+            }
+        }
+        Err(e) => return e.to_compile_error().into(),
+    }
     spec::expand_ensures(attr, item)
+}
+
+/// `#[thrust_macros::captures(x: T)]` on a closure expression: the `captures(..)` clause of
+/// `closure!`, as an attribute (see [`mod@closure`]).
+#[proc_macro_attribute]
+pub fn captures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item) {
+        Ok(closure::Subject::Closure(closure)) => {
+            closure::expand_attribute("captures", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
+            "`#[thrust_macros::captures]` applies to a closure expression",
+            None,
+        ),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// `#[thrust_macros::closure_hist_inv(..)]` on a closure expression: the `hist_inv(..)` clause of
+/// `closure!`, as an attribute.
+#[proc_macro_attribute]
+pub fn closure_hist_inv(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item) {
+        Ok(closure::Subject::Closure(closure)) => {
+            closure::expand_attribute("closure_hist_inv", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
+            "`#[thrust_macros::closure_hist_inv]` applies to a closure expression",
+            None,
+        ),
+        Err(e) => e.to_compile_error().into(),
+    }
 }
 
 #[proc_macro_attribute]

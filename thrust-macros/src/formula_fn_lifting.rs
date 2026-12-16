@@ -35,6 +35,11 @@ impl Parse for EnclosingContext {
 }
 
 impl EnclosingContext {
+    /// The context of a function with signature `sig` in the `impl`/`trait` `outer`.
+    pub fn new(sig: Signature, outer: Option<FnOuterItem>) -> Self {
+        Self { sig, outer }
+    }
+
     /// Gives this context to the spec macros nested in `expr` (`context::inject_into_expr`).
     pub fn inject_into(&self, expr: &mut syn::Expr) {
         crate::context::inject_into_expr(&self.sig, self.outer.as_ref(), expr);
@@ -102,7 +107,20 @@ pub fn lift(
     body: &syn::Expr,
     context: Option<&EnclosingContext>,
 ) -> syn::Result<LiftedFormulaFn> {
-    lift_inner(name, params, body, context, None)
+    lift_inner(name, params, body, context, None, false)
+}
+
+/// [`lift`] for the formula of a `ghost!` whose value type is left to inference: the type of its
+/// first parameter is a type parameter of the item, [`GHOST_VALUE_HOLE`], instantiated at the
+/// reference by a placeholder. The analyzer replaces it with the marker's value type
+/// (`formula_marker_call`) and compares it with the term's type.
+pub fn lift_with_inferred_value(
+    name: &syn::Ident,
+    params: &[FnArg],
+    body: &syn::Expr,
+    context: Option<&EnclosingContext>,
+) -> syn::Result<LiftedFormulaFn> {
+    lift_inner(name, params, body, context, None, true)
 }
 
 /// [`lift`] for the formula of a statement (`proof_assert!`, `assume!`), whose parameter types may leave a closure's type, which cannot be written,
@@ -119,7 +137,7 @@ pub fn lift_statement(
     context: Option<&EnclosingContext>,
     local_types: &syn::Generics,
 ) -> syn::Result<LiftedFormulaFn> {
-    lift_inner(name, params, body, context, Some(local_types))
+    lift_inner(name, params, body, context, Some(local_types), false)
 }
 
 /// A statement's closure, with the type parameters it leaves to locals declared before it.
@@ -147,6 +165,10 @@ impl Parse for ClosureWithLocalTypes {
 /// it (`resolve_closure_local_args`). The `n`-th `_` gets the prefix and `n`, a declared `P` the
 /// prefix and `P`, which cannot start with a digit.
 const ELIDED_CLOSURE_LOCAL_PREFIX: &str = "__ThrustClosureOf_";
+
+/// The name of the type parameter that stands for the value type of a `ghost!` that leaves it to
+/// inference; the analyzer recognizes it by this name (`GHOST_VALUE_HOLE` in `basic_block.rs`).
+pub const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
 
 /// A type parameter left to a local: its name in the item, its bounds, and the placeholder the
 /// reference instantiates it with.
@@ -348,13 +370,15 @@ fn closure_local_types(
     Ok(holes)
 }
 
-/// [`lift`] and [`lift_statement`]; `local_types` is given by the latter.
+/// [`lift`], [`lift_statement`] and [`lift_with_inferred_value`]; `local_types` is given by the second,
+/// `inferred_value` by the third.
 fn lift_inner(
     name: &syn::Ident,
     params: &[FnArg],
     body: &syn::Expr,
     context: Option<&EnclosingContext>,
     local_types: Option<&syn::Generics>,
+    inferred_value: bool,
 ) -> syn::Result<LiftedFormulaFn> {
     let mut params = params.to_vec();
     let mut body = body.clone();
@@ -382,6 +406,14 @@ fn lift_inner(
         turbofish_args.push(hole.placeholder.to_token_stream());
     }
 
+    // The hole stands for the value type, which the first parameter's type lowers to its model
+    // as it does a written one.
+    let value_hole = syn::Ident::new(GHOST_VALUE_HOLE, proc_macro2::Span::call_site());
+    if inferred_value {
+        def_params.push(value_hole.to_token_stream());
+        turbofish_args.push(quote!(crate::thrust_models::GhostValuePlaceholder));
+    }
+
     let mut def_wheres: Vec<WherePredicate> = context
         .into_iter()
         .flat_map(EnclosingContext::where_predicates)
@@ -396,6 +428,9 @@ fn lift_inner(
     type_lowering.add_closure_type_params(closure_locals.iter().map(|hole| hole.ident.clone()));
 
     def_wheres.extend(type_lowering.model_where_predicates());
+    if inferred_value {
+        def_wheres.push(syn::parse_quote!(#value_hole: crate::thrust_models::Model));
+    }
     for hole in closure_locals.iter().filter(|hole| !hole.bounds.is_empty()) {
         let ident = &hole.ident;
         let bounds = &hole.bounds;

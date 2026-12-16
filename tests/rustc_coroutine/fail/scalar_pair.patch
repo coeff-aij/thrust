@@ -34,3 +34,10 @@
      let best = Some(1u32)
          .into_iter()
          .chain(Some(2u32))
+         .max_by_key(closure!(requires(true), ensures(true), |x: &u32| -> u32 { *x }));
+     #[cfg(thrust_scalar_pair_fail)]
+-    thrust_macros::proof_assert!(|best: Option<u32>| false);
++    proof_assert!(|best: Option<u32>| false);
+     let _ = best;
+ }
+ 

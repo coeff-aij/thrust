@@ -6,15 +6,15 @@
 // `&mut self` borrow outlives the call and its contract does not ensure `C`'s invariant. Code
 // Thrust does not analyze may call it through the trait object and leave the invariant broken for
 // `bump`, so the packing stops.
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
     fn get(&mut self) -> &mut u32;
 
-    #[thrust_macros::ensures(true)]
+    #[ensures(true)]
     fn reset(&mut self) {}
 
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -26,9 +26,8 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

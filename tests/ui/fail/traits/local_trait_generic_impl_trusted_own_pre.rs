@@ -4,7 +4,6 @@
 
 // The pass twin with a trait precondition that admits 0, which the impl's `get` does not.
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Get {
     #[thrust_macros::requires(x >= 0)]
     #[thrust_macros::ensures(true)]
@@ -20,7 +19,6 @@ where
     type Ty = (<T as Model>::Ty,);
 }
 
-#[thrust_macros::context]
 impl<T> Get for W<T>
 where
     T: Model,

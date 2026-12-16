@@ -2,9 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `Up` overrides `collect`, whose std.rs contract covers only `B = Vec<T>`: verified once over
-// `B`, the override has no trait contract to be checked against, so it is checked at the
-// instance `B = Vec<i64>` a call takes that contract at.
+// `Up` overrides `collect`, whose std.rs contract covers every `B: FromIteratorSpec<T>`: the
+// override's body, verified once over `B`, is checked against that contract, with the bound a
+// premise that its call of `B::from_iter` needs.
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -33,23 +34,20 @@ impl Iterator for Up {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Up {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         0 <= self.n && self.n <= 3
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
-        self.n <= o.n
-            && o.n <= 3
-            && visited.len() == o.n - self.n
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.n + i)
+        self.n <= o.n && o.n <= 3
+        && visited.len() == o.n - self.n
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.n + i)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).n >= 3 && *self == !self
     }

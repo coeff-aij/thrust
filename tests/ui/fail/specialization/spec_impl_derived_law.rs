@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60 THRUST_PER_INSTANCE_GENERICS=1
 #![feature(specialization)]
 #![allow(incomplete_features)]
+use thrust_macros::{context, ensures, law, predicate};
 use thrust_models::{forall, Model};
 // Fail twin: the specialized `next` yields 1, which the law `only_zero` does not allow.
 // `Wrap<T>` leaves the derived `produces` out, so its laws are checked at each instance
@@ -14,16 +15,15 @@ trait Fast: Model {}
 
 impl Fast for u8 {}
 
-#[thrust_macros::context]
 trait Iter {
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: isize) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::produces(*a, x) ==> x == 0)]
+    #[law]
+    #[ensures(Self::produces(*a, x) ==> x == 0)]
     fn only_zero(a: &Self, x: isize);
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<isize>;
 }
 
@@ -36,7 +36,7 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = (T::Ty, isize);
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Model> Iter for Wrap<T> {
     default fn next(&mut self) -> Option<isize> {
         Some(0)
@@ -45,7 +45,7 @@ impl<T: Model> Iter for Wrap<T> {
     fn only_zero(a: &Self, x: isize) {}
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Fast> Iter for Wrap<T> {
     fn next(&mut self) -> Option<isize> {
         Some(1)

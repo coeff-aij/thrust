@@ -5,9 +5,10 @@
 // A concrete call reaches a generic function through an intermediate generic
 // function that passes its own type parameter on.
 
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn mk<T>() -> T {
     unimplemented!()
 }

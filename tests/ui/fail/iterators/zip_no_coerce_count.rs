@@ -6,8 +6,9 @@
 // as many items as the smaller size, 0 here, by index and does not call `next` (`ZipImpl` in
 // core/src/iter/adapters/zip.rs): the closure, which never returns on 0, is not run on the
 // `Vec`'s item. `next` would run it: `vec::IntoIter` is not `TrustedRandomAccess`.
+use thrust_macros::closure;
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(true),
         ensures(x != 0 && result == x),
         |x: i64| -> i64 { if x == 0 { loop {} } x },

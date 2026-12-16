@@ -6,8 +6,9 @@
 // word, the bit it names is set.
 // Z3 takes about 40 s on `lowest_bit`'s goal (a shift by a variable amount), over the default 30 s.
 
-#[thrust_macros::requires(w != 0 && w <= 18446744073709551615u64)]
-#[thrust_macros::ensures(result == 1)]
+use thrust_macros::{ensures, requires};
+#[requires(w != 0 && w <= 18446744073709551615u64)]
+#[ensures(result == 1)]
 fn lowest_bit(w: u64) -> u64 {
     (w >> w.trailing_zeros()) & 1
 }

@@ -4,10 +4,11 @@
 
 // The variant at a recursive call is compared with the parameter's value on entry, so a body that
 // reassigns the parameter before the call still verifies when the argument is smaller.
-#[thrust_macros::lemma]
+use thrust_macros::{ensures, lemma, requires};
+#[lemma]
 #[thrust_macros::variant(n)]
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(n >= 0)]
+#[requires(n >= 0)]
+#[ensures(n >= 0)]
 fn down(mut n: i64) {
     if n > 0 {
         n -= 1;
@@ -16,5 +17,5 @@ fn down(mut n: i64) {
 }
 
 fn main() {
-    thrust_macros::proof!(down(3));
+    thrust_macros::use_lemma!(down(3));
 }

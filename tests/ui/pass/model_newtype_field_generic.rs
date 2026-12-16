@@ -5,6 +5,7 @@
 // A struct that declares the model of its only non-zero-sized field is that field in the logic
 // also in a function that leaves the element type unbounded: the value is a sequence, not the
 // `(sequence, unit)` tuple of the struct's fields, so `len` on it is a sequence operation.
+use thrust_macros::{context, ensures, requires};
 use thrust_models::Model;
 use std::marker::PhantomData;
 
@@ -26,34 +27,32 @@ impl<I, T: Model> Model for IndexSlice<I, T> {
     type Ty = <[T] as Model>::Ty;
 }
 
-#[thrust_macros::context]
 impl<I, T> IndexVec<I, T> {
     #[thrust::trusted]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == (*self).len())]
+    #[requires(true)]
+    #[ensures(result == (*self).len())]
     fn len(&self) -> usize {
         self.raw.len()
     }
 }
 
-#[thrust_macros::context]
 impl<I, T> IndexSlice<I, T> {
     #[thrust::trusted]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == (*self).len())]
+    #[requires(true)]
+    #[ensures(result == (*self).len())]
     fn len(&self) -> usize {
         self.raw.len()
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::ensures(result == (*v).len())]
+#[context]
+#[ensures(result == (*v).len())]
 fn vec_len<I, T>(v: &IndexVec<I, T>) -> usize {
     v.len()
 }
 
-#[thrust_macros::context]
-#[thrust_macros::ensures(result == (*s).len())]
+#[context]
+#[ensures(result == (*s).len())]
 fn slice_len<I, T>(s: &IndexSlice<I, T>) -> usize {
     s.len()
 }

@@ -1,30 +1,30 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::Model;
 
 // A trait law: `le_trans` has no body in the trait, each impl proves it with an empty body,
 // and wherever the trait's predicates are used through a type parameter the law is a premise.
 // `chain` is generic and needs transitivity, which nothing but the law supplies.
 // Fail twin: `chain` claims the reverse order, which no law gives.
-#[thrust_macros::context]
 trait Le
 where
     Self: Model,
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn le(self, o: Self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::le(*a, *b) && Self::le(*b, *c))]
-    #[thrust_macros::ensures(Self::le(*a, *c))]
+    #[law]
+    #[requires(Self::le(*a, *b) && Self::le(*b, *c))]
+    #[ensures(Self::le(*a, *c))]
     fn le_trans(a: &Self, b: &Self, c: &Self);
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::le(*x, *y) && T::le(*y, *z))]
-#[thrust_macros::ensures(T::le(*z, *x))]
+#[context]
+#[requires(T::le(*x, *y) && T::le(*y, *z))]
+#[ensures(T::le(*z, *x))]
 fn chain<T: Le + Model>(x: &T, y: &T, z: &T)
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,
@@ -40,9 +40,8 @@ impl Model for V {
     type Ty = V;
 }
 
-#[thrust_macros::context]
 impl Le for V {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn le(self, o: Self) -> bool {
         self.v <= o.v
     }

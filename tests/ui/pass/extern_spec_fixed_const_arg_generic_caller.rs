@@ -6,14 +6,15 @@
 // is the contract of `go` under the premise `B == 3`, and a caller generic over `M` meets it
 // when its own contract gives `M == 3`.
 
+use thrust_macros::{ensures, requires};
 fn go<const A: usize, const B: usize>() -> usize { A + B }
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(A <= 100)]
-#[thrust_macros::ensures(result == A + 3)]
+#[requires(A <= 100)]
+#[ensures(result == A + 3)]
 fn _extern_spec_go<const A: usize>() -> usize { go::<A, 3>() }
 
-#[thrust_macros::requires(M == 3)]
-#[thrust_macros::ensures(result == 4)]
+#[requires(M == 3)]
+#[ensures(result == 4)]
 fn via<const M: usize>() -> usize { go::<1, M>() }
 
 fn main() { let r = via::<3>(); assert!(r == 4); }

@@ -3,16 +3,15 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // Upcasting a trait object to its supertrait's is not supported.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
-#[thrust_macros::context]
 trait Sub: Shape {
-    #[thrust_macros::ensures(result >= 1)]
+    #[ensures(result >= 1)]
     fn sub(&self) -> u32;
 }
 

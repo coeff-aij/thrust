@@ -5,7 +5,6 @@
 // Under `#[context]`, a user's own variable named `produced` in a `for` loop's invariant that
 // does not name `iter` is that variable: the loop is not desugared and the invariant reads it.
 
-#[thrust_macros::context]
 #[thrust::callable]
 fn count(produced: i64, n: i64) -> i64 {
     let mut s = produced;

@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 enum X {
     A(i32),
@@ -18,8 +19,8 @@ impl PartialEq for X {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn rand() -> X {
     unimplemented!()
 }

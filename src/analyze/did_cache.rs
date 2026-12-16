@@ -73,7 +73,7 @@ annotated_defs! {
     seq_singleton => seq_singleton_path;
     int_to_int_n => int_to_int_n_path;
     proof_branch => proof_branch_path;
-    /// The marker of `proof!(forall(|xs| lemma(args)))` (`analyze::lemma::QuantifiedUse`).
+    /// The marker of `use_lemma!(forall(|xs| lemma(args)))` (`analyze::lemma::QuantifiedUse`).
     lemma_forall_marker => lemma_forall_marker_path;
     int_lit => int_lit_path;
     int_n_to_int => int_n_to_int_path;
@@ -88,6 +88,8 @@ annotated_defs! {
     forall => forall_path;
     implies => implies_path;
     log_eq_args => log_eq_args_path;
+    /// The trait relating the operand types of `log_eq_args` besides a type with itself.
+    log_eq => log_eq_path;
     invariant_marker => invariant_marker_path;
     partial_invariant_marker => partial_invariant_marker_path;
     for_loop_history_marker => for_loop_history_marker_path;

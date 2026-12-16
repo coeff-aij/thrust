@@ -9,6 +9,7 @@ use rustc_span::def_id::{DefId, LocalDefId};
 use rustc_span::Span;
 
 use crate::analyze::{AssumeSite, BodyCheck};
+use crate::chc;
 
 use super::{parts, Config, Input};
 
@@ -24,6 +25,11 @@ pub struct Function {
     pub parts: Option<Vec<usize>>,
     /// Of a checked body, the verdict of the query or of the parts its clauses are in.
     pub verdict: Option<&'static str>,
+    /// Of a checked body, whether any clause made at it (or at a closure in it) is derivable
+    /// ([`chc::derivable_clause_ids`]), the clauses the pruning keeps before it drops the unused
+    /// ones: a goal in the body would be in the query. A body none of whose clauses is, as one
+    /// without a contract that nothing analysed enters, is never entered from a checked entry.
+    pub entered: Option<bool>,
     /// Of a checked body, the `assume!`s in it and in the closures it holds.
     pub assumptions: Vec<AssumeSite>,
     /// The functions its body calls, by path then span.
@@ -46,6 +52,11 @@ pub fn functions(
     input: &Input<'_>,
     verdict: &'static str,
 ) -> Vec<Function> {
+    let derivable: Vec<chc::ClauseId> = chc::derivable_clause_ids(input.system);
+    let entered: HashSet<LocalDefId> = parts::code(tcx, input.system, &derivable)
+        .into_iter()
+        .map(|code| code.def)
+        .collect();
     let holds_assume = |def: LocalDefId| input.assumptions.iter().any(|a| a.owner == def);
     let mut functions: Vec<Function> = tcx
         .mir_keys(())
@@ -64,7 +75,7 @@ pub fn functions(
             if check == BodyCheck::Specification {
                 return None;
             }
-            Some(function(tcx, input, def, check, verdict))
+            Some(function(tcx, input, &entered, def, check, verdict))
         })
         .collect();
     functions.sort_by_key(|f| f.span.lo());
@@ -74,6 +85,7 @@ pub fn functions(
 fn function(
     tcx: TyCtxt<'_>,
     input: &Input<'_>,
+    entered: &HashSet<LocalDefId>,
     def: LocalDefId,
     check: BodyCheck,
     verdict: &'static str,
@@ -115,6 +127,13 @@ fn function(
         check,
         parts: (checked && split).then(|| in_parts.iter().map(|p| p.id).collect()),
         verdict: checked.then_some(verdict),
+        entered: checked.then(|| {
+            let root = tcx.typeck_root_def_id(def.to_def_id());
+            entered.iter().any(|d| {
+                tcx.typeck_root_def_id(d.to_def_id()) == root
+                    && (*d == def || def.to_def_id() == root)
+            })
+        }),
         assumptions,
         calls: callees(tcx, input, input.called_fns.get(&def)),
     }
@@ -179,7 +198,6 @@ fn is_specification(tcx: TyCtxt<'_>, input: &Input<'_>, callee: DefId) -> bool {
         Some(
             BodyCheck::Checked
             | BodyCheck::Trusted(_)
-            | BodyCheck::Ignored(_)
             | BodyCheck::Unselected(_)
             | BodyCheck::NotAnalyzed(_),
         ) => false,
@@ -201,6 +219,9 @@ impl Function {
             n => format!("{status} under {n} assumptions"),
         };
         match self.parts.as_deref() {
+            None if self.entered == Some(false) => {
+                format!("{status}, never entered ({verdict})")
+            }
             None => format!("{status} ({verdict})"),
             Some([]) => format!("{status}, with no clause ({verdict})"),
             Some([part]) => format!("{status}, in part {part} ({verdict})"),
@@ -212,7 +233,7 @@ impl Function {
     }
 }
 
-/// `4 functions: 2 checked, 1 trusted, 1 ignored`, and `; 1 \`assume!\`` when the checked ones
+/// `4 functions: 2 checked, 1 trusted, 1 unselected`, and `; 1 \`assume!\`` when the checked ones
 /// assume something.
 pub fn summary(functions: &[Function]) -> String {
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
@@ -247,10 +268,4 @@ pub fn summary(functions: &[Function]) -> String {
     format!("{} {noun}: {}{assumed}", functions.len(), counts.join(", "))
 }
 
-const STATUSES: [&str; 5] = [
-    "checked",
-    "trusted",
-    "ignored",
-    "unselected",
-    "not_analyzed",
-];
+const STATUSES: [&str; 4] = ["checked", "trusted", "unselected", "not_analyzed"];

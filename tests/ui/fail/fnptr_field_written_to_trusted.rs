@@ -2,6 +2,7 @@
 // A function pointer that an analyzed function stores in a field of a recursive enum, behind a
 // `&mut` a trusted body passes it, stops: the trusted body may call it with any argument.
 
+use thrust_macros::{ensures, requires};
 fn g(x: i32) {
     assert!(x > 0);
 }
@@ -20,8 +21,8 @@ fn install(t: &mut Table) { //~ ERROR: which Thrust does not analyze
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn run() {
     let mut t = Table {
         first: Box::new(Handler::Done),

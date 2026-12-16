@@ -30,24 +30,6 @@ use std::collections::HashSet;
 
 use super::*;
 
-/// The position of an occurrence of a predicate variable in a clause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Position {
-    /// A body position: a solution of the clause stays one when the variable is lowered.
-    Body,
-    /// A head position: a solution of the clause stays one when the variable is raised.
-    Head,
-}
-
-impl Position {
-    pub(super) fn flip(self) -> Self {
-        match self {
-            Position::Body => Position::Head,
-            Position::Head => Position::Body,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Occurrence {
     pub(super) pred: PredVarId,
@@ -64,28 +46,21 @@ fn formula_occurrences(
     top_level: bool,
     out: &mut Vec<Occurrence>,
 ) {
-    match formula {
-        Formula::Atom(atom) => atom_occurrences(atom, position, top_level, out),
-        Formula::Not(f) => formula_occurrences(f, position.flip(), top_level, out),
-        Formula::And(fs) => fs.iter().for_each(|f| {
-            formula_occurrences(f, position, top_level && position == Position::Body, out)
-        }),
-        Formula::Or(fs) => fs.iter().for_each(|f| {
-            formula_occurrences(f, position, top_level && position == Position::Head, out)
-        }),
-        Formula::Implies(lhs, rhs) => {
-            formula_occurrences(lhs, position.flip(), false, out);
-            formula_occurrences(rhs, position, false, out);
-        }
-        Formula::Exists(_, f) | Formula::Forall(_, f) => {
-            formula_occurrences(f, position, false, out)
-        }
+    let children_top_level = match formula {
+        Formula::Atom(atom) => return atom_occurrences(atom, position, top_level, out),
+        Formula::Not(_) => top_level,
+        Formula::And(_) => top_level && position == Position::Body,
+        Formula::Or(_) => top_level && position == Position::Head,
+        Formula::Implies(..) | Formula::Exists(..) | Formula::Forall(..) => false,
+    };
+    for (f, position) in formula.subformulas_with_polarity(position) {
+        formula_occurrences(f, position, children_top_level, out);
     }
 }
 
 fn atom_occurrences(atom: &Atom, position: Position, top_level: bool, out: &mut Vec<Occurrence>) {
-    if let Some(guard) = &atom.guard {
-        formula_occurrences(guard, position.flip(), false, out);
+    if let Some((guard, guard_position)) = atom.guard_with_polarity(position) {
+        formula_occurrences(guard, guard_position, false, out);
     }
     if let Pred::Var(pred) = atom.pred {
         out.push(Occurrence {
@@ -122,21 +97,40 @@ fn kept_pred_vars(system: &System) -> HashSet<PredVarId> {
 pub fn emitted_clauses(system: &System) -> Vec<ClauseId> {
     // A clause whose head is `true` or whose body is `false` says nothing, as `push_clause` knows;
     // `System::part` leaves the clauses out of a part as such.
-    let clauses = system
-        .clauses
-        .iter_enumerated()
-        .filter(|(_, clause)| !clause.is_nop());
     if all_clauses_emitted() {
-        return clauses.map(|(id, _)| id).collect();
+        return meaningful_clauses(system).map(|(id, _)| id).collect();
     }
     let kept = kept_pred_vars(system);
-    let occurrences: Vec<(ClauseId, Vec<Occurrence>)> = clauses
-        .map(|(id, clause)| (id, clause_occurrences(clause)))
-        .collect();
+    let occurrences = occurrences_of(system);
     let derivable = derivable_clauses(&occurrences, &kept);
     used_clauses(&derivable, &kept)
         .into_iter()
         .map(|(id, _)| *id)
+        .collect()
+}
+
+/// The clauses the unknowns applied in their bodies are derived for: those left after removing
+/// the underivable, before the unused ones are removed. A goal in such a clause is in the query,
+/// whether or not another goal depends on the unknown it derives.
+pub fn derivable_clause_ids(system: &System) -> Vec<ClauseId> {
+    let kept = kept_pred_vars(system);
+    let occurrences = occurrences_of(system);
+    derivable_clauses(&occurrences, &kept)
+        .into_iter()
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+fn meaningful_clauses(system: &System) -> impl Iterator<Item = (ClauseId, &Clause)> {
+    system
+        .clauses
+        .iter_enumerated()
+        .filter(|(_, clause)| !clause.is_nop())
+}
+
+fn occurrences_of(system: &System) -> Vec<(ClauseId, Vec<Occurrence>)> {
+    meaningful_clauses(system)
+        .map(|(id, clause)| (id, clause_occurrences(clause)))
         .collect()
 }
 

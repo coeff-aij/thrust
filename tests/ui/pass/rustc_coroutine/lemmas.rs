@@ -8,6 +8,8 @@
 // tests/rustc_coroutine/.
 #![feature(new_range_api)]
 
+use lemmas::{cnt_ge, distinct};
+use thrust_macros::{ensures, lemma, requires};
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -24,9 +26,9 @@ use rustc_index::IndexVec;
 use thrust_models::Ghost;
 
 // Of `n` distinct indices, at least `n - b` are at least `b`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(b <= n && lemmas::distinct::<u32>(s, n))]
-#[thrust_macros::ensures(lemmas::cnt_ge::<u32>(s, n, b) >= n - b)]
+#[lemma]
+#[requires(b <= n && distinct::<IndexVec<u32, u32>>(s, n))]
+#[ensures(cnt_ge::<IndexVec<u32, u32>>(s, n, b) >= n - b)]
 fn split(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) {
     lemmas::permutation_split(s, n, b);
 }
