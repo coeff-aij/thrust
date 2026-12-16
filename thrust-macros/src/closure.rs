@@ -56,6 +56,7 @@ use syn::{
     FnArg,
 };
 
+use crate::closure_clauses::clause_of_attribute;
 use crate::formula_fn_lifting::{self, EnclosingContext, LiftedFormulaFn};
 use crate::FormulaFnTypeLowering;
 
@@ -377,31 +378,6 @@ fn conjoin(preds: Vec<TokenStream2>) -> Option<TokenStream2> {
             quote!((#pred))
         })
         .reduce(|acc, pred| quote!(#acc && #pred))
-}
-
-/// The attributes that give a closure expression a clause, by the name they are written with and
-/// the clause of `closure!` they stand for (`hist_inv` is the name of a function-like macro, so
-/// its attribute is `closure_hist_inv`).
-const CLAUSE_ATTRIBUTES: [(&str, &str); 4] = [
-    ("requires", "requires"),
-    ("ensures", "ensures"),
-    ("captures", "captures"),
-    ("closure_hist_inv", "hist_inv"),
-];
-
-/// The clause an attribute on a closure expression stands for, or `None` for another attribute:
-/// `thrust_macros::requires` or a bare `requires`, which is taken to be ours.
-fn clause_of_attribute(attr: &syn::Attribute) -> Option<&'static str> {
-    let path = attr.path();
-    let name = match path.segments.len() {
-        1 if path.leading_colon.is_none() => &path.segments[0].ident,
-        2 if path.segments[0].ident == "thrust_macros" => &path.segments[1].ident,
-        _ => return None,
-    };
-    CLAUSE_ATTRIBUTES
-        .iter()
-        .find(|(written, _)| name == written)
-        .map(|(_, clause)| *clause)
 }
 
 /// The `closure!` call a closure expression carrying clause attributes stands for, or `None`

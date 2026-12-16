@@ -4,6 +4,7 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 mod apit;
 mod block_contract;
 mod closure;
+mod closure_clauses;
 mod context;
 mod entry_value;
 mod fn_outer_item;

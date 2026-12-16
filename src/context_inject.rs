@@ -36,10 +36,11 @@ const FORMULA_MACROS: &[&str] = &[
     "choose",
     "closure",
 ];
-/// The attributes that give a closure expression the clauses of `closure!`.
-const CLOSURE_CLAUSE_ATTRS: &[&str] = &["requires", "ensures", "captures", "closure_hist_inv"];
 const LOOP_INVARIANT_MACROS: &[&str] = &["invariant", "partial_invariant"];
 const HOISTED_MACROS: &[&str] = &["block_contract"];
+// `clause_of_attribute`: which attributes make a closure expression a `closure!`, shared with the
+// expander.
+include!("../thrust-macros/src/closure_clauses.rs");
 const SPEC_ATTRS: &[&str] = &[
     "requires",
     "ensures",
@@ -279,13 +280,10 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     /// A closure with clause attributes is a `closure!` written another way, and needs the
     /// context where the `closure!` would.
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
-        let has_clause = closure.attrs.iter().any(|attr| {
-            attr.path().segments.last().is_some_and(|segment| {
-                CLOSURE_CLAUSE_ATTRS
-                    .iter()
-                    .any(|name| segment.ident == name)
-            })
-        });
+        let has_clause = closure
+            .attrs
+            .iter()
+            .any(|attr| clause_of_attribute(attr).is_some());
         if has_clause {
             self.has_formula = true;
             if self.names_generic(closure.to_token_stream()) {
@@ -306,5 +304,56 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             self.found = true;
         }
         syn::visit::visit_expr_for_loop(self, expr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inject;
+
+    fn gets_context(source: &str) -> bool {
+        inject(source).contains("#[thrust_macros::context]")
+    }
+
+    #[test]
+    fn closure_naming_a_type_parameter_of_its_function() {
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = #[ensures(true)] |x: D| x; }"
+        ));
+    }
+
+    #[test]
+    fn closure_naming_a_type_parameter_of_its_impl_or_self() {
+        assert!(gets_context(
+            "impl<D> S<D> { fn m(&self, d: D) { let f = #[ensures(true)] |x: D| x; } }"
+        ));
+        assert!(gets_context(
+            "impl S { fn m(&self) { let f = #[ensures(true)] |x: &Self| 0; } }"
+        ));
+    }
+
+    #[test]
+    fn closure_naming_a_const_parameter() {
+        assert!(gets_context(
+            "fn g<const N: usize>() { let f = #[ensures(result == N)] || -> usize { N }; }"
+        ));
+    }
+
+    #[test]
+    fn closure_naming_no_generic() {
+        assert!(!gets_context(
+            "fn g<D>(d: D) { let f = #[ensures(result > 0)] |x: i64| -> i64 { 1 }; }"
+        ));
+    }
+
+    #[test]
+    fn clause_attribute_paths_of_the_expander() {
+        let host = |attr: &str| format!("fn g<D>(d: D) {{ let f = {attr} |x: D| x; }}");
+        assert!(gets_context(&host("#[thrust_macros::ensures(true)]")));
+        assert!(gets_context(&host(
+            "#[::thrust_macros::closure_hist_inv(true)]"
+        )));
+        assert!(!gets_context(&host("#[other::ensures(true)]")));
+        assert!(!gets_context(&host("#[thrust::trusted]")));
     }
 }
