@@ -363,7 +363,7 @@ impl Endian {
 }
 
 impl fmt::Debug for Endian {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -376,7 +376,7 @@ pub struct Size {
 }
 
 impl fmt::Debug for Size {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Size({} bytes)", self.bytes())
     }
@@ -500,7 +500,7 @@ pub struct Align {
 }
 
 impl fmt::Debug for Align {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Align({} bytes)", self.bytes())
     }
@@ -769,7 +769,7 @@ pub struct WrappingRange {
 }
 
 impl fmt::Debug for WrappingRange {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.start > self.end {
             write!(fmt, "(..={}) | ({}..)", self.end, self.start)?;
