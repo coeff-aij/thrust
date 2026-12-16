@@ -410,6 +410,9 @@ pub fn laws(
 /// A premise and the conclusion it must imply.
 type Obligation = (chc::Formula<chc::TermVarIdx>, chc::Formula<chc::TermVarIdx>);
 
+/// A premise and the clause head it must imply.
+type HeadObligation = (chc::Formula<chc::TermVarIdx>, chc::Body<chc::TermVarIdx>);
+
 /// What the generic analysis of an `FnMut`-bounded def assumes of its closure type parameter,
 /// stated of the concrete `FnMut` closure `closure_ty` with contract `contract` as clauses to
 /// check at an instance that reuses that analysis instead of analyzing the body again:
@@ -436,7 +439,7 @@ pub fn instance_obligations(
         .to_sort();
     let upvars_sort = receiver_sort.clone().deref();
     let obligation = |sorts: Vec<chc::Sort>,
-                      build: &dyn Fn(&[chc::Term<chc::TermVarIdx>]) -> Obligation,
+                      build: &dyn Fn(&[chc::Term<chc::TermVarIdx>]) -> HeadObligation,
                       what: &str| {
         let mut builder = chc::ClauseBuilder::default();
         let vars: Vec<_> = sorts
@@ -448,13 +451,18 @@ pub fn instance_obligations(
             "{what} of {closure_ty:?}, assumed by a generic analysis"
         ));
         builder.add_body(premise.into(), origin.clone());
-        builder.head(conclusion.into(), origin)
+        builder.head(conclusion, origin)
     };
 
     let s = || upvars_sort.clone();
     let mut law_clauses = obligation(
         vec![s()],
-        &|v| (chc::Formula::top(), related(v[0].clone(), v[0].clone())),
+        &|v| {
+            (
+                chc::Formula::top(),
+                related(v[0].clone(), v[0].clone()).into(),
+            )
+        },
         "hist_inv! reflexivity",
     );
     law_clauses.extend(obligation(
@@ -462,7 +470,7 @@ pub fn instance_obligations(
         &|v| {
             let premise =
                 related(v[0].clone(), v[1].clone()).and(related(v[1].clone(), v[2].clone()));
-            (premise, related(v[0].clone(), v[2].clone()))
+            (premise, related(v[0].clone(), v[2].clone()).into())
         },
         "hist_inv! transitivity",
     ));
@@ -481,7 +489,7 @@ pub fn instance_obligations(
             let receiver = args[0].clone();
             (
                 post,
-                related(receiver.clone().mut_current(), receiver.mut_final()),
+                related(receiver.clone().mut_current(), receiver.mut_final()).into(),
             )
         },
         "hist_inv! implied by each call's postcondition",
@@ -505,33 +513,27 @@ pub fn instance_obligations(
     if !unknowns_only_as_conjuncts(&probe) {
         return None;
     }
-    let mut builder = chc::ClauseBuilder::default();
-    let vars: Vec<_> = pre_sorts
-        .into_iter()
-        .map(|sort| chc::Term::var(builder.add_var(sort)))
-        .collect();
-    let final_ = vars.last().unwrap().clone();
-    let current = vars[0].clone().mut_current();
-    let origin = crate::chc::debug::origin::Entry::described(format!(
-        "precondition independent of the receiver's final state of {closure_ty:?}, assumed by a \
-         generic analysis"
-    ));
-    builder.add_body(pre(&vars, current).into(), origin.clone());
-    let pre_clauses = builder.head(horn_head(pre(&vars, final_)), origin);
+    let pre_clauses = obligation(
+        pre_sorts,
+        &|v| {
+            let final_ = v.last().unwrap().clone();
+            let current = v[0].clone().mut_current();
+            (pre(v, current), horn_head(pre(v, final_)))
+        },
+        "precondition independent of the receiver's final state",
+    );
     Some((law_clauses, pre_clauses))
 }
 
 /// Whether every unknown `formula` applies is one of its conjuncts, so that the formula stated
 /// as a clause's head, or assumed in its body, keeps the clause Horn.
 fn unknowns_only_as_conjuncts(formula: &chc::Formula<chc::TermVarIdx>) -> bool {
-    chc::conjuncts(formula)
-        .iter()
-        .all(|conjunct| match conjunct {
-            chc::Formula::Atom(_) => true,
-            conjunct => !conjunct
+    chc::conjuncts(formula).iter().all(|conjunct| {
+        unknown_application(conjunct).is_some()
+            || !conjunct
                 .iter_atoms()
-                .any(|atom| matches!(atom.pred, chc::Pred::Var(_))),
-        })
+                .any(|atom| matches!(atom.pred, chc::Pred::Var(_)))
+    })
 }
 
 /// `formula` as a clause head: its unknowns as head atoms, one clause each, and the rest as a
@@ -543,19 +545,31 @@ fn horn_head(formula: chc::Formula<chc::TermVarIdx>) -> chc::Body<chc::TermVarId
     {
         return formula.into();
     }
-    let (atoms, rest): (Vec<_>, Vec<_>) = chc::conjuncts(&formula)
-        .into_iter()
-        .partition(|conjunct| {
-            matches!(conjunct, chc::Formula::Atom(atom) if matches!(atom.pred, chc::Pred::Var(_)))
-        });
-    let atoms = atoms
-        .into_iter()
-        .map(|atom| match atom {
-            chc::Formula::Atom(atom) => atom,
-            _ => unreachable!(),
-        })
-        .collect();
+    let mut atoms = Vec::new();
+    let mut rest = Vec::new();
+    for conjunct in chc::conjuncts(&formula) {
+        match unknown_application(&conjunct) {
+            Some(atom) => atoms.push(atom.clone()),
+            None => rest.push(conjunct),
+        }
+    }
     chc::Body::new(atoms, chc::Formula::And(rest))
+}
+
+/// The application of an unknown that `conjunct` is, if it is one.
+fn unknown_application(
+    conjunct: &chc::Formula<chc::TermVarIdx>,
+) -> Option<&chc::Atom<chc::TermVarIdx>> {
+    match conjunct {
+        chc::Formula::Atom(atom) if matches!(atom.pred, chc::Pred::Var(_)) => Some(atom),
+        chc::Formula::Atom(_)
+        | chc::Formula::Not(_)
+        | chc::Formula::And(_)
+        | chc::Formula::Or(_)
+        | chc::Formula::Implies(..)
+        | chc::Formula::Exists(..)
+        | chc::Formula::Forall(..) => None,
+    }
 }
 
 impl<'tcx> Analyzer<'tcx> {

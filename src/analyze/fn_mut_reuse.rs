@@ -171,11 +171,9 @@ impl<'tcx> Analyzer<'tcx> {
         // the instance. An unknown of a closure's inferred contract, reached through a predicate
         // instance at the closure, is defined by the closure's own body; the contract places it
         // as at a re-analyzed instance, whose call site reads the same instantiated contract.
+        // A predicate instance not defined yet still counts, as for any other instance.
         let closure_unknowns = self.closure_contract_unknowns(generic_args, caller_def_id);
-        if self
-            .pred_var_reach_except(expected, &closure_unknowns)
-            .found
-        {
+        if self.may_have_pred_var_except(expected, generic_args, caller_def_id, &closure_unknowns) {
             tracing::info!(
                 ?generic_args,
                 "FnMut instance analyzed again: unknowns reachable"
