@@ -363,7 +363,6 @@ impl Endian {
 }
 
 impl fmt::Debug for Endian {
-    #[thrust::ignored]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }

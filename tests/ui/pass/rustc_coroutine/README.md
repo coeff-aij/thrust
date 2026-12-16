@@ -33,18 +33,16 @@ with the driver broken, regenerated and checked by `tests/rustc_coroutine/fail/c
 `hashes.rs` and `eligibility.rs` have no driver, and `eligibility.rs`'s function is private to
 its module; `hashes.rs` has no fail twin. Its twin sets `--cfg thrust_eligibility_fail`, under
 which the block contract of the last loop's write to `assignments` says what the write refutes.
-The hand-written `Debug::fmt` impls (`Hash64`, `IndexVec`, `Endian`, `Size`, `Align`,
-`WrappingRange`) are `#[thrust::ignored]` and no root checks their bodies: nothing in the case study
-formats a value of one of these six types. Thrust checks that no verified function can run an
-ignored one (`check_ignored_not_run`), over the call graph of the functions a compilation verifies,
-so for each root the claim holds for that root's selection: a root that passes has no selected
-function reaching an ignored `fmt`.
+The hand-written `Debug::fmt` impls of `Hash64`, `IndexVec` and `Endian` are checked against the
+contract `std.rs` gives `Debug::fmt` (`requires(true)`) by the roots that select their modules.
+Those of `Size`, `Align` and `WrappingRange` use `write!`, which builds `fmt::Arguments` through
+constructors of the private module `core::fmt::rt` that `std.rs` cannot name, so they are
+`#[thrust::ignored]`: nothing in the case study formats a value of one of these three types.
+Thrust checks that no verified function can run an ignored one (`check_ignored_not_run`), over
+the call graph of the functions a compilation verifies, so for each root the claim holds for that
+root's selection: a root that passes has no selected function reaching an ignored `fmt`.
 `tests/ui/fail/rustc_coroutine/ignored_debug_fmt_reached.rs` shows the check refusing
-`Result<_, Size>::unwrap`, which prints its error with `Size`'s. Verifying the bodies instead is not
-done: `Hash64`, `Endian` and `IndexVec` would need only a panic-freedom spec of `Debug::fmt` and
-`Formatter::write_str`, but `Size`, `Align` and `WrappingRange` use `write!`, which builds
-`fmt::Arguments` through `fmt::rt` functions that Thrust leaves without a specification on purpose
-(a panic message is built by them, and its branch is checked unreachable). A derived `Debug::fmt`
+`Result<_, Size>::unwrap`, which prints its error with `Size`'s. A derived `Debug::fmt`
 is code rustc generates: the check follows it as it follows std code and so reaches the `fmt` of
 each field, but its own glue is not verified (`AddressSpace`'s, formatted in `pointer_size_in`'s
 panic messages).

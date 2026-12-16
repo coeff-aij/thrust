@@ -5405,6 +5405,66 @@ extern_spec_hasher_write_int! {
     _extern_spec_hasher_write_isize write_isize isize,
 }
 
+// Formatting writes into a writer that no model holds (`Formatter`'s model is opaque); the specs
+// record only that formatting does not panic, as `Hash::hash`'s does for hashing, and Verus's
+// specifications of the formatting traits and of `Formatter::write_str` and Creusot's of
+// `write_str` give no precondition. std runs the `fmt` of each value it formats with any
+// formatter (`write_fmt` those of its arguments, `Vec`'s `Debug` its elements'), and a
+// formatter's writes the writer's `write_str` and `write_char`, so a local impl of each is
+// checked against these.
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(true)]
+fn _extern_spec_debug_fmt<T>(x: &T, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+  where T: core::fmt::Debug + thrust_models::Model + ?Sized
+{
+    core::fmt::Debug::fmt(x, f)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(true)]
+fn _extern_spec_display_fmt<T>(x: &T, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+  where T: core::fmt::Display + thrust_models::Model + ?Sized
+{
+    core::fmt::Display::fmt(x, f)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(true)]
+fn _extern_spec_formatter_write_str(f: &mut core::fmt::Formatter<'_>, data: &str) -> core::fmt::Result {
+    core::fmt::Formatter::write_str(f, data)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(true)]
+fn _extern_spec_formatter_write_fmt(
+    f: &mut core::fmt::Formatter<'_>,
+    args: core::fmt::Arguments<'_>,
+) -> core::fmt::Result {
+    core::fmt::Formatter::write_fmt(f, args)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(true)]
+fn _extern_spec_fmt_write_write_str<W>(w: &mut W, s: &str) -> core::fmt::Result
+  where W: core::fmt::Write + thrust_models::Model + ?Sized
+{
+    core::fmt::Write::write_str(w, s)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(true)]
+fn _extern_spec_fmt_write_write_char<W>(w: &mut W, c: char) -> core::fmt::Result
+  where W: core::fmt::Write + thrust_models::Model + ?Sized
+{
+    core::fmt::Write::write_char(w, c)
+}
+
 // The default of a type with no default spec of its own is not modeled; the spec only records
 // that constructing one does not panic, which lets derived Default impls be analyzed.
 #[thrust::extern_spec_fn]
