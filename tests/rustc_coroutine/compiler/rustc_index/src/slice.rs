@@ -235,10 +235,19 @@ where
 // `Idx::index_logic`; the contracts name the position by `into_logic`, so no quantifier over
 // positions needs an instance of `Idx`'s totality law.
 #[thrust::extern_spec_fn]
-#[requires(<<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::in_bounds(
-    <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf))]
-#[ensures(<<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::has_value(
-    <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf, *result))]
+#[requires(
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::in_bounds(
+        <R as IntoSliceIdx<I, [T]>>::into_logic(index),
+        *slf
+    )
+)]
+#[ensures(
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::has_value(
+        <R as IntoSliceIdx<I, [T]>>::into_logic(index),
+        *slf,
+        *result
+    )
+)]
 fn _extern_spec_index_slice_index<I: Idx + Model, T: Model, R: IntoSliceIdx<I, [T]> + Model>(
     slf: &IndexSlice<I, T>,
     index: R,
@@ -251,13 +260,24 @@ where
 }
 
 #[thrust::extern_spec_fn]
-#[requires(<<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::in_bounds(
-    <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf))]
+#[requires(
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::in_bounds(
+        <R as IntoSliceIdx<I, [T]>>::into_logic(index),
+        *slf
+    )
+)]
 #[ensures(
     <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::has_value(
-        <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf, *result)
+        <R as IntoSliceIdx<I, [T]>>::into_logic(index),
+        *slf,
+        *result
+    )
     && <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::store_value(
-        <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf, !result, !slf)
+        <R as IntoSliceIdx<I, [T]>>::into_logic(index),
+        *slf,
+        !result,
+        !slf
+    )
     && (!slf).len() == (*slf).len()
 )]
 fn _extern_spec_index_slice_index_mut<I: Idx + Model, T: Model, R: IntoSliceIdx<I, [T]> + Model>(
