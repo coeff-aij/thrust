@@ -472,13 +472,11 @@ impl ContextInjector<'_> {
         if self.hoist.is_none() && attrs.is_empty() {
             return None;
         }
-        let contract =
-            match crate::block_contract::BlockContract::parse_attributed(attrs, mac.tokens.clone())
-            {
-                Ok(contract) => contract,
-                Err(_) if attrs.is_empty() => return None,
-                Err(e) => return Some((e.to_compile_error(), false)),
-            };
+        let contract = match crate::block_contract::BlockContract::parse_attributed(attrs, mac) {
+            Ok(contract) => contract,
+            Err(_) if attrs.is_empty() => return None,
+            Err(e) => return Some((e.to_compile_error(), false)),
+        };
         let Some(host) = self.hoist.as_ref() else {
             return Some((contract.expand_nested(), false));
         };

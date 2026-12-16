@@ -62,6 +62,10 @@ pub struct BlockContract {
     requires: Vec<TokenStream>,
     ensures: Vec<TokenStream>,
     body: syn::Block,
+    /// Where the code at the block points, which the errors about the region name: the call's
+    /// path when the call was read with its attributes (a hoisted or attributed block), whose
+    /// expansion is not the call's own, or the call's site.
+    span: proc_macro2::Span,
 }
 
 /// A parameter: `mut? name: ty`, or `mut? name` for a parameter whose type is the outer
@@ -131,10 +135,11 @@ impl BlockContract {
         syn::parse::Parser::parse2(|input: ParseStream| Self::parse_in(input), tokens)
     }
 
-    /// The block written `#[ATTRS]* block_contract!(TOKENS)`: the `requires` and `ensures`
-    /// among `attrs` are clauses before those in `tokens`, the others the function's attributes.
-    pub fn parse_attributed(attrs: &[syn::Attribute], tokens: TokenStream) -> syn::Result<Self> {
-        let mut contract = Self::parse_tokens(tokens)?;
+    /// The block written `#[ATTRS]* MAC`: the `requires` and `ensures` among `attrs` are clauses
+    /// before those in `MAC`, the others the function's attributes.
+    pub fn parse_attributed(attrs: &[syn::Attribute], mac: &syn::Macro) -> syn::Result<Self> {
+        let mut contract = Self::parse_tokens(mac.tokens.clone())?;
+        contract.span = syn::spanned::Spanned::span(&mac.path);
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
         for attr in attrs {
@@ -199,6 +204,7 @@ impl BlockContract {
             requires,
             ensures,
             body,
+            span: proc_macro2::Span::call_site(),
         })
     }
 }
@@ -349,7 +355,7 @@ impl BlockContract {
             syn::ReturnType::Default => quote!(()),
             syn::ReturnType::Type(_, ty) => quote!(#ty),
         };
-        quote! {{
+        quote_spanned! {self.span=> {
             // one path for the call and the markers, so that the type parameters of the extracted
             // function that the call's arguments fix are the markers' too
             let __block_contract_callee = #callee;
@@ -557,7 +563,7 @@ pub fn expand_attribute(
     let name = format_ident!("{}", name);
     let attr = TokenStream::from(attr);
     attrs.insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
-    match BlockContract::parse_attributed(&attrs, mac.tokens) {
+    match BlockContract::parse_attributed(&attrs, &mac) {
         Ok(contract) => {
             let block = contract.expand_nested();
             quote!(#block #semi).into()
