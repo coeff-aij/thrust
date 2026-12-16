@@ -177,6 +177,18 @@ pub fn occurs<S: IndexSeq>(s: Ghost<S>, k: usize) {
     }
 }
 
+/// An index one of the first `k` entries holds is counted by them.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[ensures(forall(|x: USize, j: USize|
+    (0 <= j && j < k && S::at(s, j) == x) ==> occ::<S>(x, s, k) >= 1
+))]
+pub fn counted<S: IndexSeq>(s: Ghost<S>, k: usize) {
+    if k > 0 {
+        counted(s, k - 1);
+    }
+}
+
 /// The pigeonhole principle for one index: `n` distinct indices below `n` hold `i < n`, as at
 /// least `i + 1` of them are below `i + 1` and at most `i` below `i`.
 #[lemma]

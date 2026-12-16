@@ -1,14 +1,15 @@
 //! Sums over a sequence of indices (`IndexSeq`) and a sequence of weights: `weight_first` sums
 //! the first `k` weights, `weight_at` the weights at the indices of the first `k` entries,
-//! and the lemmas bound it, the last being `weight_at_le`, the subset-sum bound that
-//! entries below `n` with no index twice weigh at most the first `n` weights.
+//! and the lemmas bound it: `weight_at_le`, the subset-sum bound that entries below `n` with no
+//! index twice weigh at most the first `n` weights, and `weight_at_permutation`, that `n` distinct
+//! entries below `n` weigh the first `n` weights.
 
 use thrust_macros::{ensures, lemma, logic, requires};
 use crate::thrust_models;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Ghost};
 
-use super::index_count::{distinct, l4_all, occ};
+use super::index_count::{counted, distinct, every_index_occurs, l4_all, occ};
 use super::{IndexSeq, USize};
 
 /// The sum of the first `k` entries of `ts`.
@@ -170,4 +171,46 @@ pub fn weight_at_nonneg<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize,
 pub fn weight_at_le_distinct<S: IndexSeq>(s: Ghost<S>, ts: Ghost<Seq<Int>>, k: usize, n: usize) {
     l4_all(s, k);
     weight_at_le(ts, s, k, s, 0, n);
+}
+
+/// An index with no entry has no weight, and one with one entry has its own.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[ensures(
+    (occ::<S>(x, s, k) != 0 || weight_of::<S>(ts, s, k, x) == 0)
+        && (occ::<S>(x, s, k) != 1 || weight_of::<S>(ts, s, k, x) == (ts)[x])
+)]
+pub fn weight_of_once<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, x: usize) {
+    if k > 0 {
+        weight_of_once(ts, s, k - 1, x);
+    }
+}
+
+/// Entries that hold every index below `b` once weigh, below `b`, the first `b` weights.
+#[lemma]
+#[thrust_macros::variant(b)]
+#[requires(forall(|x: USize| 0 <= x && x < b ==> occ::<S>(x, s, k) == 1))]
+#[ensures(weight_below::<S>(ts, s, k, b) == weight_first(ts, b))]
+pub fn weight_below_once<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usize) {
+    if b > 0 {
+        weight_below_once(ts, s, k, b - 1);
+        weight_l3(ts, s, k, b - 1);
+        weight_of_once(ts, s, k, b - 1);
+    } else {
+        weight_l0(ts, s, k, b);
+    }
+}
+
+/// The weights at the indices of `n` distinct indices below `n` are the first `n` weights, in
+/// another order.
+#[lemma]
+#[requires(distinct::<S>(s, n))]
+#[requires(forall(|j: USize| 0 <= j && j < n ==> S::at(s, j) < n))]
+#[ensures(weight_at::<S>(ts, s, n) == weight_first(ts, n))]
+pub fn weight_at_permutation<S: IndexSeq>(s: Ghost<S>, ts: Ghost<Seq<Int>>, n: usize) {
+    l4_all(s, n);
+    every_index_occurs(s, n, n);
+    counted(s, n);
+    weight_below_once(ts, s, n, n);
+    weight_all_below(ts, s, n, n);
 }
