@@ -219,9 +219,9 @@ pub fn assume(input: TokenStream) -> TokenStream {
 /// contract, and its parameters have exactly the types of the outer variables of their names. A
 /// parameter written `mut` may be changed by the body, and `ensures` names its final value as `x`
 /// and its entry value as `old!(x)`; any other parameter keeps its value. `return`, `?` and a
-/// `break` that leave the block are errors. Attributes written before the parameters
-/// (`#[thrust::trusted]`, `#[thrust::callable]`, ...) apply to the block as to a function. See
-/// [`mod@block_contract`].
+/// `break` that leave the block are errors. The attributes written on the call
+/// (`#[thrust::trusted]`, `#[thrust_macros::ensures(..)]`, ...) apply to the block as to a
+/// function. See [`mod@block_contract`].
 #[proc_macro]
 pub fn block_contract(input: TokenStream) -> TokenStream {
     block_contract::expand(input)
@@ -315,10 +315,14 @@ pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(closure::Subject::Closure(closure)) => {
             return closure::expand_attribute("requires", attr, closure)
         }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("requires", attr, call)
+        }
         Ok(closure::Subject::Other) => {
             if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
                 return closure::error(
-                    "`#[thrust_macros::requires]` applies to a function or a closure expression",
+                    "`#[thrust_macros::requires]` applies to a function, a closure expression or a \
+                     `block_contract!`",
                     Some(e),
                 );
             }
@@ -334,10 +338,14 @@ pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(closure::Subject::Closure(closure)) => {
             return closure::expand_attribute("ensures", attr, closure)
         }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("ensures", attr, call)
+        }
         Ok(closure::Subject::Other) => {
             if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
                 return closure::error(
-                    "`#[thrust_macros::ensures]` applies to a function or a closure expression",
+                    "`#[thrust_macros::ensures]` applies to a function, a closure expression or a \
+                     `block_contract!`",
                     Some(e),
                 );
             }
@@ -355,7 +363,7 @@ pub fn captures(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(closure::Subject::Closure(closure)) => {
             closure::expand_attribute("captures", attr, closure)
         }
-        Ok(closure::Subject::Other) => closure::error(
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
             "`#[thrust_macros::captures]` applies to a closure expression",
             None,
         ),
@@ -371,7 +379,7 @@ pub fn closure_hist_inv(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(closure::Subject::Closure(closure)) => {
             closure::expand_attribute("closure_hist_inv", attr, closure)
         }
-        Ok(closure::Subject::Other) => closure::error(
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
             "`#[thrust_macros::closure_hist_inv]` applies to a closure expression",
             None,
         ),

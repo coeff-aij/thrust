@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// A `#[thrust::trusted]` block: its body, whose call of `big` does not meet `big`'s
-// precondition, is not analyzed, and its contract is assumed after it.
-use thrust_macros::{block_contract, ensures, requires};
+// A `#[thrust::trusted]` block, its attributes written on the call: its body, whose call of `big`
+// does not meet `big`'s precondition, is not analyzed, and its contract is assumed after it.
+use thrust_macros::{ensures, requires};
 
 #[requires(x > 100)]
 #[ensures(result == x)]
@@ -18,15 +18,12 @@ fn rand() -> i64 {
 
 fn main() {
     let n = rand();
-    let r = block_contract!(
-        #[thrust::trusted]
-        |n: i64| -> i64
-        requires(true),
-        ensures(result == 7),
-        {
-            big(n);
-            7
-        }
-    );
+    let r = #[thrust::trusted]
+    #[requires(true)]
+    #[ensures(result == 7)]
+    thrust_macros::block_contract!(|n: i64| -> i64 {
+        big(n);
+        7
+    });
     assert!(r == 7);
 }

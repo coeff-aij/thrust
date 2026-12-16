@@ -2,8 +2,8 @@
 //! the block would be extracted into, with the body executed in place:
 //!
 //! ```ignore
+//! #[ATTR]*
 //! block_contract!(
-//!     #[ATTR]*
 //!     |a1: T1, mut a2: T2, a3: &mut T3| -> R
 //!     requires(REQUIRES),
 //!     ensures(ENSURES),
@@ -11,11 +11,16 @@
 //! )
 //! ```
 //!
-//! Outer attributes written before the parameters (`block_contract!(#[thrust::trusted] |..| ..)`)
-//! are the function's: each is put on it as written, so that a block is `#[thrust::trusted]` or
-//! `#[thrust::callable]` as a function is. A `#[thrust_macros::requires(..)]` or
-//! `#[thrust_macros::ensures(..)]` among them is the clause `requires(..)` or `ensures(..)`, read
-//! with the names `ensures` has here.
+//! The attributes written on the call (`#[thrust::trusted] block_contract!(..)`, as an expression
+//! or a statement) are the function's: each is put on it as written, so that a block is
+//! `#[thrust::trusted]` or `#[thrust::callable]` as a function is. A
+//! `#[thrust_macros::requires(..)]` or `#[thrust_macros::ensures(..)]` among them is the clause
+//! `requires(..)` or `ensures(..)`, read with the names `ensures` has here, before the clauses
+//! written in the call. A bang macro does not see the attributes on its call, so they reach the
+//! expansion another way, in one step either way: `#[thrust_macros::context]`, which the driver
+//! puts on a function with such a call, reads the call with its attributes
+//! ([`BlockContract::parse_attributed`]), and without it a `requires` or `ensures` attribute
+//! expands the call it is written on ([`expand_attribute`]).
 //!
 //! The body runs in place between two markers that name the extracted function, and the analysis
 //! reads the region as a call of it. The function has exactly that signature and contract and is
@@ -46,7 +51,8 @@ mod kw {
 
 /// The parsed form: the attributes, the parameters, the result type, the contract and the block.
 pub struct BlockContract {
-    /// The attributes of the extracted function other than `requires` and `ensures`.
+    /// The attributes of the extracted function other than `requires` and `ensures`, written on
+    /// the call.
     attrs: Vec<syn::Attribute>,
     /// The type parameters the block declares, `<P: Bound>`, that its parameters' types and its
     /// contract name; they are generics of the extracted function.
@@ -125,17 +131,35 @@ impl BlockContract {
         syn::parse::Parser::parse2(|input: ParseStream| Self::parse_in(input), tokens)
     }
 
-    fn parse_in(input: ParseStream) -> syn::Result<Self> {
-        let mut attrs = Vec::new();
+    /// The block written `#[ATTRS]* block_contract!(TOKENS)`: the `requires` and `ensures`
+    /// among `attrs` are clauses before those in `tokens`, the others the function's attributes.
+    pub fn parse_attributed(attrs: &[syn::Attribute], tokens: TokenStream) -> syn::Result<Self> {
+        let mut contract = Self::parse_tokens(tokens)?;
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
-        for attr in input.call(syn::Attribute::parse_outer)? {
-            match contract_clause(&attr) {
+        for attr in attrs {
+            match contract_clause(attr) {
                 Some(Clause::Requires) => requires.push(attr.meta.require_list()?.tokens.clone()),
                 Some(Clause::Ensures) => ensures.push(attr.meta.require_list()?.tokens.clone()),
-                None => attrs.push(attr),
+                None => contract.attrs.push(attr.clone()),
             }
         }
+        requires.append(&mut contract.requires);
+        ensures.append(&mut contract.ensures);
+        contract.requires = requires;
+        contract.ensures = ensures;
+        Ok(contract)
+    }
+
+    fn parse_in(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(syn::Token![#]) {
+            return Err(input.error(
+                "the attributes of a block are written on the call: \
+                 `#[thrust::trusted] block_contract!(..)`",
+            ));
+        }
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
         let generics = match input.peek(syn::Token![<]) {
             true => input.parse()?,
             false => syn::Generics::default(),
@@ -168,7 +192,7 @@ impl BlockContract {
         let body = input.parse()?;
         input.parse::<Option<syn::Token![,]>>()?;
         Ok(BlockContract {
-            attrs,
+            attrs: Vec::new(),
             generics,
             params,
             output,
@@ -185,11 +209,16 @@ enum Clause {
     Ensures,
 }
 
-/// The clause `attr` is: `requires` or `ensures`, alone (imported) or under `thrust_macros`.
+/// The clause `attr` is: `requires` or `ensures`, bare (taken to be ours, as on a closure) or
+/// under `thrust_macros`.
 fn contract_clause(attr: &syn::Attribute) -> Option<Clause> {
-    let segments = &attr.path().segments;
-    let in_crate =
-        segments.len() == 1 || (segments.len() == 2 && segments[0].ident == "thrust_macros");
+    let path = attr.path();
+    let segments = &path.segments;
+    let in_crate = match segments.len() {
+        1 => path.leading_colon.is_none(),
+        2 => segments[0].ident == "thrust_macros",
+        _ => false,
+    };
     if !in_crate {
         return None;
     }
@@ -502,6 +531,39 @@ fn rename_in_out(tokens: TokenStream, projections: &[(&syn::Ident, TokenStream)]
         i += 1;
     }
     renamed
+}
+
+/// A call of `block_contract!` with the attributes written on it: what an attribute macro on it is
+/// given, without the macro's own attribute.
+pub struct AttributedCall {
+    pub attrs: Vec<syn::Attribute>,
+    pub mac: syn::Macro,
+    /// The `;` of a call written as a statement.
+    pub semi: Option<syn::Token![;]>,
+}
+
+/// Expands the contract attribute `name(attr)`, the outermost of the attributes of `call`, with
+/// the call: the block nested at its place.
+pub fn expand_attribute(
+    name: &str,
+    attr: proc_macro::TokenStream,
+    call: AttributedCall,
+) -> proc_macro::TokenStream {
+    let AttributedCall {
+        mut attrs,
+        mac,
+        semi,
+    } = call;
+    let name = format_ident!("{}", name);
+    let attr = TokenStream::from(attr);
+    attrs.insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
+    match BlockContract::parse_attributed(&attrs, mac.tokens) {
+        Ok(contract) => {
+            let block = contract.expand_nested();
+            quote!(#block #semi).into()
+        }
+        Err(e) => e.to_compile_error().into(),
+    }
 }
 
 pub fn expand(input: proc_macro::TokenStream) -> proc_macro::TokenStream {

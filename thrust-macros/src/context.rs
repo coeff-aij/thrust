@@ -17,7 +17,8 @@
 //! instantiates a `Model`-bounded formula function with the host's own generics.
 //!
 //! A `thrust_macros::block_contract!(...)` in the body is hoisted into a sibling function with the
-//! host's generics, where clause and place in its impl (see [`mod@crate::block_contract`]).
+//! host's generics, where clause and place in its impl (see [`mod@crate::block_contract`]), with
+//! the attributes written on the call.
 //!
 //! On an `impl`/`trait`, each method is stamped with the enclosing header — which is what
 //! method-level `requires`/`ensures` read to recover the outer generics — and with this
@@ -453,33 +454,55 @@ impl ContextInjector<'_> {
 }
 
 impl ContextInjector<'_> {
-    /// The block that replaces `mac`, a `block_contract!` whose function is hoisted out of the
-    /// body; `None` for any other macro, or when the block stays nested (and standalone
-    /// expansion reports a form that does not parse).
-    fn hoist_block_contract(&mut self, mac: &syn::Macro) -> Option<TokenStream2> {
-        let host = self.hoist.as_ref()?;
+    /// The block that replaces `mac`, a `block_contract!` with the attributes `attrs` written on
+    /// it, and whether the context is still to be given to its body; `None` for any other macro,
+    /// or for a call without attributes that stays as written (and that standalone expansion
+    /// reports if its form does not parse). The function of the block is hoisted out of the
+    /// body, or, where the host cannot have it next to it, nested at the block, as standalone
+    /// expansion nests it: an attribute is seen only here, as a macro does not see those on its
+    /// call.
+    fn expand_block_contract(
+        &mut self,
+        attrs: &[syn::Attribute],
+        mac: &syn::Macro,
+    ) -> Option<(TokenStream2, bool)> {
         if !crate::block_contract::is_block_contract(&mac.path) {
             return None;
         }
+        if self.hoist.is_none() && attrs.is_empty() {
+            return None;
+        }
         let contract =
-            crate::block_contract::BlockContract::parse_tokens(mac.tokens.clone()).ok()?;
+            match crate::block_contract::BlockContract::parse_attributed(attrs, mac.tokens.clone())
+            {
+                Ok(contract) => contract,
+                Err(_) if attrs.is_empty() => return None,
+                Err(e) => return Some((e.to_compile_error(), false)),
+            };
+        let Some(host) = self.hoist.as_ref() else {
+            return Some((contract.expand_nested(), false));
+        };
         let name = crate::block_contract::fresh_hoisted_name(host.name);
         let call = contract.hoisted_block(&name, host);
         self.hoisted.push((name, contract));
         // the host's where clause gets the `Model` predicates the hoisted function needs
         self.injected = true;
-        Some(call)
+        Some((call, true))
     }
 }
 
 impl VisitMut for ContextInjector<'_> {
     fn visit_stmt_mut(&mut self, stmt: &mut syn::Stmt) {
         if let syn::Stmt::Macro(stmt_macro) = stmt {
-            if let Some(block) = self.hoist_block_contract(&stmt_macro.mac) {
+            if let Some((block, hoisted)) =
+                self.expand_block_contract(&stmt_macro.attrs, &stmt_macro.mac)
+            {
                 let block: syn::Expr = syn::parse_quote!(#block);
                 *stmt = syn::Stmt::Expr(block, stmt_macro.semi_token);
-                // the body stays where it is written, which gets the context as the host does
-                syn::visit_mut::visit_stmt_mut(self, stmt);
+                if hoisted {
+                    // the body stays where it is written, which gets the context as the host does
+                    syn::visit_mut::visit_stmt_mut(self, stmt);
+                }
                 return;
             }
         }
@@ -488,9 +511,13 @@ impl VisitMut for ContextInjector<'_> {
 
     fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
         if let syn::Expr::Macro(expr_macro) = expr {
-            if let Some(block) = self.hoist_block_contract(&expr_macro.mac) {
+            if let Some((block, hoisted)) =
+                self.expand_block_contract(&expr_macro.attrs, &expr_macro.mac)
+            {
                 *expr = syn::parse_quote!(#block);
-                syn::visit_mut::visit_expr_mut(self, expr);
+                if hoisted {
+                    syn::visit_mut::visit_expr_mut(self, expr);
+                }
                 return;
             }
         }

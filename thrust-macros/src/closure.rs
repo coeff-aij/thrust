@@ -460,11 +460,14 @@ pub fn expand_attributed(
 /// What a clause attribute is written on.
 pub enum Subject {
     Closure(syn::ExprClosure),
+    /// A call of `block_contract!`, whose contract `requires` and `ensures` give.
+    BlockContract(crate::block_contract::AttributedCall),
     Other,
 }
 
-/// Whether `item`, the tokens an attribute macro is given, is a closure expression (with the
-/// attributes written below the macro's own). A syntax error in a closure is reported as one.
+/// Whether `item`, the tokens an attribute macro is given, is a closure expression or a call of
+/// `block_contract!` (with the attributes written below the macro's own). A syntax error in a
+/// closure is reported as one.
 pub fn parse_subject(item: TokenStream) -> syn::Result<Subject> {
     use syn::parse::Parser as _;
     let parse = |input: ParseStream| -> syn::Result<Subject> {
@@ -474,6 +477,13 @@ pub fn parse_subject(item: TokenStream) -> syn::Result<Subject> {
             || input.peek(syn::Token![static])
             || input.peek(syn::Token![async])
                 && (input.peek2(syn::Token![|]) || input.peek2(syn::Token![move]));
+        if starts_block_contract(input) {
+            let mac: syn::Macro = input.parse()?;
+            let semi = input.parse()?;
+            return Ok(Subject::BlockContract(
+                crate::block_contract::AttributedCall { attrs, mac, semi },
+            ));
+        }
         if !starts_closure {
             input.parse::<TokenStream2>()?;
             return Ok(Subject::Other);
@@ -486,6 +496,14 @@ pub fn parse_subject(item: TokenStream) -> syn::Result<Subject> {
         Ok(Subject::Closure(closure))
     };
     parse.parse(item)
+}
+
+/// Whether `input` starts with a call of `block_contract!`.
+fn starts_block_contract(input: ParseStream) -> bool {
+    let fork = input.fork();
+    fork.call(syn::Path::parse_mod_style)
+        .is_ok_and(|path| crate::block_contract::is_block_contract(&path))
+        && fork.peek(syn::Token![!])
 }
 
 /// Expands the clause attribute `name(attr)` written on `closure`, the outermost of its
