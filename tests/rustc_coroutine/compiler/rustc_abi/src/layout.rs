@@ -846,8 +846,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// `F::weight_of` is the weight of the layout `F`'s `deref` returns: `weight_of` of a value is its
     /// layout's size plus twice its alignment's bytes at every layout `post!` allows (a read of a
     /// field gives such a layout, so the field's weight is that of the layout read), and is
-    /// non-negative. Opaque, so that a proof that reads no weights sees one symbol: the functions
-    /// that read weights reveal it.
+    /// non-negative; `F::size_of` and `F::align_of` are that layout's size and alignment. Opaque,
+    /// so that a proof that reads no weights sees one symbol: the functions that read weights
+    /// reveal it.
     #[predicate]
     #[thrust::opaque]
     pub(crate) fn weight_graph<
@@ -862,6 +863,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 F::weight_of(x) == pow2(q) * 2 + (**d).size.raw
             ))
         && forall(|x: <F as Model>::Ty| F::weight_of(x) >= 0)
+        && forall(|x: <F as Model>::Ty, d: &&LayoutData<FieldIdx, VariantIdx>|
+            implies(
+                thrust_macros::post!(<F as Deref>::deref(&x), d),
+                F::size_of(x) == (**d).size.raw && F::align_of(x) == (**d).align.abi
+            ))
     }
 
     /// `F`'s `deref` is a function (`deref_unique`) and `F::weight_of` is the weight of the layout
@@ -2609,6 +2615,17 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             && q2 == (!align).pow2
             && qf == (**d).align.abi.pow2)
         ==> (!offset).raw + pow2(q2) < (*offset).raw + pow2(q) + pow2(qf) * 2 + (**d).size.raw))]
+    #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+        (result == Ok(()) && thrust_macros::post!(<F as Deref>::deref(field), d))
+        ==> ((!offset).raw
+            == (align_up(
+                    BitVec::<64, false>::from_int((*offset).raw),
+                    packed((**d).align.abi, pack)
+                )
+                + (**d).size.raw))))]
+    #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+        thrust_macros::post!(<F as Deref>::deref(field), d)
+        ==> !align == align_max(*align, packed((**d).align.abi, pack))))]
     #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>, qf: USize|
         (result == Err(LayoutCalculatorError::SizeOverflow)
             && thrust_macros::post!(<F as Deref>::deref(field), d)
@@ -2667,6 +2684,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         } else {
             field.align
         };
+        // Temporary (triage): the alignment the field is placed at is its layout's, `packed`.
+        thrust_macros::proof_assert!(|field: &F, field_align: AbiAlign, pack: Option<Align>|
+            forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+                thrust_macros::post!(<F as Deref>::deref(field), d)
+                ==> field_align.abi == packed((**d).align.abi, pack)));
         // `pack` only lowers the alignment, so its bytes stay within the field's.
         thrust_macros::use_lemma!(
             pow2_mono(field_align.abi.pow2 as u64, field.align.abi.pow2 as u64)
@@ -2680,7 +2702,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             |mut offset: &mut Size, mut align: &mut Align, field_align: AbiAlign| -> ()
             requires((*offset).raw <= 4611686018427387904u64),
             ensures(
-                (*offset).raw <= (!offset).raw && (!offset).raw
+                ((!offset).raw
+                    == align_up(BitVec::<64, false>::from_int((*offset).raw), field_align.abi))
+                && !align == align_max(*align, field_align.abi)
+                && (*offset).raw <= (!offset).raw && (!offset).raw
                     < (*offset).raw + 9223372036854775808u64
                 && forall(|q: USize, q2: USize, qa: USize|
                     q == (*align).pow2 && q2 == (!align).pow2 && qa == field_align.abi.pow2
