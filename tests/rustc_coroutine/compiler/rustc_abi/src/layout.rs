@@ -1470,14 +1470,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let pack = repr.pack;
         // Rewrite (rewrites.md R8): `collect_index_vec` for `collect`.
         let mut in_memory_order: IndexVec<u32, FieldIdx> = collect_index_vec(fields.indices());
-        thrust_macros::proof_assert!(|
-            in_memory_order: IndexVec<u32, FieldIdx>,
-            fields: &IndexSlice<FieldIdx, F>
-        |
+        thrust_macros::proof_assert!(
             in_memory_order.len() == (*fields).len()
             && forall(|j: USize|
                 0 <= j && j < (*fields).len()
-                ==> <FieldIdx as Idx>::index_logic(in_memory_order[j]) == j));
+                ==> <FieldIdx as Idx>::index_logic(in_memory_order[j]) == j)
+        );
         let optimize_field_order = !repr.inhibit_struct_field_reordering();
         let end = if let StructKind::MaybeUnsized = kind { fields.len() - 1 } else { fields.len() };
         let optimizing = &mut in_memory_order.raw[..end];
@@ -1706,10 +1704,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         // The solver can derive these; without them univariant_biased's goal at 1382 gets
                         // no answer.
                         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
-                        thrust_macros::proof_assert!(|
-                            fields: &IndexSlice<FieldIdx, F>,
-                            dl: &TargetDataLayout
-                        |
+                        thrust_macros::proof_assert!(|dl: &TargetDataLayout|
                             forall(|i: usize, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
                                 (0 <= i && i < (*fields).len()
                                     && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
@@ -1766,26 +1761,19 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // the sort permutes the first `end` entries of the identity order and keeps the rest, so
         // the indices stay distinct and below `n`, and every field occurs by the pigeonhole
         // principle (`lemmas::every_index_occurs`).
-        thrust_macros::proof_assert!(|
-            in_memory_order: IndexVec<u32, FieldIdx>,
-            fields: &IndexSlice<FieldIdx, F>,
-            kind: StructKind
-        |
+        thrust_macros::proof_assert!(
             in_memory_order.len() == (*fields).len()
             && forall(|j: USize|
                 0 <= j && j < (*fields).len()
                 ==> <FieldIdx as Idx>::index_logic(in_memory_order[j]) < (*fields).len())
             && (!matches!(kind, StructKind::MaybeUnsized)
                 || (<FieldIdx as Idx>::index_logic(in_memory_order[(*fields).len() - 1])
-                    == (*fields).len() - 1)));
-        thrust_macros::proof_assert!(|
-            in_memory_order: IndexVec<u32, FieldIdx>,
-            fields: &IndexSlice<FieldIdx, F>
-        |
-            distinct::<IndexVec<u32, FieldIdx>>(in_memory_order, (*fields).len()));
-        let order = thrust_macros::ghost!(|
-            in_memory_order: IndexVec<u32, FieldIdx>
-        | -> IndexVec<u32, FieldIdx> { in_memory_order });
+                    == (*fields).len() - 1))
+        );
+        thrust_macros::proof_assert!(
+            distinct::<IndexVec<u32, FieldIdx>>(in_memory_order, (*fields).len())
+        );
+        let order = thrust_macros::ghost!(|| -> IndexVec<u32, FieldIdx> { in_memory_order });
         thrust_macros::use_lemma!(lemmas::every_index_occurs(order, fields.len(), fields.len()));
 
         // `univariant_biased_place`'s `requires` `order_ok` is the conjunction of the facts asserted

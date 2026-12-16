@@ -1,0 +1,43 @@
+//@check-pass
+//@compile-flags: -C debug-assertions=off
+// Formulas that name the variables in scope without a binder for them: `#[thrust_macros::context]`
+// fills the binder list from each variable's declaration, and a binder is written only for a
+// variable whose declaration does not write its type.
+use thrust_macros::ensures;
+use thrust_models::model::Int;
+
+#[ensures(result == x + 1)]
+fn declared(x: i64) -> i64 {
+    let y: i64 = x + 1;
+    let z = y;
+    let g = thrust_macros::ghost!(|| -> Int { y });
+    thrust_macros::proof_assert!(z == x + 1 && g == y);
+    z
+}
+
+#[ensures(!x == *x + 1)]
+fn entry_value(x: &mut i64) {
+    *x += 1;
+    thrust_macros::proof_assert!(*x == *old!(x) + 1);
+}
+
+#[ensures(result == 3)]
+fn shadowed() -> i64 {
+    let x: i64 = 1;
+    let y: i64 = {
+        let x: i64 = 2;
+        thrust_macros::proof_assert!(x == 2);
+        x
+    };
+    thrust_macros::proof_assert!(x == 1 && y == 2);
+    x + y
+}
+
+#[ensures(result == n)]
+fn untyped_binder(n: i64) -> i64 {
+    let i = n;
+    thrust_macros::proof_assert!(|i: i64| i == n);
+    i
+}
+
+fn main() {}

@@ -10,7 +10,7 @@
 //! The passes are implication lowering and the rewriting of `==` and `!=` into
 //! logical equality; further passes can be appended in [`expand`].
 
-use proc_macro2::{Group, Punct, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Group, Spacing, TokenStream, TokenTree};
 use quote::{quote, ToTokens};
 use syn::spanned::Spanned as _;
 use syn::visit_mut::VisitMut;
@@ -98,13 +98,13 @@ pub fn expand(input: TokenStream) -> TokenStream {
     // `==>` is desugared to assignment (the lowest-precedence, right-associative
     // operator) so `syn` reproduces its precedence, then each assignment node is
     // rewritten into a marker call that the analyzer lowers to `chc::Formula::Implies`.
-    let desugared = desugar_arrows(input);
+    let desugared = crate::formula_free_names::arrows_as_assignments(input);
     let mut expr: syn::Expr = match syn::parse2(desugared) {
         Ok(expr) => expr,
         Err(e) => return e.to_compile_error(),
     };
 
-    // Rewrites each assignment `lhs = rhs` (produced by [`desugar_arrows`] from
+    // Rewrites each assignment `lhs = rhs` (produced by [`crate::formula_free_names::arrows_as_assignments`] from
     // `lhs ==> rhs`) into `crate::thrust_models::implies(lhs, rhs)`. Visiting
     // post-order means nested implications are rewritten innermost-first, so the
     // right-associative chain `a ==> b ==> c` becomes `implies(a, implies(b, c))`.
@@ -183,49 +183,6 @@ fn reject_bare_assignment(input: &TokenStream) -> syn::Result<()> {
         }
     }
     Ok(())
-}
-
-/// Replaces every contiguous `==>` (the puncts `=`, `=`, `>`) with a single `=`,
-/// recursing into every delimiter group. `==`, `=>`, `>=`, and `->` do not match
-/// the triple and are left untouched.
-fn desugar_arrows(input: TokenStream) -> TokenStream {
-    let mut out = TokenStream::new();
-    let mut iter = input.into_iter().peekable();
-    while let Some(tt) = iter.next() {
-        match tt {
-            TokenTree::Group(group) => {
-                let inner = desugar_arrows(group.stream());
-                let mut new_group = Group::new(group.delimiter(), inner);
-                new_group.set_span(group.span());
-                out.extend([TokenTree::Group(new_group)]);
-            }
-            TokenTree::Punct(p) if p.as_char() == '=' && p.spacing() == Spacing::Joint => {
-                // Look for a contiguous `==>`: `p` is the first `=`, joint to a
-                // second joint `=`, then a `>`. Requiring joint spacing avoids
-                // matching a spaced-out `= = >` / `== >`.
-                if let Some(TokenTree::Punct(p2)) = iter.peek() {
-                    if p2.as_char() == '=' && p2.spacing() == Spacing::Joint {
-                        let mut lookahead = iter.clone();
-                        lookahead.next(); // consume the second `=`
-                        if let Some(TokenTree::Punct(p3)) = lookahead.peek() {
-                            if p3.as_char() == '>' {
-                                // Matched `==>`; consume `=` and `>`, emit `=`.
-                                iter.next(); // second `=`
-                                iter.next(); // `>`
-                                let mut eq = Punct::new('=', Spacing::Alone);
-                                eq.set_span(p.span());
-                                out.extend([TokenTree::Punct(eq)]);
-                                continue;
-                            }
-                        }
-                    }
-                }
-                out.extend([TokenTree::Punct(p)]);
-            }
-            other => out.extend([other]),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

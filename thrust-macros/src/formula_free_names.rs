@@ -1,0 +1,272 @@
+// The variables a formula macro reads without a binder for them. This file is a module of
+// thrust-macros and is included by the driver's loader (`src/context_inject.rs`), so that the
+// loader puts `#[thrust_macros::context]` on the hosts of exactly the formulas whose binders
+// `context` fills from the declarations in scope (`scope_binders.rs`).
+
+use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
+use syn::visit::Visit;
+
+/// The variables a formula reads that it does not bind itself, each by its first occurrence, and
+/// the parameters `x` of the `old!(x)` it reads.
+#[derive(Default)]
+pub(crate) struct FreeNames {
+    pub(crate) vars: Vec<proc_macro2::Ident>,
+    pub(crate) entry_values: Vec<proc_macro2::Ident>,
+}
+
+/// The positions of the two `|` that delimit the binder list of a formula macro's tokens: a
+/// closure (`|x: T| ..`, `|| ..`), or one after the local types of a statement (`<P: ..> |..| ..`);
+/// `None` for a formula written without a binder list.
+pub(crate) fn binder_bars(tokens: &[TokenTree]) -> Option<(usize, usize)> {
+    let open = match tokens.first()? {
+        TokenTree::Punct(p) if p.as_char() == '|' => 0,
+        TokenTree::Punct(p) if p.as_char() == '<' => after_angle_brackets(tokens)?,
+        _ => return None,
+    };
+    let close = tokens
+        .iter()
+        .enumerate()
+        .skip(open + 1)
+        .find(|(_, token)| matches!(token, TokenTree::Punct(p) if p.as_char() == '|'))?
+        .0;
+    Some((open, close))
+}
+
+/// The position of the `|` right after the `<..>` that `tokens` opens with, if one follows it.
+fn after_angle_brackets(tokens: &[TokenTree]) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut after_minus = false;
+    for (i, token) in tokens.iter().enumerate() {
+        let TokenTree::Punct(p) = token else {
+            after_minus = false;
+            continue;
+        };
+        match p.as_char() {
+            '<' => depth += 1,
+            '>' if !after_minus => {
+                depth -= 1;
+                if depth == 0 {
+                    return matches!(tokens.get(i + 1), Some(TokenTree::Punct(bar)) if bar.as_char() == '|')
+                        .then_some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        after_minus = p.as_char() == '-' && p.spacing() == Spacing::Joint;
+    }
+    None
+}
+
+/// The formula of a formula macro's tokens: what follows the binder list, the block of a ghost
+/// term with a written type (`|..| -> T { .. }`) included, or the whole tokens without one.
+pub(crate) fn formula_tokens(tokens: &[TokenTree], bars: Option<(usize, usize)>) -> TokenStream {
+    let Some((_, close)) = bars else {
+        return tokens.iter().cloned().collect();
+    };
+    let rest = &tokens[close + 1..];
+    let has_return_type = matches!(rest.first(), Some(TokenTree::Punct(p)) if p.as_char() == '-');
+    match rest.last() {
+        Some(block @ TokenTree::Group(_)) if has_return_type => block.clone().into(),
+        _ => rest.iter().cloned().collect(),
+    }
+}
+
+/// The variables and the `old!` entry values the binder list between `bars` declares.
+pub(crate) fn written_binders(tokens: &[TokenTree], bars: (usize, usize)) -> Vec<String> {
+    let (open, close) = bars;
+    let header: TokenStream = tokens[open..=close].iter().cloned().collect();
+    let Ok(closure) = syn::parse2::<syn::ExprClosure>(quote::quote!(#header ())) else {
+        return Vec::new();
+    };
+    closure
+        .inputs
+        .iter()
+        .filter_map(|input| {
+            let syn::Pat::Type(pat_type) = input else {
+                return None;
+            };
+            match &*pat_type.pat {
+                syn::Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
+                syn::Pat::Macro(pat_macro) if is_old(&pat_macro.mac) => pat_macro
+                    .mac
+                    .parse_body_with(syn::ext::IdentExt::parse_any)
+                    .ok()
+                    .map(|x: syn::Ident| format!("old!({x})")),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The free names of `formula`, or `None` when it does not parse as an expression.
+pub(crate) fn formula_free_names(formula: TokenStream) -> Option<FreeNames> {
+    let expr: syn::Expr = syn::parse2(arrows_as_assignments(formula)).ok()?;
+    let mut finder = FreeNameFinder::default();
+    finder.visit_expr(&expr);
+    Some(finder.names)
+}
+
+fn is_old(mac: &syn::Macro) -> bool {
+    mac.path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "old")
+}
+
+#[derive(Default)]
+struct FreeNameFinder {
+    /// The names the closures, `let`s and `match` arms around the current expression bind.
+    bound: Vec<String>,
+    names: FreeNames,
+}
+
+impl FreeNameFinder {
+    fn read(&mut self, ident: &proc_macro2::Ident) {
+        let name = ident.to_string();
+        if self.bound.contains(&name) || self.names.vars.iter().any(|var| *var == name) {
+            return;
+        }
+        self.names.vars.push(ident.clone());
+    }
+
+    fn bind(&mut self, pat: &syn::Pat) {
+        struct Idents<'a>(&'a mut Vec<String>);
+        impl<'ast> Visit<'ast> for Idents<'_> {
+            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+                self.0.push(pat.ident.to_string());
+                syn::visit::visit_pat_ident(self, pat);
+            }
+        }
+        Idents(&mut self.bound).visit_pat(pat);
+    }
+
+    /// The tokens of a macro argument that does not parse as expressions: each identifier that
+    /// is not a field, a path segment, a label, a macro, a callee or a typed binding.
+    fn read_tokens(&mut self, tokens: TokenStream) {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        for (i, token) in tokens.iter().enumerate() {
+            let ident = match token {
+                TokenTree::Group(group) => {
+                    self.read_tokens(group.stream());
+                    continue;
+                }
+                TokenTree::Ident(ident) => ident,
+                TokenTree::Punct(_) | TokenTree::Literal(_) => continue,
+            };
+            let prev = i.checked_sub(1).and_then(|j| tokens.get(j));
+            let after_access = matches!(prev, Some(TokenTree::Punct(p)) if matches!(p.as_char(), '.' | ':' | '\''));
+            let before_use = match tokens.get(i + 1) {
+                Some(TokenTree::Punct(p)) => matches!(p.as_char(), ':' | '!'),
+                Some(TokenTree::Group(g)) => g.delimiter() == Delimiter::Parenthesis,
+                _ => false,
+            };
+            let lower = ident
+                .to_string()
+                .starts_with(|c: char| c.is_lowercase() || c == '_');
+            if !after_access && !before_use && lower {
+                self.read(ident);
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for FreeNameFinder {
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        let outer = self.bound.len();
+        for input in &closure.inputs {
+            self.bind(input);
+        }
+        self.visit_expr(&closure.body);
+        self.bound.truncate(outer);
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let outer = self.bound.len();
+        for stmt in &block.stmts {
+            self.visit_stmt(stmt);
+        }
+        self.bound.truncate(outer);
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = &local.init {
+            self.visit_expr(&init.expr);
+            if let Some((_, diverge)) = &init.diverge {
+                self.visit_expr(diverge);
+            }
+        }
+        self.bind(&local.pat);
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        let outer = self.bound.len();
+        self.bind(&arm.pat);
+        self.visit_pat(&arm.pat);
+        self.visit_expr(&arm.body);
+        self.bound.truncate(outer);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        if path.qself.is_some() || path.path.leading_colon.is_some() {
+            return;
+        }
+        let [segment] = path.path.segments.iter().collect::<Vec<_>>()[..] else {
+            return;
+        };
+        if matches!(segment.arguments, syn::PathArguments::None) {
+            self.read(&segment.ident);
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if is_old(mac) {
+            if let Ok(param) = mac.parse_body_with(syn::ext::IdentExt::parse_any) {
+                let param: syn::Ident = param;
+                if !self.names.entry_values.contains(&param) {
+                    self.names.entry_values.push(param);
+                }
+            }
+            return;
+        }
+        let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+        match syn::parse::Parser::parse2(parser, arrows_as_assignments(mac.tokens.clone())) {
+            Ok(args) => args.iter().for_each(|arg| self.visit_expr(arg)),
+            Err(_) => self.read_tokens(mac.tokens.clone()),
+        }
+    }
+}
+
+/// `input` with every contiguous `==>` (the puncts `=`, `=`, `>`) replaced by a single `=`, in
+/// every delimiter group, so that a formula parses as an expression: the assignment has the
+/// precedence and the associativity of the implication. `==`, `=>`, `>=` and `->` do not match the
+/// triple, nor does a spaced-out `= = >` or `== >`.
+pub(crate) fn arrows_as_assignments(input: TokenStream) -> TokenStream {
+    let mut out = TokenStream::new();
+    let mut iter = input.into_iter().peekable();
+    while let Some(tt) = iter.next() {
+        match tt {
+            TokenTree::Group(group) => {
+                let inner = arrows_as_assignments(group.stream());
+                let mut new_group = Group::new(group.delimiter(), inner);
+                new_group.set_span(group.span());
+                out.extend([TokenTree::Group(new_group)]);
+            }
+            TokenTree::Punct(p) if p.as_char() == '=' && p.spacing() == Spacing::Joint => {
+                let mut lookahead = iter.clone();
+                let is_arrow = matches!(lookahead.next(), Some(TokenTree::Punct(p2)) if p2.as_char() == '=' && p2.spacing() == Spacing::Joint)
+                    && matches!(lookahead.next(), Some(TokenTree::Punct(p3)) if p3.as_char() == '>');
+                if is_arrow {
+                    iter.next();
+                    iter.next();
+                    let mut eq = Punct::new('=', Spacing::Alone);
+                    eq.set_span(p.span());
+                    out.extend([TokenTree::Punct(eq)]);
+                } else {
+                    out.extend([TokenTree::Punct(p)]);
+                }
+            }
+            other => out.extend([other]),
+        }
+    }
+    out
+}
