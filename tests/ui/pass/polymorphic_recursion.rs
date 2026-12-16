@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/polymorphic_recursion.rs`: `f` calls itself at its own type parameter.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(Clone)]
 struct W<T>(T);
@@ -11,8 +12,8 @@ impl<T: Model> Model for W<T> {
     type Ty = W<T::Ty>;
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn f<T: Clone + Model>(x: T, n: u32) {
     let _y = x.clone();
     if n > 0 {

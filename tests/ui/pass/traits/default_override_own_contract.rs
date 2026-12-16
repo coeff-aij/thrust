@@ -16,7 +16,6 @@ impl Model for Sq {
     type Ty = ();
 }
 
-#[thrust_macros::context]
 impl Shape for Sq {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result == 2)]

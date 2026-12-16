@@ -7,6 +7,7 @@
 // `Vec::from_iter(j)` requires `inv` of the iterator `j`'s `into_iter` makes, as Creusot requires
 // the type invariant of the iterator `extend` and `collect` step, and a contract over
 // `J: IntoIterator` cannot state it.
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{Model, model::Seq};
 #[derive(PartialEq)]
 struct Good;
@@ -23,19 +24,18 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }
@@ -52,8 +52,8 @@ impl IteratorSpec for Good {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn number<J: Iterator<Item = i64> + IteratorSpec>(j: J) {
     let _ = j.enumerate();
 }

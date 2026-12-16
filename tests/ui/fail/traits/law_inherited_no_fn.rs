@@ -6,29 +6,29 @@
 // any other impl, since a generic caller assumes them.
 // Fail twin: a law that does not hold of `i64`.
 
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Tagged
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn small(self) -> bool {
         true
     }
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::small(*a) && *a == *b)]
+    #[law]
+    #[requires(true)]
+    #[ensures(Self::small(*a) && *a == *b)]
     fn all_small(a: &Self, b: &Self) {}
 }
 
 impl Tagged for i64 {}
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::small(*a))]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(T::small(*a))]
+#[ensures(true)]
 fn f<T: Tagged + PartialEq>(a: &T, b: &T) {
     assert!(*a == *b);
 }

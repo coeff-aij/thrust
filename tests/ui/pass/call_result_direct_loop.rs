@@ -4,32 +4,33 @@
 
 // Each result is the callee's `ensures` at the arguments the call passed: `inc(i)` stays `i + 1`
 // of the `i` before `i = a`.
-#[thrust_macros::requires(0 <= x && x < 100)]
-#[thrust_macros::ensures(result == x + 1)]
+use thrust_macros::{ensures, requires};
+#[requires(0 <= x && x < 100)]
+#[ensures(result == x + 1)]
 fn inc(x: i64) -> i64 {
     x + 1
 }
 
-#[thrust_macros::requires(0 <= x && x <= 100)]
-#[thrust_macros::ensures(result == 2 * x)]
+#[requires(0 <= x && x <= 100)]
+#[ensures(result == 2 * x)]
 fn double(x: i64) -> i64 {
     2 * x
 }
 
-#[thrust_macros::requires(0 <= x && x <= y)]
-#[thrust_macros::ensures(result == y - x)]
+#[requires(0 <= x && x <= y)]
+#[ensures(result == y - x)]
 fn diff(x: i64, y: i64) -> i64 {
     y - x
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*result == (*p).0 && !result == (!p).0 && (!p).1 == (*p).1)]
+#[requires(true)]
+#[ensures(*result == (*p).0 && !result == (!p).0 && (!p).1 == (*p).1)]
 fn first(p: &mut (i64, i64)) -> &mut i64 {
     &mut p.0
 }
 
-#[thrust_macros::requires(0 <= *x && *x < 100)]
-#[thrust_macros::ensures(!x == *x + 1)]
+#[requires(0 <= *x && *x < 100)]
+#[ensures(!x == *x + 1)]
 fn bump(x: &mut i64) {
     *x += 1;
 }

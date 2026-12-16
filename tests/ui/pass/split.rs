@@ -1,9 +1,10 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn rand() -> i32 { unimplemented!() }
 
 fn split<'a>((a, b): &'a mut (i32, i32)) -> (&'a mut i32, &'a mut i32) {

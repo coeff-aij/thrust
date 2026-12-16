@@ -2,7 +2,8 @@
 
 // `old!(x)` names a parameter of the function; `w` is a local.
 
-#[thrust_macros::context]
+use thrust_macros::context;
+#[context]
 fn grow(v: Vec<i64>) -> Vec<i64> {
     let mut w = v;
     while w.len() < 3 {

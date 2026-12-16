@@ -5,6 +5,7 @@
 // The bounds check of `s[5]` runs where `&mut s[5]` is reserved, before the argument, which does
 // not return.
 
+use thrust_macros::{ensures, requires};
 trait Bump {
     fn bump(&mut self, v: i64);
 }
@@ -19,8 +20,8 @@ fn spin() -> i64 {
     loop {}
 }
 
-#[thrust_macros::requires((*s).len() > 5)]
-#[thrust_macros::ensures(true)]
+#[requires((*s).len() > 5)]
+#[ensures(true)]
 fn f(s: &mut [i64]) {
     s[5].bump(spin());
 }

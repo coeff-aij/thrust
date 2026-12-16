@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::FnParam;
 use thrust_models::model::{Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
@@ -15,7 +16,6 @@ use thrust_models::{exists, forall, Ghost, Model};
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -23,38 +23,37 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
 // `vec::IntoIter<u32>` as an iterator of the local spec; `next` is std's, through its extern spec,
 // and the predicates are std.rs's `IteratorSpec` ones for it.
-#[thrust_macros::context]
 impl Iterator for std::vec::IntoIter<u32> {
     type Item = u32;
 
@@ -62,17 +61,17 @@ impl Iterator for std::vec::IntoIter<u32> {
         std::iter::Iterator::next(self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         <Self as IteratorSpec>::inv(self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         <Self as IteratorSpec>::completed(self)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         <Self as IteratorSpec>::produces(self, visited, o)
     }
@@ -81,15 +80,16 @@ impl Iterator for std::vec::IntoIter<u32> {
 // `Extend<A>` reduced to `extend` over `&mut I` (the same shape as `from_iter` in
 // `creusot/collect.rs`): `self` ends as its entry value followed by what `iter`
 // produced before it was completed.
-#[thrust_macros::context]
 trait Extend<A: Model>: Sized
 where
     Self: Model<Ty = Seq<<A as Model>::Ty>>,
     <A as Model>::Ty: Model<Ty = <A as Model>::Ty>,
 {
-    #[thrust_macros::requires(I::invariant(*iter))]
-    #[thrust_macros::ensures(exists(|pre: <I as Model>::Ty| exists(|s: Seq<<A as Model>::Ty>|
-        I::produces(*iter, s, pre) && I::completed(Mut::new(pre, !iter))
+    #[requires(I::invariant(*iter))]
+    #[ensures(exists(|pre: <I as Model>::Ty|
+        exists(|s: Seq<<A as Model>::Ty>|
+            I::produces(*iter, s, pre)
+            && I::completed(Mut::new(pre, !iter))
             && (!self).len() == (*self).len() + s.len()
             && forall(|k: Int| 0 <= k && k < (*self).len() ==> (!self)[k] == (*self)[k])
             && forall(|k: Int| 0 <= k && k < s.len() ==> (!self)[(*self).len() + k] == s[k]))))]
@@ -98,7 +98,6 @@ where
         <I as Model>::Ty: Model<Ty = <I as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl Extend<u32> for Vec<u32> {
     fn extend<I: Iterator<Item = u32> + Model>(&mut self, iter: &mut I)
     where
@@ -111,17 +110,27 @@ impl Extend<u32> for Vec<u32> {
         // sequence.
         let mut pushed = thrust_macros::ghost!(|| -> Seq<<u32 as Model>::Ty> { Seq::empty() });
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(
-                |it: &mut I, v: &mut Vec<u32>, pushed: Ghost<Seq<<u32 as Model>::Ty>>, iter: FnParam<&mut I>, self: FnParam<&mut Vec<u32>>|
+            thrust_macros::invariant!(|
+                it: &mut I,
+                v: &mut Vec<u32>,
+                pushed: Ghost<Seq<<u32 as Model>::Ty>>,
+                iter: FnParam<&mut I>,
+                self: FnParam<&mut Vec<u32>>
+            |
                 !it == !iter.at_entry()
-                    && !v == !self.at_entry()
-                    && I::invariant(*it)
-                    && I::produces(*iter.at_entry(), pushed, *it)
-                    && (*v).len() == (*self.at_entry()).len() + pushed.len()
-                    && forall(|k: Int| 0 <= k && k < (*self.at_entry()).len() ==> (*v)[k] == (*self.at_entry())[k])
-                    && forall(|k: Int| 0 <= k && k < pushed.len() ==> (*v)[(*self.at_entry()).len() + k] == pushed[k])
-            );
-            let next = thrust_macros::ghost!(|pushed: Ghost<Seq<<u32 as Model>::Ty>>, x: u32| -> Seq<<u32 as Model>::Ty> { pushed.push(x) });
+                && !v == !self.at_entry()
+                && I::invariant(*it)
+                && I::produces(*iter.at_entry(), pushed, *it)
+                && (*v).len() == (*self.at_entry()).len() + pushed.len()
+                && forall(|k: Int|
+                    0 <= k && k < (*self.at_entry()).len() ==> (*v)[k] == (*self.at_entry())[k])
+                && forall(|k: Int|
+                    0 <= k && k < pushed.len()
+                    ==> (*v)[(*self.at_entry()).len() + k] == pushed[k]));
+            let next = thrust_macros::ghost!(|
+                pushed: Ghost<Seq<<u32 as Model>::Ty>>,
+                x: u32
+            | -> Seq<<u32 as Model>::Ty> { pushed.push(x) });
             v.push(x);
             pushed = next;
         }
@@ -129,10 +138,10 @@ impl Extend<u32> for Vec<u32> {
 }
 
 // Creusot: `proof_assert! { (@v1).ext_eq((@oldv1).concat(@oldv2)) }`, with `v1` returned.
-#[thrust_macros::ensures(
+#[ensures(
     result.len() == v1.len() + v2.len()
-        && forall(|k: Int| 0 <= k && k < v1.len() ==> result[k] == v1[k])
-        && forall(|k: Int| 0 <= k && k < v2.len() ==> result[v1.len() + k] == v2[k])
+    && forall(|k: Int| 0 <= k && k < v1.len() ==> result[k] == v1[k])
+    && forall(|k: Int| 0 <= k && k < v2.len() ==> result[v1.len() + k] == v2[k])
 )]
 fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) -> Vec<u32> {
     let mut it = v2.into_iter();

@@ -3,8 +3,9 @@
 
 // In an `ensures`, a `mut` parameter denotes its value at the call, not the one the body leaves.
 
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result == 2 * n)]
+use thrust_macros::{ensures, requires};
+#[requires(n >= 0)]
+#[ensures(result == 2 * n)]
 fn double(mut n: i64) -> i64 {
     let mut r = 0;
     while n > 0 {

@@ -1,13 +1,14 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::requires;
 use thrust_models::Model;
 // `outer` analyzes `W::step` at `P = {closure}`, whose capture has `outer`'s second type
 // parameter. The ghost term's parameter `self` has that type, so it is translated with the type
 // parameters of `outer`, the owner of the instance.
 use thrust_models::Ghost;
 
-#[thrust_macros::requires(g == 1)]
+#[requires(g == 1)]
 fn expect_one(g: Ghost<i64>) {
     let _ = g;
 }
@@ -21,7 +22,6 @@ impl<P> Model for W<P> {
     type Ty = W<P>;
 }
 
-#[thrust_macros::context]
 impl<P: FnMut(i64) -> bool> W<P> {
     fn step(&mut self) -> bool {
         let g = thrust_macros::ghost!(|self: &mut W<P>| -> i64 { (*self).n });

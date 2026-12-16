@@ -4,16 +4,17 @@
 // The twin of `pass/ghost_value_type_inferred.rs`: the ghost values are of the wrong value, so the
 // preconditions fail, which they could not if the inferred value sort differed from the written one.
 
+use thrust_macros::{ghost, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::requires(g.len() == n)]
+#[requires(g.len() == n)]
 fn expect_len(g: Ghost<Seq<Int>>, n: usize) {
     let _ = g;
 }
 
 fn concrete(v: &Vec<i64>) {
-    expect_len(thrust_macros::ghost!(|v: &Vec<i64>| *v), v.len() + 1);
+    expect_len(ghost!(|v: &Vec<i64>| *v), v.len() + 1);
 }
 
 fn main() {

@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 
+use thrust_macros::{ensures, requires};
 struct Inner {
     c: i64,
 }
@@ -17,8 +18,8 @@ impl thrust_models::Model for Outer {
     type Ty = Self;
 }
 
-#[thrust_macros::requires(a.b.c == 42)]
-#[thrust_macros::ensures(true)]
+#[requires(a.b.c == 42)]
+#[ensures(true)]
 fn test(a: Outer) {
     assert!(a.b.c == 43);
 }

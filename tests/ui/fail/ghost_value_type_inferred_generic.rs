@@ -3,14 +3,14 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // Generic twin: the omitted value type is `T`, the model of a type parameter.
 
+use thrust_macros::requires;
 use thrust_models::Ghost;
 
-#[thrust_macros::requires(g == v)]
+#[requires(g == v)]
 fn expect_same<T>(g: Ghost<T>, v: T) {
     let _ = g;
 }
 
-#[thrust_macros::context]
 fn record<T: Copy>(a: T, b: T) {
     expect_same(thrust_macros::ghost!(|b: T| b), a);
 }

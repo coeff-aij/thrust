@@ -1,8 +1,9 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-#[thrust_macros::requires(x > 0)]
-#[thrust_macros::ensures((result == x) && (result > 0))]
+use thrust_macros::{ensures, requires};
+#[requires(x > 0)]
+#[ensures((result == x) && (result > 0))]
 fn pass_positive<T>(x: i32, _dummy: T) -> i32 {
     x
 }

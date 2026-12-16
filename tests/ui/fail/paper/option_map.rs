@@ -6,7 +6,7 @@
 use thrust_macros::{ensures, post, pre, requires};
 use thrust_models::forall;
 
-#[requires(forall(|j: i64| 0<= j && j < n ==> pre!(p(j))))]
+#[requires(forall(|j: i64| 0 <= j && j < n ==> pre!(p(j))))]
 #[ensures(result ==> forall(|j: i64| 0 <= j && j <= n ==> post!(p(j), true)))]
 fn all<P: Fn(i64) -> bool>(p: P, n: i64) -> bool {
     let mut i = 0;

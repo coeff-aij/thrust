@@ -16,10 +16,10 @@ fn try_specs_enabled() -> bool {
     matches!(std::env::var("THRUST_TRY_SPECS").as_deref(), Ok("1"))
 }
 
-/// Whether `THRUST_INT_RANGE` is set: the injected `std.rs` then models a `w`-bit unsigned type
-/// as `UIntN<w>` (under `cfg(thrust_int_range)`) instead of `UInt`.
-fn int_range_enabled() -> bool {
-    std::env::var_os("THRUST_INT_RANGE").is_some()
+/// Whether `THRUST_CHECK_OVERFLOW` is set: the injected `std.rs` then models a `w`-bit unsigned type
+/// as `UIntN<w>` (under `cfg(thrust_check_overflow)`) instead of `UInt`.
+fn check_overflow_enabled() -> bool {
+    std::env::var_os("THRUST_CHECK_OVERFLOW").is_some()
 }
 
 /// Whether `THRUST_OPTIMIZED_MIR` is set to `1`: Thrust then analyzes the MIR of the optimization
@@ -32,6 +32,8 @@ struct CompilerCalls {}
 
 impl Callbacks for CompilerCalls {
     fn config(&mut self, config: &mut Config) {
+        // The user does not write `#[thrust_macros::context]` where the specification needs it.
+        config.file_loader = Some(Box::new(thrust::context_inject::ContextInjectingLoader));
         let attrs = &mut config.opts.unstable_opts.crate_attr;
         attrs.push("feature(register_tool)".to_owned());
         attrs.push("feature(marker_trait_attr)".to_owned());
@@ -44,12 +46,12 @@ impl Callbacks for CompilerCalls {
         attrs.push("feature(cfg_overflow_checks)".to_owned());
         config
             .crate_check_cfg
-            .push("cfg(thrust_int_range)".to_owned());
+            .push("cfg(thrust_check_overflow)".to_owned());
         config
             .crate_check_cfg
             .push("cfg(thrust_std_conformance)".to_owned());
-        if int_range_enabled() {
-            config.crate_cfg.push("thrust_int_range".to_owned());
+        if check_overflow_enabled() {
+            config.crate_cfg.push("thrust_check_overflow".to_owned());
         }
 
         // The MIR optimizations preserve the meaning of a program without undefined behaviour
@@ -364,6 +366,7 @@ impl std::io::Write for LogWriter {
 }
 
 pub fn main() {
+    thrust::warn_unrecognized_options();
     let mut args = std::env::args().collect::<Vec<_>>();
 
     use tracing_subscriber::{filter::EnvFilter, prelude::*};

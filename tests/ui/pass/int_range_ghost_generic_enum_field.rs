@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::ghost;
 use thrust_models::Model;
 // The twin of the fail file: both fields of the ghost term are in range.
 use thrust_models::model::UIntN;
@@ -22,9 +23,7 @@ fn take(g: Ghost<W<UIntN<8>>>) {
 #[thrust::callable]
 fn f(x: usize, y: u8) {
     if x == 0 {
-        let g = thrust_macros::ghost!(|x: usize, y: u8| -> W<UIntN<8>> {
-            W::A(y, x)
-        });
+        let g = ghost!(|x: usize, y: u8| -> W<UIntN<8>> { W::A(y, x) });
         take(g);
         // Keeps `y` live up to the ghost term, which reads it.
         let z = y;

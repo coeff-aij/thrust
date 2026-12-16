@@ -3,15 +3,16 @@
 // The twin of `fail/uncontracted_under_trusted.rs`: a written contract is the trusted caller's
 // to meet.
 
-#[thrust_macros::requires(x > 0)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires(x > 0)]
+#[ensures(true)]
 fn g(x: i32) {
     assert!(x > 0);
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn t() {
     g(1)
 }

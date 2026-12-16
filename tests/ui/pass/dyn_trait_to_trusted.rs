@@ -4,6 +4,7 @@
 
 // The twin of `fail/dyn_trait_to_trusted.rs`: the method accepts every argument.
 
+use thrust_macros::{ensures, requires};
 trait Call {
     fn call(&self, x: &i64) -> bool;
 }
@@ -17,8 +18,8 @@ impl Call for S {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn run(c: &dyn Call) -> bool {
     c.call(&100)
 }

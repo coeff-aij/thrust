@@ -1,4 +1,5 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::predicate;
 use thrust_models::Model;
 // `W<T>`'s `clone` is verified over `T` and at the instances verified code calls it at. std's
 // `Option::<W<C>>::clone` runs it at `C`, where nothing analyzed it, and it runs `C::clone`, which
@@ -11,9 +12,8 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }
@@ -31,7 +31,6 @@ impl<T: Model> Model for W<T> {
     type Ty = T::Ty;
 }
 
-#[thrust_macros::context]
 impl<T: Clone + Model> Clone for W<T> {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result == *self)]

@@ -6,13 +6,13 @@
 // the checks of packing.
 
 #![feature(coerce_unsized, unsize)]
+use thrust_macros::ensures;
 use thrust_models::Model;
 use std::marker::Unsize;
 use std::ops::CoerceUnsized;
 
-#[thrust_macros::context]
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 

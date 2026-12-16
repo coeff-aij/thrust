@@ -2,7 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-#[thrust_macros::requires(N == 3)]
-#[thrust_macros::ensures(result == N + 1)]
+use thrust_macros::{ensures, requires};
+#[requires(N == 3)]
+#[ensures(result == N + 1)]
 fn go<const N: usize>() -> usize { N }
 fn main() { let r = go::<3>(); assert!(r == 4); }

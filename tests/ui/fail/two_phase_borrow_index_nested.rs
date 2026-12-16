@@ -5,6 +5,7 @@
 // `s[i][j].bump(s[i][j])` reads `s` while `&mut s[i][j]` is reserved, and the bounds check of
 // `[j]` reads the length of the reserved `s[i]`; the reads see the value before the call.
 
+use thrust_macros::requires;
 trait Bump {
     fn bump(&mut self, v: i64);
 }
@@ -15,7 +16,7 @@ impl Bump for i64 {
     }
 }
 
-#[thrust_macros::requires(i < (*s).len() && j < (*(*s)[i]).len())]
+#[requires(i < (*s).len() && j < (*(*s)[i]).len())]
 fn bump_same(s: &mut [&mut [i64]], i: usize, j: usize) {
     let x = s[i][j];
     s[i][j].bump(s[i][j]);

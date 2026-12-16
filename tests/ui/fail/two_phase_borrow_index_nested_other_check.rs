@@ -5,6 +5,7 @@
 // The inner index of `a[i][j]` is checked against `c` first, then against `a[i]`; the bounds check
 // of the borrow is the one of `a[i]`, and the check of `c` stays.
 
+use thrust_macros::requires;
 trait Bump {
     fn bump(&mut self, v: i64);
 }
@@ -15,7 +16,7 @@ impl Bump for i64 {
     }
 }
 
-#[thrust_macros::requires(i < 2 && j < 2)]
+#[requires(i < 2 && j < 2)]
 fn f(c: &[i64], i: usize, j: usize) {
     let mut a = [[1_i64, 2], [3, 4]];
     a[i][{

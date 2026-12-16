@@ -6,6 +6,8 @@
 // carries as the type invariants of the fields. The `resolve(x)` of the item `a` produced before
 // `b` finished, in `completed`, has no counterpart: Thrust has no `resolve` predicate (fork
 // issue #156).
+use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::model::{Mut, Seq, Int};
 use thrust_models::{exists, forall, Model};
 
@@ -22,29 +24,30 @@ impl<A: Model, B: Model> Model for Zip<A, B> {
     type Ty = Zip<<A as Model>::Ty, <B as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> {
     type Item = (A::Item, B::Item);
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         A::invariant(self.a) && B::invariant(self.b)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (A::completed(Mut::new((*self).a, (!self).a)) && (*self).b == (!self).b)
-            || exists(|x: <<A as Iterator>::Item as Model>::Ty|
-                A::produces((*self).a, Seq::singleton(x), (!self).a)
-                    && B::completed(Mut::new((*self).b, (!self).b)))
+        || exists(|x: <<A as Iterator>::Item as Model>::Ty|
+            A::produces((*self).a, Seq::singleton(x), (!self).a)
+            && B::completed(Mut::new((*self).b, (!self).b)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, tl: Self) -> bool {
-        exists(|p1: Seq<<<A as Iterator>::Item as Model>::Ty>| exists(|p2: Seq<<<B as Iterator>::Item as Model>::Ty>|
-            p1.len() == visited.len()
+        exists(|p1: Seq<<<A as Iterator>::Item as Model>::Ty>|
+            exists(|p2: Seq<<<B as Iterator>::Item as Model>::Ty>|
+                p1.len() == visited.len()
                 && p2.len() == visited.len()
-                && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == (p1[i], p2[i]))
+                && forall(|i: Int|
+                    implies(0 <= i && i < visited.len(), visited[i] == (p1[i], p2[i])))
                 && A::produces(self.a, p1, tl.a)
                 && B::produces(self.b, p2, tl.b)))
     }

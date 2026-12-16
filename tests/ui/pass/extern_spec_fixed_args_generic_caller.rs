@@ -4,16 +4,17 @@
 
 // An extern spec of `cmp::max` at `u64` covers the call at `u64` in the generic `larger`, and
 // not a call at its type parameter, which has no specification.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == v1 || result == v2)]
+#[requires(true)]
+#[ensures(result == v1 || result == v2)]
 fn _extern_spec_max_word(v1: u64, v2: u64) -> u64 {
     std::cmp::max(v1, v2)
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == a || result == b)]
+#[requires(true)]
+#[ensures(result == a || result == b)]
 fn larger<T: Ord + Model>(a: u64, b: u64, c: T, d: T) -> u64 {
     let _ = (c, d);
     std::cmp::max(a, b)

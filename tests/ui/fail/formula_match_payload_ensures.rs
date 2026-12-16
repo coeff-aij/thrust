@@ -1,5 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 // A `match` in an `ensures` binds the fields of tuple-like and struct-like variants.
 enum Shape {
@@ -12,8 +13,8 @@ impl Model for Shape {
     type Ty = Self;
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(match s {
+#[requires(true)]
+#[ensures(match s {
     Shape::Circle(r) => result == r,
     Shape::Rect { w, h } => result == w * h,
     _ => result == 0,

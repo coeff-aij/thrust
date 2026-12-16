@@ -3,10 +3,9 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // The pass test of the same name with `client` promising a positive second component.
-use thrust_macros::{context, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 
-#[context]
 trait A {
     #[requires(Self::p(x))]
     #[ensures(Self::p(result))]
@@ -27,15 +26,17 @@ impl Model for Pos { type Ty = Pos; }
 struct Neg;
 impl Model for Neg { type Ty = Neg; }
 
-#[context]
 impl A for Pos {
     fn f(&self, x: i64) -> i64 { x + 1 }
-    #[predicate] fn p(x: i64) -> bool { x > 0 }
+    #[predicate] fn p(x: i64) -> bool {
+        x > 0
+    }
 }
-#[context]
 impl A for Neg {
     fn f(&self, x: i64) -> i64 { x - 1 }
-    #[predicate] fn p(x: i64) -> bool { x < 0 }
+    #[predicate] fn p(x: i64) -> bool {
+        x < 0
+    }
 }
 #[ensures(result.0 > 0 && result.1 > 0)]
 fn client() -> (i64, i64) {

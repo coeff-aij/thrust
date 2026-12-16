@@ -7,6 +7,7 @@
 // impl's contract says a counter before its end yields an item. The body is checked against the
 // impl's contract, the impl's contract against the trait's, and the call in `main` uses the
 // impl's.
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 struct Counter {
     cur: i64,
@@ -18,7 +19,6 @@ impl Model for Counter {
     type Ty = (Int, Int);
 }
 
-#[thrust_macros::context]
 impl Iterator for Counter {
     type Item = i64;
 
@@ -40,24 +40,21 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.0 <= self.1
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.1 == o.1
-            && self.0 <= o.0
-            && o.0 <= o.1
-            && visited.len() == o.0 - self.0
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.0 + i)
+        && self.0 <= o.0 && o.0 <= o.1
+        && visited.len() == o.0 - self.0
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.0 + i)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }

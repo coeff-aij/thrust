@@ -6,6 +6,7 @@
 // the destructor its body runs. The prophecy of the `&mut` that `W` holds is left unresolved, so
 // nothing is known of `a`, which is 1.
 
+use thrust_macros::{ensures, requires};
 struct W<'a>(&'a mut i32);
 
 impl Drop for W<'_> {
@@ -14,8 +15,8 @@ impl Drop for W<'_> {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn consume<T>(_x: T) {}
 
 fn main() {

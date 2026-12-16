@@ -5,18 +5,21 @@
 // Figure fig:concrete (Section 2), as printed. Changes: the attributes are imported by `use`;
 // `#[context]` on the impl block, and `#[derive(PartialEq)]` and a `Model` impl for `Range`, which
 // the paper elides; `forall` is imported; a `main`.
-use thrust_macros::{context, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::{forall, Model};
 
 #[derive(PartialEq)]
 struct Range { start: i64, end: i64 }
 impl Model for Range { type Ty = Range; }
 
-#[context]
 impl Range {
     #[ensures(result == None ==> !((*self).start < (*self).end) && *self == !self)]
-    #[ensures(forall(|i| result == Some(i) ==> (*self).start < (*self).end
-        && i == (*self).start && (!self).start == i + 1 && (!self).end == (*self).end))]
+    #[ensures(forall(|i|
+        result == Some(i)
+        ==> ((*self).start < (*self).end
+            && i == (*self).start
+            && (!self).start == i + 1
+            && (!self).end == (*self).end)))]
     fn next(&mut self) -> Option<i64> {
         if self.start < self.end { let item = self.start; self.start += 1; Some(item) }
         else { None }

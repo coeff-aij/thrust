@@ -1,7 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-#[thrust_macros::requires(n >= 0)]
+use thrust_macros::requires;
+#[requires(n >= 0)]
 fn pred(n: usize) -> usize {
     n - 1
 }

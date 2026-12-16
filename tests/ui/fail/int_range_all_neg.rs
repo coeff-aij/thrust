@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=all
+//@rustc-env: THRUST_CHECK_OVERFLOW=all
 
 // Soundness check for the signed integer range: `-x` overflows at `x == -128` (it wraps to -128 at
 // run time, so the `assert!` fails). The expected error is the overflow obligation on the

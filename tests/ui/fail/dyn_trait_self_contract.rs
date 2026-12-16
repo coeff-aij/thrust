@@ -4,10 +4,10 @@
 
 // A contract about the receiver is rejected at a call through `dyn`: the trait object's model is
 // single-valued, so `*self != !self` would be false there and the code after the call vacuous.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Tick {
-    #[thrust_macros::ensures(result >= 1 && *self != !self)]
+    #[ensures(result >= 1 && *self != !self)]
     fn tick(&mut self) -> u32;
 }
 

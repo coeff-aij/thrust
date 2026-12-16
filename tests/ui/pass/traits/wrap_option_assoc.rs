@@ -1,17 +1,17 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate};
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait A {
     type Item;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::ok(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::ok(*self, i)))]
     fn get(&mut self) -> Option<Self::Item>;
 
     fn other(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self, i: Self::Item) -> bool;
 }
 
@@ -23,7 +23,6 @@ impl<I: Model> Model for W<I> {
     type Ty = (<I as Model>::Ty,);
 }
 
-#[thrust_macros::context]
 impl<I> A for W<I>
 where
     I: A + Model,
@@ -31,7 +30,7 @@ where
 {
     type Item = I::Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self, i: Self::Item) -> bool {
         I::ok(self.0, i)
     }

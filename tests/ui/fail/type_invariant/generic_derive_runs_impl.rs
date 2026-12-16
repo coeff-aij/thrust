@@ -1,4 +1,5 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::predicate;
 use thrust_models::Model;
 // The derived `clone` of `W<T>`, at `W<C>`, runs `C::clone`, which assumes the invariant of a field
 // nobody checked.
@@ -8,9 +9,8 @@ struct C {
 impl Model for C {
     type Ty = Self;
 }
-#[thrust_macros::context]
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

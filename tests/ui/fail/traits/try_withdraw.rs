@@ -2,11 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 extern crate thrust_macros;
-use thrust_macros::{context, ensures, logic, requires};
+use thrust_macros::{ensures, logic, requires};
 use thrust_models::model::UInt;
 use thrust_models::Model;
 
-#[context]
 trait Account {
     #[ensures(result == Self::balance_logic(*self))]
     fn balance(&self) -> u32;

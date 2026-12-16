@@ -1,6 +1,7 @@
 //@check-pass
 
-#[thrust_macros::requires(x == i64::MAX)]
+use thrust_macros::requires;
+#[requires(x == i64::MAX)]
 fn only_max(x: i64) -> i64 {
     x
 }

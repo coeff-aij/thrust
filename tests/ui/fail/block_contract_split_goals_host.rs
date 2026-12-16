@@ -5,11 +5,12 @@
 // `block_contract!`s are hoisted into as well: the two `ensures` of the block fail, and each is a
 // part of its own, so the run reports two errors. Without the marker passed on, the extracted
 // function's goals fall into one part and one error is reported.
-#[thrust_macros::context]
+use thrust_macros::{context, requires};
+#[context]
 //~^ ERROR: Unsat
 //~| ERROR: Unsat
 #[thrust::split_goals]
-#[thrust_macros::requires(x == 0 && y == 0)]
+#[requires(x == 0 && y == 0)]
 fn host(mut x: i64, mut y: i64) -> i64 {
     thrust_macros::block_contract!(
         |mut x: i64, mut y: i64| -> ()
