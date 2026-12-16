@@ -13,8 +13,9 @@
 //! The clauses are written inside the macro, or as attributes on the closure expression
 //! (`#[thrust_macros::requires(..)] #[thrust_macros::ensures(..)] #[thrust_macros::captures(..)]
 //! |x: i32| -> i32 { .. }`; the driver enables `stmt_expr_attributes` and `proc_macro_hygiene`).
-//! An attribute form is rewritten into the `closure!` call with the same clauses
-//! ([`attributes_to_macro`]), so there is one expansion. The expansion prepends
+//! An attribute form is read into the specification the clauses give
+//! ([`expand_attributed`]) and expanded as `closure!` is, in one step; the closure keeps its other
+//! attributes. The expansion prepends
 //! `#[thrust::formula_fn]` companions and
 //! `#[thrust::requires_path]` / `#[thrust::ensures_path]` path statements to the
 //! closure body — the markers the plugin already reads for named `fn` specs (see
@@ -404,37 +405,56 @@ fn clause_of_attribute(attr: &syn::Attribute) -> Option<&'static str> {
         .map(|(_, clause)| *clause)
 }
 
-/// The `closure!` call a closure expression carrying clause attributes stands for, or `None`
-/// when it carries none. The clauses keep the order they are written in. Another attribute on
-/// such a closure is an error: it would move onto the call and mean something else there.
-pub fn attributes_to_macro(closure: &syn::ExprClosure) -> syn::Result<Option<syn::Expr>> {
-    let mut clauses = Vec::new();
-    let mut others = Vec::new();
-    for attr in &closure.attrs {
-        match clause_of_attribute(attr) {
-            Some(clause) => {
-                let tokens = &attr.meta.require_list()?.tokens;
-                let clause = quote::format_ident!("{}", clause);
-                clauses.push(quote!(#clause(#tokens),));
+impl ClosureSpec {
+    /// The specification the clause attributes of `closure` state, in the order they are
+    /// written. Its other attributes stay on the closure, which the expansion returns with them.
+    fn from_attributes(mut closure: syn::ExprClosure) -> syn::Result<Self> {
+        let mut spec = ClosureSpec {
+            captures: Vec::new(),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            hist_inv: Vec::new(),
+            closure: syn::parse_quote!(|| ()),
+        };
+        let mut others = Vec::new();
+        for attr in std::mem::take(&mut closure.attrs) {
+            let Some(clause) = clause_of_attribute(&attr) else {
+                others.push(attr);
+                continue;
+            };
+            let tokens = attr.meta.require_list()?.tokens.clone();
+            match clause {
+                "captures" => spec.captures.extend(syn::parse::Parser::parse2(
+                    syn::punctuated::Punctuated::<FnArg, syn::Token![,]>::parse_terminated,
+                    tokens,
+                )?),
+                "requires" => spec.requires.push(tokens),
+                "ensures" => spec.ensures.push(tokens),
+                _ => spec.hist_inv.push(tokens),
             }
-            None => others.push(attr),
         }
+        closure.attrs = others;
+        spec.closure = closure;
+        Ok(spec)
     }
-    if clauses.is_empty() {
-        return Ok(None);
-    }
-    if let Some(other) = others.first() {
-        return Err(syn::Error::new_spanned(
-            other,
-            "a closure with a contract attribute cannot carry other attributes; put them on the \
-             closure's body or on the statement around it",
-        ));
-    }
-    let mut bare = closure.clone();
-    bare.attrs.clear();
-    Ok(Some(syn::parse_quote!(
-        ::thrust_macros::closure!(#(#clauses)* #bare)
-    )))
+}
+
+/// Whether `closure` carries a clause attribute.
+pub fn has_clause_attribute(closure: &syn::ExprClosure) -> bool {
+    closure
+        .attrs
+        .iter()
+        .any(|attr| clause_of_attribute(attr).is_some())
+}
+
+/// The closure `closure`, which carries clause attributes, expands to, with the context of
+/// `#[thrust_macros::context]` when it is under one: the expansion of `closure!` with the same
+/// clauses.
+pub fn expand_attributed(
+    closure: syn::ExprClosure,
+    context: Option<&EnclosingContext>,
+) -> syn::Result<syn::ExprClosure> {
+    expand_closure(ClosureSpec::from_attributes(closure)?, context)
 }
 
 /// What a clause attribute is written on.
@@ -469,7 +489,7 @@ pub fn parse_subject(item: TokenStream) -> syn::Result<Subject> {
 }
 
 /// Expands the clause attribute `name(attr)` written on `closure`, the outermost of its
-/// attributes, into the `closure!` call.
+/// attributes, as `closure!` expands the same clauses.
 pub fn expand_attribute(
     name: &str,
     attr: TokenStream,
@@ -480,9 +500,8 @@ pub fn expand_attribute(
     closure
         .attrs
         .insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
-    match attributes_to_macro(&closure) {
-        Ok(Some(call)) => call.into_token_stream().into(),
-        Ok(None) => error(&format!("`{name}` is not a closure clause"), None),
+    match expand_attributed(closure, None) {
+        Ok(expansion) => expansion.into_token_stream().into(),
         Err(e) => e.to_compile_error().into(),
     }
 }
@@ -499,50 +518,61 @@ pub fn error(message: &str, detail: Option<syn::Error>) -> TokenStream {
 mod tests {
     use super::*;
 
-    fn lowered(src: &str) -> syn::Result<Option<String>> {
+    fn closure(src: &str) -> syn::ExprClosure {
         let syn::Expr::Closure(closure) = syn::parse_str::<syn::Expr>(src).unwrap() else {
             panic!("not a closure: {src}");
         };
-        Ok(attributes_to_macro(&closure)?.map(|call| call.into_token_stream().to_string()))
+        closure
+    }
+
+    fn spec(src: &str) -> syn::Result<ClosureSpec> {
+        ClosureSpec::from_attributes(closure(src))
+    }
+
+    fn strings(tokens: &[TokenStream2]) -> Vec<String> {
+        tokens.iter().map(|tokens| tokens.to_string()).collect()
     }
 
     #[test]
     fn clauses_keep_their_order_and_duplicates() {
-        let call = lowered(
+        let spec = spec(
             "#[thrust_macros::requires(a)] #[thrust_macros::ensures(b)] \
-             #[thrust_macros::requires(c)] |x: i32| -> i32 { x }",
+             #[thrust_macros::requires(c)] #[thrust_macros::captures(n: i32)] |x: i32| -> i32 { x }",
         )
-        .unwrap()
         .unwrap();
-        let expected: syn::Expr = syn::parse_quote!(::thrust_macros::closure!(
-            requires(a),
-            ensures(b),
-            requires(c),
-            |x: i32| -> i32 { x }
-        ));
-        assert_eq!(call, expected.into_token_stream().to_string());
+        assert_eq!(strings(&spec.requires), ["a", "c"]);
+        assert_eq!(strings(&spec.ensures), ["b"]);
+        assert_eq!(spec.captures.len(), 1);
+        assert!(spec.closure.attrs.is_empty());
     }
 
     #[test]
     fn closure_hist_inv_is_the_hist_inv_clause() {
-        let call = lowered("#[thrust_macros::closure_hist_inv(true)] |x: i32| x")
-            .unwrap()
-            .unwrap();
-        assert!(call.contains("hist_inv (true)"), "{call}");
+        let spec = spec("#[thrust_macros::closure_hist_inv(true)] |x: i32| x").unwrap();
+        assert_eq!(strings(&spec.hist_inv), ["true"]);
     }
 
     #[test]
     fn a_bare_name_is_ours_and_another_path_is_not() {
-        assert!(lowered("#[requires(true)] |x: i32| x").unwrap().is_some());
-        assert!(lowered("#[other::requires(true)] |x: i32| x")
-            .unwrap()
-            .is_none());
-        assert!(lowered("|x: i32| x").unwrap().is_none());
+        assert!(has_clause_attribute(&closure(
+            "#[requires(true)] |x: i32| x"
+        )));
+        assert!(!has_clause_attribute(&closure(
+            "#[other::requires(true)] |x: i32| x"
+        )));
+        assert!(!has_clause_attribute(&closure("|x: i32| x")));
     }
 
     #[test]
-    fn another_attribute_is_an_error() {
-        let err = lowered("#[inline] #[thrust_macros::requires(true)] |x: i32| x").unwrap_err();
-        assert!(err.to_string().contains("other attributes"), "{err}");
+    fn another_attribute_stays_on_the_closure() {
+        let spec =
+            spec("#[inline] #[thrust_macros::requires(true)] #[allow(unused)] |x: i32| x").unwrap();
+        let kept: Vec<String> = spec
+            .closure
+            .attrs
+            .iter()
+            .map(|attr| attr.to_token_stream().to_string())
+            .collect();
+        assert_eq!(kept, ["# [inline]", "# [allow (unused)]"]);
     }
 }

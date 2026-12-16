@@ -37,6 +37,7 @@ use syn::{
 };
 
 use crate::block_contract::HoistHost;
+use crate::formula_fn_lifting::EnclosingContext;
 use crate::{fn_outer_item::FnOuterItem, spec::FnItemWithSignature};
 
 pub fn expand(item: TokenStream) -> TokenStream {
@@ -494,15 +495,18 @@ impl VisitMut for ContextInjector<'_> {
             }
         }
         if let syn::Expr::Closure(closure) = expr {
-            // A closure with clause attributes is its `closure!` call, which gets the context.
-            match crate::closure::attributes_to_macro(closure) {
-                Ok(Some(call)) => *expr = call,
-                Ok(None) => {}
-                Err(e) => {
-                    *expr = syn::parse2(e.to_compile_error())
-                        .expect("a compile error is an expression");
-                    return;
-                }
+            if crate::closure::has_clause_attribute(closure) {
+                // It expands as its `closure!` does under the context, which also gives the
+                // context to its body.
+                let context = EnclosingContext::new(self.sig.clone(), self.outer.cloned());
+                self.injected = true;
+                *expr = match crate::closure::expand_attributed(closure.clone(), Some(&context)) {
+                    Ok(expansion) => syn::Expr::Closure(expansion),
+                    Err(e) => {
+                        syn::parse2(e.to_compile_error()).expect("a compile error is an expression")
+                    }
+                };
+                return;
             }
         }
         crate::loop_label::reject_in_labelled(expr);
