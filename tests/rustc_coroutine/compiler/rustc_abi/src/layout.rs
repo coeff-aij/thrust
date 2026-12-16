@@ -465,7 +465,7 @@ fn aligned_within(x: Size, a: Align, r: Size) {
 #[lemma]
 #[thrust_macros::variant(q)]
 #[ensures(pow2(q) >= 1)]
-fn pow2_pos(q: u64) {
+pub(crate) fn pow2_pos(q: u64) {
     if q > 0 {
         pow2_pos(q - 1);
     }
