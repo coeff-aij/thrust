@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_VERIFY_ONLY=main_with
-// With `THRUST_INT_RANGE`, an opaque logic function keeps only the range of its result type, `u8`:
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_VERIFY_ONLY=main_with
+// With `THRUST_CHECK_OVERFLOW`, an opaque logic function keeps only the range of its result type, `u8`:
 // `widen(a) < 255` does not follow from it.
 
 use counts::widen;

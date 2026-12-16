@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // Soundness check for the element range of a sequence: under the guard, the ghost term's only
 // element is `2^64` (model arithmetic is unbounded). The ghost value has type `Seq<UIntN<64>>`,

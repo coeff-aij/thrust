@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A trait's logic function at `u64`: a generic function verified once makes a ghost value from
-// it, and a caller assumes the facts of the result's type, `>= 0` with `THRUST_INT_RANGE` unset.
+// it, and a caller assumes the facts of the result's type, `>= 0` with `THRUST_CHECK_OVERFLOW` unset.
 // The definition is checked against them: here its value is `-1` at `n = 0` (model arithmetic is
 // unbounded), and the expected error is that check.
 use thrust_macros::{ensures, logic, requires};

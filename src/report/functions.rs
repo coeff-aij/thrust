@@ -198,7 +198,6 @@ fn is_specification(tcx: TyCtxt<'_>, input: &Input<'_>, callee: DefId) -> bool {
         Some(
             BodyCheck::Checked
             | BodyCheck::Trusted(_)
-            | BodyCheck::Ignored(_)
             | BodyCheck::Unselected(_)
             | BodyCheck::NotAnalyzed(_),
         ) => false,
@@ -234,7 +233,7 @@ impl Function {
     }
 }
 
-/// `4 functions: 2 checked, 1 trusted, 1 ignored`, and `; 1 \`assume!\`` when the checked ones
+/// `4 functions: 2 checked, 1 trusted, 1 unselected`, and `; 1 \`assume!\`` when the checked ones
 /// assume something.
 pub fn summary(functions: &[Function]) -> String {
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
@@ -269,10 +268,4 @@ pub fn summary(functions: &[Function]) -> String {
     format!("{} {noun}: {}{assumed}", functions.len(), counts.join(", "))
 }
 
-const STATUSES: [&str; 5] = [
-    "checked",
-    "trusted",
-    "ignored",
-    "unselected",
-    "not_analyzed",
-];
+const STATUSES: [&str; 4] = ["checked", "trusted", "unselected", "not_analyzed"];

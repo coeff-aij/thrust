@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of the fail file: the logic function's value at `u64` is in range, so its
-// definition meets the facts of its result type, `>= 0` with `THRUST_INT_RANGE` unset.
+// definition meets the facts of its result type, `>= 0` with `THRUST_CHECK_OVERFLOW` unset.
 use thrust_macros::{ensures, logic, requires};
 use thrust_models::{Ghost, Model};
 

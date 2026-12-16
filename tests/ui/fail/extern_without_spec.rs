@@ -1,12 +1,14 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_UNSPECIFIED_UNREACHABLE=1
 
-// A function of another crate without a specification (`std::process::id`) may be called only
-// where the call is unreachable.
+// A function of another crate without a specification (`std::process::id`), called on a path that
+// ends in a call that does not return, does not stop the analysis; the path must be unreachable,
+// and here it is reached. The verdict cannot tell the call from the panic after it, since both are
+// on that path: the pass twin shows that the call is accepted where the path is unreachable.
 fn f(x: i64) -> i64 {
     if x < 0 {
-        return std::process::id() as i64;
+        let _ = std::process::id();
+        unreachable!();
     }
     x
 }

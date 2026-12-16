@@ -1,12 +1,10 @@
-//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_UNSPECIFIED_UNREACHABLE=1 THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `==` on `Option<&str>` is not equality of models (a `str` has none), so it has no
-// specification and the call must be unreachable.
+// specification: the call stops the analysis.
 #[thrust::callable]
 fn g(a: Option<&str>, b: Option<&str>) -> bool {
-    a == b
+    a == b //~ ERROR: no specification of `<std::option::Option<&str> as std::cmp::PartialEq>::eq`
 }
 
 fn main() {}

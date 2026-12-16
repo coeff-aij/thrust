@@ -3,7 +3,7 @@ fn positive(x: i64) -> bool {
     x > 0
 }
 
-#[thrust::ignored]
+#[thrust::unreachable]
 fn log(x: i64) -> i64 {
     x
 }
