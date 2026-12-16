@@ -145,7 +145,7 @@ because the harness splits the header like a shell and drops unquoted double quo
 | `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 97 functions it runs at its instances or with it |
 | `layout_rustc_abi_layout_coroutine_helpers_counts.rs` | layout | group | 3 functions |
 | `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 91 functions |
-| `place_fields.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::place_fields` and 21 functions it runs at its instances or with it |
+| `place_fields.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::place_fields` and 22 functions it runs at its instances or with it |
 | `rustc_abi_helpers_repr_options_default.rs` | rustc_abi | group | 4 functions |
 | `rustc_abi_helpers_values.rs` | rustc_abi | group | 47 functions |
 | `rustc_hashes_helpers.rs` | rustc_hashes | group | 2 functions |
