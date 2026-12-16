@@ -234,12 +234,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         analyze::is_injected_std(self.tcx, self.local_def_id)
     }
 
+    /// Whether the def is `#[thrust::trusted]`, also through `#[thrust::unreachable]`.
     pub fn is_annotated_as_trusted(&self) -> bool {
-        analyze::annot::has_thrust_attr(
-            self.tcx,
-            self.local_def_id.to_def_id(),
-            &analyze::annot::trusted_path(),
-        )
+        analyze::is_trusted(self.tcx, self.local_def_id.to_def_id())
+    }
+
+    pub fn is_annotated_as_unreachable(&self) -> bool {
+        analyze::is_unreachable(self.tcx, self.local_def_id.to_def_id())
     }
 
     pub fn is_annotated_as_callable(&self) -> bool {
@@ -261,8 +262,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Whether the def carries a written contract: a `requires` or an `ensures` (also through
-    /// `#[thrust::callable]`), or a refinement of a parameter or of the result (`param`, `ret`,
-    /// `sig`).
+    /// `#[thrust::callable]` or `#[thrust::unreachable]`), or a refinement of a parameter or of the
+    /// result (`param`, `ret`, `sig`).
     pub fn has_contract_annotation(&self) -> bool {
         let has_path = |path: &[rustc_span::Symbol]| {
             self.ctx
@@ -270,6 +271,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .is_some()
         };
         self.is_annotated_as_callable()
+            || self.is_annotated_as_unreachable()
             || has_path(&analyze::annot::requires_path_path())
             || has_path(&analyze::annot::ensures_path_path())
             || !self
@@ -296,14 +298,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.local_def_id.to_def_id(),
             &analyze::annot::predicate_path(),
         )
-    }
-
-    pub fn is_annotated_as_ignored(&self) -> bool {
-        analyze::is_ignored(self.tcx, self.local_def_id.to_def_id())
-    }
-
-    pub fn is_ignored_derive(&self) -> bool {
-        analyze::derive::is_ignored(self.tcx, self.local_def_id.to_def_id())
     }
 
     pub fn is_trusted_derive(&self) -> bool {
@@ -677,8 +671,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .extract_ensure_annot(self.local_def_id, self.generic_args, self.owner_fn_id);
 
-        if let Some((trait_item_id, trait_item_args)) =
-            self.local_trait_item_id().zip(self.trait_item_args())
+        // An unreachable impl method has a contract of its own, which refines the trait's
+        // (`check_impl_refinements` in [`analyze::crate_`]).
+        let own_contract = self.is_annotated_as_unreachable();
+        if let Some((trait_item_id, trait_item_args)) = self
+            .local_trait_item_id()
+            .zip(self.trait_item_args())
+            .filter(|_| !own_contract)
         {
             tracing::info!("trait item found: {:?}", trait_item_id);
             let trait_require_annot =
@@ -719,6 +718,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if self.is_annotated_as_callable() {
             assert!(require_annot.is_none() && ensure_annot.is_none());
             require_annot = Some(chc::Formula::top());
+            ensure_annot = Some(chc::Formula::top());
+        }
+        if self.is_annotated_as_unreachable() {
+            assert!(require_annot.is_none() && ensure_annot.is_none());
+            require_annot = Some(chc::Formula::bottom());
             ensure_annot = Some(chc::Formula::top());
         }
         if self.is_crate_destructor() {

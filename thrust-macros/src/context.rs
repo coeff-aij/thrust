@@ -140,7 +140,6 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
         })
         .collect();
 
-    let ignored_path: syn::Path = syn::parse_quote!(thrust::ignored);
     let mut wrappers = Vec::new();
     for item in &mut item_impl.items {
         let syn::ImplItem::Fn(method) = item else {
@@ -155,12 +154,6 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
                 &specs[0],
                 "a `Drop::drop` takes no `requires` or `ensures`: Rust runs it wherever a value \
                  is dropped, so Thrust checks it under `requires(true)` and infers its effect",
-            ));
-        }
-        if method.attrs.iter().any(|attr| attr.path() == &ignored_path) {
-            return Err(syn::Error::new_spanned(
-                &method.sig,
-                crate::spec::IGNORED_WITH_CONTRACT,
             ));
         }
         wrappers.push(extern_spec_wrapper(

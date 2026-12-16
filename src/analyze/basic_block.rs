@@ -2488,10 +2488,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 if unchecked_foreign_impl {
                     return self.unspecified_extern_ty(def_id, resolved_def_id, resolved_args);
                 }
-                // Nor is an ignored impl method's body checked against it.
-                if analyze::is_ignored_crate_fn(self.tcx, resolved_def_id) {
-                    analyze::fatal_ignored_call(self.tcx, resolved_def_id, resolved_args);
-                }
                 let def_ty = if resolved_def_id == def_id {
                     self.ctx
                         .running_def_ty_with_args(def_id, args, caller_def_id)

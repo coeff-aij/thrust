@@ -711,8 +711,11 @@ fn each_function_says_what_was_done_with_its_body() {
     assert!(function_line(&lines, "main").starts_with(main), "{lines:?}");
     let trusted = r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null,"entered":null}"##;
     assert!(function_line(&lines, "inc").ends_with(trusted), "{lines:?}");
-    let ignored = r##""body":"ignored","reason":"#[thrust::ignored]","parts":null,"verdict":null,"entered":null}"##;
-    assert!(function_line(&lines, "log").ends_with(ignored), "{lines:?}");
+    let unreachable = r##""body":"trusted","reason":"#[thrust::unreachable]","parts":null,"verdict":null,"entered":null}"##;
+    assert!(
+        function_line(&lines, "log").ends_with(unreachable),
+        "{lines:?}"
+    );
 }
 
 /// Outside `THRUST_VERIFY_ONLY`, a function with a written contract is unselected and one left
@@ -790,7 +793,7 @@ fn the_human_report_lists_the_functions() {
     let output = report("function_bodies.rs", "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("note: thrust: 6 functions: 4 checked, 1 trusted, 1 ignored"),
+        stderr.contains("note: thrust: 6 functions: 4 checked, 2 trusted"),
         "{stderr}"
     );
     assert!(

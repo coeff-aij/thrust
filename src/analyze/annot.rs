@@ -48,7 +48,7 @@ thrust_paths! {
     lemma_variant_companion_path = "lemma_variant_companion";
     derived_path = "derived";
     law_path = "law";
-    ignored_path = "ignored";
+    unreachable_path = "unreachable";
     /// `#[thrust::extracted_block]` on the function a `block_contract!` block is extracted into.
     extracted_block_path = "extracted_block";
     formula_fn_path = "formula_fn";
