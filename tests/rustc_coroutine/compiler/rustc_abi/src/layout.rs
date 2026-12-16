@@ -79,7 +79,7 @@ pub struct LayoutCalculator<Cx> {
 /// `2^q`, the bytes of `Align { pow2: q }` below 64, where `Align::bytes` gives `1 << (q & 63)`;
 /// above, `2^q` overcounts it, so a weight stays an upper bound. Unsigned and unbounded: every
 /// value is `>= 0`, which a weight needs, and none is checked below `2^64`, also where
-/// `THRUST_INT_RANGE` gives `USize` its width.
+/// `THRUST_CHECK_OVERFLOW` gives `USize` its width.
 #[logic]
 #[thrust_macros::variant(q)]
 pub(crate) fn pow2(q: u64) -> UInt {

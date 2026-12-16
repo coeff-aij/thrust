@@ -1529,7 +1529,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         ty: &rty::Type<Var>,
         term: &chc::Term<PlaceTypeVar>,
     ) {
-        if rty::int_range_mode() != rty::IntRange::All {
+        if rty::check_overflow_mode() != rty::IntRange::All {
             return;
         }
         let (signed, width) = match ty {
@@ -1545,22 +1545,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             no_overflow = term.clone().ge(chc::Term::int(min)).and(no_overflow);
         }
         self.assert_term(builder.clone(), no_overflow);
-    }
-
-    /// The result of an arithmetic operation of type `ty`. In the unsigned-fact check mode
-    /// ([`rty::check_uint_facts_mode`]) an unsigned result is required non-negative where it is
-    /// computed, instead of being assumed so.
-    fn arith_result(
-        &mut self,
-        builder: PlaceTypeBuilder,
-        ty: rty::Type<Var>,
-        term: chc::Term<PlaceTypeVar>,
-    ) -> PlaceType {
-        if matches!(ty, rty::Type::UInt(_)) && rty::check_uint_facts_mode() {
-            let nonnegative = term.clone().ge(chc::Term::int(0));
-            self.assert_term(builder.clone(), nonnegative);
-        }
-        builder.build(ty, term)
     }
 
     fn rvalue_type(&mut self, rvalue: Rvalue<'tcx>) -> PlaceType {
@@ -1607,7 +1591,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Add) => {
                         let result = lhs_term.add(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Sub) => {
                         let result = lhs_term.sub(rhs_term);
@@ -1628,13 +1612,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Mul) => {
                         let result = lhs_term.mul(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Div) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.div_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.div_trunc(rhs_term))
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Rem) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.rem_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.rem_trunc(rhs_term))
                     }
                     // On `bool` these are the non-short-circuiting connectives, and rustc
                     // builds the overflow guard of `/` and `%` out of one of them. On integers
@@ -1873,7 +1857,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // A `char` is its code point. The only cast to it is from `u8`, whose values are
                 // scalar values; the result keeps the operand's term, of which that is assumed, as
-                // of every `char` (`rty::Type::Char`): without `THRUST_INT_RANGE` the operand's
+                // of every `char` (`rty::Type::Char`): without `THRUST_CHECK_OVERFLOW` the operand's
                 // own upper bound is not.
                 if ty.is_char() {
                     let mut builder = PlaceTypeBuilder::default();

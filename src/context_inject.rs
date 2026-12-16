@@ -9,9 +9,10 @@
 //! - it is an `impl` or `trait` with a method carrying a specification attribute (the attribute
 //!   stamps the enclosing header on its methods), or with a method that needs it;
 //! - it is a function whose body has a `for` loop opening with `invariant!` or
-//!   `partial_invariant!`, a `block_contract!` (in a generic function or a method), or a specification macro whose tokens name a
+//!   `partial_invariant!`, a `block_contract!` (in a generic function or a method, or with an
+//!   attribute written on the call), or a specification macro whose tokens name a
 //!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self` (a closure
-//!   with clause attributes counts as the `closure!` it stands for).
+//!   with clause attributes counts as a `closure!`).
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
 //! `Model` bounds to it.
@@ -293,6 +294,16 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         syn::visit::visit_expr_closure(self, closure);
     }
 
+    fn visit_expr_macro(&mut self, expr: &'ast syn::ExprMacro) {
+        self.found |= is_attributed_block_contract(&expr.attrs, &expr.mac);
+        syn::visit::visit_expr_macro(self, expr);
+    }
+
+    fn visit_stmt_macro(&mut self, stmt: &'ast syn::StmtMacro) {
+        self.found |= is_attributed_block_contract(&stmt.attrs, &stmt.mac);
+        syn::visit::visit_stmt_macro(self, stmt);
+    }
+
     fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
         let opening = expr.body.stmts.first().and_then(|stmt| match stmt {
             syn::Stmt::Macro(stmt) => Some(&stmt.mac),
@@ -305,6 +316,13 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         }
         syn::visit::visit_expr_for_loop(self, expr);
     }
+}
+
+/// Whether `mac` is a `block_contract!` call with attributes written on it. The macro does not see
+/// them, and rustc drops an inert one such as `#[thrust::trusted]` without a word, so
+/// `#[thrust_macros::context]` reads them.
+fn is_attributed_block_contract(attrs: &[syn::Attribute], mac: &syn::Macro) -> bool {
+    !attrs.is_empty() && HOISTED_MACROS.contains(&Finder::macro_name(mac).as_str())
 }
 
 #[cfg(test)]

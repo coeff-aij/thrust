@@ -130,7 +130,7 @@ or `Range<u32>`, with Creusot's precondition and postcondition.
 - The fail twins break a client's postcondition (`count_items.rs`), write 1 instead of 0
   (`zero_all.rs`) or assert one more than the property (`inc_max_repeat.rs`).
 - Thrust's default mode treats integers as mathematical integers (an unsigned value is only
-  assumed non-negative; the range of a Rust integer type is assumed only under `THRUST_INT_RANGE`,
+  assumed non-negative; the range of a Rust integer type is assumed only under `THRUST_CHECK_OVERFLOW`,
   see the top-level README). The contracts here are over those integers, so the overflow freedom
   that Creusot proves in `inc_max_repeat` with its `<= 1_000_000 + produced.len()` invariant is
   not proved.

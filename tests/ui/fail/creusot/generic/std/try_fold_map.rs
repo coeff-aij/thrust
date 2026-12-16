@@ -11,10 +11,10 @@ use thrust_models::model::{Closure, Mut};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Model;
 
-/// The model of `isize`, which carries its width while `THRUST_INT_RANGE` is set.
-#[cfg(not(thrust_int_range))]
+/// The model of `isize`, which carries its width while `THRUST_CHECK_OVERFLOW` is set.
+#[cfg(not(thrust_check_overflow))]
 type ISize = Int;
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 type ISize = IntN<64>;
 
 // std's `Iterator::try_fold` (its body as std writes it, `?` on each call, `&mut self` as the

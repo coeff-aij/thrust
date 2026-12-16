@@ -9,10 +9,10 @@ use thrust_models::{FnParam, model::UInt};
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
-/// The model of `u32`, which carries its width while `THRUST_INT_RANGE` is set.
-#[cfg(not(thrust_int_range))]
+/// The model of `u32`, which carries its width while `THRUST_CHECK_OVERFLOW` is set.
+#[cfg(not(thrust_check_overflow))]
 type U32 = UInt;
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 type U32 = UIntN<32>;
 
 // Creusot's `examples/counter` with its own property: `v.iter().map_inv(|x, _prod| { cnt += 1; *x })
