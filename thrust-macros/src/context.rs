@@ -565,9 +565,14 @@ impl VisitMut for ContextInjector<'_> {
         self.scope.leave();
     }
 
-    /// An item declared in the body sees none of the body's variables.
+    /// An item declared in the body sees none of the body's variables; a function sees its own
+    /// parameters.
     fn visit_item_mut(&mut self, item: &mut syn::Item) {
-        let outer = std::mem::take(&mut self.scope);
+        let own = match item {
+            syn::Item::Fn(item_fn) => Scope::of_fn(&item_fn.sig),
+            _ => Scope::default(),
+        };
+        let outer = std::mem::replace(&mut self.scope, own);
         syn::visit_mut::visit_item_mut(self, item);
         self.scope = outer;
     }

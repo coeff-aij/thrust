@@ -98,6 +98,34 @@ pub(crate) fn written_binders(tokens: &[TokenTree], bars: (usize, usize)) -> Vec
         .collect()
 }
 
+/// The names `pat` binds. An identifier alone, without `mut`, `ref` or a subpattern, whose name
+/// starts with an upper-case letter is not among them: rustc reads it as a path to a constant or
+/// a unit variant (`ZERO`, `None`) wherever one is in scope, and the `non_upper_case_globals` and
+/// `non_snake_case` lints keep the names of constants and of variables apart.
+pub(crate) fn pattern_names(pat: &syn::Pat) -> Vec<String> {
+    struct Names(Vec<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            if !reads_as_path(pat) {
+                self.0.push(pat.ident.to_string());
+            }
+            syn::visit::visit_pat_ident(self, pat);
+        }
+    }
+    let mut names = Names(Vec::new());
+    names.visit_pat(pat);
+    names.0
+}
+
+/// Whether rustc reads the identifier pattern `pat` as a path rather than a binding, by the
+/// convention [`pattern_names`] states.
+pub(crate) fn reads_as_path(pat: &syn::PatIdent) -> bool {
+    pat.by_ref.is_none()
+        && pat.mutability.is_none()
+        && pat.subpat.is_none()
+        && pat.ident.to_string().starts_with(char::is_uppercase)
+}
+
 /// The free names of `formula`, or `None` when it does not parse as an expression.
 pub(crate) fn formula_free_names(formula: TokenStream) -> Option<FreeNames> {
     let expr: syn::Expr = syn::parse2(arrows_as_assignments(formula)).ok()?;
@@ -130,14 +158,7 @@ impl FreeNameFinder {
     }
 
     fn bind(&mut self, pat: &syn::Pat) {
-        struct Idents<'a>(&'a mut Vec<String>);
-        impl<'ast> Visit<'ast> for Idents<'_> {
-            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                self.0.push(pat.ident.to_string());
-                syn::visit::visit_pat_ident(self, pat);
-            }
-        }
-        Idents(&mut self.bound).visit_pat(pat);
+        self.bound.extend(pattern_names(pat));
     }
 
     /// The tokens of a macro argument that does not parse as expressions: each identifier that

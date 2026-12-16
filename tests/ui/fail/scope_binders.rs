@@ -40,4 +40,31 @@ fn untyped_binder(n: i64) -> i64 {
     i
 }
 
+
+const ZERO: i64 = 0;
+
+// `ZERO` in the arm's pattern is the constant, which the formula reads as such.
+#[ensures(result == n)]
+fn constant_pattern(n: i64) -> i64 {
+    match n {
+        ZERO => {
+            thrust_macros::proof_assert!(|n: i64| n == ZERO);
+            0
+        }
+        _ => n,
+    }
+}
+
+// A function declared in the body reads its own parameters.
+#[ensures(result == n + 1)]
+fn nested(n: i64) -> i64 {
+    #[ensures(result == m + 1)]
+    fn inner(m: i64) -> i64 {
+        let k: i64 = m + 1;
+        thrust_macros::proof_assert!(k == m + 1);
+        k
+    }
+    inner(n)
+}
+
 fn main() {}

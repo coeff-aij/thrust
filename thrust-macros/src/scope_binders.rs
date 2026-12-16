@@ -13,7 +13,9 @@
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 
-use crate::formula_free_names::{binder_bars, formula_free_names, formula_tokens, written_binders};
+use crate::formula_free_names::{
+    binder_bars, formula_free_names, formula_tokens, pattern_names, reads_as_path, written_binders,
+};
 
 /// The declarations in scope at a point of a function body, innermost last; each with its type
 /// when its declaration gives one.
@@ -55,24 +57,18 @@ impl Scope {
         self.frames.last_mut().expect("a frame").push((name, ty));
     }
 
-    /// Declares the names `pat` binds: a name alone takes `ty`, the others no type.
+    /// Declares the names `pat` binds: a name alone takes `ty`, the others, and one bound by
+    /// `ref`, no type.
     pub fn declare_pat(&mut self, pat: &syn::Pat, ty: Option<&syn::Type>) {
         match pat {
+            syn::Pat::Ident(pat_ident) if reads_as_path(pat_ident) => {}
             syn::Pat::Ident(pat_ident) if pat_ident.subpat.is_none() => {
+                let ty = ty.filter(|_| pat_ident.by_ref.is_none());
                 self.declare(pat_ident.ident.to_string(), ty.cloned())
             }
             syn::Pat::Type(pat_type) => self.declare_pat(&pat_type.pat, Some(&pat_type.ty)),
             pat => {
-                struct Idents(Vec<String>);
-                impl<'ast> syn::visit::Visit<'ast> for Idents {
-                    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                        self.0.push(pat.ident.to_string());
-                        syn::visit::visit_pat_ident(self, pat);
-                    }
-                }
-                let mut idents = Idents(Vec::new());
-                syn::visit::Visit::visit_pat(&mut idents, pat);
-                for name in idents.0 {
+                for name in pattern_names(pat) {
                     self.declare(name, None);
                 }
             }

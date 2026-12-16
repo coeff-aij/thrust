@@ -252,9 +252,8 @@ fn needs_context(
 fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
     struct Names(Vec<String>);
     impl<'ast> Visit<'ast> for Names {
-        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-            self.0.push(pat.ident.to_string());
-            syn::visit::visit_pat_ident(self, pat);
+        fn visit_pat(&mut self, pat: &'ast syn::Pat) {
+            self.0.extend(formula_free_names::pattern_names(pat));
         }
         fn visit_receiver(&mut self, _: &'ast syn::Receiver) {
             self.0.push("self".to_owned());
