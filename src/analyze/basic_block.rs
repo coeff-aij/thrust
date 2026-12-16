@@ -586,6 +586,40 @@ pub fn names_binding(
 
 /// Whether `elem` takes an element or a subslice out of a slice or an array by its position, as a
 /// slice pattern does.
+/// The opaque resolution, by forall sort, of each closure type parameter among the types of
+/// `local_decls` whose resolution a specification needs ([`analyze::Analyzer::resolves_abstractly`]),
+/// which a drop of a value holding one assumes of it. A parameter the analysis instantiates with
+/// a concrete type has no forall sort, and its type resolves it.
+fn param_resolutions<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    type_builder: &TypeBuilder<'tcx>,
+    owner_fn_id: DefId,
+    local_decls: &IndexVec<Local, mir::LocalDecl<'tcx>>,
+) -> HashMap<chc::ForallSortIdx, chc::Pred> {
+    let mut resolutions = HashMap::new();
+    let param_count = ctx.tcx.generics_of(owner_fn_id).count();
+    for arg in local_decls.iter().flat_map(|decl| decl.ty.walk()) {
+        let Some(mir_ty::TyKind::Param(param)) = arg.as_type().map(|ty| ty.kind()) else {
+            continue;
+        };
+        // The owner's generics do not cover every parameter among the local types of every
+        // body analyzed (some body of `closure_apply_both_unannotated` has one past them); such
+        // a parameter is left unresolved, which only assumes less.
+        if param.index as usize >= param_count
+            || !ctx.resolves_abstractly(type_builder.param_def_id(param))
+        {
+            continue;
+        }
+        let chc::Sort::Forall(idx) = type_builder.build(arg.expect_ty()).ty.to_sort() else {
+            continue;
+        };
+        resolutions
+            .entry(idx)
+            .or_insert_with(|| type_builder.closure_resolve_pred(*param).into());
+    }
+    resolutions
+}
+
 fn is_slice_pattern_elem(elem: mir::PlaceElem<'_>) -> bool {
     matches!(
         elem,
@@ -3642,36 +3676,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return;
         }
         if moved_out.is_empty() {
-            self.assume_param_resolution(local);
             self.env.drop_local(local);
             return;
         }
         self.drop_remaining(local.into(), &moved_out);
-    }
-
-    /// Assumes the opaque resolution of `local` when it is a value of a closure type parameter
-    /// whose resolution a specification needs ([`analyze::Analyzer::resolves_abstractly`]), as
-    /// Creusot assumes `resolve` of a value of a type parameter where it is dropped. A concrete
-    /// closure is resolved by its type instead.
-    fn assume_param_resolution(&mut self, local: Local) {
-        let mir_ty::TyKind::Param(param) = self.local_decls[local].ty.kind() else {
-            return;
-        };
-        if !self
-            .ctx
-            .resolves_abstractly(self.type_builder.param_def_id(param))
-        {
-            return;
-        }
-        let pred = self.type_builder.closure_resolve_pred(*param);
-        let PlaceType {
-            existentials,
-            term,
-            mut formula,
-            ..
-        } = self.env.local_type(local);
-        formula.push_conj(chc::Atom::new(pred.into(), vec![term]));
-        self.env.assume(rty::Formula::new(existentials, formula));
     }
 
     /// Drops what is left of `place` once the parts `moved_out` (field paths from `place`) went
@@ -4489,10 +4497,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let tcx = ctx.tcx;
         let drop_points = DropPoints::default();
         let body = Cow::Borrowed(tcx.optimized_mir(local_def_id.to_def_id()));
-        let env = ctx.new_env();
+        let mut env = ctx.new_env();
         let local_decls = body.local_decls.clone();
         let prophecy_vars = Default::default();
         let type_builder = ctx.type_builder(ctx.def_ids(), owner_fn_id);
+        env.set_param_resolutions(param_resolutions(
+            ctx,
+            &type_builder,
+            owner_fn_id,
+            &local_decls,
+        ));
         let typing_env = analysis_key.typing_env(tcx);
         Self {
             ctx,

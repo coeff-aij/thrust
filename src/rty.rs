@@ -436,7 +436,9 @@ impl FunctionType {
             .ty;
         let state = chc::Term::UserQuantifiedVar(sort.clone(), final_);
         let mut vars = vec![(final_, sort)];
-        let dropped = state_ty.resolution(state, parts.defs, &mut |sort| {
+        // A value of a type parameter among the state's captures is not resolved here; the
+        // resolution of the state itself at a type parameter is `final_state_relation`.
+        let dropped = state_ty.resolution(state, parts.defs, &|_| None, &mut |sort| {
             parts.fresh_term(sort, &mut vars)
         });
         let post = dropped
@@ -2725,27 +2727,41 @@ impl<T> Type<T> {
     /// existentially, `matcher_pred` makes those of the value's variant its payload, and each
     /// field is resolved; the fields of the other variants are free, so their resolution says
     /// nothing. A field that is a pointer to the enum itself is not resolved.
+    ///
+    /// A value of a type parameter is resolved by the opaque predicate `params` gives the
+    /// parameter, if any, as Creusot resolves an aggregate by the resolution of each component
+    /// and keeps `resolve` abstract at a type parameter.
     pub fn resolution<V>(
         &self,
         term: chc::Term<V>,
         defs: &dyn EnumDefProvider,
+        params: &dyn Fn(&ParamType) -> Option<chc::Pred>,
         fresh: &mut impl FnMut(chc::Sort) -> chc::Term<V>,
     ) -> chc::Body<V>
     where
         T: chc::Var,
         V: Clone,
     {
+        if let Type::Param(param) = self {
+            return match params(param) {
+                Some(pred) => chc::Atom::new(pred, vec![term]).into(),
+                None => chc::Body::default(),
+            };
+        }
         if self.is_mut() {
             return term.clone().mut_final().equal_to(term.mut_current()).into();
         }
         if self.is_own() {
             let inner = &self.as_pointer().unwrap().elem.ty;
-            return inner.resolution(term.box_current(), defs, fresh);
+            return inner.resolution(term.box_current(), defs, params, fresh);
         }
         if let Some(tuple) = self.as_tuple() {
             let mut body = chc::Body::default();
             for (i, elem) in tuple.elems.iter().enumerate() {
-                body.push_conj(elem.ty.resolution(term.clone().tuple_proj(i), defs, fresh));
+                body.push_conj(
+                    elem.ty
+                        .resolution(term.clone().tuple_proj(i), defs, params, fresh),
+                );
             }
             return body;
         }
@@ -2770,7 +2786,7 @@ impl<T> Type<T> {
                 }
             }
 
-            body.push_conj(field_type.resolution(field_term, defs, fresh));
+            body.push_conj(field_type.resolution(field_term, defs, params, fresh));
         }
         pred_args.push(term);
         let matcher_pred = chc::MatcherPred::new(ety.symbol.clone(), ety.arg_sorts());

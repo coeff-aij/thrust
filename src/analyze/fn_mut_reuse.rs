@@ -236,6 +236,16 @@ impl<'tcx> Analyzer<'tcx> {
     /// analyzes (an extern spec, a trusted fn, an item of the injected `std.rs`) has its written
     /// contract only, which must read the closure's behaviour, if at all, together with
     /// `hist_inv!`, as Creusot's specifications of std's adapters do (`map_inv.rs`).
+    ///
+    /// For such a def the test is syntactic: which items reach `pre!`/`post!` and `hist_inv!`
+    /// through the HIR ([`Analyzer::closure_contract_readers`]). [`Analyzer::is_hist_inv_specified`]
+    /// is decided from the parameters a translated contract relates by `hist_inv!`, and `std.rs`
+    /// states its adapters' contracts through predicates of its spec traits (`IteratorSpec` of
+    /// `Map<I, F>`), which read `hist_inv!` in their bodies and are never translated at the
+    /// def's own `F`, so it never holds of them. With no body analyzed there is no generic
+    /// analysis whose assumptions an instance must meet; what matters is only whether the written
+    /// contract says something of the closure that holds per instance alone, which a read of the
+    /// specification's text answers without translating it.
     fn stands_for_reused_instance(&self, def: DefId) -> bool {
         if self.is_hist_inv_specified(def) {
             return true;
