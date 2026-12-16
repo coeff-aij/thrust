@@ -12,7 +12,7 @@ use thrust_models::model::Seq;
 
 use crate::rustc_index::{Idx, IdxRange, IndexVec, IntoSliceIdx};
 use crate::case_study::USize;
-use crate::IteratorSpec;
+use crate::{IteratorSpec, SliceIndexSpec};
 
 #[derive(PartialEq, Eq, Hash)]
 #[repr(transparent)]
@@ -201,7 +201,11 @@ impl<I: Idx + Model, J: Idx + Model> IndexSlice<I, J> {
     }
 }
 
-impl<I: Idx, T: Model, R: IntoSliceIdx<I, [T]>> Index<R> for IndexSlice<I, T> {
+impl<I: Idx, T: Model, R: IntoSliceIdx<I, [T]>> Index<R> for IndexSlice<I, T>
+where
+    <R as IntoSliceIdx<I, [T]>>::Output: SliceIndexSpec<T>,
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndex<[T]>>::Output: Model,
+{
     type Output = <R::Output as SliceIndex<[T]>>::Output;
 
     #[inline]
@@ -213,33 +217,56 @@ impl<I: Idx, T: Model, R: IntoSliceIdx<I, [T]>> Index<R> for IndexSlice<I, T> {
     }
 }
 
-impl<I: Idx, T: Model, R: IntoSliceIdx<I, [T]>> IndexMut<R> for IndexSlice<I, T> {
+impl<I: Idx, T: Model, R: IntoSliceIdx<I, [T]>> IndexMut<R> for IndexSlice<I, T>
+where
+    <R as IntoSliceIdx<I, [T]>>::Output: SliceIndexSpec<T>,
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndex<[T]>>::Output: Model,
+{
     #[inline]
     fn index_mut(&mut self, index: R) -> &mut Self::Output {
         &mut self.raw[index.into_slice_idx()]
     }
 }
 
-// `Index`/`IndexMut` are foreign traits, so the contract is an extern spec. It covers the
-// instances whose `R::Output` is `usize`, and the bodies are checked against it at each instance
-// a call reaches. `IntoSliceIdx` has one impl, `I: Idx` into `usize`, through `Idx::index_logic`;
-// the contracts name the position by `into_logic`, so no quantifier over positions needs an
-// instance of `Idx`'s totality law.
+// `Index`/`IndexMut` are foreign traits, so the contract is an extern spec. It covers every `R`:
+// the position `into_logic` names is indexed as std.rs's contract of `<[T] as Index<_>>::index`
+// indexes by a `SliceIndexSpec` (creusot-std's `SliceIndexSpec`), so the bodies are checked once,
+// over `I`, `T` and `R`. `IntoSliceIdx` has one impl, `I: Idx` into `usize`, through
+// `Idx::index_logic`; the contracts name the position by `into_logic`, so no quantifier over
+// positions needs an instance of `Idx`'s totality law.
 #[thrust::extern_spec_fn]
-#[requires(<R as IntoSliceIdx<I, [T]>>::into_logic(index) < (*slf).len())]
-#[ensures(*result == (*slf)[<R as IntoSliceIdx<I, [T]>>::into_logic(index)])]
-fn _extern_spec_index_slice_index<I: Idx + Model, T: Model, R: IntoSliceIdx<I, [T], Output = usize> + Model>(slf: &IndexSlice<I, T>, index: R) -> &T
+#[requires(<<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::in_bounds(
+    <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf))]
+#[ensures(<<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::has_value(
+    <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf, *result))]
+fn _extern_spec_index_slice_index<I: Idx + Model, T: Model, R: IntoSliceIdx<I, [T]> + Model>(
+    slf: &IndexSlice<I, T>,
+    index: R,
+) -> &<<R as IntoSliceIdx<I, [T]>>::Output as SliceIndex<[T]>>::Output
+where
+    <R as IntoSliceIdx<I, [T]>>::Output: SliceIndexSpec<T>,
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndex<[T]>>::Output: Model,
 {
     <IndexSlice<I, T> as std::ops::Index<R>>::index(slf, index)
 }
 
 #[thrust::extern_spec_fn]
-#[requires(<R as IntoSliceIdx<I, [T]>>::into_logic(index) < (*slf).len())]
+#[requires(<<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::in_bounds(
+    <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf))]
 #[ensures(
-    *result == (*slf)[<R as IntoSliceIdx<I, [T]>>::into_logic(index)]
-    && !slf == (*slf).store(<R as IntoSliceIdx<I, [T]>>::into_logic(index), !result)
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::has_value(
+        <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf, *result)
+    && <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndexSpec<T>>::store_value(
+        <R as IntoSliceIdx<I, [T]>>::into_logic(index), *slf, !result, !slf)
+    && (!slf).len() == (*slf).len()
 )]
-fn _extern_spec_index_slice_index_mut<I: Idx + Model, T: Model, R: IntoSliceIdx<I, [T], Output = usize> + Model>(slf: &mut IndexSlice<I, T>, index: R) -> &mut T
+fn _extern_spec_index_slice_index_mut<I: Idx + Model, T: Model, R: IntoSliceIdx<I, [T]> + Model>(
+    slf: &mut IndexSlice<I, T>,
+    index: R,
+) -> &mut <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndex<[T]>>::Output
+where
+    <R as IntoSliceIdx<I, [T]>>::Output: SliceIndexSpec<T>,
+    <<R as IntoSliceIdx<I, [T]>>::Output as SliceIndex<[T]>>::Output: Model,
 {
     <IndexSlice<I, T> as std::ops::IndexMut<R>>::index_mut(slf, index)
 }
