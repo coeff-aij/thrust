@@ -26,6 +26,8 @@ pub(super) struct FnMutReuse {
     fn_mut_bounded_defs: Rc<RefCell<Vec<DefId>>>,
     /// See [`Analyzer::record_once_post_param`].
     once_post_params: Rc<RefCell<HashSet<DefId>>>,
+    /// See [`Analyzer::resolves_abstractly`].
+    abstractly_resolved_params: Rc<RefCell<HashSet<DefId>>>,
     /// See [`Analyzer::closure_contract_readers`].
     closure_contract_readers: Rc<OnceCell<ClosureContractReaders>>,
 }
@@ -120,18 +122,6 @@ impl<'tcx> Analyzer<'tcx> {
         if !callee_bounded.is_empty() && !self.is_hist_inv_specified(def_id) {
             return false;
         }
-        let once_post_params = self.fn_mut_reuse.once_post_params.borrow();
-        if let Some(param) = callee_bounded
-            .iter()
-            .find(|param| once_post_params.contains(param))
-        {
-            tracing::info!(
-                ?param,
-                "FnMut instance analyzed again: a specification states post! of a state held as a value"
-            );
-            return false;
-        }
-        drop(once_post_params);
         let mut reached = Vec::new();
         for (idx, arg) in generic_args.iter().enumerate() {
             let Some(ty) = arg.as_type() else {
@@ -504,6 +494,8 @@ impl<'tcx> Analyzer<'tcx> {
             }
         }
         drop(system);
+        *self.fn_mut_reuse.abstractly_resolved_params.borrow_mut() =
+            self.fn_mut_reuse.once_post_params.borrow().clone();
         *self.fn_mut_reuse.hist_inv_specified_params.borrow_mut() = specified;
         *self.fn_mut_reuse.fn_mut_bounded_defs.borrow_mut() = fn_mut_bounded_defs;
     }
@@ -520,14 +512,24 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// Records that a specification states `post!` of a state of the `FnMut`-bounded type
     /// parameter `param` held as a value. That call ends in a final state the call drops, whose
-    /// resolution is known at a concrete closure only: the generic analysis does not establish
-    /// it, so an instance at a closure is analyzed again rather than using the contract as
-    /// instantiated, which states it.
+    /// resolution is opaque at the type parameter ([`crate::refine::TypeBuilder::closure_resolve_pred`]).
     pub fn record_once_post_param(&self, param: DefId) {
         self.fn_mut_reuse
             .once_post_params
             .borrow_mut()
             .insert(param);
+    }
+
+    /// Whether a body that drops a value of the closure type parameter `param` assumes its opaque
+    /// resolution there: when the written contracts, translated before any body is analyzed,
+    /// state `post!` of a state of `param` held as a value, which needs that resolution. Taken
+    /// then, so the choice does not depend on the order bodies are analyzed in; a body that
+    /// assumes nothing at a drop only knows less.
+    pub fn resolves_abstractly(&self, param: DefId) -> bool {
+        self.fn_mut_reuse
+            .abstractly_resolved_params
+            .borrow()
+            .contains(&param)
     }
 
     /// Whether an instance has used the contract of `local_def_id` as instantiated, so its

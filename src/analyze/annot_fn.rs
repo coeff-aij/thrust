@@ -2148,14 +2148,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let sig = self.closure_sig(receiver_ty);
         let logical_args = self.spec_args("post!", args, &sig);
         let (receiver_term, final_state) = self.closure_receiver_term(receiver, &fn_ty, "post!");
-        if final_state.is_some() {
-            if let Some((closure_ty, _)) = self.receiver_closure_behind_refs(receiver_ty) {
-                if let mir_ty::TyKind::Param(param) = closure_ty.kind() {
-                    self.analyzer
-                        .record_once_post_param(self.type_builder.param_def_id(param));
-                }
-            }
-        }
         let param_args: Vec<_> = std::iter::once(receiver_term).chain(logical_args).collect();
         let result = self.post_result(result, &sig);
         let mut fresh = || {
@@ -2169,11 +2161,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         };
         let post = match final_state.clone() {
             Some((final_, sort)) => {
-                let relation = self.concrete_closure_final_relation(
-                    receiver_ty,
-                    self.to_term(receiver),
-                    chc::Term::UserQuantifiedVar(sort.clone(), final_),
-                );
+                let final_term = chc::Term::UserQuantifiedVar(sort.clone(), final_);
+                let relation = match self.param_resolution(receiver_ty, final_term.clone()) {
+                    Some(resolution) => Some(resolution),
+                    None => self.concrete_closure_final_relation(
+                        receiver_ty,
+                        self.to_term(receiver),
+                        final_term,
+                    ),
+                };
                 fn_ty.once_postcondition_formula(
                     &param_args,
                     result,
@@ -2192,6 +2188,25 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
         };
         FormulaOrTerm::Formula(post)
+    }
+
+    /// The resolution of the final state `state` of a call through `post!` of a closure type
+    /// parameter held as a value ([`TypeBuilder::closure_resolve_pred`]), which the generic body
+    /// establishes where it drops the state; at a concrete closure the state's type resolves it.
+    /// The parameter is recorded ([`Analyzer::record_once_post_param`]).
+    fn param_resolution(
+        &self,
+        receiver_ty: mir_ty::Ty<'tcx>,
+        state: chc::Term<rty::FunctionParamIdx>,
+    ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
+        let (closure_ty, _) = self.receiver_closure_behind_refs(receiver_ty)?;
+        let mir_ty::TyKind::Param(param) = closure_ty.kind() else {
+            return None;
+        };
+        self.analyzer
+            .record_once_post_param(self.type_builder.param_def_id(param));
+        let pred = self.type_builder.closure_resolve_pred(*param);
+        Some(chc::Atom::new(pred.into(), vec![state]).into())
     }
 
     /// The relation `post!(Mut::new(from, to)(..))` at a concrete closure states between its

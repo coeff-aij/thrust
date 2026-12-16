@@ -2443,11 +2443,28 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut uninit = MaybeUninitializedPlaces::new(self.tcx, &self.body, move_data)
             .iterate_to_fixpoint(self.tcx, &self.body, None)
             .into_results_cursor(&self.body);
+        let abstractly_resolved: HashSet<u32> = self
+            .body
+            .local_decls
+            .iter()
+            .flat_map(|decl| decl.ty.walk())
+            .filter_map(|arg| match arg.as_type()?.kind() {
+                mir_ty::TyKind::Param(param) => Some(*param),
+                _ => None,
+            })
+            .filter(|param| {
+                self.ctx
+                    .resolves_abstractly(self.type_builder.param_def_id(param))
+            })
+            .map(|param| param.index)
+            .collect();
+        let resolves_abstractly = |ty: mir_ty::Ty<'tcx>| matches!(ty.kind(), mir_ty::TyKind::Param(param) if abstractly_resolved.contains(&param.index));
         let mut moves = analyze::basic_block::MoveState {
             tcx: self.tcx,
             typing_env: self.analysis_key().typing_env(self.tcx),
             move_data,
             uninit: &mut uninit,
+            resolves_abstractly: &resolves_abstractly,
         };
 
         let mut builder = analyze::basic_block::DropPoints::builder(&self.body);

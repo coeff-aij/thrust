@@ -406,8 +406,9 @@ impl FunctionType {
     /// `FnMut` closure is `exists s. postcondition_mut(self, args, s, res) && resolve(s)` (the
     /// `fn_mut_once` law). The dropped state is resolved ([`Type::resolution`]), the payloads of
     /// its enums through variables `parts` makes, bound with the final state.
-    /// `final_state_relation`, if any, holds of the final state too (Creusot's
-    /// `postcondition_mut_hist_inv`).
+    /// `final_state_relation`, if any, holds of the final state too: Creusot's
+    /// `postcondition_mut_hist_inv` at a concrete closure, the opaque resolution at a closure type
+    /// parameter, whose state's type resolves nothing.
     pub fn once_postcondition_formula<W>(
         &self,
         args: &[chc::Term<W>],

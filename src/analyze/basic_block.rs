@@ -3642,10 +3642,36 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return;
         }
         if moved_out.is_empty() {
+            self.assume_param_resolution(local);
             self.env.drop_local(local);
             return;
         }
         self.drop_remaining(local.into(), &moved_out);
+    }
+
+    /// Assumes the opaque resolution of `local` when it is a value of a closure type parameter
+    /// whose resolution a specification needs ([`analyze::Analyzer::resolves_abstractly`]), as
+    /// Creusot assumes `resolve` of a value of a type parameter where it is dropped. A concrete
+    /// closure is resolved by its type instead.
+    fn assume_param_resolution(&mut self, local: Local) {
+        let mir_ty::TyKind::Param(param) = self.local_decls[local].ty.kind() else {
+            return;
+        };
+        if !self
+            .ctx
+            .resolves_abstractly(self.type_builder.param_def_id(param))
+        {
+            return;
+        }
+        let pred = self.type_builder.closure_resolve_pred(*param);
+        let PlaceType {
+            existentials,
+            term,
+            mut formula,
+            ..
+        } = self.env.local_type(local);
+        formula.push_conj(chc::Atom::new(pred.into(), vec![term]));
+        self.env.assume(rty::Formula::new(existentials, formula));
     }
 
     /// Drops what is left of `place` once the parts `moved_out` (field paths from `place`) went
