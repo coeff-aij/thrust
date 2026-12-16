@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A block in a method of a generic impl takes the receiver as a parameter named `self` (the
-// function the block is hoisted into takes it as its receiver) and names a predicate of the
+// function the block is copied into takes it renamed) and names a predicate of the
 // impl by `Self::`. The receiver keeps its model, `C`'s (the `Model` impl below), in the
 // method: a formula relates it to the receiver's field, of type `C`.
 use thrust_macros::{ensures, predicate, requires};

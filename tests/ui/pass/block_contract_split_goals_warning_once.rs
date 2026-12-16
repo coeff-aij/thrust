@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // Without `THRUST_SPLIT`, `#[thrust::split_goals]` warns once for the host, not again for each of
-// the functions its `block_contract!`s are hoisted into; the hoisted functions also carry the
+// the functions its `block_contract!`s are copied into; the copies also carry the
 // host's `#[thrust::reveal]`, and the host is generic and instantiated twice.
 use thrust_macros::{predicate, requires};
 use thrust_models::Model;

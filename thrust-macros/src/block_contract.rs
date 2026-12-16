@@ -299,6 +299,9 @@ impl BlockContract {
         let checks = self.type_checks();
         let BlockContract { body, .. } = self;
         let result_ty = self.result_ty();
+        // numbered as the copy, so that Thrust tells the value of this block from a nested one's
+        let number = name.to_string()[COPY_NAME_PREFIX.len()..].to_owned();
+        let result = format_ident!("__block_contract_result_{number}");
         quote_spanned! {self.span=> {
             #copy
             if crate::thrust_models::verifying() {
@@ -309,8 +312,8 @@ impl BlockContract {
                 }
                 #call
             } else {
-                let __block_contract_result: #result_ty = #body;
-                __block_contract_result
+                let #result: #result_ty = #body;
+                #result
             }
         }}
     }
@@ -436,6 +439,8 @@ impl BlockContract {
                 }
                 rewriter.visit_return_type_mut(&mut output);
                 rewriter.visit_block_mut(&mut body);
+                // the macros of the body (`use_lemma!`, `proof_assert!`) are tokens to it
+                SelfInMacros(rewriter.to.to_token_stream()).visit_block_mut(&mut body);
                 rewriter.visit_generics_mut(&mut own_generics);
                 for pred in wheres {
                     rewriter.visit_where_predicate_mut(pred);
@@ -562,14 +567,19 @@ const SELF_PARAM: &str = "__block_contract_self";
 fn rename_self_value(tokens: TokenStream) -> TokenStream {
     use proc_macro2::{Group, TokenTree};
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let is_colon = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ':');
+    // `self::` and `::self` are paths; `self:` (a closure's parameter) and `f: self` are the value
+    let is_path_sep = |first: Option<&TokenTree>, second: Option<&TokenTree>| {
+        let colon = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == ':');
+        colon(first) && colon(second)
+    };
     let mut renamed = TokenStream::new();
     for (i, token) in tokens.iter().enumerate() {
+        let before = |back: usize| i.checked_sub(back).and_then(|j| tokens.get(j));
         match token {
             TokenTree::Ident(ident)
                 if ident == "self"
-                    && !is_colon(tokens.get(i + 1))
-                    && !(i > 0 && is_colon(tokens.get(i - 1))) =>
+                    && !is_path_sep(tokens.get(i + 1), tokens.get(i + 2))
+                    && !is_path_sep(before(2), before(1)) =>
             {
                 let renamed_ident = syn::Ident::new(SELF_PARAM, ident.span());
                 renamed.extend([TokenTree::Ident(renamed_ident)]);
@@ -612,6 +622,15 @@ fn replace_self_type(tokens: TokenStream, to: &TokenStream) -> TokenStream {
     replaced
 }
 
+/// Replaces `Self` in the tokens of each macro call by the type it stands for.
+struct SelfInMacros(TokenStream);
+
+impl VisitMut for SelfInMacros {
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        mac.tokens = replace_self_type(std::mem::take(&mut mac.tokens), &self.0);
+    }
+}
+
 /// `tokens` with each identifier of `names` replaced by `to`.
 fn replace_idents(tokens: TokenStream, names: &[String], to: &TokenStream) -> TokenStream {
     use proc_macro2::{Group, TokenTree};
@@ -633,8 +652,8 @@ fn replace_idents(tokens: TokenStream, names: &[String], to: &TokenStream) -> To
     replaced
 }
 
-/// The prefix of the names of the functions blocks are copied into, which Thrust reads to verify
-/// such a function whenever its host is selected by `THRUST_VERIFY_ONLY` (`selection.rs`).
+/// The prefix of the names of the functions blocks are copied into; Thrust reads the number after
+/// it to find the local of the block's value (`__block_contract_result_<n>`) in the host.
 const COPY_NAME_PREFIX: &str = "__block_contract_";
 
 /// The attributes of a host that apply to the block as well: `#[thrust::split_goals]` splits the

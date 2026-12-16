@@ -22,9 +22,14 @@ use rustc_middle::mir::{
 use rustc_middle::ty::TyCtxt;
 
 use crate::analyze;
+use crate::analyze::selection;
 
-/// The name of the local that holds the value of the block run in place.
-const RESULT_NAME: &str = "__block_contract_result";
+/// The prefix of the name of the local that holds the value of the block run in place, which the
+/// macro ends with the number of the block's copy (`__block_contract_<n>`).
+const RESULT_PREFIX: &str = "__block_contract_result_";
+
+/// The prefix of the names of the functions blocks are copied into (the macro's `fresh_name`).
+const COPY_PREFIX: &str = "__block_contract_";
 
 /// What to write instead of an exit that leaves the block.
 const LEAVE_HINT: &str =
@@ -39,12 +44,18 @@ pub fn check_blocks_stay_in_host(tcx: TyCtxt<'_>, def_id: rustc_hir::def_id::Loc
     };
     let (promoted, _) = tcx.mir_promoted(def_id);
     let body = promoted.borrow();
-    let results = result_locals(&body);
     for bb in body.basic_blocks.indices() {
         let Some((in_place, call, span)) = branches_at(&body, bb, verifying) else {
             continue;
         };
-        if leaves_before_result(&body, in_place, call, &results) {
+        // a `verifying()` the macro did not write is not a block's
+        let Some(number) = copy_number(tcx, &body, call) else {
+            continue;
+        };
+        let Some(result) = local_named(&body, &format!("{RESULT_PREFIX}{number}")) else {
+            continue;
+        };
+        if leaves_before_result(&body, bb, in_place, call, result) {
             tcx.dcx().span_err(
                 span,
                 format!(
@@ -56,30 +67,54 @@ pub fn check_blocks_stay_in_host(tcx: TyCtxt<'_>, def_id: rustc_hir::def_id::Loc
     }
 }
 
-/// The locals of the blocks' values (`__block_contract_result`, which the macro declares after
-/// the body in the branch that runs the block in place).
-fn result_locals(body: &Body<'_>) -> HashSet<Local> {
+/// The number `n` of the copy `__block_contract_<n>` the branch from `call` calls. The branch
+/// checks the parameters' types and calls the copy; the walk stops at the call, so it does not
+/// reach the call of another block.
+fn copy_number(tcx: TyCtxt<'_>, body: &Body<'_>, call: BasicBlock) -> Option<String> {
+    let mut seen = HashSet::new();
+    let mut stack = vec![call];
+    while let Some(bb) = stack.pop() {
+        if !seen.insert(bb) || body.basic_blocks[bb].is_cleanup {
+            continue;
+        }
+        let terminator = body.basic_blocks[bb].terminator();
+        let callee = match &terminator.kind {
+            TerminatorKind::Call { func, .. } => func.const_fn_def().map(|(def_id, _)| def_id),
+            _ => None,
+        };
+        if let Some(copy) = callee.filter(|def_id| selection::is_extracted_block(tcx, *def_id)) {
+            let name = tcx.item_name(copy);
+            return name.as_str().strip_prefix(COPY_PREFIX).map(str::to_owned);
+        }
+        stack.extend(terminator.successors());
+    }
+    None
+}
+
+/// The local the debug info names `name`.
+fn local_named(body: &Body<'_>, name: &str) -> Option<Local> {
     body.var_debug_info
         .iter()
-        .filter(|vdi| vdi.name.as_str() == RESULT_NAME)
-        .filter_map(|vdi| match vdi.value {
+        .filter(|vdi| vdi.name.as_str() == name)
+        .find_map(|vdi| match vdi.value {
             VarDebugInfoContents::Place(place) => place.as_local(),
             VarDebugInfoContents::Const(_) => None,
         })
-        .collect()
 }
 
-/// Whether the branch from `in_place` enters the code the branch from `call` reaches (the code
-/// after the block, and the host's return) other than from a block that holds the block's value:
-/// a `return` or `?` in the block, which leaves the host from inside it. Unwinding paths are not
-/// exits.
+/// Whether the branch from `in_place` leaves the block other than through `result`, the local of
+/// its value: it reaches a return of the host, the code the branch from `call` reaches (the code
+/// after the block), or the block `verifying` that branches again. That is a `return` or `?` in
+/// the block. The code after the call is the code it reaches without passing `verifying`, so that
+/// a block in a loop does not count itself. Unwinding paths are not exits.
 fn leaves_before_result(
     body: &Body<'_>,
+    verifying: BasicBlock,
     in_place: BasicBlock,
     call: BasicBlock,
-    results: &HashSet<Local>,
+    result: Local,
 ) -> bool {
-    let after_call = reachable(body, call);
+    let after_call = reachable_avoiding(body, call, verifying);
     let mut seen = HashSet::new();
     let mut stack = vec![in_place];
     while let Some(bb) = stack.pop() {
@@ -87,43 +122,41 @@ fn leaves_before_result(
             continue;
         }
         let data = &body.basic_blocks[bb];
-        if data.is_cleanup {
+        if uses(data, result) {
             continue;
         }
-        // an unwind edge is not an exit, and joins the call's unwinding
-        let successors: Vec<BasicBlock> = data
-            .terminator()
-            .successors()
-            .filter(|succ| !body.basic_blocks[*succ].is_cleanup)
-            .collect();
-        let joins = successors.iter().any(|succ| after_call.contains(succ));
-        if joins && !uses_any(data, results) {
+        if matches!(data.terminator().kind, TerminatorKind::Return) {
             return true;
         }
-        stack.extend(
-            successors
-                .into_iter()
-                .filter(|succ| !after_call.contains(succ)),
-        );
+        // an unwind edge is not an exit, and joins the call's unwinding
+        for succ in data.terminator().successors() {
+            if body.basic_blocks[succ].is_cleanup {
+                continue;
+            }
+            if succ == verifying || after_call.contains(&succ) {
+                return true;
+            }
+            stack.push(succ);
+        }
     }
     false
 }
 
-/// Whether a statement of `data` reads or writes one of `locals` (its storage markers do not
-/// count: a `return` from inside the block ends the local's storage too).
-fn uses_any(data: &BasicBlockData<'_>, locals: &HashSet<Local>) -> bool {
-    struct Finder<'a> {
-        locals: &'a HashSet<Local>,
+/// Whether a statement of `data` reads or writes `local` (its storage markers do not count: a
+/// `return` from inside the block ends the local's storage too).
+fn uses(data: &BasicBlockData<'_>, local: Local) -> bool {
+    struct Finder {
+        local: Local,
         found: bool,
     }
-    impl<'tcx> Visitor<'tcx> for Finder<'_> {
+    impl<'tcx> Visitor<'tcx> for Finder {
         fn visit_local(&mut self, local: Local, context: PlaceContext, _: Location) {
             let is_use = !matches!(context, PlaceContext::NonUse(_));
-            self.found |= is_use && self.locals.contains(&local);
+            self.found |= is_use && self.local == local;
         }
     }
     let mut finder = Finder {
-        locals,
+        local,
         found: false,
     };
     for (index, statement) in data.statements.iter().enumerate() {
@@ -184,12 +217,12 @@ fn branches_at(
     Some((targets.target_for_value(0), targets.otherwise(), *fn_span))
 }
 
-/// The blocks `from` reaches.
-fn reachable(body: &Body<'_>, from: BasicBlock) -> HashSet<BasicBlock> {
+/// The blocks `from` reaches without passing `avoid`.
+fn reachable_avoiding(body: &Body<'_>, from: BasicBlock, avoid: BasicBlock) -> HashSet<BasicBlock> {
     let mut seen = HashSet::new();
     let mut stack = vec![from];
     while let Some(bb) = stack.pop() {
-        if seen.insert(bb) {
+        if bb != avoid && seen.insert(bb) {
             stack.extend(body.basic_blocks[bb].terminator().successors());
         }
     }

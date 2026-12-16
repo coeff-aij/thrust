@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // The pass file without the reveals: the `ensures` of the blocks need the definitions of the
-// opaque `small` and `bounds::big`, which the hoisted functions do not see.
+// opaque `small` and `bounds::big`, which the copies do not see.
 
 use crate::bounds::big;
 use thrust_macros::{context, predicate, requires};

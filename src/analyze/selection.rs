@@ -74,16 +74,6 @@ impl ItemPath {
                 path.module_len = path.segments.len();
             }
         }
-        if path
-            .segments
-            .last()
-            .is_some_and(|name| is_block_copy_name(*name))
-            && path.segments.len() > path.module_len + 1
-        {
-            // the function a block is copied into is nested in its host, and verified whenever
-            // its host is selected
-            path.segments.pop();
-        }
         path
     }
 
@@ -94,14 +84,6 @@ impl ItemPath {
         path.segments.push(tcx.item_name(law_def_id));
         path
     }
-}
-
-/// Whether `name` is the name of a function a `block_contract!` block is copied into
-/// (`__block_contract_<n>`, the macro's `fresh_name`).
-fn is_block_copy_name(name: Symbol) -> bool {
-    name.as_str()
-        .strip_prefix("__block_contract_")
-        .is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Whether `def_id` is a function a `block_contract!` block is extracted into, or a closure

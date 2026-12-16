@@ -1,6 +1,6 @@
 //@compile-flags: -C debug-assertions=off
 // `foo` is a copy of the listed `f`: after MIR copy propagation the body would seem to use `f`,
-// while the hoisted function the block is verified as calls the module's `foo`.
+// but the copy of the block names the host's local `foo`, which it cannot capture.
 fn foo(a: i64) -> i64 {
     a + 10
 }

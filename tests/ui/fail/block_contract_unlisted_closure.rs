@@ -1,6 +1,6 @@
 //@compile-flags: -C debug-assertions=off
-// A closure the body calls shadows a function of the module in place only: the hoisted function
-// the block is verified as does not see the closure and calls the module's `foo`.
+// A closure the body calls shadows a function of the module: the copy of the block names the
+// host's local `foo` too, which it cannot capture.
 fn foo(a: i64) -> i64 {
     a + 10
 }
