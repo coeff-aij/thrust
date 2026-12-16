@@ -405,7 +405,9 @@ impl FunctionType {
     /// such a call ends in some final state and drops it, as Creusot's `postcondition_once` of an
     /// `FnMut` closure is `exists s. postcondition_mut(self, args, s, res) && resolve(s)` (the
     /// `fn_mut_once` law). The dropped state is resolved ([`Type::resolution`]), the payloads of
-    /// its enums through variables `parts` makes, bound with the final state.
+    /// its enums through variables `parts` makes, bound with the final state, unless
+    /// `drop_resolves_state` is false: when the drop runs a destructor of the crate, whose effect
+    /// a specification does not see, the prophecies the state holds are left unresolved.
     /// `final_state_relation`, if any, holds of the final state too: Creusot's
     /// `postcondition_mut_hist_inv` at a concrete closure, the opaque resolution at a closure type
     /// parameter, whose state's type resolves nothing.
@@ -415,6 +417,7 @@ impl FunctionType {
         result: chc::Term<W>,
         final_state: Option<(chc::UserQuantifiedVarId, chc::Sort)>,
         final_state_relation: Option<chc::Formula<W>>,
+        drop_resolves_state: bool,
         parts: &mut PartVars<'_>,
     ) -> chc::Formula<W>
     where
@@ -428,6 +431,9 @@ impl FunctionType {
             Some(relation) => post.and(relation),
             None => post,
         };
+        if !drop_resolves_state {
+            return chc::Formula::exists(vec![(final_, sort)], post);
+        }
         let state_ty = &self.params[FunctionParamIdx::from_usize(0)]
             .ty
             .as_pointer()
