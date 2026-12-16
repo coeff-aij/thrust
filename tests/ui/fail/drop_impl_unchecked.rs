@@ -16,8 +16,7 @@ struct Unreachable(i32);
 
 impl Drop for Unreachable {
     #[thrust::unreachable]
-    fn drop(&mut self) {} //~ ERROR: a `Drop::drop` takes no `requires` or `ensures`
-    //~^ ERROR: a `Drop::drop` cannot be `#[thrust::trusted]` or `#[thrust::unreachable]`
+    fn drop(&mut self) {} //~ ERROR: a `Drop::drop` cannot be `#[thrust::trusted]` or `#[thrust::unreachable]`
 }
 
 fn main() {

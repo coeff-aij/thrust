@@ -460,18 +460,27 @@ pub fn is_injected_std(tcx: mir_ty::TyCtxt<'_>, def_id: LocalDefId) -> bool {
     )
 }
 
-/// Whether `def_id` is `#[thrust::unreachable]`, an alias for `#[thrust::trusted]` with
-/// `requires(false)` and `ensures(true)`, or the `fmt` of a derived `Debug`, which is taken so
-/// ([`derive::is_debug_fmt`]).
-pub fn is_unreachable(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
+/// Whether `def_id` is marked `#[thrust::unreachable]`, an alias for `#[thrust::trusted]` with
+/// `requires(false)` and `ensures(true)`.
+pub fn is_annotated_as_unreachable(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
     analyze::annot::has_thrust_attr(tcx, def_id, &annot::unreachable_path())
-        || derive::is_debug_fmt(tcx, def_id)
+}
+
+/// Whether `def_id` has the contract of `#[thrust::unreachable]`: marked so, or the `fmt` of a
+/// derived `Debug`, which has no mark ([`derive::is_debug_fmt`]).
+pub fn is_taken_as_unreachable(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
+    is_annotated_as_unreachable(tcx, def_id) || derive::is_debug_fmt(tcx, def_id)
 }
 
 /// Whether `def_id` is `#[thrust::trusted]`, also through `#[thrust::unreachable]`.
 pub fn is_trusted(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
     analyze::annot::has_thrust_attr(tcx, def_id, &annot::trusted_path())
-        || is_unreachable(tcx, def_id)
+        || is_taken_as_unreachable(tcx, def_id)
+}
+
+/// Whether `def_id` is a method of a trait impl.
+pub fn is_trait_impl_method(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.def_kind(tcx.parent(def_id)) == (rustc_hir::def::DefKind::Impl { of_trait: true })
 }
 
 /// Whether `resolved`, the impl method a call of the trait method `def_id` resolves to, is from
@@ -1735,7 +1744,7 @@ impl<'tcx> Analyzer<'tcx> {
             self.tcx,
             local_def_id.to_def_id(),
             &analyze::annot::callable_path(),
-        ) || is_unreachable(self.tcx, local_def_id.to_def_id());
+        ) || is_taken_as_unreachable(self.tcx, local_def_id.to_def_id());
         let has_path = |path: &[Symbol]| self.extract_path_with_attr(local_def_id, path).is_some();
         let refinements = self.extract_refinement_paths(local_def_id);
         let refines = |is_ret: bool| {

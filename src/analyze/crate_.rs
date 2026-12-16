@@ -38,6 +38,7 @@ pub struct Analyzer<'tcx, 'ctx> {
 
 const TRUSTED_ATTR: &str = "#[thrust::trusted]";
 const UNREACHABLE_ATTR: &str = "#[thrust::unreachable]";
+const DERIVED_DEBUG_FMT: &str = "a derived `Debug::fmt`, taken as #[thrust::unreachable]";
 const OUTSIDE_SELECTION: &str = "outside THRUST_VERIFY_ONLY, its written contract assumed";
 
 /// What is done with the body of a closure in a function whose body is not analyzed, which
@@ -105,10 +106,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             if analyzer.is_annotated_as_extern_spec_fn() {
                 let target_def_id = analyzer.extern_spec_fn_target_def_id();
                 if let Some(local_target_def_id) = target_def_id.as_local() {
+                    if analyze::is_annotated_as_unreachable(self.tcx, target_def_id) {
+                        self.tcx.dcx().span_fatal(
+                            self.tcx.def_span(local_target_def_id),
+                            analyze::local_def::UNREACHABLE_WITH_CONTRACT_ERROR,
+                        );
+                    }
                     keys.swap_remove(&local_target_def_id);
-                    if self.tcx.def_kind(self.tcx.parent(target_def_id))
-                        == (rustc_hir::def::DefKind::Impl { of_trait: true })
-                    {
+                    if analyze::is_trait_impl_method(self.tcx, target_def_id) {
                         impl_methods_with_own_contract.push(target_def_id);
                     }
                     local_spec_targets.push(local_target_def_id);
@@ -138,9 +143,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             }
             // An unreachable method of a trait impl has its own contract, as one written under
             // `thrust_macros::context`.
-            if analyzer.is_annotated_as_unreachable()
-                && self.tcx.def_kind(self.tcx.parent(local_def_id.to_def_id()))
-                    == (rustc_hir::def::DefKind::Impl { of_trait: true })
+            if analyzer.is_taken_as_unreachable()
+                && analyze::is_trait_impl_method(self.tcx, local_def_id.to_def_id())
             {
                 impl_methods_with_own_contract.push(local_def_id.to_def_id());
             }
@@ -298,6 +302,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.trusted.insert(local_def_id);
             let reason = if analyzer.is_annotated_as_unreachable() {
                 UNREACHABLE_ATTR
+            } else if analyzer.is_taken_as_unreachable() {
+                DERIVED_DEBUG_FMT
             } else {
                 TRUSTED_ATTR
             };
@@ -1623,7 +1629,7 @@ fn check_destructor_annotations<'tcx>(
     local_def_id: LocalDefId,
 ) {
     let span = tcx.def_span(local_def_id);
-    if analyzer.has_contract_annotation() {
+    if analyzer.has_contract_annotation() && !analyzer.is_annotated_as_unreachable() {
         tcx.dcx().span_err(span, DESTRUCTOR_CONTRACT_ERROR);
     }
     if analyzer.is_annotated_as_trusted() {

@@ -4,7 +4,7 @@ A `#[thrust_macros::predicate(derived)]` of a trait that an impl leaves out is a
 query, inferred like a loop invariant: every clause that mentions it is checked as with a written
 body, and a solution gives the program's safety whatever relation it picks. It is declared with
 no dependency on forall predicates, and a contract Thrust assumes without checking it against a
-body (trusted, ignored, unselected, an extern specification, an inherited law not checked for its
+body (trusted, unselected, an extern specification, an inherited law not checked for its
 impl) may not mention it or a predicate depending on it (`src/analyze/derived_pred.rs`). An
 analyzed function whose precondition mentions it, entered from unanalyzed code, must accept every
 argument there (D59). A generic impl may leave it out only under `THRUST_PER_INSTANCE_GENERICS=1`:

@@ -120,6 +120,12 @@ pub(super) fn extern_spec_fn_target_def_id_impl<'tcx>(
     }
 }
 
+/// The error for `#[thrust::unreachable]` with another contract, written on the function or in
+/// the extern spec the `requires`/`ensures` macros make of it.
+pub const UNREACHABLE_WITH_CONTRACT_ERROR: &str = "`#[thrust::unreachable]` is a whole contract, \
+     `requires(false)` with `ensures(true)`: it takes no `requires`, `ensures` or \
+     `#[thrust::callable]`";
+
 /// An implementation of the typing of local definitions.
 ///
 /// The current implementation only applies to function definitions. The entry point is
@@ -240,7 +246,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     pub fn is_annotated_as_unreachable(&self) -> bool {
-        analyze::is_unreachable(self.tcx, self.local_def_id.to_def_id())
+        analyze::is_annotated_as_unreachable(self.tcx, self.local_def_id.to_def_id())
+    }
+
+    /// Whether the def has the contract of `#[thrust::unreachable]`, also as a derived
+    /// `Debug::fmt` ([`analyze::is_taken_as_unreachable`]).
+    pub fn is_taken_as_unreachable(&self) -> bool {
+        analyze::is_taken_as_unreachable(self.tcx, self.local_def_id.to_def_id())
     }
 
     pub fn is_annotated_as_callable(&self) -> bool {
@@ -271,7 +283,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .is_some()
         };
         self.is_annotated_as_callable()
-            || self.is_annotated_as_unreachable()
+            || self.is_taken_as_unreachable()
             || has_path(&analyze::annot::requires_path_path())
             || has_path(&analyze::annot::ensures_path_path())
             || !self
@@ -673,7 +685,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
         // An unreachable impl method has a contract of its own, which refines the trait's
         // (`check_impl_refinements` in [`analyze::crate_`]).
-        let own_contract = self.is_annotated_as_unreachable();
+        let own_contract = self.is_taken_as_unreachable();
         if let Some((trait_item_id, trait_item_args)) = self
             .local_trait_item_id()
             .zip(self.trait_item_args())
@@ -715,12 +727,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut require_annot = require_annot.map(|(_, formula)| formula);
         let mut ensure_annot = ensure_annot.map(|(_, formula)| formula);
 
+        // `#[thrust::unreachable]` is a whole contract, as `#[thrust::callable]` is.
+        if self.is_annotated_as_unreachable()
+            && (require_annot.is_some()
+                || ensure_annot.is_some()
+                || self.is_annotated_as_callable())
+        {
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(self.local_def_id),
+                UNREACHABLE_WITH_CONTRACT_ERROR,
+            );
+        }
         if self.is_annotated_as_callable() {
             assert!(require_annot.is_none() && ensure_annot.is_none());
             require_annot = Some(chc::Formula::top());
             ensure_annot = Some(chc::Formula::top());
         }
-        if self.is_annotated_as_unreachable() {
+        if self.is_taken_as_unreachable() {
             assert!(require_annot.is_none() && ensure_annot.is_none());
             require_annot = Some(chc::Formula::bottom());
             ensure_annot = Some(chc::Formula::top());
