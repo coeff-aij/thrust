@@ -445,6 +445,12 @@ pub fn body_args<'tcx>(
     mir_ty::EarlyBinder::bind(own_args).instantiate(tcx, args)
 }
 
+/// Whether Thrust injects its `std.rs` into the crate; with `THRUST_NO_INJECT_STD=1` the crate
+/// includes `std.rs` as a source file instead, or does without it.
+pub fn std_injected() -> bool {
+    !matches!(std::env::var("THRUST_NO_INJECT_STD").as_deref(), Ok("1"))
+}
+
 /// Whether `def_id` comes from the injected `std.rs`.
 pub fn is_injected_std(tcx: mir_ty::TyCtxt<'_>, def_id: LocalDefId) -> bool {
     let span = tcx.def_span(def_id);

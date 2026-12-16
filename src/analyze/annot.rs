@@ -85,6 +85,9 @@ thrust_paths! {
     partial_ord_spec_path = "partial_ord_spec";
     model_eq_path = "model_eq";
     no_model_path = "no_model";
+    /// `#[thrust::def::model_operation]` on a function of `std.rs` that only specifications use, an
+    /// operation on models (`Int + Int`, `Mut::new`): it is neither typed nor run.
+    model_operation_path = "model_operation";
     dyn_model_path = "dyn_model";
     ghost_model_path = "ghost_model";
     mut_model_new_path = "mut_new";
