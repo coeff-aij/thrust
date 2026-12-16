@@ -434,9 +434,13 @@ impl System {
             return Err(NotHorn::RecursiveDefinition);
         }
         let occurrences = self.occurrences(&definitions);
+        // a goal the pruning leaves out of every query that holds it is no part
+        let derivable: HashSet<ClauseId> = super::prune::derivable_clause_ids(self)
+            .into_iter()
+            .collect();
         let mut goals = Vec::new();
         for (id, clause) in self.clauses.iter_enumerated() {
-            if !occurrences.contains_key(&id) {
+            if !occurrences.contains_key(&id) || !derivable.contains(&id) {
                 continue;
             }
             if definitions.clause_heads(id, clause)?.constraint {
