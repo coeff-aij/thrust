@@ -39,6 +39,7 @@ use syn::{
 
 use crate::block_contract::HoistHost;
 use crate::formula_fn_lifting::EnclosingContext;
+use crate::scope_binders::Scope;
 use crate::{fn_outer_item::FnOuterItem, spec::FnItemWithSignature};
 
 pub fn expand(item: TokenStream) -> TokenStream {
@@ -311,6 +312,7 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
         sig: &host_sig,
         outer: outer.as_ref(),
         injected: false,
+        scope: Scope::of_fn(&host_sig),
         hoist: can_hoist.then_some(HoistHost {
             name: &host_sig.ident,
             generics: &host_sig.generics,
@@ -413,6 +415,7 @@ pub(crate) fn inject_into_expr(sig: &Signature, outer: Option<&FnOuterItem>, exp
         sig,
         outer,
         injected: false,
+        scope: Scope::default(),
         hoist: None,
         hoisted: Vec::new(),
     };
@@ -423,6 +426,8 @@ struct ContextInjector<'a> {
     sig: &'a Signature,
     outer: Option<&'a FnOuterItem>,
     injected: bool,
+    /// The declarations in scope where the walk is, which give the binders a formula leaves out.
+    scope: Scope,
     /// Where the `block_contract!`s of the body are hoisted to, or `None` where they stay
     /// nested at their block.
     hoist: Option<HoistHost<'a>>,
@@ -501,6 +506,77 @@ impl ContextInjector<'_> {
 }
 
 impl VisitMut for ContextInjector<'_> {
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        self.scope.enter();
+        syn::visit_mut::visit_block_mut(self, block);
+        self.scope.leave();
+    }
+
+    fn visit_local_mut(&mut self, local: &mut syn::Local) {
+        let declared = local.clone();
+        syn::visit_mut::visit_local_mut(self, local);
+        self.scope.declare_local(&declared);
+    }
+
+    fn visit_expr_closure_mut(&mut self, closure: &mut syn::ExprClosure) {
+        self.scope.enter();
+        for input in &closure.inputs {
+            self.scope.declare_pat(input, None);
+        }
+        self.visit_expr_mut(&mut closure.body);
+        self.scope.leave();
+    }
+
+    fn visit_arm_mut(&mut self, arm: &mut syn::Arm) {
+        self.scope.enter();
+        self.scope.declare_pat(&arm.pat, None);
+        syn::visit_mut::visit_arm_mut(self, arm);
+        self.scope.leave();
+    }
+
+    /// The names an `if let` or `while let` binds are in scope in its body only.
+    fn visit_expr_if_mut(&mut self, expr_if: &mut syn::ExprIf) {
+        self.scope.enter();
+        self.visit_expr_mut(&mut expr_if.cond);
+        self.visit_block_mut(&mut expr_if.then_branch);
+        self.scope.leave();
+        if let Some((_, else_branch)) = &mut expr_if.else_branch {
+            self.visit_expr_mut(else_branch);
+        }
+    }
+
+    fn visit_expr_while_mut(&mut self, expr_while: &mut syn::ExprWhile) {
+        self.scope.enter();
+        self.visit_expr_mut(&mut expr_while.cond);
+        self.visit_block_mut(&mut expr_while.body);
+        self.scope.leave();
+    }
+
+    fn visit_expr_let_mut(&mut self, expr_let: &mut syn::ExprLet) {
+        self.visit_expr_mut(&mut expr_let.expr);
+        self.scope.declare_pat(&expr_let.pat, None);
+    }
+
+    fn visit_expr_for_loop_mut(&mut self, for_loop: &mut syn::ExprForLoop) {
+        self.visit_expr_mut(&mut for_loop.expr);
+        self.scope.enter();
+        self.scope.declare_pat(&for_loop.pat, None);
+        self.visit_block_mut(&mut for_loop.body);
+        self.scope.leave();
+    }
+
+    /// An item declared in the body sees none of the body's variables; a function sees its own
+    /// parameters.
+    fn visit_item_mut(&mut self, item: &mut syn::Item) {
+        let own = match item {
+            syn::Item::Fn(item_fn) => Scope::of_fn(&item_fn.sig),
+            _ => Scope::default(),
+        };
+        let outer = std::mem::replace(&mut self.scope, own);
+        syn::visit_mut::visit_item_mut(self, item);
+        self.scope = outer;
+    }
+
     fn visit_stmt_mut(&mut self, stmt: &mut syn::Stmt) {
         if let syn::Stmt::Macro(stmt_macro) = stmt {
             if let Some(expansion) = self.expand_block_contract(&stmt_macro.attrs, &stmt_macro.mac)
@@ -572,9 +648,31 @@ impl VisitMut for ContextInjector<'_> {
             crate::loop_label::replace_with_error(mac, reference.span, &message);
             return;
         }
+        if let Some(entry_values) = fills_binders(&mac.path) {
+            match self.scope.fill_binders(mac.tokens.clone(), entry_values) {
+                Ok(tokens) => mac.tokens = tokens,
+                Err(e) => {
+                    let message = e.to_string();
+                    crate::loop_label::replace_with_error(mac, e.span(), &message);
+                    return;
+                }
+            }
+        }
         self.injected = true;
         mac.tokens = self.inject_context(&mac.tokens);
         mac.path = with_context;
+    }
+}
+
+/// For a formula macro whose binders [`Scope::fill_binders`] fills, whether it reads parameters'
+/// entry values (`old!(x)`); `None` for any other macro.
+fn fills_binders(path: &syn::Path) -> Option<bool> {
+    let name = path.segments.last()?.ident.to_string();
+    match crate::invariant::Marker::of_macro(&name)
+        .or_else(|| crate::invariant::Marker::statement_of_macro(&name))
+    {
+        Some(marker) => Some(marker.reads_entry_values()),
+        None => matches!(name.as_str(), "ghost" | "choose").then_some(false),
     }
 }
 

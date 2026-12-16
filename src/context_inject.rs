@@ -42,6 +42,10 @@ const HOISTED_MACROS: &[&str] = &["block_contract"];
 // `clause_of_attribute`: which attributes make a closure expression a `closure!`, shared with the
 // expander.
 include!("../thrust-macros/src/closure_clauses.rs");
+// Which variables a formula reads without a binder, shared with the expander.
+mod formula_free_names {
+    include!("../thrust-macros/src/formula_free_names.rs");
+}
 const SPEC_ATTRS: &[&str] = &[
     "requires",
     "ensures",
@@ -131,7 +135,9 @@ fn visit_item(item: &syn::Item, starts: &mut BTreeSet<(usize, usize)>) {
         }
         syn::Item::Fn(func) => {
             let generics = generic_names(&func.sig.generics, &[]);
-            if !has_context(&func.attrs) && needs_context(&func.attrs, &func.block, &generics) {
+            if !has_context(&func.attrs)
+                && needs_context(&func.attrs, &func.sig, &func.block, &generics)
+            {
                 starts.insert(start_of(&func.attrs, item));
             }
         }
@@ -177,7 +183,7 @@ fn any_method_needs_context<'a>(
         let generics = generic_names(&sig.generics, &[]);
         let names: Vec<String> = outer.iter().chain(&generics).cloned().collect();
         attrs.iter().any(is_spec_attr)
-            || body.is_some_and(|body| needs_context(attrs, body, &names))
+            || body.is_some_and(|body| needs_context(attrs, sig, body, &names))
     })
 }
 
@@ -217,13 +223,20 @@ fn generic_names(generics: &syn::Generics, extra: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Whether a function with these attributes and this body needs the attribute: the body asks for
-/// it (a loop invariant, a `block_contract!` in a generic or associated function, a formula naming a generic), or it holds a formula
-/// macro, which the attribute gives `Model` bounds, and its own specification names a generic and
-/// relies on them.
-fn needs_context(attrs: &[syn::Attribute], body: &syn::Block, generics: &[String]) -> bool {
+/// Whether a function with these attributes, this signature and this body needs the attribute:
+/// the body asks for it (a loop invariant, a `block_contract!` in a generic or associated
+/// function, a formula naming a generic, a formula that reads a variable of the function without
+/// a binder for it), or it holds a formula macro, which the attribute gives `Model` bounds, and
+/// its own specification names a generic and relies on them.
+fn needs_context(
+    attrs: &[syn::Attribute],
+    sig: &syn::Signature,
+    body: &syn::Block,
+    generics: &[String],
+) -> bool {
     let mut finder = Finder {
         generics,
+        declared: declared_names(sig, body),
         found: false,
         has_formula: false,
     };
@@ -235,8 +248,53 @@ fn needs_context(attrs: &[syn::Attribute], body: &syn::Block, generics: &[String
     finder.found || (finder.has_formula && spec_names_generic)
 }
 
+/// The names the parameters and the body of a function declare, anywhere in it.
+fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
+    struct Names(Vec<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_pat(&mut self, pat: &'ast syn::Pat) {
+            self.0.extend(formula_free_names::pattern_names(pat));
+        }
+        fn visit_receiver(&mut self, _: &'ast syn::Receiver) {
+            self.0.push("self".to_owned());
+        }
+    }
+    let mut names = Names(Vec::new());
+    for input in &sig.inputs {
+        names.visit_fn_arg(input);
+    }
+    names.visit_block(body);
+    names.0
+}
+
+/// Whether a formula macro with these tokens reads a variable that `declared` holds, or a
+/// parameter's entry value, without a binder for it, or has no binder list: the attribute fills
+/// the binders from scope.
+fn reads_scope(tokens: TokenStream, declared: &[String]) -> bool {
+    use formula_free_names::{binder_bars, formula_free_names, formula_tokens, written_binders};
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let Some(bars) = binder_bars(&tokens) else {
+        return true;
+    };
+    let Some(free) = formula_free_names(formula_tokens(&tokens, Some(bars))) else {
+        return false;
+    };
+    let written = written_binders(&tokens, bars);
+    let reads_var = free.vars.iter().any(|var| {
+        let name = var.to_string();
+        !written.contains(&name) && declared.contains(&name)
+    });
+    let reads_entry_value = free
+        .entry_values
+        .iter()
+        .any(|param| !written.contains(&format!("old!({param})")));
+    reads_var || reads_entry_value
+}
+
 struct Finder<'a> {
     generics: &'a [String],
+    /// The names the function declares ([`declared_names`]).
+    declared: Vec<String>,
     found: bool,
     has_formula: bool,
 }
@@ -273,6 +331,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         self.has_formula |= formula;
         if (hoisted && !self.generics.is_empty())
             || (formula && self.names_generic(mac.tokens.clone()))
+            || (formula && name != "closure" && reads_scope(mac.tokens.clone(), &self.declared))
         {
             self.found = true;
         }

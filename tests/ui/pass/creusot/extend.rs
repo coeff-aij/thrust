@@ -4,7 +4,7 @@
 use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::FnParam;
 use thrust_models::model::{Int, Mut, Seq};
-use thrust_models::{exists, forall, Ghost, Model};
+use thrust_models::{exists, forall, Model};
 
 // Creusot's `examples/extend`: `v1.extend(v2.into_iter())` appends `v2` to `v1`. The iterator is
 // std's `vec::IntoIter<u32>` under its std.rs model `(sequence, cursor)`, and `Extend` is a local
@@ -110,13 +110,7 @@ impl Extend<u32> for Vec<u32> {
         // sequence.
         let mut pushed = thrust_macros::ghost!(|| -> Seq<<u32 as Model>::Ty> { Seq::empty() });
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(|
-                it: &mut I,
-                v: &mut Vec<u32>,
-                pushed: Ghost<Seq<<u32 as Model>::Ty>>,
-                iter: FnParam<&mut I>,
-                self: FnParam<&mut Vec<u32>>
-            |
+            thrust_macros::invariant!(|iter: FnParam<&mut I>, self: FnParam<&mut Vec<u32>>|
                 !it == !iter.at_entry()
                 && !v == !self.at_entry()
                 && I::invariant(*it)
@@ -127,10 +121,9 @@ impl Extend<u32> for Vec<u32> {
                 && forall(|k: Int|
                     0 <= k && k < pushed.len()
                     ==> (*v)[(*self.at_entry()).len() + k] == pushed[k]));
-            let next = thrust_macros::ghost!(|
-                pushed: Ghost<Seq<<u32 as Model>::Ty>>,
-                x: u32
-            | -> Seq<<u32 as Model>::Ty> { pushed.push(x) });
+            let next = thrust_macros::ghost!(|x: u32| -> Seq<<u32 as Model>::Ty> {
+                pushed.push(x)
+            });
             v.push(x);
             pushed = next;
         }
