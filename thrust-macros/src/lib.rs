@@ -4,6 +4,7 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 mod apit;
 mod block_contract;
 mod closure;
+mod closure_clauses;
 mod context;
 mod entry_value;
 mod fn_outer_item;
@@ -309,16 +310,7 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     apit::expand_names(attr, item)
 }
 
-/// The name of an attribute this crate reads by name where it is written on an expression: a bare
-/// name, taken to be ours, or one under `thrust_macros::` (`::thrust_macros::` included).
-fn own_attribute_name(attr: &syn::Attribute) -> Option<&syn::Ident> {
-    let path = attr.path();
-    match path.segments.len() {
-        1 if path.leading_colon.is_none() => Some(&path.segments[0].ident),
-        2 if path.segments[0].ident == "thrust_macros" => Some(&path.segments[1].ident),
-        _ => None,
-    }
-}
+use closure_clauses::own_attribute_name;
 
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
