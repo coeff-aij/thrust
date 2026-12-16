@@ -35,6 +35,11 @@ impl Parse for EnclosingContext {
 }
 
 impl EnclosingContext {
+    /// The context of a function with signature `sig` in the `impl`/`trait` `outer`.
+    pub fn new(sig: Signature, outer: Option<FnOuterItem>) -> Self {
+        Self { sig, outer }
+    }
+
     /// Gives this context to the spec macros nested in `expr` (`context::inject_into_expr`).
     pub fn inject_into(&self, expr: &mut syn::Expr) {
         crate::context::inject_into_expr(&self.sig, self.outer.as_ref(), expr);
