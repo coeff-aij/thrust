@@ -40,6 +40,11 @@ impl EnclosingContext {
         Self { sig, outer }
     }
 
+    /// The enclosing `impl`/`trait` of a method.
+    pub(crate) fn outer(&self) -> Option<&FnOuterItem> {
+        self.outer.as_ref()
+    }
+
     /// Gives this context to the spec macros nested in `expr` (`context::inject_into_expr`).
     pub fn inject_into(&self, expr: &mut syn::Expr) {
         crate::context::inject_into_expr(&self.sig, self.outer.as_ref(), expr);
@@ -64,7 +69,7 @@ impl EnclosingContext {
         preds(&self.sig.generics).chain(self.outer.iter().flat_map(|o| preds(o.generics())))
     }
 
-    fn type_lowering(&self) -> FormulaFnTypeLowering<'_> {
+    pub(crate) fn type_lowering(&self) -> FormulaFnTypeLowering<'_> {
         match &self.outer {
             Some(outer) => FormulaFnTypeLowering::with_outer_context(&self.sig, outer),
             None => FormulaFnTypeLowering::new(&self.sig),
@@ -387,19 +392,11 @@ fn lift_inner(
         None => Vec::new(),
     };
 
-    let mut def_params: Vec<TokenStream2> = Vec::new();
-    let mut turbofish_args: Vec<TokenStream2> = Vec::new();
-    for param in context
-        .into_iter()
-        .flat_map(EnclosingContext::generic_params)
-    {
-        def_params.push(param.to_token_stream());
-        match param {
-            GenericParam::Type(tp) => turbofish_args.push(tp.ident.to_token_stream()),
-            GenericParam::Const(cp) => turbofish_args.push(cp.ident.to_token_stream()),
-            GenericParam::Lifetime(_) => {}
-        }
-    }
+    let Redeclared {
+        params: mut def_params,
+        arguments: mut turbofish_args,
+        wheres: mut def_wheres,
+    } = redeclare_generics(context);
 
     for hole in &closure_locals {
         def_params.push(hole.ident.to_token_stream());
@@ -413,12 +410,6 @@ fn lift_inner(
         def_params.push(value_hole.to_token_stream());
         turbofish_args.push(quote!(crate::thrust_models::GhostValuePlaceholder));
     }
-
-    let mut def_wheres: Vec<WherePredicate> = context
-        .into_iter()
-        .flat_map(EnclosingContext::where_predicates)
-        .cloned()
-        .collect();
 
     let dummy_sig = syn::parse_quote!(fn f());
     let mut type_lowering = match context {
@@ -462,67 +453,29 @@ fn lift_inner(
             ));
         };
 
-        match outer {
-            FnOuterItem::ItemImpl(item_impl) => {
-                // `Self` in an impl method context: rewrite it to the concrete self type
-                // everywhere. In a trait impl the projection `Self::Item` names the
-                // implemented trait's associated item, so carry that trait along: without it
-                // the substituted `<Wrap<I>>::Item` no longer says which trait to look in.
-                let self_ty = &item_impl.self_ty;
-                let mut rewriter = SelfTypeRewriter {
-                    to: *self_ty.clone(),
-                    trait_: item_impl
-                        .trait_
-                        .as_ref()
-                        .map(|(trait_path, _)| trait_path.clone()),
-                };
-                for param in &mut params {
-                    rewriter.visit_fn_arg_mut(param);
-                }
-                rewriter.visit_expr_mut(&mut body);
-                for pred in &mut def_wheres {
-                    rewriter.visit_where_predicate_mut(pred);
-                }
+        let mut redeclared = Redeclared {
+            params: def_params,
+            arguments: turbofish_args,
+            wheres: def_wheres,
+        };
+        let synthetic = redeclare_self(outer, &mut redeclared, |rewriter, wheres| {
+            for param in &mut params {
+                rewriter.visit_fn_arg_mut(param);
             }
-            FnOuterItem::ItemTrait(item_trait) => {
-                // `Self` in a trait method context: rewrite it to a synthetic generic everywhere
-                // it reaches the formula function — parameters, body, and the propagated
-                // where-clause predicates — then pass the real `Self` via turbofish (legal
-                // in expression position).
-                let synth: syn::Ident = format_ident!("__ThrustSelf");
-                def_wheres.push(syn::parse_quote!(#synth: ?Sized));
-
-                let mut rewriter = SelfTypeRewriter {
-                    to: syn::parse_quote!(#synth),
-                    // `#synth` is a type parameter bound by the trait below, so
-                    // `<#synth>::Item` resolves through that bound on its own.
-                    trait_: None,
-                };
-                for param in &mut params {
-                    rewriter.visit_fn_arg_mut(param);
-                }
-                rewriter.visit_expr_mut(&mut body);
-                for pred in &mut def_wheres {
-                    rewriter.visit_where_predicate_mut(pred);
-                }
-                def_params.push(quote!(#synth));
-                def_wheres.extend(type_lowering.model_where_predicates_for(&synth));
-
-                // Mirror the host's implicit `Self: Trait` bound onto the synthetic
-                // generic so trait associated types (`Self::Item`) and predicates
-                // (`Self::step`) remain resolvable on it.
-                let trait_ident = &item_trait.ident;
-                let (_, ty_generics, _) = item_trait.generics.split_for_impl();
-                def_wheres.push(syn::parse_quote!(#synth: #trait_ident #ty_generics));
-
-                turbofish_args.push(quote!(Self));
-
-                // Rewriting `Self` to the synthetic generic can yield predicates that
-                // duplicate the synthetic generic's own `Model` bounds; drop the dups.
-                let mut seen = std::collections::HashSet::new();
-                def_wheres.retain(|pred| seen.insert(pred.to_token_stream().to_string()));
+            rewriter.visit_expr_mut(&mut body);
+            for pred in wheres {
+                rewriter.visit_where_predicate_mut(pred);
             }
+        });
+        if let Some(synth) = &synthetic {
+            redeclared
+                .wheres
+                .extend(type_lowering.model_where_predicates_for(synth));
+            finish_synthetic_self(outer, synth, &mut redeclared);
         }
+        def_params = redeclared.params;
+        turbofish_args = redeclared.arguments;
+        def_wheres = redeclared.wheres;
     }
 
     let model_ty_params = type_lowering.lower_params(&params);
@@ -557,8 +510,115 @@ fn lift_inner(
     })
 }
 
-struct SelfValueRewriter {
-    to: syn::Ident,
+/// The generics of the enclosing function, re-declared on an item lifted out of its body (a
+/// formula fn, or the function a `block_contract!` block is copied into): the item's generic
+/// parameters, the arguments a reference to the item gives them, and its where predicates.
+pub(crate) struct Redeclared {
+    pub params: Vec<TokenStream2>,
+    pub arguments: Vec<TokenStream2>,
+    pub wheres: Vec<WherePredicate>,
+}
+
+/// The generic parameters and where predicates of `context` (the host's and, for a method, its
+/// `impl`/`trait`'s), re-declared; lifetimes are left to inference at the reference.
+pub(crate) fn redeclare_generics(context: Option<&EnclosingContext>) -> Redeclared {
+    let mut params = Vec::new();
+    let mut arguments = Vec::new();
+    for param in context
+        .into_iter()
+        .flat_map(EnclosingContext::generic_params)
+    {
+        params.push(param.to_token_stream());
+        match param {
+            GenericParam::Type(tp) => arguments.push(tp.ident.to_token_stream()),
+            GenericParam::Const(cp) => arguments.push(cp.ident.to_token_stream()),
+            GenericParam::Lifetime(_) => {}
+        }
+    }
+    let wheres = context
+        .into_iter()
+        .flat_map(EnclosingContext::where_predicates)
+        .cloned()
+        .collect();
+    Redeclared {
+        params,
+        arguments,
+        wheres,
+    }
+}
+
+/// Re-declares `Self` of `outer` on a lifted item: `rewrite` is given the rewriter to apply to
+/// the item's parts and its where predicates. In an `impl`, `Self` becomes the concrete self type;
+/// in a trait, a synthetic type parameter, returned, that the reference instantiates with `Self`
+/// (see [`finish_synthetic_self`]).
+pub(crate) fn redeclare_self(
+    outer: &FnOuterItem,
+    redeclared: &mut Redeclared,
+    rewrite: impl FnOnce(&mut SelfTypeRewriter, &mut Vec<WherePredicate>),
+) -> Option<syn::Ident> {
+    match outer {
+        FnOuterItem::ItemImpl(item_impl) => {
+            // `Self` in an impl method context: rewrite it to the concrete self type
+            // everywhere. In a trait impl the projection `Self::Item` names the
+            // implemented trait's associated item, so carry that trait along: without it
+            // the substituted `<Wrap<I>>::Item` no longer says which trait to look in.
+            let mut rewriter = SelfTypeRewriter {
+                to: *item_impl.self_ty.clone(),
+                trait_: item_impl
+                    .trait_
+                    .as_ref()
+                    .map(|(trait_path, _)| trait_path.clone()),
+            };
+            rewrite(&mut rewriter, &mut redeclared.wheres);
+            None
+        }
+        FnOuterItem::ItemTrait(_) => {
+            // `Self` in a trait method context: rewrite it to a synthetic generic everywhere
+            // it reaches the item — parameters, body, and the propagated where-clause
+            // predicates — then pass the real `Self` via turbofish (legal in expression
+            // position).
+            let synth: syn::Ident = format_ident!("__ThrustSelf");
+            redeclared.wheres.push(syn::parse_quote!(#synth: ?Sized));
+            let mut rewriter = SelfTypeRewriter {
+                to: syn::parse_quote!(#synth),
+                // `#synth` is a type parameter bound by the trait below, so
+                // `<#synth>::Item` resolves through that bound on its own.
+                trait_: None,
+            };
+            rewrite(&mut rewriter, &mut redeclared.wheres);
+            redeclared.params.push(quote!(#synth));
+            Some(synth)
+        }
+    }
+}
+
+/// The rest of a synthetic `Self` of the trait `outer`: the host's implicit `Self: Trait` bound,
+/// so that the trait's associated types (`Self::Item`) and functions stay resolvable on it, and
+/// `Self` as its argument at the reference.
+pub(crate) fn finish_synthetic_self(
+    outer: &FnOuterItem,
+    synth: &syn::Ident,
+    redeclared: &mut Redeclared,
+) {
+    let FnOuterItem::ItemTrait(item_trait) = outer else {
+        return;
+    };
+    let trait_ident = &item_trait.ident;
+    let (_, ty_generics, _) = item_trait.generics.split_for_impl();
+    redeclared
+        .wheres
+        .push(syn::parse_quote!(#synth: #trait_ident #ty_generics));
+    redeclared.arguments.push(quote!(Self));
+    // Rewriting `Self` to the synthetic generic can yield predicates that
+    // duplicate the synthetic generic's own `Model` bounds; drop the dups.
+    let mut seen = std::collections::HashSet::new();
+    redeclared
+        .wheres
+        .retain(|pred| seen.insert(pred.to_token_stream().to_string()));
+}
+
+pub(crate) struct SelfValueRewriter {
+    pub(crate) to: syn::Ident,
 }
 
 impl VisitMut for SelfValueRewriter {
@@ -616,8 +676,8 @@ impl VisitMut for SelfValueRewriter {
     }
 }
 
-struct SelfTypeRewriter {
-    to: syn::Type,
+pub(crate) struct SelfTypeRewriter {
+    pub(crate) to: syn::Type,
     /// The trait an enclosing `impl` implements, used to qualify a `Self::Assoc`
     /// projection as `<#to as #trait_>::Assoc`.
     trait_: Option<syn::Path>,
