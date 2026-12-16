@@ -1,8 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/ignored_with_contract.rs`: `#[thrust::trusted]` keeps the contract and does not
-// check the body.
+// `#[thrust::trusted]` keeps the contract and does not check the body.
 
 use thrust_macros::{ensures, requires};
 #[thrust::trusted]

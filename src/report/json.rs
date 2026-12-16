@@ -53,7 +53,7 @@ enum Line<'a> {
     Function {
         r#fn: &'a str,
         span: Range,
-        /// `checked`, `trusted`, `ignored`, `unselected` or `not_analyzed`.
+        /// `checked`, `trusted`, `unselected` or `not_analyzed`.
         body: &'static str,
         /// Why the body is not checked.
         reason: Option<&'static str>,

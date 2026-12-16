@@ -460,18 +460,27 @@ pub fn is_injected_std(tcx: mir_ty::TyCtxt<'_>, def_id: LocalDefId) -> bool {
     )
 }
 
-/// Whether `def_id` is `#[thrust::ignored]`, so that its body is not analyzed.
-pub fn is_ignored(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
-    analyze::annot::has_thrust_attr(tcx, def_id, &annot::ignored_path())
+/// Whether `def_id` is marked `#[thrust::unreachable]`, an alias for `#[thrust::trusted]` with
+/// `requires(false)` and `ensures(true)`.
+pub fn is_annotated_as_unreachable(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
+    analyze::annot::has_thrust_attr(tcx, def_id, &annot::unreachable_path())
 }
 
-/// Whether `def_id` is a function of the crate, not of the injected `std.rs`, that is ignored:
-/// nothing checks its body against the specification of the trait method it implements.
-pub fn is_ignored_crate_fn(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
-    def_id
-        .as_local()
-        .is_some_and(|local| !is_injected_std(tcx, local))
-        && is_ignored(tcx, def_id)
+/// Whether `def_id` has the contract of `#[thrust::unreachable]`: marked so, or the `fmt` of a
+/// derived `Debug`, which has no mark ([`derive::is_debug_fmt`]).
+pub fn is_taken_as_unreachable(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
+    is_annotated_as_unreachable(tcx, def_id) || derive::is_debug_fmt(tcx, def_id)
+}
+
+/// Whether `def_id` is `#[thrust::trusted]`, also through `#[thrust::unreachable]`.
+pub fn is_trusted(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
+    analyze::annot::has_thrust_attr(tcx, def_id, &annot::trusted_path())
+        || is_taken_as_unreachable(tcx, def_id)
+}
+
+/// Whether `def_id` is a method of a trait impl.
+pub fn is_trait_impl_method(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.def_kind(tcx.parent(def_id)) == (rustc_hir::def::DefKind::Impl { of_trait: true })
 }
 
 /// Whether `resolved`, the impl method a call of the trait method `def_id` resolves to, is from
@@ -485,26 +494,6 @@ pub fn is_unchecked_foreign_impl(tcx: mir_ty::TyCtxt<'_>, def_id: DefId, resolve
             tcx.crate_name(resolved.krate).as_str(),
             "std" | "core" | "alloc"
         )
-}
-
-/// Stops at a call that resolves to an ignored function of the crate, which has no checked type.
-pub fn fatal_ignored_call<'tcx>(
-    tcx: mir_ty::TyCtxt<'tcx>,
-    def_id: DefId,
-    args: mir_ty::GenericArgsRef<'tcx>,
-) -> ! {
-    tcx.dcx().fatal(format!(
-        "`{}` is `#[thrust::ignored]`, so a call of it has no checked type",
-        tcx.def_path_str_with_args(def_id, args),
-    ))
-}
-
-/// Whether code on a path through the program ([`Analyzer::stop_ignored_reached`]) is verified
-/// code, which may not run an ignored function, or trusted code, which may.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Mode {
-    Verified,
-    Trusted,
 }
 
 /// Identifies one analysis instance of a function body.
@@ -875,8 +864,6 @@ pub enum BodyCheck {
     Checked,
     /// Not analyzed, its written contract assumed.
     Trusted(&'static str),
-    /// Not analyzed, and verified code is checked not to run it.
-    Ignored(&'static str),
     /// Outside `THRUST_VERIFY_ONLY`, so not analyzed, its written contract assumed.
     Unselected(&'static str),
     /// Not analyzed for another reason.
@@ -890,7 +877,6 @@ impl BodyCheck {
         match self {
             BodyCheck::Checked => "checked",
             BodyCheck::Trusted(_) => "trusted",
-            BodyCheck::Ignored(_) => "ignored",
             BodyCheck::Unselected(_) => "unselected",
             BodyCheck::NotAnalyzed(_) | BodyCheck::Specification => "not_analyzed",
         }
@@ -900,7 +886,6 @@ impl BodyCheck {
         match self {
             BodyCheck::Checked => None,
             BodyCheck::Trusted(reason)
-            | BodyCheck::Ignored(reason)
             | BodyCheck::Unselected(reason)
             | BodyCheck::NotAnalyzed(reason) => Some(reason),
             BodyCheck::Specification => Some("a specification function"),
@@ -1351,10 +1336,6 @@ impl<'tcx> Analyzer<'tcx> {
         if is_unchecked_foreign_impl(self.tcx, def_id, resolved) {
             return sources;
         }
-        // An ignored impl method's body is not checked against the trait-level spec.
-        if resolved != def_id && is_ignored_crate_fn(self.tcx, resolved) {
-            fatal_ignored_call(self.tcx, resolved, instance.args);
-        }
         sources.push((def_id, args));
         // A local impl method that takes the trait's contract falls back to its own inferred
         // type when the trait has no spec to give (`Deref::deref` of a local impl), as a call does.
@@ -1362,111 +1343,6 @@ impl<'tcx> Analyzer<'tcx> {
             sources.push((resolved, instance.args));
         }
         sources
-    }
-
-    /// Stops if a function Thrust verifies can run an ignored function of the crate, as Verus's
-    /// verified code may not use an `#[verifier::external]` item. An ignored function is
-    /// invisible to the analysis, so a contract the verified code relies on it to meet (the
-    /// trait's specification for `S::eq` that `<&S as PartialEq>::eq` or `vec![x; n]` takes) is
-    /// not checked.
-    ///
-    /// The roots are the monomorphic functions of the crate (`roots`: those Thrust verifies, the
-    /// trusted ones and the entry function), the instances Thrust analyzed or reused a generic
-    /// contract at, the calls a generic verified body makes at concrete arguments
-    /// (`generic_roots`), and the runtime's `start` at `main`'s return type, each in the mode its
-    /// function has. From them the calls, trait methods, vtables, drop
-    /// glue, function pointers and closures each instance uses (`items_of_instance`, as rustc's
-    /// monomorphization collector) are followed, into std code and trusted bodies too, each
-    /// instance in a mode ([`Mode`]): that of the crate function it is (`crate_mode`), or of the
-    /// path it is reached on. A trusted body may run an ignored function itself, as Verus's
-    /// `external_body` and Creusot's and Prusti's `#[trusted]` may, but a verified function it
-    /// runs may not. A generic trusted instance that verified code runs has its contract relied on,
-    /// which holds only where the code its type parameters are instantiated with meets its
-    /// specification, as for Creusot's trusted contracts, so everything its body runs at the
-    /// instance is verified code; a closure written in a generic trusted body is verified as that
-    /// body is, and a shim passes the mode to the instance inside it. A
-    /// non-generic trusted body is trusted throughout. A function pointer, trait object or
-    /// closure that a trusted body hands out carries the trusted mode: calling it is the trusted
-    /// author's responsibility. Static initializers are not followed: verified code reads only an
-    /// immutable static without interior mutability, whose value cannot hand it code (a static's
-    /// type cannot name a closure or a function item, and the analysis stops on a function pointer
-    /// or a trait object in a constant's value), and a static has no type parameters, so what a
-    /// trusted body reaches through one is its author's fixed choice. An instance is followed once
-    /// per mode it is reached in. A derived `Debug::fmt` is
-    /// followed like std code, so the `fmt` of each field is reached; its own glue, which only
-    /// calls `Formatter`'s helpers and those `fmt`s, is not verified, as std's bodies are not.
-    /// This over-approximates what the verified functions can run: an instance reached only on a
-    /// path to a panic counts.
-    pub fn stop_ignored_reached(
-        &self,
-        roots: Vec<mir_ty::Instance<'tcx>>,
-        generic_roots: Vec<DefId>,
-        crate_mode: impl Fn(DefId) -> Option<Mode>,
-    ) {
-        let mut parent = HashMap::new();
-        let mut pending = std::collections::VecDeque::new();
-        let roots = self.walk_roots(roots, generic_roots, |def_id| {
-            crate_mode(def_id) == Some(Mode::Verified)
-        });
-        for root in roots {
-            let key = (root, crate_mode(root.def_id()).unwrap_or(Mode::Verified));
-            if parent.insert(key, None).is_none() {
-                pending.push_back(key);
-            }
-        }
-        let mut reached = Vec::new();
-        while let Some((instance, mode)) = pending.pop_front() {
-            if is_ignored_crate_fn(self.tcx, instance.def_id()) {
-                if mode == Mode::Verified {
-                    reached.push((instance, (instance, mode)));
-                }
-                continue;
-            }
-            if !self.runs_body(instance) {
-                continue;
-            }
-            for callee in self.callees(instance) {
-                // A generic trusted instance that verified code runs is verified code: its contract
-                // holds only where the code its type parameters bring meets its specification.
-                let callee_mode = match crate_mode(callee.def_id()) {
-                    Some(Mode::Trusted) if mode == Mode::Verified && self.is_generic(callee) => {
-                        Mode::Verified
-                    }
-                    Some(callee_mode) => callee_mode,
-                    None => mode,
-                };
-                let key = (callee, callee_mode);
-                if let std::collections::hash_map::Entry::Vacant(entry) = parent.entry(key) {
-                    entry.insert(Some((instance, mode)));
-                    pending.push_back(key);
-                }
-            }
-        }
-        let Some(&(first, key)) = reached.first() else {
-            return;
-        };
-        let mut path = Vec::new();
-        let mut cursor = Some(key);
-        while let Some(current) = cursor {
-            path.push(current.0.to_string());
-            cursor = parent.get(&current).copied().flatten();
-        }
-        path.reverse();
-        let mut diag = self.tcx.dcx().struct_span_fatal(
-            self.tcx.def_span(first.def_id()),
-            format!(
-                "`{first}` is `#[thrust::ignored]`, so a call of it has no checked type, but a \
-                 verified function can run it"
-            ),
-        );
-        diag.note(format!("reached through {}", path.join(" -> ")));
-        for (other, _) in &reached[1..] {
-            diag.span_note(
-                self.tcx.def_span(other.def_id()),
-                format!("`{other}` is ignored and reached too"),
-            );
-        }
-        diag.emit()
     }
 
     /// The roots of a walk over what the crate can run: `roots`, the runtime's `start` at `main`'s
@@ -1856,7 +1732,8 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Whether the contract written on `local_def_id` leaves nothing to inference: `requires` and
-    /// `ensures` (the macros write both when either is written), `#[thrust::callable]`, or
+    /// `ensures` (the macros write both when either is written), `#[thrust::callable]` or
+    /// `#[thrust::unreachable]`, or
     /// refinements of both a parameter and the result. A refinement of only the parameters or
     /// only the result leaves the other side to inference, so it counts as not written.
     pub fn contract_written(&self, local_def_id: LocalDefId) -> bool {
@@ -1867,7 +1744,7 @@ impl<'tcx> Analyzer<'tcx> {
             self.tcx,
             local_def_id.to_def_id(),
             &analyze::annot::callable_path(),
-        );
+        ) || is_taken_as_unreachable(self.tcx, local_def_id.to_def_id());
         let has_path = |path: &[Symbol]| self.extract_path_with_attr(local_def_id, path).is_some();
         let refinements = self.extract_refinement_paths(local_def_id);
         let refines = |is_ret: bool| {
@@ -3130,24 +3007,23 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Whether `def` is a function whose body Thrust analyzes: not a closure, nor a trusted,
-    /// ignored, predicate or logic function.
+    /// predicate or logic function.
     fn body_is_analyzed(&self, def: LocalDefId) -> bool {
         matches!(
             self.tcx.def_kind(def),
             rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn
         ) && ![
-            analyze::annot::trusted_path(),
-            analyze::annot::ignored_path(),
             analyze::annot::predicate_path(),
             analyze::annot::logic_path(),
         ]
         .iter()
         .any(|path| analyze::annot::has_thrust_attr(self.tcx, def.to_def_id(), path))
+            && !is_trusted(self.tcx, def.to_def_id())
     }
 
     /// Stops at a `#[thrust::split_goals]` on anything but a function whose body Thrust analyzes
     /// (not a closure, which takes the attribute of the function it is written in, nor a predicate,
-    /// logic, trusted or ignored function): rustc does not check `thrust::` attributes, and it would
+    /// logic or trusted function): rustc does not check `thrust::` attributes, and it would
     /// otherwise change nothing.
     fn check_split_goals_attributes(&self) {
         let items = self.tcx.hir_crate_items(()).definitions();
