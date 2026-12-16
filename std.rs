@@ -1162,12 +1162,15 @@ mod thrust_models {
     #[inline(never)]
     pub fn __block_region_open_marker<F>(_f: F) {}
 
-    /// Closes the block `__block_region_open_marker` opened.
+    /// Closes the block `__block_region_open_marker` opened. `_result` borrows the block's
+    /// value, which keeps it in its local up to here (`SingleUseConsts` moves a constant assigned
+    /// to a local that is only read into that read, which would put a constant value past the
+    /// region the analysis replaces by the call).
     #[doc(hidden)]
     #[thrust::def::block_region_close_marker]
     #[thrust::ignored]
     #[inline(never)]
-    pub fn __block_region_close_marker<F>(_f: F) {}
+    pub fn __block_region_close_marker<F, R>(_f: F, _result: &R) {}
 
     /// Proof-only data, introduced by `thrust_macros::ghost!`. In the logic it is its
     /// content, so a specification refers to a `Ghost<T>` as if it were a `T`.

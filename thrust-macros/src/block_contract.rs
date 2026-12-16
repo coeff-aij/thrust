@@ -365,7 +365,12 @@ impl BlockContract {
             crate::thrust_models::__block_region_open_marker(__block_contract_callee);
             #[allow(unused_variables)]
             let __block_contract_result: #result_ty = #body;
-            crate::thrust_models::__block_region_close_marker(__block_contract_callee);
+            // the marker borrows the value so that it stays in its local up to the marker: MIR
+            // optimizations would move a constant value (`{ 5 }`) past the region into its read
+            crate::thrust_models::__block_region_close_marker(
+                __block_contract_callee,
+                &__block_contract_result,
+            );
             __block_contract_result
         }}
     }

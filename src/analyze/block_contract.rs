@@ -123,7 +123,7 @@ fn bound_places<'tcx>(
     body: &Body<'tcx>,
     name: rustc_span::symbol::Ident,
     scope: mir::SourceScope,
-) -> (Vec<Place<'tcx>>, Option<mir::ConstOperand<'tcx>>) {
+) -> (Vec<Place<'tcx>>, bool) {
     let bound = analyze::basic_block::bindings_in_scope(tcx, body, name, scope);
     let places = bound
         .iter()
@@ -132,10 +132,9 @@ fn bound_places<'tcx>(
             mir::VarDebugInfoContents::Const(_) => None,
         })
         .collect();
-    let constant = bound.iter().find_map(|vdi| match &vdi.value {
-        mir::VarDebugInfoContents::Const(constant) => Some(*constant),
-        mir::VarDebugInfoContents::Place(_) => None,
-    });
+    let constant = bound
+        .iter()
+        .any(|vdi| matches!(vdi.value, mir::VarDebugInfoContents::Const(_)));
     (places, constant)
 }
 
@@ -303,26 +302,21 @@ fn replace_region<'tcx>(
     // (`{ x }`): the value is then that variable, which the call must not assign, so a fresh
     // local takes the call's result.
     let is_outer_variable = |place: &Place<'tcx>| params.iter().any(|(outer, _)| outer == place);
-    let (result_place, constant_result) =
-        match bound_places(tcx, body, result_name, closing_info.scope) {
-            (places, _) if places.len() == 1 && !is_outer_variable(&places[0]) => (places[0], None),
-            (places, _) if places.len() == 1 => (
-                body.local_decls
-                    .push(mir::LocalDecl::new(result_ty, closing_info.span).immutable())
-                    .into(),
-                None,
-            ),
-            (places, Some(constant)) if places.is_empty() => (
-                body.local_decls
-                    .push(mir::LocalDecl::new(result_ty, closing_info.span).immutable())
-                    .into(),
-                Some(constant),
-            ),
-            _ => tcx.dcx().span_fatal(
-                closing_info.span,
-                "the value of a `block_contract!` block names no single variable",
-            ),
-        };
+    let result_place = match bound_places(tcx, body, result_name, closing_info.scope) {
+        (places, _) if places.len() == 1 && !is_outer_variable(&places[0]) => places[0],
+        (places, _) if places.len() == 1 => body
+            .local_decls
+            .push(mir::LocalDecl::new(result_ty, closing_info.span).immutable())
+            .into(),
+        (places, true) if places.is_empty() => body
+            .local_decls
+            .push(mir::LocalDecl::new(result_ty, closing_info.span).immutable())
+            .into(),
+        _ => tcx.dcx().span_fatal(
+            closing_info.span,
+            "the value of a `block_contract!` block names no single variable",
+        ),
+    };
     let typing_env = mir_ty::TypingEnv::post_analysis(tcx, body.source.def_id());
     check_parameter_types(
         tcx,
@@ -397,55 +391,6 @@ fn replace_region<'tcx>(
         data.statements.clear();
         data.terminator_mut().kind = TerminatorKind::Unreachable;
     }
-    if let Some(constant) = constant_result {
-        read_constant_result_from_call(tcx, body, exit, &constant, result_place);
-    }
-}
-
-/// Points the read of a block's value that MIR optimizations made a constant (`{ 5 }`) at the
-/// call's result. `SingleUseConsts` moves a constant assigned to a local read once into that
-/// read, here the block's value read right after the closing marker, so the constant would reach
-/// the code after the block past the call: the first operand of `exit` equal to the constant is
-/// that read. The code after the block then knows of the value what the contract says, as after
-/// a call, and not the body's value, which only the body's own check sees.
-fn read_constant_result_from_call<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    body: &mut Body<'tcx>,
-    exit: BasicBlock,
-    constant: &mir::ConstOperand<'tcx>,
-    result: Place<'tcx>,
-) {
-    struct FirstRead<'a, 'tcx> {
-        tcx: TyCtxt<'tcx>,
-        constant: &'a mir::ConstOperand<'tcx>,
-        result: Place<'tcx>,
-        done: bool,
-    }
-    impl<'tcx> mir::visit::MutVisitor<'tcx> for FirstRead<'_, 'tcx> {
-        fn tcx(&self) -> TyCtxt<'tcx> {
-            self.tcx
-        }
-
-        fn visit_operand(&mut self, operand: &mut Operand<'tcx>, _location: Location) {
-            if self.done {
-                return;
-            }
-            if let Operand::Constant(constant) = operand {
-                if constant.const_ == self.constant.const_ {
-                    *operand = Operand::Copy(self.result);
-                    self.done = true;
-                }
-            }
-        }
-    }
-    let mut read = FirstRead {
-        tcx,
-        constant,
-        result,
-        done: false,
-    };
-    let data = &mut body.basic_blocks_mut()[exit];
-    mir::visit::MutVisitor::visit_basic_block_data(&mut read, exit, data);
 }
 
 /// Reports each use, in the body of a `block_contract!` block, of a variable declared

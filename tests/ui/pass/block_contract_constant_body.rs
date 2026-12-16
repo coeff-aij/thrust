@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 // A block whose value is a constant: the code after it knows of the value what `ensures` says,
-// as after a call, and not the constant, which MIR optimizations move past the block.
+// as after a call, and not the constant.
 fn main() {
     let r = #[thrust::callable]
     #[thrust_macros::ensures(result > 0)]
