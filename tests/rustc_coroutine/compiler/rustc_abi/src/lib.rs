@@ -404,9 +404,8 @@ impl Size {
     }
 
     #[inline]
-    // Temporary: the solver can infer this result, but in `univariant_biased.rs` it leaves
-    // 13 to 16 of its 70 goals over `bytes` unanswered without it (fptprove thrust-benchmarks
-    // `unsolved/coroutine_univariant_biased_size_bytes_2026-12-04/`). Drop it once it does.
+    // The solver can infer this result, but in `univariant_biased.rs` it leaves
+    // 13 to 16 of its 70 goals over `bytes` unanswered without it.
     #[thrust_macros::ensures(result == self.raw)]
     pub fn bytes(self) -> u64 {
         self.raw

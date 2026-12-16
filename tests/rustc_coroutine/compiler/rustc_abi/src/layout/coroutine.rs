@@ -2032,9 +2032,8 @@ fn prefix_fits_in_any_order<
 ) {
 }
 
-// Temporary (triage): `distinct` of a list of locals after a push of a local none of the first `k`
-// entries is, for the `distinct` step of `promote_locals`' loop. It goes with that step
-// (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
+// `distinct` of a list of locals after a push of a local none of the first `k`
+// entries is, for the `distinct` step of `promote_locals`' loop.
 #[thrust_macros::lemma]
 #[thrust_macros::requires(lemmas::distinct::<IndexVec<u32, I>>(old, k))]
 #[thrust_macros::requires(forall(|j: USize|
@@ -2227,11 +2226,10 @@ fn promote_locals<
                     + F::weight_of(tag_layout)
                     + weight_at::<IndexVec<u32, LocalIdx>>(ts, picked, picked.len())))
         });
-        // Temporary (triage): the loop's `produces` for the history with this item, stated where
+        // The loop's `produces` for the history with this item, stated where
         // `next` returns it, before the pushes: its conjuncts one by one (`BitIter`'s `produces`),
-        // then the predicate. They go once the solver answers the invariant's `produces` goal at
-        // the end of the body without them (thrust-benchmarks
-        // unsolved/coroutine_layout_root_steps_2026-12-05/).
+        // then the predicate. They give the invariant's `produces` goal at
+        // the end of the body.
         thrust_macros::proof_assert!(|
             iter!('promote): BitIter<LocalIdx>,
             iter_old!('promote): Ghost<BitIter<LocalIdx>>,
@@ -2306,10 +2304,9 @@ fn promote_locals<
                 produced!('promote),
                 iter!('promote)
             ));
-        // Temporary (triage): the new local is none of those picked so far (the history's entries
+        // The new local is none of those picked so far (the history's entries
         // are distinct), stated here and as `distinct` after the push below, for the invariant's
-        // `distinct` goal at the end of the body. They go once the solver answers that goal
-        // without them (thrust-benchmarks unsolved/coroutine_layout_root_steps_2026-12-05/).
+        // `distinct` goal at the end of the body.
         thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>, local: LocalIdx|
             forall(|j: USize|
                 0 <= j && j < picked.len()
