@@ -13,6 +13,6 @@ fn main() {
     assume!(|x: i64|
         x == 0
         && forall(|o: O9| o != Some(Some(Some(Some(Some(Some(Some(Some(Some(char::MAX)))))))))));
-    //~^ ERROR: cannot all be given their code points
+    //~^ ERROR: cannot all be stated
     assert!(x == 1);
 }

@@ -2,7 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // The twin of `pass/logic_fn_seq_elem_facts_from_args.rs`: the elements of `repeat(x, k)` have
-// their facts only where those of `x` do, and a quantified `x` has none.
+// the facts of their type where those of `x` do, and no more; a quantified `x` has those of
+// `Layout`, `>= 0` but not `>= 1`.
 use layouts::repeat;
 use thrust_macros::ensures;
 use thrust_models::forall;
@@ -38,7 +39,7 @@ mod layouts {
 }
 
 #[ensures(forall(|x: Layout, s: Seq<Pair>, i: Int|
-    s == repeat(x, k).sizes && 0 <= i && i < s.len() ==> s[i].0 >= 0))]
+    s == repeat(x, k).sizes && 0 <= i && i < s.len() ==> s[i].0 >= 1))]
 fn get(k: i64) {}
 
 fn main() {}

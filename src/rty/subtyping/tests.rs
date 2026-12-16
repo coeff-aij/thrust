@@ -152,8 +152,17 @@ impl EnumDefProvider for NoEnums {
         panic!("no enum {name:?} is registered")
     }
 
-    fn has_enum_def(&self, _name: &chc::DatatypeSymbol) -> bool {
-        false
+    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool {
+        panic!("no enum has an invariant {pred}")
+    }
+
+    fn define_invariant(
+        &self,
+        pred: chc::UserDefinedPred,
+        _sort: chc::Sort,
+        _body: chc::Formula<chc::TermVarIdx>,
+    ) {
+        panic!("no enum has an invariant {pred}")
     }
 }
 

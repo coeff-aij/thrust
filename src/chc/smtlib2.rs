@@ -1158,6 +1158,16 @@ impl<'a> std::fmt::Display for System<'a> {
             writeln!(f, "{}", MatcherPredFun::new(&self.ctx, datatype))?;
         }
 
+        // The invariant predicates of enum types read only the datatypes and each other, and the
+        // laws below may call them.
+        let ordered = self.inner.user_defined_preds_in_dependency_order();
+        for def in ordered
+            .iter()
+            .filter(|def| self.inner.is_type_invariant(&def.symbol))
+        {
+            writeln!(f, "{}\n", UserDefinedPredDef::new(&self.ctx, def))?;
+        }
+
         // A derived predicate is one relation independent of every forall predicate: to a
         // dependency-aware solver a `declare-fun` may depend on the forall predicates declared
         // before it, so it comes before them.
@@ -1199,8 +1209,10 @@ impl<'a> std::fmt::Display for System<'a> {
             self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
         }
 
-        for user_defined_pred_def in self.inner.user_defined_preds_in_dependency_order() {
-            if user_defined_pred_def.is_derived() || opaque.contains(&&user_defined_pred_def.symbol)
+        for user_defined_pred_def in ordered {
+            if user_defined_pred_def.is_derived()
+                || opaque.contains(&&user_defined_pred_def.symbol)
+                || self.inner.is_type_invariant(&user_defined_pred_def.symbol)
             {
                 continue;
             }
