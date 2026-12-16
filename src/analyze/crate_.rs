@@ -163,7 +163,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             }
             let is_predicate = analyzer.is_annotated_as_predicate();
             let is_formula_fn = analyzer.is_annotated_as_formula_fn();
-            if is_predicate || is_formula_fn {
+            let is_model_operation = analyze::annot::has_thrust_attr(
+                self.tcx,
+                local_def_id.to_def_id(),
+                &analyze::annot::model_operation_path(),
+            );
+            if is_model_operation && analyze::std_injected() && !analyzer.is_injected_std() {
+                self.tcx.dcx().span_err(
+                    self.tcx.def_span(*local_def_id),
+                    "`#[thrust::def::model_operation]` marks an operation on models of Thrust's \
+                     `std.rs`, which is injected; a function of the crate cannot be one",
+                );
+            }
+            if is_predicate || is_formula_fn || is_model_operation {
                 if is_formula_fn {
                     self.ctx.register_formula_fn(*local_def_id);
                 }
