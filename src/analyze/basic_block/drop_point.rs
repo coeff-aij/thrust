@@ -171,8 +171,9 @@ pub struct MoveState<'a, 'mir, 'tcx> {
     pub typing_env: mir_ty::TypingEnv<'tcx>,
     pub move_data: &'a MoveData<'tcx>,
     pub uninit: &'a mut ResultsCursor<'mir, 'tcx, MaybeUninitializedPlaces<'mir, 'tcx>>,
-    /// Whether a value of the type is resolved by an opaque predicate where it is dropped
-    /// (`Analyzer::resolves_abstractly`), so that a part of it moved out must not be resolved.
+    /// Whether a value of the type holds a value of a type parameter that is resolved by an opaque
+    /// predicate where it is dropped (`Analyzer::resolves_abstractly`), so that a part of it
+    /// moved out must not be resolved.
     pub resolves_abstractly: &'a dyn Fn(mir_ty::Ty<'tcx>) -> bool,
 }
 

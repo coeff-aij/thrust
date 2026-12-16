@@ -2458,7 +2458,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             })
             .map(|param| param.index)
             .collect();
-        let resolves_abstractly = |ty: mir_ty::Ty<'tcx>| matches!(ty.kind(), mir_ty::TyKind::Param(param) if abstractly_resolved.contains(&param.index));
+        let resolves_abstractly = |ty: mir_ty::Ty<'tcx>| {
+            ty.walk().any(|arg| {
+                matches!(arg.as_type().map(|ty| *ty.kind()),
+                    Some(mir_ty::TyKind::Param(param)) if abstractly_resolved.contains(&param.index))
+            })
+        };
         let mut moves = analyze::basic_block::MoveState {
             tcx: self.tcx,
             typing_env: self.analysis_key().typing_env(self.tcx),
