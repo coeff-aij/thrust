@@ -2604,8 +2604,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Whether every path from the current block ends in a call that does not return or in
     /// `Unreachable`, as the blocks that build a panic's payload do; a path that comes back to a
-    /// block already seen ends nowhere else. Whether [`Self::unspecified_extern_ty`] stops or warns
-    /// depends on it.
+    /// block already seen ends nowhere else. Whether [`Self::unspecified_extern_ty`] stops depends on
+    /// it.
     fn only_diverges_after(&self) -> bool {
         let mut visited = std::collections::HashSet::new();
         let mut pending = vec![self.basic_block];
