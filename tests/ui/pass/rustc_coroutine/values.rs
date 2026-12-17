@@ -5,7 +5,7 @@
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // The driver of the value types of rustc_abi's lib.rs (Size/Align/Integer/Float/Primitive/Scalar/
 // Niche/TargetDataLayout): `main` reads their contracts on a concrete data layout; their bodies are
-// the generated rustc_abi_helpers_values.rs root's.
+// the generated rustc_abi_helpers_try_specs_split_split_goals.rs root's.
 // The code is the module tree under tests/rustc_coroutine/; this file drives it.
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]

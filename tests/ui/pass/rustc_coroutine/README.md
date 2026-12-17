@@ -28,7 +28,10 @@ lines of code has a root of its own, named after it (`layout.rs`, `univariant_bi
 from `univariant_biased` whose proof runs with split settings of its own (`place_fields.rs`,
 `univariant_biased_place.rs`); every other reached function is in the
 root of its Table row and module, `<row>_<module>_helpers.rs` (`standins` for the case study's own code that no row holds by its place: the stand-ins for std, and the lemmas of `thrust/` that the evaluation counts in the row of the code that uses them), split by the settings (edition, flags, split options, memory) the
-earlier hand-written roots gave its functions. A function whose contract Thrust infers is checked
+earlier hand-written roots gave its functions. A split root's name ends with the `THRUST_` options
+that tell its setting apart from the others of its row and module (`_split_goals`,
+`_pcsat_memory_16g`, ...), or all its options when those do not; the setting the others extend
+keeps the plain name. A function whose contract Thrust infers is checked
 where a selected caller calls it, in each such root. A root also selects the functions through which
 code outside its selection enters a function whose contract is inferred (`Size::unsigned_int_max`,
 entered through `Niche::available`): at such an entry Thrust would fix the precondition to `true`,
@@ -73,8 +76,8 @@ that names its pass root.
 (`eligibility.rs`) sets `--cfg thrust_eligibility_fail`, under which the block contract of the last
 loop's write to `assignments` says what the write refutes. The patch of each twin names the root
 that now selects its functions (`counts` on `standins_case_study_counts_helpers.rs`, `filter` on
-`standins_case_study_iter_helpers_filter.rs`, `place_field` on
-`univariant_biased_rustc_abi_layout_helpers_place_field.rs`, `selection_weights` and `weights` on
+`standins_case_study_iter_helpers_split_goals.rs`, `place_field` on
+`univariant_biased_rustc_abi_layout_helpers_split_split_goals.rs`, `selection_weights` and `weights` on
 `standins_case_study_selection_weights_helpers.rs` and `standins_case_study_weights_helpers.rs`,
 `univariant` on `univariant_caller.rs`); a twin keeps the selection it was refuted with.
 The hand-written `Debug::fmt` impls (`Hash64`, `IndexVec`, `Endian`, `Size`, `Align`,
@@ -144,11 +147,11 @@ because the harness splits the header like a shell and drops unquoted double quo
 | --- | --- | --- | --- |
 | `coroutine_saved_local_eligibility.rs` | coroutine_saved_local_eligibility | own | `rustc_abi::layout::coroutine::coroutine_saved_local_eligibility` and 20 functions it runs at its instances or with it |
 | `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 125 functions it runs at its instances or with it |
-| `layout_rustc_abi_layout_coroutine_helpers_counts.rs` | layout | group | 3 functions |
-| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 119 functions |
+| `layout_rustc_abi_layout_coroutine_helpers_split_goals.rs` | layout | group | 3 functions |
+| `layout_rustc_abi_layout_coroutine_helpers_pcsat_memory_16g.rs` | layout | group | 119 functions |
 | `place_fields.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::place_fields` and 31 functions it runs at its instances or with it |
-| `rustc_abi_helpers_repr_options_default.rs` | rustc_abi | group | 4 functions |
-| `rustc_abi_helpers_values.rs` | rustc_abi | group | 47 functions |
+| `rustc_abi_helpers.rs` | rustc_abi | group | 4 functions |
+| `rustc_abi_helpers_try_specs_split_split_goals.rs` | rustc_abi | group | 47 functions |
 | `rustc_hashes_helpers.rs` | rustc_hashes | group | 2 functions |
 | `rustc_index_bit_set_helpers.rs` | rustc_index | group | 62 functions |
 | `rustc_index_idx_helpers.rs` | rustc_index | group | 15 functions |
@@ -158,8 +161,8 @@ because the harness splits the header like a shell and drops unquoted double quo
 | `standins_case_study_index_lib_index_count_helpers.rs` | standins | group | 14 functions |
 | `standins_case_study_index_lib_index_sum_helpers.rs` | standins | group | 14 functions |
 | `standins_case_study_index_lib_index_weight_helpers.rs` | standins | group | 10 functions |
-| `standins_case_study_iter_helpers_filter.rs` | standins | group | 11 functions |
-| `standins_case_study_iter_helpers_layout.rs` | standins | group | 15 functions |
+| `standins_case_study_iter_helpers_split_goals.rs` | standins | group | 11 functions |
+| `standins_case_study_iter_helpers_pcsat_memory_16g.rs` | standins | group | 15 functions |
 | `standins_case_study_lemmas_helpers.rs` | standins | group | 8 functions |
 | `standins_case_study_selection_weights_helpers.rs` | standins | group | 2 functions |
 | `standins_case_study_weights_helpers.rs` | standins | group | `case_study::weights::weight_at_common_prefix` |
@@ -170,14 +173,14 @@ because the harness splits the header like a shell and drops unquoted double quo
 | `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` and 29 functions it runs at its instances or with it |
 | `univariant_biased_case_study_iter_helpers.rs` | univariant_biased | group | 2 functions |
 | `univariant_biased_place.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased_place` and 27 functions it runs at its instances or with it |
-| `univariant_biased_rustc_abi_layout_helpers_layout.rs` | univariant_biased | group | 22 functions |
-| `univariant_biased_rustc_abi_layout_helpers_place_field.rs` | univariant_biased | group | 17 functions |
-| `univariant_biased_rustc_abi_layout_helpers_univariant_biased.rs` | univariant_biased | group | 22 functions |
-| `univariant_biased_rustc_abi_layout_helpers_univariant_biased_place.rs` | univariant_biased | group | 3 functions |
+| `univariant_biased_rustc_abi_layout_helpers_split_pcsat_memory_16g.rs` | univariant_biased | group | 22 functions |
+| `univariant_biased_rustc_abi_layout_helpers_split_split_goals.rs` | univariant_biased | group | 17 functions |
+| `univariant_biased_rustc_abi_layout_helpers_split_call_result_direct.rs` | univariant_biased | group | 22 functions |
+| `univariant_biased_rustc_abi_layout_helpers_split_4_split_goals_call_result_direct.rs` | univariant_biased | group | 3 functions |
 | `univariant_biased_rustc_abi_layout_simple_helpers.rs` | univariant_biased | group | 7 functions |
-| `univariant_rustc_abi_layout_helpers_place_fields.rs` | univariant | group | 17 functions |
-| `univariant_rustc_abi_layout_helpers_univariant_biased.rs` | univariant | group | `rustc_abi::layout::LayoutCalculator::fields_ok_of_layout_pre` |
-| `univariant_rustc_abi_layout_helpers_univariant_biased_place.rs` | univariant | group | 2 functions |
+| `univariant_rustc_abi_layout_helpers_split_split_goals.rs` | univariant | group | 17 functions |
+| `univariant_rustc_abi_layout_helpers_split_call_result_direct.rs` | univariant | group | `rustc_abi::layout::LayoutCalculator::fields_ok_of_layout_pre` |
+| `univariant_rustc_abi_layout_helpers_split_4_split_goals_call_result_direct.rs` | univariant | group | 2 functions |
 | `index.rs` | rustc_index | by hand | `crate`: `filled`, `two_members`, `column_bound` and their drivers, over rustc_index |
 | `values.rs` | rustc_abi | by hand | `main`, over the value types of rustc_abi's lib.rs |
 | `lemmas.rs` | layout | by hand | `split`, the permutation split as `layout()` uses it |

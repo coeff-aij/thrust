@@ -1,4 +1,4 @@
---- pass/standins_case_study_iter_helpers_filter.rs
+--- pass/standins_case_study_iter_helpers_split_goals.rs
 +++ fail/filter.rs
 @@ -1,10 +1,17 @@
 -//@check-pass
