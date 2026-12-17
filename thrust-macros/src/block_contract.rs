@@ -365,7 +365,8 @@ impl BlockContract {
     /// expression or a statement) is given `@in_place` before its arguments, so that, if it is
     /// this macro, it expands to its body in place without a copy: only the copy carries the
     /// nested block's expansion and the copies do not double at each level of nesting. Which
-    /// macro the call is, rustc resolves, as in the copy: another macro of that name is called in
+    /// macro the call is, rustc resolves (the attribute form's expander leaves a call of another
+    /// path to it), as in the copy: another macro of that name is called in
     /// both places, and is given the token here. A call in the arguments of another macro is not
     /// seen and keeps its expansion.
     fn in_place_body(&self) -> syn::Block {
@@ -758,7 +759,21 @@ pub fn inherited_attrs(host_attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
         .collect()
 }
 
-/// Whether `path` names `block_contract!`.
+/// Whether `path` is written as a call of Thrust's `block_contract!`: the bare name (a `use`) or
+/// `thrust_macros::block_contract`. An attribute macro cannot resolve a path, so another path
+/// that ends in `block_contract` is not taken as Thrust's: it is left to rustc, or refused where
+/// the call carries attributes only Thrust's macro reads.
+pub fn is_thrust_block_contract(path: &syn::Path) -> bool {
+    let names: Vec<_> = path.segments.iter().collect();
+    let plain = names.iter().all(|s| s.arguments.is_none());
+    match names.as_slice() {
+        [name] => plain && name.ident == "block_contract",
+        [krate, name] => plain && krate.ident == "thrust_macros" && name.ident == "block_contract",
+        _ => false,
+    }
+}
+
+/// Whether `path` ends in `block_contract`, the name of the macros that are given `@in_place`.
 pub fn is_block_contract(path: &syn::Path) -> bool {
     path.segments
         .last()
