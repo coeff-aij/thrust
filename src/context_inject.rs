@@ -48,16 +48,12 @@ include!("../thrust-macros/src/closure_clauses.rs");
 mod formula_free_names {
     include!("../thrust-macros/src/formula_free_names.rs");
 }
-const SPEC_ATTRS: &[&str] = &[
-    "requires",
-    "ensures",
-    "_requires_ensures",
-    "law",
-    "lemma",
-    "predicate",
-    "logic",
-    "variant",
-];
+// Which attributes state a method's contract, shared with the expander.
+mod clause_attr_names {
+    include!("../thrust-macros/src/clause_attr_names.rs");
+}
+/// The attributes of a specification besides those that state a contract.
+const ITEM_SPEC_ATTRS: &[&str] = &["law", "lemma", "predicate", "logic", "variant"];
 
 /// Reads files as rustc does and rewrites the Rust sources.
 pub struct ContextInjectingLoader;
@@ -207,10 +203,10 @@ fn has_context(attrs: &[syn::Attribute]) -> bool {
 }
 
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    attr.path()
-        .segments
-        .last()
-        .is_some_and(|segment| SPEC_ATTRS.iter().any(|name| segment.ident == name))
+    attr.path().segments.last().is_some_and(|segment| {
+        let is = |name: &&str| segment.ident == name;
+        clause_attr_names::CLAUSE_ATTRS.iter().any(is) || ITEM_SPEC_ATTRS.iter().any(is)
+    })
 }
 
 /// The names a formula may use to refer to the host's generics, plus `extra`.

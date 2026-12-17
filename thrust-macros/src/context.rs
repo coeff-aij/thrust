@@ -532,17 +532,11 @@ fn take_spec_attrs(attrs: &mut Vec<syn::Attribute>) -> Vec<syn::Attribute> {
 }
 
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    let segments = &attr.path().segments;
-    let mut idents = segments.iter().rev().map(|segment| &segment.ident);
-    let Some(name) = idents.next() else {
-        return false;
-    };
-    matches!(
-        name.to_string().as_str(),
-        "requires" | "ensures" | "_requires_ensures"
-    ) && idents
-        .next()
-        .is_some_and(|module| module == "thrust_macros")
+    attr.path().segments.last().is_some_and(|segment| {
+        crate::clause_attr_names::CLAUSE_ATTRS
+            .iter()
+            .any(|name| segment.ident == name)
+    })
 }
 
 /// Rewrites each spec macro in the body into its context-carrying counterpart and, outside a
