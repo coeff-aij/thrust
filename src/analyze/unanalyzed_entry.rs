@@ -243,7 +243,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     }
 
     /// Walks the instances the verified functions can run, as
-    /// [`analyze::Analyzer::stop_ignored_reached`] does from `roots`, and returns the
+    /// [`analyze::Analyzer::stop_invariant_assumed_unanalyzed`] does from `roots`, and returns the
     /// edges from an instance whose body Thrust does not analyze into a crate function or method
     /// it analyzes that the analyzed call leading into the unanalyzed code on its path does not
     /// cover ([`StatedFunctionPre`]); a closure is not an entry (the module's documentation). A
@@ -691,23 +691,27 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         })
     }
 
-    /// The clauses that make the precondition of `fn_ty` hold of every argument, the receiver's
-    /// value restricted to `receiver` when given.
+    /// The clauses that make the precondition of `fn_ty` hold of every argument of which
+    /// `assumed` holds: each refinement extends the parameter given with it, in the form `fn_ty`'s
+    /// parameters are refined.
     pub fn accepts_every_argument(
         fn_ty: &rty::FunctionType,
-        receiver: Option<rty::Refinement<rty::Closed>>,
+        assumed: &[(
+            rty::FunctionParamIdx,
+            rty::Refinement<rty::FunctionParamIdx>,
+        )],
     ) -> Vec<chc::Clause> {
         let expected = fn_ty
             .params
             .iter_enumerated()
             .map(|(idx, param)| {
-                let ty = param.ty.clone().strip_refinement();
-                match &receiver {
-                    Some(receiver) if idx.index() == 0 => {
-                        rty::RefinedType::new(ty.vacuous(), receiver.clone())
-                    }
-                    _ => rty::RefinedType::<rty::Closed>::unrefined(ty),
+                let mut expected = rty::RefinedType::<rty::FunctionParamIdx>::unrefined(
+                    param.ty.clone().strip_refinement().vacuous(),
+                );
+                for (_, refinement) in assumed.iter().filter(|(at, _)| *at == idx) {
+                    expected.extend_refinement(refinement.clone());
                 }
+                expected
             })
             .collect();
         analyze::basic_block::relate_param_sub_types(

@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 #![feature(specialization)]
 #![allow(incomplete_features)]
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::Model;
 // A law that reads an item marked `default` is refuted at the impl that proves it, where that
 // item stays opaque: `lim_nonneg` holds of the base impl's `lim` (`x >= 0`) but not of the
@@ -20,17 +21,17 @@ impl<T> Model for W<T> {
 }
 
 trait Lim: Model {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn lim(x: i64) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::lim(x))]
-    #[thrust_macros::ensures(x >= 0)]
+    #[law]
+    #[requires(Self::lim(x))]
+    #[ensures(x >= 0)]
     fn lim_nonneg(x: i64);
 }
 
 impl<T: Model> Lim for W<T> {
-    #[thrust_macros::predicate]
+    #[predicate]
     default fn lim(x: i64) -> bool {
         x >= 0
     }
@@ -39,7 +40,7 @@ impl<T: Model> Lim for W<T> {
 }
 
 impl<T: Model + Fast> Lim for W<T> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn lim(x: i64) -> bool {
         x <= -1
     }

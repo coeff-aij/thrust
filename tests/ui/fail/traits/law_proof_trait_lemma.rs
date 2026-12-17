@@ -5,18 +5,19 @@
 // parameter. Called at the blanket impl's self type, it uses the law being proved, as the lemma of
 // `fail/traits/law_proof_lemma_call.rs` does.
 
+use thrust_macros::{context, law, lemma, predicate};
 use thrust_models::Model;
 
 trait Tagged
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn small(self) -> bool {
         true
     }
 
-    #[thrust_macros::law]
+    #[law]
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(Self::small(*a) && *a == *b)]
     fn all_small(a: &Self, b: &Self) {}
@@ -34,7 +35,7 @@ impl<T: Model> Model for Wrap<T> {
 }
 
 trait Helper {
-    #[thrust_macros::lemma]
+    #[lemma]
     #[thrust_macros::requires(false)]
     #[thrust_macros::ensures(U::small(*a) && *a == *b)]
     fn h<U: Tagged>(a: &U, b: &U) {}
@@ -43,7 +44,7 @@ trait Helper {
 struct X;
 
 impl Helper for X {
-    #[thrust_macros::lemma]
+    #[lemma]
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(U::small(*a) && *a == *b)]
     fn h<U: Tagged>(a: &U, b: &U) {
@@ -51,14 +52,14 @@ impl Helper for X {
     }
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Base + Model> Tagged for T {
     fn all_small(a: &T, b: &T) {
         <X as Helper>::h::<T>(a, b) //~ ERROR: a law's proof uses a law only at a type parameter strictly inside the impl's self type
     }
 }
 
-#[thrust_macros::context]
+#[context]
 #[thrust_macros::requires(T::small(*a))]
 #[thrust_macros::ensures(true)]
 fn f<T: Tagged + PartialEq>(a: &T, b: &T) {

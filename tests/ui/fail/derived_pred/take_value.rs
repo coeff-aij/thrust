@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
 // `pass/derived_pred/take.rs` asserting an item `Range` never yields first: refuted, since any
 // inferred relation contains the item `next` yields, and the assertion must hold of it too.
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::forall;
 use thrust_models::model::{Mut, Seq};
 use thrust_models::Model;
@@ -21,32 +22,32 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -80,20 +81,20 @@ where
 
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         ((*self).n == 0 && (*self).iter == (!self).iter && (*self).n == (!self).n)
-            || ((*self).n > 0
-                && (*self).n == (!self).n + 1
-                && I::completed(Mut::new((*self).iter, (!self).iter)))
+        || ((*self).n > 0
+            && (*self).n == (!self).n + 1
+            && I::completed(Mut::new((*self).iter, (!self).iter)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.n == o.n + visited.len() && I::produces(self.iter, visited, o.iter)
     }
@@ -124,7 +125,7 @@ impl Iterator for Range {
 
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self && (*self).start >= (*self).end
     }

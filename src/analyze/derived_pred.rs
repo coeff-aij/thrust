@@ -11,7 +11,7 @@
 //! - `P` is one relation that depends on no forall predicate: it is declared with the empty
 //!   dependency set (`chc::smtlib2`), so a law of a trait over a forall predicate cannot have
 //!   `P` chosen after it;
-//! - no contract Thrust assumes without checking it against a body (a trusted, ignored or
+//! - no contract Thrust assumes without checking it against a body (a trusted or
 //!   unselected function, a trusted impl method or default method, an extern specification of a
 //!   foreign function, `std.rs`, an inherited law not checked for its impl), and no `assume!`,
 //!   mentions `P` or a predicate whose definition may depend on it, in any polarity: such a
@@ -28,7 +28,7 @@
 //! every instance the crate uses ([`check_law_uses`]). A solution is a written body per instance,
 //! which types the program instance by instance.
 
-mod dependency;
+pub(super) mod dependency;
 
 use std::collections::{HashMap, HashSet};
 

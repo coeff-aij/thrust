@@ -3,6 +3,7 @@
 // The orphan rule lets a crate implement `IteratorSpec` for `Box<Once>`, but the `Iterator` impl
 // that runs there is std's `Box<I>` impl, which Thrust does not check against std.rs's `next`
 // contract, so this impl would let the assertion below verify, though `next` returns `Some(1)`.
+use thrust_macros::predicate;
 use thrust_models::{Model, model::{Int, Seq}};
 
 struct Once(bool);
@@ -26,17 +27,17 @@ impl Iterator for Once {
 
 impl IteratorSpec for Box<Once> {
 //~^ ERROR: is implemented only where the crate implements the std trait it extends
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         true
     }

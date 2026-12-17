@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off -Aunused
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // A trusted method of a bounded impl returns `Even`: its contract promises `Even`'s invariant at
 // every instance, as it does outside the impl, whether or not the signature mentions the impl's
@@ -9,7 +10,7 @@ impl Model for Even {
     type Ty = Self;
 }
 impl Invariant for Even {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.0 % 2 == 0
     }
@@ -20,14 +21,14 @@ impl K for Z {}
 struct W<T>(T);
 impl<T: K> W<T> {
     #[thrust::trusted]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result.0 >= 0)]
+    #[requires(true)]
+    #[ensures(result.0 >= 0)]
     fn mk() -> Even {
         Even(0)
     }
     #[thrust::trusted]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result.0 >= 0)]
+    #[requires(true)]
+    #[ensures(result.0 >= 0)]
     fn mk_from(_t: &T) -> Even {
         Even(0)
     }

@@ -6,12 +6,13 @@
 // passes a valid `C`; `spoil`, whose receiver is `open_inv` and which is not in the vtable,
 // breaks `C`'s invariant inside `pack`, so only the requirement of packing at `T = C` refutes
 // it (`bump` would return 1000).
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 
-    #[thrust_macros::ensures(true)]
+    #[ensures(true)]
     fn spoil(#[thrust::open_inv] &mut self)
     where
         Self: Sized;
@@ -26,7 +27,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

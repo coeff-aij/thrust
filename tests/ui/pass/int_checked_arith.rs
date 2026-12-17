@@ -1,7 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-#[thrust_macros::requires(x < u64::MAX)]
+use thrust_macros::requires;
+#[requires(x < u64::MAX)]
 fn incr(x: u64) -> u64 {
     match x.checked_add(1) {
         Some(y) => y,
@@ -9,7 +10,7 @@ fn incr(x: u64) -> u64 {
     }
 }
 
-#[thrust_macros::requires(x > i64::MAX / 2)]
+#[requires(x > i64::MAX / 2)]
 fn double_overflows(x: i64) {
     assert!(x.checked_mul(2).is_none());
 }

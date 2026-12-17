@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, logic};
 use thrust_models::Model;
 use thrust_models::model::Int;
 
@@ -11,13 +12,13 @@ impl Model for Pair {
 }
 
 impl Pair {
-    #[thrust_macros::logic]
+    #[logic]
     fn sum(self) -> Int {
         self.0 + self.1
     }
 }
 
-#[thrust_macros::ensures(Pair::sum(result) == Pair::sum(p) + 1)]
+#[ensures(Pair::sum(result) == Pair::sum(p) + 1)]
 fn bump(p: Pair) -> Pair {
     Pair(p.0 + 1, p.1)
 }

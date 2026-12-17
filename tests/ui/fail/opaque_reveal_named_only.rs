@@ -5,7 +5,8 @@
 // `shapes::Shape::wide`, so its `ensures` on `wide` is not proved.
 
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::predicate;
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
@@ -13,10 +14,11 @@ mod bounds {
 }
 
 mod shapes {
+    use thrust_macros::predicate;
     pub struct Shape;
 
     impl Shape {
-        #[thrust_macros::predicate]
+        #[predicate]
         #[thrust::opaque]
         pub fn wide(x: i64) -> bool {
             x > 5
@@ -25,9 +27,12 @@ mod shapes {
 }
 
 mod user {
-    #[thrust::reveal(crate::bounds::big)]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(crate::bounds::big(result) && crate::shapes::Shape::wide(result))]
+    use crate::bounds::big;
+    use crate::shapes::Shape;
+    use thrust_macros::{ensures, requires};
+    #[thrust::reveal(big)]
+    #[requires(true)]
+    #[ensures(big(result) && Shape::wide(result))]
     pub fn make() -> i64 {
         11
     }

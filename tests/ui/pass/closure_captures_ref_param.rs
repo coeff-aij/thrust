@@ -2,9 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 // `&*p` borrows the place `*p`, a deref of the reference parameter `p`, which rustc captures as
 // that place; the clauses name it `p` with `p`'s type `&i32`.
-#[thrust_macros::requires(*p == 5)]
+use thrust_macros::{closure, requires};
+#[requires(*p == 5)]
 fn add_to(p: &i32) -> i32 {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         captures(p: &i32),
         requires(x > 0),
         ensures(result == x + *p),

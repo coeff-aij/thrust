@@ -3,14 +3,15 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A coercion between trait objects that drops an auto trait keeps the vtable.
+use thrust_macros::ensures;
 use thrust_models::Model;
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
 trait Sub: Shape {
-    #[thrust_macros::ensures(result >= 1)]
+    #[ensures(result >= 1)]
     fn sub(&self) -> u32;
 }
 

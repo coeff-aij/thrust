@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A `post!` of a std trait method that std.rs does not specify (`Deref::deref`), at a local type
 // whose impl method has no contract, takes what a call takes: the type inferred for the impl's body.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Deref;
 
@@ -20,8 +21,8 @@ impl Deref for W {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(thrust_macros::post!(<W as Deref>::deref(&w), result))]
+#[requires(true)]
+#[ensures(thrust_macros::post!(<W as Deref>::deref(&w), result))]
 fn f(w: &W) -> &i32 {
     w.deref()
 }

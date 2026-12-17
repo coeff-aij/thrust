@@ -6,16 +6,17 @@
 // them a second time, which rustc rejects.
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 
-#[thrust_macros::requires(thrust_macros::pre!(f(x)))]
-#[thrust_macros::ensures(thrust_macros::post!(f(x), result))]
+use thrust_macros::{ensures, requires};
+#[requires(thrust_macros::pre!(f(x)))]
+#[ensures(thrust_macros::post!(f(x), result))]
 fn apply<F: Fn(i64) -> i64>(f: F, x: i64) -> i64 {
     f(x)
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == n)]
+#[requires(true)]
+#[ensures(result == n)]
 fn id(n: i64) -> i64 {
-    apply(#[thrust_macros::ensures(result == x)] |x: i64| -> i64 { x }, n)
+    apply(#[ensures(result == x)] |x: i64| -> i64 { x }, n)
 }
 
 fn main() {}

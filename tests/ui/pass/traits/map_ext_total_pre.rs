@@ -1,23 +1,24 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, ghost, predicate, requires};
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
 }
 
@@ -62,9 +63,9 @@ impl<I: Model, F> Model for Map<I, F> {
 // This is NOT the `Self`-in-a-generic-trait-impl gap that forall-sort c0cfee5
 // fixed; `ghost_in_generic_impl.rs` shows `ghost!` working directly in such an
 // impl now. Only the field access keeps this workaround.
-#[thrust_macros::ensures(result == produced.push(x))]
+#[ensures(result == produced.push(x))]
 fn push_produced(produced: Ghost<Seq<Int>>, x: i64) -> Ghost<Seq<Int>> {
-    thrust_macros::ghost!(|produced: Ghost<Seq<Int>>, x: i64| -> Seq<Int> { produced.push(x) })
+    ghost!(|produced: Ghost<Seq<Int>>, x: i64| -> Seq<Int> { produced.push(x) })
 }
 
 impl<I: Iterator<Item = i64> + Model, F: Fn(i64, Ghost<Seq<Int>>) -> i64> Iterator for Map<I, F>
@@ -82,7 +83,7 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64, Ghost<Seq<Int>>) -> i64> Iterat
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         // self.iter.invariant() &&
         // forall(|e: i64| pre!(self.func(e, self.produced))) &&
@@ -98,35 +99,35 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64, Ghost<Seq<Int>>) -> i64> Iterat
         // tuple's own FIELDS (an `Array Int Int` and an `Int` length) and
         // reconstruct the tuple inline via the `tuple<...>` constructor.
         I::invariant(self.0)
-            && forall(|e: Int| thrust_macros::pre!((self.1)(e, self.2)))
-            && forall(|h: Seq<Int>|
-                forall(|e1: Int|
-                    forall(|e2: Int|
-                        forall(|b: Int|
-                            !(thrust_macros::pre!((self.1)(e1, h))
-                                && thrust_macros::post!((self.1)(e1, h), b))
-                                || thrust_macros::pre!((self.1)(e2, h.push(e1)))))))
+        && forall(|e: Int| thrust_macros::pre!((self.1)(e, self.2)))
+        && forall(|h: Seq<Int>|
+            forall(|e1: Int|
+                forall(|e2: Int|
+                    forall(|b: Int|
+                        !(thrust_macros::pre!((self.1)(e1, h))
+                            && thrust_macros::post!((self.1)(e1, h), b))
+                        || thrust_macros::pre!((self.1)(e2, h.push(e1)))))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // self.iter.completed() && *self.func == !self.func && *self.produced == !self.produced
         I::completed(Mut::new((*self).0, (!self).0))
-            && (*self).1 == (!self).1
-            && (*self).2 == (!self).2
+        && (*self).1 == (!self).1
+        && (*self).2 == (!self).2
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // exists(|i: i64| self.iter.step(i, dist.iter)) &&
         // pre!(self.func(i, self.produced)) && post!(self.func(i, self.produced), item) &&
         // self.1 == dist.1 && dist.2 == self.2.push(i)
         exists(|i: Int|
             I::step(self.0, i, dist.0)
-                && thrust_macros::pre!((self.1)(i, self.2))
-                && thrust_macros::post!((self.1)(i, self.2), item)
-                && self.1 == dist.1
-                && dist.2 == self.2.push(i))
+            && thrust_macros::pre!((self.1)(i, self.2))
+            && thrust_macros::post!((self.1)(i, self.2), item)
+            && self.1 == dist.1
+            && dist.2 == self.2.push(i))
     }
 }
 

@@ -2,12 +2,13 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-#[thrust_macros::logic]
+use thrust_macros::{ensures, logic};
+#[logic]
 fn swap(x: i64, y: i64) -> (i64, i64) {
     (y, x)
 }
 
-#[thrust_macros::ensures(result == swap(y, x))]
+#[ensures(result == swap(y, x))]
 fn keep(x: i64, y: i64) -> (i64, i64) {
     (x, y)
 }

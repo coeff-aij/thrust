@@ -11,6 +11,7 @@
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]
 
+use thrust_macros::closure;
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -23,12 +24,11 @@ pub mod case_study;
 // `max_by_key` on the iterator form `scalar_pair` passes it, a chain of two options, with concrete
 // items: the fail twin asserts false after the call, and its refutation shows the code after such
 // a call reachable under `max_by_key`'s contract.
-#[thrust::callable]
 fn drive_max_by_key() {
     let best = Some(1u32)
         .into_iter()
         .chain(Some(2u32))
-        .max_by_key(thrust_macros::closure!(requires(true), ensures(true), |x: &u32| -> u32 { *x }));
+        .max_by_key(closure!(requires(true), ensures(true), |x: &u32| -> u32 { *x }));
     #[cfg(thrust_scalar_pair_fail)]
     thrust_macros::proof_assert!(|best: Option<u32>| false);
     let _ = best;

@@ -7,6 +7,7 @@
 // with its own `C::dl(*calc)`. `dl` is a logic function, so a calculator names one layout.
 // The fail twin: `main`'s layout has 4-byte pointers, so `layout`'s `requires` does not hold.
 
+use thrust_macros::{ensures, logic, requires};
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct TargetDataLayout {
     pub pointer_size: u64,
@@ -17,15 +18,15 @@ impl thrust_models::Model for TargetDataLayout {
 }
 
 pub trait HasDataLayout {
-    #[thrust_macros::logic]
+    #[logic]
     fn dl(x: Self) -> TargetDataLayout;
 
-    #[thrust_macros::ensures(*result == Self::dl(*self))]
+    #[ensures(*result == Self::dl(*self))]
     fn data_layout(&self) -> &TargetDataLayout;
 }
 
 impl HasDataLayout for TargetDataLayout {
-    #[thrust_macros::logic]
+    #[logic]
     fn dl(x: Self) -> TargetDataLayout {
         x
     }
@@ -36,7 +37,7 @@ impl HasDataLayout for TargetDataLayout {
 }
 
 impl HasDataLayout for &TargetDataLayout {
-    #[thrust_macros::logic]
+    #[logic]
     fn dl(x: Self) -> TargetDataLayout {
         *x
     }
@@ -55,8 +56,8 @@ impl<Cx: thrust_models::Model> thrust_models::Model for LayoutCalculator<Cx> {
 }
 
 impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
-    #[thrust_macros::requires(Cx::dl(*self).pointer_size == 8)]
-    #[thrust_macros::ensures(result == 8)]
+    #[requires(Cx::dl(*self).pointer_size == 8)]
+    #[ensures(result == 8)]
     fn pointer_size(&self) -> u64 {
         let dl = self.cx.data_layout();
         assert!(dl.pointer_size == 8);
@@ -64,8 +65,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     }
 }
 
-#[thrust_macros::requires(C::dl(*calc).pointer_size == 8)]
-#[thrust_macros::ensures(result == 8)]
+#[requires(C::dl(*calc).pointer_size == 8)]
+#[ensures(result == 8)]
 fn layout<C: HasDataLayout>(calc: &LayoutCalculator<C>) -> u64 {
     calc.pointer_size()
 }

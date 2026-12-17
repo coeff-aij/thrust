@@ -6,23 +6,26 @@
 // definition of `big`. `Shape::make` is a method, so its block is hoisted into an associated
 // function, and `#[thrust::reveal(path)]` reveals `bounds::big` to it.
 
+use crate::bounds::big;
+use thrust_macros::{context, predicate, requires};
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::predicate;
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 }
 
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn small(x: i64) -> bool {
     x < 5
 }
 
-#[thrust_macros::context]
+#[context]
 #[thrust::reveal]
-#[thrust_macros::requires(true)]
+#[requires(true)]
 fn host() -> i64 {
     thrust_macros::block_contract!(
         || -> i64
@@ -34,12 +37,12 @@ fn host() -> i64 {
 struct Shape;
 
 impl Shape {
-    #[thrust::reveal(crate::bounds::big)]
-    #[thrust_macros::requires(true)]
+    #[thrust::reveal(big)]
+    #[requires(true)]
     fn make() -> i64 {
         thrust_macros::block_contract!(
             || -> i64
-                ensures(crate::bounds::big(result)),
+                ensures(big(result)),
             { 11 }
         )
     }

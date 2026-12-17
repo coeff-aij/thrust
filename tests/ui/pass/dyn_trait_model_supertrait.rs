@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/dyn_trait_model_supertrait.rs`: a trait without a `Model` supertrait.
+use thrust_macros::ensures;
 use thrust_models::Model;
 #[derive(PartialEq)]
 struct C {
@@ -14,7 +15,7 @@ impl Model for C {
 }
 
 trait Tick {
-    #[thrust_macros::ensures(result >= 1)]
+    #[ensures(result >= 1)]
     fn tick(&mut self) -> u32;
 }
 

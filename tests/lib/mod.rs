@@ -2,15 +2,16 @@
 //! anything that implements `IndexSeq`; `index_count` counts and `index_weight` sums over it.
 //! A crate includes this file with `#[path]` and the modules it needs.
 
+use thrust_macros::{ensures, law};
 use crate::thrust_models;
 
 pub mod index_count;
 pub mod index_weight;
 
-/// The model of `usize` and `u64`, which carries its width while `THRUST_INT_RANGE` is set.
-#[cfg(not(thrust_int_range))]
+/// The model of `usize` and `u64`, which carries its width while `THRUST_CHECK_OVERFLOW` is set.
+#[cfg(not(thrust_check_overflow))]
 pub type USize = thrust_models::model::UInt;
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 pub type USize = thrust_models::model::UIntN<64>;
 
 /// A sequence whose entries each hold an index, as a vector of indices of a client type does:
@@ -20,7 +21,7 @@ pub trait IndexSeq: thrust_models::Model {
     fn at(self, i: USize) -> USize;
 
     /// An index is not negative, which a generic proof cannot read off the result type of `at`.
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::at(*s, i) >= 0)]
+    #[law]
+    #[ensures(Self::at(*s, i) >= 0)]
     fn at_nonneg(s: &Self, i: USize);
 }

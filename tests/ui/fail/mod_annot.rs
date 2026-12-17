@@ -2,8 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 
 mod math {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result >= a)]
+    use thrust_macros::{ensures, requires};
+    #[requires(true)]
+    #[ensures(result >= a)]
     pub fn max(a: i64, b: i64) -> i64 {
         if a >= b {
             a

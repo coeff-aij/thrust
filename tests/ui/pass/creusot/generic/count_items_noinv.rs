@@ -12,12 +12,13 @@
 // `usize` where Creusot returns `isize` (`as isize` makes the goal time out at 60 s); the property
 // `result == n` is over the same mathematical integers (tests/ui/pass/creusot/README.md).
 // Inferred variant: `count_items`'s loop has no `invariant!`.
+use thrust_macros::{context, ensures, requires};
 use thrust_models::model::{Mut, Seq};
 use thrust_models::{exists, FnParam, Ghost, Model};
 
-#[thrust_macros::context]
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(exists(|prod: Seq<<I::Item as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
+#[context]
+#[requires(I::inv(it))]
+#[ensures(exists(|prod: Seq<<I::Item as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
     I::produces(it, prod, done) && I::completed(Mut::new(done, fin)) && result == prod.len()))]
 pub fn count_items<I: IteratorSpec>(it: I) -> usize
 where
@@ -30,23 +31,23 @@ where
     i
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(slice.len() < 1000)]
-#[thrust_macros::ensures(result == slice.len())]
+#[context]
+#[requires(slice.len() < 1000)]
+#[ensures(result == slice.len())]
 pub fn slice_iter<T: Model>(slice: &[T]) -> usize {
     count_items(slice.iter())
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(vec.len() < 1000)]
-#[thrust_macros::ensures(result == vec.len())]
+#[context]
+#[requires(vec.len() < 1000)]
+#[ensures(result == vec.len())]
 pub fn vec_iter<T: Model>(vec: &Vec<T>) -> usize {
     count_items(vec.into_iter())
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result == n)]
+#[context]
+#[requires(n >= 0)]
+#[ensures(result == n)]
 pub fn sum_range(n: isize) -> usize {
     count_items(0..n)
 }

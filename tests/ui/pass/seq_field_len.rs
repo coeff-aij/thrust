@@ -4,6 +4,7 @@
 // A `Vec` reached through a field of a struct whose model is the struct itself
 // keeps its real Rust type inside a formula, so the model's `.array` / `.length`
 // are not spellable there. `.len()` and indexing are, and mean the same thing.
+use thrust_macros::ensures;
 use thrust_models::Model;
 struct Rows {
     raw: Vec<i64>,
@@ -13,7 +14,7 @@ impl Model for Rows {
     type Ty = Self;
 }
 
-#[thrust_macros::ensures(result.raw.len() == 2 && result.raw[0] == a && result.raw[1] == b)]
+#[ensures(result.raw.len() == 2 && result.raw[0] == a && result.raw[1] == b)]
 fn pair(a: i64, b: i64) -> Rows {
     let mut raw = Vec::new();
     raw.push(a);

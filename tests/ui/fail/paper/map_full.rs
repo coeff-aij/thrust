@@ -4,6 +4,7 @@
 
 // The pass test of the same name with `Map::invariant` without `next_precondition`, so nothing gives
 // the closure's precondition at its call.
+use thrust_models::implies;
 use thrust_macros::{ensures, hist_inv, law, post, pre, predicate, requires};
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Model};
@@ -21,8 +22,7 @@ where
     #[requires(Self::invariant(*self))]
     #[ensures(Self::invariant(!self))]
     #[ensures(result == None ==> Self::completed(self))]
-    #[ensures(forall(|i| result == Some(i)
-        ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
     #[predicate] fn invariant(self) -> bool;
     #[predicate] fn completed(&mut self) -> bool;
@@ -44,14 +44,18 @@ impl Iterator for Range {
         if self.start < self.end { let item = self.start; self.start += 1; Some(item) }
         else { None }
     }
-    #[predicate] fn invariant(self) -> bool { true }
-    #[predicate] fn completed(&mut self) -> bool { *self == !self && self.start >= self.end }
+    #[predicate] fn invariant(self) -> bool {
+        true
+    }
+    #[predicate] fn completed(&mut self) -> bool {
+        *self == !self && self.start >= self.end
+    }
     #[predicate] fn produces(self, v: Seq<Int>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(v.len() > 0) || o.start <= o.end)
-            && v.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < v.len()) || v[i] == self.start + i)
+        && self.start <= o.start
+        && implies(v.len() > 0, o.start <= o.end)
+        && v.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < v.len()) || v[i] == self.start + i)
     }
 }
 
@@ -62,23 +66,31 @@ impl<I: Model, F> Model for Map<I, F> { type Ty = (<I as Model>::Ty, Closure<F>)
 impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> where I::Item: Model
 {
     #[predicate] fn next_precondition(iter: I, func: F) -> bool {
-        forall(|e: <I::Item as Model>::Ty| forall(|i: <I as Model>::Ty|
-            !I::produces(iter, Seq::singleton(e), i) || pre!(func(e))))
+        forall(|e: <I::Item as Model>::Ty|
+            forall(|i: <I as Model>::Ty| !I::produces(iter, Seq::singleton(e), i) || pre!(func(e))))
     }
     #[predicate] fn preservation_inv(iter: I, func: F) -> bool {
-        forall(|s: Seq<<I::Item as Model>::Ty>| forall(|e1: <I::Item as Model>::Ty| forall(|e2: <I::Item as Model>::Ty| forall(|i: <I as Model>::Ty|
-        forall(|f1: Closure<F>| forall(|f2: Closure<F>| forall(|b: B|
-            !(hist_inv!(func, f1)
-                && I::produces(iter, s.push(e1).push(e2), i)
-                && pre!(f1(e1))
-                && post!(Mut::new(f1, f2)(e1), b))
-                || pre!(f2(e2)))))))))
+        forall(|s: Seq<<I::Item as Model>::Ty>|
+            forall(|e1: <I::Item as Model>::Ty|
+                forall(|e2: <I::Item as Model>::Ty|
+                    forall(|i: <I as Model>::Ty|
+                        forall(|f1: Closure<F>|
+                            forall(|f2: Closure<F>|
+                                forall(|b: B|
+                                    !(hist_inv!(func, f1)
+                                        && I::produces(iter, s.push(e1).push(e2), i)
+                                        && pre!(f1(e1))
+                                        && post!(Mut::new(f1, f2)(e1), b))
+                                    || pre!(f2(e2)))))))))
     }
     #[predicate] fn reinitialize() -> bool {
-        forall(|cur: <I as Model>::Ty| forall(|fin: <I as Model>::Ty| forall(|f: Closure<F>|
-            !I::completed(Mut::new(cur, fin))
-                || (Self::next_precondition(fin, f)
-                    && Self::preservation_inv(fin, f)))))
+        forall(|cur: <I as Model>::Ty|
+            forall(|fin: <I as Model>::Ty|
+                forall(|f: Closure<F>|
+                    implies(
+                        I::completed(Mut::new(cur, fin)),
+                        Self::next_precondition(fin, f) && Self::preservation_inv(fin, f)
+                    ))))
     }
 }
 
@@ -91,25 +103,26 @@ where I::Item: Model
                                  None => None, }
     }
     #[predicate] fn invariant(self) -> bool {
-        Self::reinitialize()
-            && Self::preservation_inv(self.0, self.1)
-            && I::invariant(self.0)
+        Self::reinitialize() && Self::preservation_inv(self.0, self.1) && I::invariant(self.0)
     }
     #[predicate] fn completed(&mut self) -> bool {
-        I::completed(Mut::new((*self).0, (!self).0))
-            && (*self).1 == (!self).1
+        I::completed(Mut::new((*self).0, (!self).0)) && (*self).1 == (!self).1
     }
     #[predicate] fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         hist_inv!(self.1, o.1)
-            && exists(|s: Seq<<I::Item as Model>::Ty>| exists(|fs: Seq<Closure<F>>|
-            s.len() == visited.len()
+        && exists(|s: Seq<<I::Item as Model>::Ty>|
+            exists(|fs: Seq<Closure<F>>|
+                s.len() == visited.len()
                 && I::produces(self.0, s, o.0)
                 && fs.len() == visited.len() + 1
-                && fs[0] == self.1 && fs[visited.len()] == o.1
+                && fs[0] == self.1
+                && fs[visited.len()] == o.1
                 && forall(|k: Int|
-                    !(0 <= k && k < visited.len())
-                        || (hist_inv!(self.1, fs[k])
-                            && post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])))))
+                    implies(
+                        0 <= k && k < visited.len(),
+                        hist_inv!(self.1, fs[k])
+                        && post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])
+                    ))))
     }
 }
 

@@ -5,9 +5,10 @@
 // A trait method whose `&mut self` is `#[thrust::open_inv]` does not ensure `C`'s invariant of
 // the final value, which later calls through the trait object would assume, so packing `C` is
 // rejected.
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(#[thrust::open_inv] &mut self) -> u32;
 }
 
@@ -20,7 +21,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

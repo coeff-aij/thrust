@@ -7,6 +7,8 @@
 // The false claim `calls == 0` is still refuted, by the closure's inferred postcondition for
 // `calls`: the test checks that dropping the `&` capture's obligation from the body accepts
 // nothing new.
+use thrust_macros::{ensures, requires};
+use thrust_models::{forall, model::Closure};
 struct Align {
     abi: u64,
     pref: u64,
@@ -31,7 +33,8 @@ impl Layout {
     }
 }
 
-#[thrust_macros::ensures(thrust_macros::hist_inv!(*f, !f))]
+#[requires(forall(|c: Closure<F>, kind: u64| thrust_macros::pre!(c(kind))))]
+#[ensures(thrust_macros::hist_inv!(*f, !f))]
 fn count_twice<F: FnMut(u64) -> u64>(f: &mut F) {
     f(0);
     f(1);

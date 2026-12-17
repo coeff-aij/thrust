@@ -4,26 +4,27 @@
 // A `requires` that also calls a trait's predicate at a type parameter: the `pre!` written beside
 // it counts as stated.
 
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 
 trait Positive
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool;
 }
 
 impl Positive for i32 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         self > 0
     }
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(T::ok(t) && thrust_macros::pre!(f(x)))]
-#[thrust_macros::ensures(true)]
+#[requires(T::ok(t) && thrust_macros::pre!(f(x)))]
+#[ensures(true)]
 fn apply_pre<T: Positive, F: Fn(i32)>(t: T, f: F, x: i32) {
     f(x)
 }

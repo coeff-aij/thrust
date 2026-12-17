@@ -120,6 +120,12 @@ pub(super) fn extern_spec_fn_target_def_id_impl<'tcx>(
     }
 }
 
+/// The error for `#[thrust::unreachable]` with another contract, written on the function or in
+/// the extern spec the `requires`/`ensures` macros make of it.
+pub const UNREACHABLE_WITH_CONTRACT_ERROR: &str = "`#[thrust::unreachable]` is a whole contract, \
+     `requires(false)` with `ensures(true)`: it takes no `requires`, `ensures` or \
+     `#[thrust::callable]`";
+
 /// An implementation of the typing of local definitions.
 ///
 /// The current implementation only applies to function definitions. The entry point is
@@ -234,12 +240,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         analyze::is_injected_std(self.tcx, self.local_def_id)
     }
 
+    /// Whether the def is `#[thrust::trusted]`, also through `#[thrust::unreachable]`.
     pub fn is_annotated_as_trusted(&self) -> bool {
-        analyze::annot::has_thrust_attr(
-            self.tcx,
-            self.local_def_id.to_def_id(),
-            &analyze::annot::trusted_path(),
-        )
+        analyze::is_trusted(self.tcx, self.local_def_id.to_def_id())
+    }
+
+    pub fn is_annotated_as_unreachable(&self) -> bool {
+        analyze::is_annotated_as_unreachable(self.tcx, self.local_def_id.to_def_id())
+    }
+
+    /// Whether the def has the contract of `#[thrust::unreachable]`, also as a derived
+    /// `Debug::fmt` ([`analyze::is_taken_as_unreachable`]).
+    pub fn is_taken_as_unreachable(&self) -> bool {
+        analyze::is_taken_as_unreachable(self.tcx, self.local_def_id.to_def_id())
     }
 
     pub fn is_annotated_as_callable(&self) -> bool {
@@ -261,8 +274,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Whether the def carries a written contract: a `requires` or an `ensures` (also through
-    /// `#[thrust::callable]`), or a refinement of a parameter or of the result (`param`, `ret`,
-    /// `sig`).
+    /// `#[thrust::callable]` or `#[thrust::unreachable]`), or a refinement of a parameter or of the
+    /// result (`param`, `ret`, `sig`).
     pub fn has_contract_annotation(&self) -> bool {
         let has_path = |path: &[rustc_span::Symbol]| {
             self.ctx
@@ -270,6 +283,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .is_some()
         };
         self.is_annotated_as_callable()
+            || self.is_taken_as_unreachable()
             || has_path(&analyze::annot::requires_path_path())
             || has_path(&analyze::annot::ensures_path_path())
             || !self
@@ -296,14 +310,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.local_def_id.to_def_id(),
             &analyze::annot::predicate_path(),
         )
-    }
-
-    pub fn is_annotated_as_ignored(&self) -> bool {
-        analyze::is_ignored(self.tcx, self.local_def_id.to_def_id())
-    }
-
-    pub fn is_ignored_derive(&self) -> bool {
-        analyze::derive::is_ignored(self.tcx, self.local_def_id.to_def_id())
     }
 
     pub fn is_trusted_derive(&self) -> bool {
@@ -677,8 +683,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .extract_ensure_annot(self.local_def_id, self.generic_args, self.owner_fn_id);
 
-        if let Some((trait_item_id, trait_item_args)) =
-            self.local_trait_item_id().zip(self.trait_item_args())
+        // An unreachable impl method has a contract of its own, which refines the trait's
+        // (`check_impl_refinements` in [`analyze::crate_`]).
+        let own_contract = self.is_taken_as_unreachable();
+        if let Some((trait_item_id, trait_item_args)) = self
+            .local_trait_item_id()
+            .zip(self.trait_item_args())
+            .filter(|_| !own_contract)
         {
             tracing::info!("trait item found: {:?}", trait_item_id);
             let trait_require_annot =
@@ -716,9 +727,25 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut require_annot = require_annot.map(|(_, formula)| formula);
         let mut ensure_annot = ensure_annot.map(|(_, formula)| formula);
 
+        // `#[thrust::unreachable]` is a whole contract, as `#[thrust::callable]` is.
+        if self.is_annotated_as_unreachable()
+            && (require_annot.is_some()
+                || ensure_annot.is_some()
+                || self.is_annotated_as_callable())
+        {
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(self.local_def_id),
+                UNREACHABLE_WITH_CONTRACT_ERROR,
+            );
+        }
         if self.is_annotated_as_callable() {
             assert!(require_annot.is_none() && ensure_annot.is_none());
             require_annot = Some(chc::Formula::top());
+            ensure_annot = Some(chc::Formula::top());
+        }
+        if self.is_taken_as_unreachable() {
+            assert!(require_annot.is_none() && ensure_annot.is_none());
+            require_annot = Some(chc::Formula::bottom());
             ensure_annot = Some(chc::Formula::top());
         }
         if self.is_crate_destructor() {
@@ -834,6 +861,44 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// precondition, D57) get none, and a type parameter, whose
     /// `Invariant` impl does not resolve, has none.
     fn conjoin_type_invariants(&mut self, sig: mir_ty::FnSig<'tcx>, fn_ty: &mut rty::FunctionType) {
+        let (requires, ensures) = self.type_invariant_conjuncts(sig);
+        for (idx, formula) in requires {
+            fn_ty.params[idx].extend_refinement(formula);
+        }
+        for formula in ensures {
+            fn_ty.ret.extend_refinement(formula);
+        }
+    }
+
+    /// The type invariants this def's contract requires of its parameters
+    /// ([`Self::conjoin_type_invariants`]), each with the parameter whose refinement it extends:
+    /// what a written `requires(true)` gives the body besides `true`.
+    pub fn required_type_invariants(
+        &self,
+    ) -> Vec<(
+        rty::FunctionParamIdx,
+        rty::Refinement<rty::FunctionParamIdx>,
+    )> {
+        let sig = self
+            .ctx
+            .fn_sig_with_body(self.local_def_id.to_def_id(), &self.body);
+        self.type_invariant_conjuncts(sig).0
+    }
+
+    /// The conjuncts [`Self::conjoin_type_invariants`] adds: those the parameters' refinements
+    /// require, each with the parameter it refines (the last one, which may name the others), and
+    /// those the result's ensures.
+    #[allow(clippy::type_complexity)]
+    fn type_invariant_conjuncts(
+        &self,
+        sig: mir_ty::FnSig<'tcx>,
+    ) -> (
+        Vec<(
+            rty::FunctionParamIdx,
+            rty::Refinement<rty::FunctionParamIdx>,
+        )>,
+        Vec<rty::Refinement<rty::FunctionParamIdx>>,
+    ) {
         let last = sig.inputs().len().wrapping_sub(1);
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
@@ -870,19 +935,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             };
             let atom = type_invariant_atom(&pred, term);
             if site.is_required() {
-                requires.push(atom);
+                requires.push((rty::FunctionParamIdx::from_usize(last), atom.into()));
             } else {
-                ensures.push(atom);
+                ensures.push(atom.into());
             }
         }
-        if let Some(last_idx) = fn_ty.params.last_index() {
-            for formula in requires {
-                fn_ty.params[last_idx].extend_refinement(formula.into());
-            }
-        }
-        for formula in ensures {
-            fn_ty.ret.extend_refinement(formula.into());
-        }
+        (requires, ensures)
     }
 
     /// Whether the contract this def gives at its generic arguments ensures the type invariant of
@@ -2416,11 +2474,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut uninit = MaybeUninitializedPlaces::new(self.tcx, &self.body, move_data)
             .iterate_to_fixpoint(self.tcx, &self.body, None)
             .into_results_cursor(&self.body);
+        let resolved_at_drops = self
+            .ctx
+            .params_resolved_at_drops(&self.type_builder, &self.body.local_decls);
+        let holds_param_resolved_at_drops = |ty: mir_ty::Ty<'tcx>| {
+            ty.walk().any(|arg| {
+                matches!(arg.as_type().map(|ty| *ty.kind()),
+                    Some(mir_ty::TyKind::Param(param)) if resolved_at_drops.contains(&param))
+            })
+        };
         let mut moves = analyze::basic_block::MoveState {
             tcx: self.tcx,
             typing_env: self.analysis_key().typing_env(self.tcx),
             move_data,
             uninit: &mut uninit,
+            holds_param_resolved_at_drops: &holds_param_resolved_at_drops,
         };
 
         let mut builder = analyze::basic_block::DropPoints::builder(&self.body);
@@ -2885,11 +2953,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .collect()
     }
 
-    /// Declares candidate atoms for the predicate variable of each loop head: the conjuncts of
-    /// this function's contract and of the contracts of the functions its loop calls, each
-    /// instantiated at the terms over the head's arguments of the matching sorts, and the
-    /// prophecy equalities of the references the head carries.
-    fn declare_candidate_atoms(&mut self, expected: &rty::RefinedType) {
+    /// Hands each loop head over to the passes, which make its candidate atoms
+    /// ([`chc::passes::LoopHead`]): its predicate variable, the facts of its precondition, and the
+    /// conjuncts of this function's contract and of the contracts of the functions its loop calls.
+    fn hand_over_loop_heads(&mut self, expected: &rty::RefinedType) {
         let fn_ty = expected.ty.as_function().unwrap().clone();
         for bb in self.body.basic_blocks.indices() {
             if bb == mir::START_BLOCK
@@ -2904,24 +2971,26 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let Some(pred) = self.precondition_pred_var(bb) else {
                 continue;
             };
-            let sig = self.ctx.pred_var_sig(pred);
-            tracing::debug!(?bb, ?pred, ?sig, "candidate atoms for loop head");
-            let head = chc::HeadTerms::new(&sig);
-            let mut atoms = head.prophecy_atoms();
-            if chc::CandidateAtomsMode::from_env() == chc::CandidateAtomsMode::ContractsAndEntry {
-                atoms.extend(self.precondition_facts(bb));
-            }
-            atoms.extend(contract_instances(&fn_ty, &head, ContractSource::Enclosing));
+            tracing::debug!(?bb, ?pred, "loop head");
+            let mut conjuncts = contract_conjuncts(&fn_ty, ContractSource::Enclosing);
             let mut loop_blocks: Vec<_> = loop_blocks.into_iter().collect();
             loop_blocks.sort();
             for b in loop_blocks {
                 for callee in self.ctx.called_fn_tys(self.analysis_key(), b) {
-                    tracing::debug!(?b, callee = %callee.display(), "candidate atoms from callee");
-                    atoms.extend(contract_instances(callee, &head, ContractSource::Callee));
+                    tracing::debug!(?b, callee = %callee.display(), "contract of a callee in the loop");
+                    conjuncts.extend(contract_conjuncts(callee, ContractSource::Callee));
                 }
             }
-            atoms.truncate(MAX_CANDIDATE_ATOMS);
-            self.ctx.push_candidate_atoms(pred, atoms);
+            let entry_facts = if self.ctx.pass_options.wants_entry_facts() {
+                self.precondition_facts(bb)
+            } else {
+                Vec::new()
+            };
+            self.ctx.push_loop_head(chc::passes::LoopHead {
+                pred,
+                entry_facts,
+                contract_conjuncts: conjuncts,
+            });
         }
     }
 
@@ -2932,7 +3001,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             def_index = self.local_def_id.local_def_index.as_u32()
         );
         let _guard = span.enter();
-        let split = matches!(analyze::split_jobs(), Ok(Some(_)));
+        let split = matches!(self.ctx.pass_options.split_jobs, Ok(Some(_)));
         let marked = analyze::splits_goals(self.tcx, self.local_def_id);
         let hoisted_block =
             analyze::selection::is_extracted_block(self.tcx, self.local_def_id.to_def_id());
@@ -2960,8 +3029,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let checked = self.contract_checked_by_body(expected);
         self.analyze_basic_blocks(&checked);
         self.assert_entry(expected);
-        if analyze::candidate_atoms_enabled() {
-            self.declare_candidate_atoms(expected);
+        if self.ctx.pass_options.wants_loop_heads() {
+            self.hand_over_loop_heads(expected);
         }
         self.ctx.exit_body();
     }
@@ -3145,10 +3214,6 @@ fn local_mentions(body: &Body<'_>) -> HashMap<Local, Vec<mir::Location>> {
     visitor.mentions
 }
 
-/// At most this many instances of one contract conjunct, and candidate atoms of one loop head.
-const MAX_INSTANCES_PER_CONJUNCT: usize = 256;
-const MAX_CANDIDATE_ATOMS: usize = 512;
-
 /// Whose contract a loop head's candidate atoms are read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContractSource {
@@ -3160,12 +3225,11 @@ enum ContractSource {
     Callee,
 }
 
-/// The instances at `head` of the conjuncts of `fn_ty`'s contract.
-fn contract_instances(
+/// The conjuncts of `fn_ty`'s contract that a loop head's candidate atoms are made from.
+fn contract_conjuncts(
     fn_ty: &rty::FunctionType,
-    head: &chc::HeadTerms,
     source: ContractSource,
-) -> Vec<chc::Formula> {
+) -> Vec<chc::passes::ContractConjunct> {
     let param_sorts: Vec<chc::Sort> = fn_ty.params.iter().map(|p| p.ty.to_sort()).collect();
     let is_reference = |sort: &chc::Sort| matches!(sort, chc::Sort::Mut(_) | chc::Sort::Box(_));
     let mut out = Vec::new();
@@ -3179,11 +3243,10 @@ fn contract_instances(
             }
             (ContractSource::Callee, rty::RefinedTypeVar::Existential(_)) => true,
         };
-        out.extend(refinement_instances(
+        out.extend(refinement_conjuncts(
             &param.refinement,
             &value_sort,
             &param_sorts,
-            head,
             &keep,
         ));
     }
@@ -3195,26 +3258,24 @@ fn contract_instances(
         }
         (ContractSource::Callee, rty::RefinedTypeVar::Existential(_)) => true,
     };
-    out.extend(refinement_instances(
+    out.extend(refinement_conjuncts(
         &fn_ty.ret.refinement,
         &fn_ty.ret.ty.to_sort(),
         &param_sorts,
-        head,
         &keep,
     ));
     out
 }
 
-/// The instances at `head` of the conjuncts of `refinement` whose variables all pass `keep`.
-/// `value_sort` is the sort of the refined value, `param_sorts` those of the function's
-/// parameters.
-fn refinement_instances(
+/// The conjuncts of `refinement` whose variables all pass `keep`, each with the sorts of its
+/// variables. `value_sort` is the sort of the refined value, `param_sorts` those of the
+/// function's parameters.
+fn refinement_conjuncts(
     refinement: &rty::Refinement<rty::FunctionParamIdx>,
     value_sort: &chc::Sort,
     param_sorts: &[chc::Sort],
-    head: &chc::HeadTerms,
     keep: &dyn Fn(&rty::RefinedTypeVar<rty::FunctionParamIdx>) -> bool,
-) -> Vec<chc::Formula> {
+) -> Vec<chc::passes::ContractConjunct> {
     let var_sort = |v: &rty::RefinedTypeVar<rty::FunctionParamIdx>| match v {
         rty::RefinedTypeVar::Value => Some(value_sort.clone()),
         rty::RefinedTypeVar::Free(j) => param_sorts.get(j.index()).cloned(),
@@ -3232,12 +3293,7 @@ fn refinement_instances(
         if !conjunct.fv().all(keep) {
             continue;
         }
-        out.extend(chc::instances(
-            &conjunct,
-            &var_sort,
-            head,
-            MAX_INSTANCES_PER_CONJUNCT,
-        ));
+        out.push(chc::passes::ContractConjunct::new(conjunct, var_sort));
     }
     out
 }

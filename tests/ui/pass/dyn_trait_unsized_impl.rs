@@ -5,8 +5,9 @@
 // The trait-contract companions carry `Self: Sized`, and the contract still applies to an impl
 // for an unsized type: `g` at `T = str` relies on it, and the impl is checked against it.
 
+use thrust_macros::ensures;
 trait Tr {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn m(&self) -> u32;
 }
 

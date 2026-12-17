@@ -1,14 +1,17 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -Adead_code -Aunused
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::predicate;
 use thrust_models::Model;
 // As `generic_impl.rs`, with the impl method's own written contract: the invariant is part of it.
 #[derive(Clone, Copy)]
 struct Even(i64);
 impl Model for Even { type Ty = Self; }
 impl Invariant for Even {
-    #[thrust_macros::predicate]
-    fn invariant(self) -> bool { self.0 % 2 == 0 }
+    #[predicate]
+    fn invariant(self) -> bool {
+        self.0 % 2 == 0
+    }
 }
 trait Tr: Sized {
     #[thrust_macros::requires(true)]

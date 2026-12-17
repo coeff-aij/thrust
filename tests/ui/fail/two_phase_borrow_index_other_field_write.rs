@@ -5,6 +5,7 @@
 // The receiver `*s[i].0` is reserved; the argument writes the other field of another element and
 // reads the receiver, which still holds its value before the call.
 
+use thrust_macros::{ensures, requires};
 trait Bump {
     fn bump(&mut self, k: i64);
 }
@@ -15,8 +16,8 @@ impl Bump for i64 {
     }
 }
 
-#[thrust_macros::requires(i < (*s).len() && j < (*s).len() && i != j && *(*s)[i].0 == 1)]
-#[thrust_macros::ensures(true)]
+#[requires(i < (*s).len() && j < (*s).len() && i != j && *(*s)[i].0 == 1)]
+#[ensures(true)]
 fn go(s: &mut [(&mut i64, i64)], i: usize, j: usize) {
     (*s[i].0).bump({
         s[j].1 = 3;

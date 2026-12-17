@@ -1,5 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+use std::cmp::Ordering;
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{Model, model::UInt};
 // The derived `PartialOrd` / `Ord` of a newtype over an integer call the integer's
 // `partial_cmp` / `cmp`; their specifications in std.rs carry the order through.
@@ -13,29 +15,29 @@ impl Model for Align {
 }
 
 impl PartialOrdSpec for Align {
-    #[thrust_macros::predicate]
-    fn compares(self, other: Self, ord: Option<std::cmp::Ordering>) -> bool {
+    #[predicate]
+    fn compares(self, other: Self, ord: Option<Ordering>) -> bool {
         u8::compares(self, other, ord)
     }
 
     fn compares_functional(
         a: &Self,
         b: &Self,
-        x: Option<std::cmp::Ordering>,
-        y: Option<std::cmp::Ordering>,
+        x: Option<Ordering>,
+        y: Option<Ordering>,
     ) {
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == (a < b))]
+#[requires(true)]
+#[ensures(result == (a < b))]
 fn lt(a: Align, b: Align) -> bool {
     a < b
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures((a < b) == (result == std::cmp::Ordering::Less))]
-fn cmp(a: Align, b: Align) -> std::cmp::Ordering {
+#[requires(true)]
+#[ensures((a < b) == (result == Ordering::Less))]
+fn cmp(a: Align, b: Align) -> Ordering {
     a.cmp(&b)
 }
 

@@ -4,6 +4,7 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 mod apit;
 mod block_contract;
 mod closure;
+mod closure_clauses;
 mod context;
 mod entry_value;
 mod fn_outer_item;
@@ -11,12 +12,14 @@ mod for_loop;
 mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
+mod formula_free_names;
 mod ghost;
 mod invariant;
 mod lemma;
 mod loop_label;
 mod pre_post;
 mod rty;
+mod scope_binders;
 mod spec;
 
 use fn_outer_item::FnOuterItem;
@@ -219,7 +222,9 @@ pub fn assume(input: TokenStream) -> TokenStream {
 /// contract, and its parameters have exactly the types of the outer variables of their names. A
 /// parameter written `mut` may be changed by the body, and `ensures` names its final value as `x`
 /// and its entry value as `old!(x)`; any other parameter keeps its value. `return`, `?` and a
-/// `break` that leave the block are errors. See [`mod@block_contract`].
+/// `break` that leave the block are errors. The attributes written on the call
+/// (`#[thrust::trusted]`, `#[thrust_macros::ensures(..)]`, ...) apply to the block as to a
+/// function. See [`mod@block_contract`].
 #[proc_macro]
 pub fn block_contract(input: TokenStream) -> TokenStream {
     block_contract::expand(input)
@@ -283,6 +288,14 @@ pub fn use_lemma(input: TokenStream) -> TokenStream {
     lemma::expand_use_lemma(input)
 }
 
+/// Context-carrying counterpart of `use_lemma!`, emitted by `#[thrust_macros::context]` for a use
+/// whose arguments hold a `ghost!` or `choose!`. Not intended to be written by hand.
+#[doc(hidden)]
+#[proc_macro]
+pub fn _use_lemma_with_context(input: TokenStream) -> TokenStream {
+    lemma::expand_use_lemma_with_context(input)
+}
+
 /// Marks a trait function as a law: its `requires`/`ensures` are assumed of every
 /// implementation wherever the trait's predicates are used through a type parameter, and
 /// each implementation proves them with an empty body.
@@ -299,16 +312,22 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     apit::expand_names(attr, item)
 }
 
+use closure_clauses::own_attribute_name;
+
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
     match closure::parse_subject(item.clone()) {
         Ok(closure::Subject::Closure(closure)) => {
             return closure::expand_attribute("requires", attr, closure)
         }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("requires", attr, call)
+        }
         Ok(closure::Subject::Other) => {
             if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
                 return closure::error(
-                    "`#[thrust_macros::requires]` applies to a function or a closure expression",
+                    "`#[thrust_macros::requires]` applies to a function, a closure expression or a \
+                     `block_contract!`",
                     Some(e),
                 );
             }
@@ -324,10 +343,14 @@ pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(closure::Subject::Closure(closure)) => {
             return closure::expand_attribute("ensures", attr, closure)
         }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("ensures", attr, call)
+        }
         Ok(closure::Subject::Other) => {
             if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
                 return closure::error(
-                    "`#[thrust_macros::ensures]` applies to a function or a closure expression",
+                    "`#[thrust_macros::ensures]` applies to a function, a closure expression or a \
+                     `block_contract!`",
                     Some(e),
                 );
             }
@@ -345,7 +368,7 @@ pub fn captures(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(closure::Subject::Closure(closure)) => {
             closure::expand_attribute("captures", attr, closure)
         }
-        Ok(closure::Subject::Other) => closure::error(
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
             "`#[thrust_macros::captures]` applies to a closure expression",
             None,
         ),
@@ -361,7 +384,7 @@ pub fn closure_hist_inv(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(closure::Subject::Closure(closure)) => {
             closure::expand_attribute("closure_hist_inv", attr, closure)
         }
-        Ok(closure::Subject::Other) => closure::error(
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
             "`#[thrust_macros::closure_hist_inv]` applies to a closure expression",
             None,
         ),

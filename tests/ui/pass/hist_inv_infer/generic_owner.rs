@@ -6,10 +6,11 @@
 // the relation over its owned counter there is the one its body, analyzed at that argument,
 // constrains.
 
+use thrust_macros::closure;
 #[thrust::callable]
 fn mk<T>(_t: T) -> impl FnMut() -> i64 {
     let mut n: i64 = 0;
-    thrust_macros::closure!(
+    closure!(
         captures(n: &mut i64),
         requires(true),
         ensures(!n == *n + 1 && result == !n),

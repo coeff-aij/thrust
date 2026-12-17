@@ -52,6 +52,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 -m unittest discover scripts
+  # The specifications of the ui tests and the case study stay as thrust-spec-fmt lays them out.
+  # tests/ui/fail/closure_attribute_misuse.rs tests a syntax error and does not parse.
+  spec-style:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build -p thrust-spec-fmt
+      - run: >-
+          find tests/rustc_coroutine tests/ui -name '*.rs'
+          ! -path tests/ui/fail/closure_attribute_misuse.rs -print0
+          | xargs -0 target/debug/thrust-spec-fmt --check
   # The ui tests that name a CoAR wrapper need the CoAR image built from fptprove, which CI does
   # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides.
   test:

@@ -7,6 +7,8 @@
 // iterator's invariant added (Creusot's type invariant of the field); `resolve(&mut self.count)` in
 // `completed` is `(*self).count == (!self).count`; `x@` of a `usize` is the integer itself.
 // The struct has no `I: Iterator` bound: its model `Enumerate<I::Ty>` would need `I::Ty: Iterator`.
+use thrust_macros::{context, ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Int, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -30,31 +32,34 @@ where
 {
     type Item = (usize, I::Item);
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
-            && forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| forall(|i: <I as Model>::Ty|
+        && forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
+            forall(|i: <I as Model>::Ty|
                 !I::produces(self.iter, s, i) || self.count + s.len() < usize::MAX))
-            && forall(|i: Mut<<I as Model>::Ty>|
-                !I::completed(i) || I::produces(*i, Seq::empty(), !i))
+        && forall(|i: Mut<<I as Model>::Ty>|
+            implies(I::completed(i), I::produces(*i, Seq::empty(), !i)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).count == (!self).count
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         visited.len() == o.count - self.count
-            && exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| {
-                I::produces(self.iter, s, o.iter)
-                    && visited.len() == s.len()
-                    && forall(|i: Int| {
-                        !(0 <= i && i < s.len())
-                            || (visited[i].0 == self.count + i && visited[i].1 == s[i])
-                    })
+        && exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| {
+            I::produces(self.iter, s, o.iter)
+            && visited.len() == s.len()
+            && forall(|i: Int| {
+                implies(
+                    0 <= i && i < s.len(),
+                    visited[i].0 == self.count + i && visited[i].1 == s[i]
+                )
             })
+        })
     }
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -71,13 +76,14 @@ where
 }
 
 // These two requirements are here only to prove the absence of overflow.
-#[thrust_macros::context]
-#[thrust_macros::requires(forall(|i: Mut<<I as Model>::Ty>| !I::completed(i) || I::produces(*i, Seq::empty(), !i)))]
-#[thrust_macros::requires(forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>| forall(|i: <I as Model>::Ty|
-    !I::produces(iter, s, i) || s.len() < usize::MAX)))]
-#[thrust_macros::requires(I::invariant(iter))]
-#[thrust_macros::ensures(result.iter == iter && result.count == 0)]
-#[thrust_macros::ensures(<Enumerate<I> as Iterator>::invariant(result))]
+#[context]
+#[requires(forall(|i: Mut<<I as Model>::Ty>|
+    I::completed(i) ==> I::produces(*i, Seq::empty(), !i)))]
+#[requires(forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
+    forall(|i: <I as Model>::Ty| I::produces(iter, s, i) ==> s.len() < usize::MAX)))]
+#[requires(I::invariant(iter))]
+#[ensures(result.iter == iter && result.count == 0)]
+#[ensures(<Enumerate<I> as Iterator>::invariant(result))]
 pub fn enumerate<I: Iterator>(iter: I) -> Enumerate<I>
 where
     I::Item: Model,

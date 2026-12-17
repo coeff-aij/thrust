@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A derived `Debug` of plain fields formatted in a panic message passes: the walk follows the
-// derived `fmt` as it follows std code, and reaches no ignored function.
+// A derived `Debug` of plain fields formatted in a panic message passes: the derived `fmt` is
+// taken as `#[thrust::unreachable]`, and only std code reaches it, through the format arguments.
 #[derive(Debug)]
 struct AddressSpace(u32);
 

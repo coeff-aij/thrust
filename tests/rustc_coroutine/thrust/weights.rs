@@ -6,6 +6,8 @@
 //! `produces` states that the indices of one `visited` sequence are pairwise distinct, which
 //! `lemmas::distinct_of_injective` turns into the `distinct` this bound needs.
 
+use thrust_macros::{ensures, lemma, requires};
+use thrust_models::Model;
 use crate::thrust_models;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Ghost};
@@ -15,12 +17,12 @@ use crate::rustc_index::{Idx, IndexVec};
 
 /// A list whose first `k` entries are those of a shorter list weighs the same over them: the sums
 /// before and after appending an entry agree on the entries both hold.
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(k <= old.len() && k <= new.len())]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || new[j] == old[j]))]
-#[thrust_macros::ensures(weight_at::<IndexVec<u32, I>>(ts, new, k) == weight_at::<IndexVec<u32, I>>(ts, old, k))]
-pub fn weight_at_common_prefix<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, old: Ghost<IndexVec<u32, I>>, new: Ghost<IndexVec<u32, I>>, k: usize) {
+#[requires(k <= old.len() && k <= new.len())]
+#[requires(forall(|j: Int| 0 <= j && j < k ==> new[j] == old[j]))]
+#[ensures(weight_at::<IndexVec<u32, I>>(ts, new, k) == weight_at::<IndexVec<u32, I>>(ts, old, k))]
+pub fn weight_at_common_prefix<I: Idx + Model>(ts: Ghost<Seq<Int>>, old: Ghost<IndexVec<u32, I>>, new: Ghost<IndexVec<u32, I>>, k: usize) {
     if k > 0 {
         weight_at_common_prefix(ts, old, new, k - 1);
     }
@@ -30,11 +32,11 @@ pub fn weight_at_common_prefix<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>
 // `weight_at_le` and without its requirement that no index occurs twice, under which an index
 // counted twice can exceed the sum.
 #[cfg(thrust_weights_fail)]
-#[thrust_macros::lemma]
-#[thrust_macros::requires(forall(|j: Int| !(0 <= j && j < k) || I::index_logic(s[j]) < n))]
-#[thrust_macros::requires(forall(|x: Int| !(0 <= x && x < n) || 0 <= ts[x]))]
-#[thrust_macros::ensures(weight_at::<IndexVec<u32, I>>(ts, s, k) <= weight_first(ts, n))]
-pub fn weight_at_le_repeated<I: Idx + thrust_models::Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
+#[lemma]
+#[requires(forall(|j: Int| 0 <= j && j < k ==> I::index_logic(s[j]) < n))]
+#[requires(forall(|x: Int| 0 <= x && x < n ==> 0 <= ts[x]))]
+#[ensures(weight_at::<IndexVec<u32, I>>(ts, s, k) <= weight_first(ts, n))]
+pub fn weight_at_le_repeated<I: Idx + Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
     weight_l5(ts, s, k, s, 0, n);
     weight_all_below(ts, s, k, n);
 }

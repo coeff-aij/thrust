@@ -5,16 +5,17 @@
 // The prophecy pair of a `&mut [T]` at a type parameter element type, and the call site that
 // instantiates it.
 
-#[thrust_macros::requires((*s).len() > 0)]
-#[thrust_macros::ensures((!s)[0] == v && (!s).len() == (*s).len())]
+use thrust_macros::{ensures, requires};
+#[requires((*s).len() > 0)]
+#[ensures((!s)[0] == v && (!s).len() == (*s).len())]
 fn set_head<T>(s: &mut [T], v: T)
 {
     *s.last_mut().unwrap() = v;
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures((*result).len() == 2)]
+#[requires(true)]
+#[ensures((*result).len() == 2)]
 fn slice() -> &'static mut [i64] {
     unimplemented!()
 }

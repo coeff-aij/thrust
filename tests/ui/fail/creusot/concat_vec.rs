@@ -8,14 +8,19 @@
 // Creusot's copy (`08_collect_extend.rs`) calls a local `extend` with a `for` loop instead
 // (`extend_for.rs`).
 // The fail twin of concat_vec.rs: the assertion puts the two vectors the other way round.
+use thrust_macros::context;
 use thrust_models::model::Seq;
 use thrust_models::{Ghost, Model};
 
-#[thrust_macros::context]
-#[thrust::callable]
+#[context]
 fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) {
     let old1 = thrust_macros::ghost!(|v1: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v1 });
     let old2 = thrust_macros::ghost!(|v2: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v2 });
     v1.extend(v2.into_iter());
-    thrust_macros::proof_assert!(|v1: Vec<u32>, old1: Ghost<Seq<<u32 as Model>::Ty>>, old2: Ghost<Seq<<u32 as Model>::Ty>>| v1 == old2.concat(old1));
+    thrust_macros::proof_assert!(|
+        v1: Vec<u32>,
+        old1: Ghost<Seq<<u32 as Model>::Ty>>,
+        old2: Ghost<Seq<<u32 as Model>::Ty>>
+    |
+        v1 == old2.concat(old1));
 }

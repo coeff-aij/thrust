@@ -6,10 +6,11 @@
 // closure (D34). `conc`'s closure is such an instance; `gen3` reaches `apply` only through `Ap` at
 // `T`, and the trusted `caller` runs `gen3` at `S`, an instance analyzed nowhere but through the
 // default's analysis over `F`, which is therefore emitted: it holds, as `Ap::apply` requires the closure's precondition at 1.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 trait Ap {
-    #[thrust_macros::requires(thrust_macros::pre!(f(1)))]
-    #[thrust_macros::ensures(true)]
+    #[requires(thrust_macros::pre!(f(1)))]
+    #[ensures(true)]
     fn apply<F: FnMut(i32) -> i32>(&self, mut f: F) -> i32 {
         let r = f(1);
         r

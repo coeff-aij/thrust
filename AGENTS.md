@@ -13,6 +13,10 @@ Add a test as a pair of files sharing one name: `tests/ui/pass/<name>.rs` headed
 The `fail` file is the `pass` file with the verified property broken as narrowly as
 possible, so that the pair pins down both directions of the check.
 
+Format a new test's specifications with `cargo run -p thrust-spec-fmt -- <file>`: CI checks
+their layout, and `tests/ui.rs` denies three of the spec-style lints in every test (README,
+Specification style).
+
 Do not add tests merely to cover every changed code path or fixed bug. Add a test only
 when it protects behavior that could plausibly regress without an obviously incorrect
 code change. Similar implementations do not each need separate tests when one

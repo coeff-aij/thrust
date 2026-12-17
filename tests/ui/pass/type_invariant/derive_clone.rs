@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // A derived `clone` keeps the invariant: its contract makes the result's model that of `*self`,
 // whose invariant it requires (unlike a derived `Default`, `fail/type_invariant/derive_default.rs`).
@@ -13,14 +14,14 @@ impl Model for D {
 }
 
 impl Invariant for D {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result % 2 == 0)]
+#[requires(true)]
+#[ensures(result % 2 == 0)]
 fn get(d: &D) -> u32 {
     d.n
 }

@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::Model;
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::{exists, forall};
@@ -8,22 +9,22 @@ use thrust_models::{exists, forall};
 trait Iterator {
     type Item;
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
-    #[thrust_macros::ensures(Self::reaches(*self, !self))]
-    #[thrust_macros::ensures(forall(|m| Self::reaches(!self, m) ==> Self::reaches(*self, m)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[ensures(Self::reaches(*self, !self))]
+    #[ensures(forall(|m| Self::reaches(!self, m) ==> Self::reaches(*self, m)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
     /// Reflexive-transitive closure of `step`, with the produced items forgotten.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reaches(self, dist: Self) -> bool;
 }
 
@@ -34,8 +35,8 @@ trait Iterator {
 // the fact underneath the invariant's own quantifier. Putting the quantifier INSIDE the
 // law's `ensures` is what makes it reach.
 #[thrust::trusted]
-#[thrust_macros::context]
-#[thrust_macros::ensures(I::reaches(*x, *x))]
+#[context]
+#[ensures(I::reaches(*x, *x))]
 fn reaches_refl<I: Iterator + Model>(x: &I)
 where
     <I as Iterator>::Item: Model,
@@ -62,7 +63,7 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         // self.iter.invariant() &&
         // forall(|m: I, e: i64, n: I|
@@ -73,32 +74,32 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         // `define-fun`s the monomorphised version got, and the intermediate states
         // are bound at `a0` instead of field by field at `Int`.
         I::invariant(self.iter)
-            && forall(|zm: <I as Model>::Ty|
-                forall(|ze: Int|
-                    forall(|zn: <I as Model>::Ty|
-                        !(I::reaches(self.iter, zm) && I::step(zm, ze, zn))
-                            || thrust_macros::pre!((self.func)(ze)))))
+        && forall(|zm: <I as Model>::Ty|
+            forall(|ze: Int|
+                forall(|zn: <I as Model>::Ty|
+                    !(I::reaches(self.iter, zm) && I::step(zm, ze, zn))
+                    || thrust_macros::pre!((self.func)(ze)))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         // self.iter.completed() && *self.func == !self.func
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         // exists(|i: i64| self.iter.step(i, dist.iter)
         //     && pre!(self.func(i)) && post!(self.func(i), item))
         // && self.func == dist.func
         exists(|zi: Int|
             I::step(self.iter, zi, dist.iter)
-                && thrust_macros::pre!((self.func)(zi))
-                && thrust_macros::post!((self.func)(zi), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(zi))
+            && thrust_macros::post!((self.func)(zi), item)
+            && self.func == dist.func)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reaches(self, dist: Self) -> bool {
         // self.iter.reaches(dist.iter) && self.func == dist.func
         I::reaches(self.iter, dist.iter) && self.func == dist.func

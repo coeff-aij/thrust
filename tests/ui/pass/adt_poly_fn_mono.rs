@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 pub enum X<T> {
     A(T),
@@ -11,8 +12,8 @@ impl<T> Model for X<T> {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn rand() -> X<i32> { unimplemented!() }
 
 fn inv(x: X<i32>) -> X<i32> {

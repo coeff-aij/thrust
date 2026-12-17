@@ -4,6 +4,7 @@
 // One extern spec covers the target `<Seq<i64> as Index<R>>::index` at every key type, with the
 // contract each key type gives through the spec trait `KeyValue`. Two specs of one target that
 // could cover one instance are rejected (`fail/extern_spec_overlap_*.rs`).
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 use std::ops::Index;
 use std::slice::SliceIndex;
@@ -31,19 +32,19 @@ impl<T> Key<T> for u8 {
 }
 
 trait KeyValue: Model {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn has_value(self, out: i64) -> bool;
 }
 
 impl KeyValue for usize {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn has_value(self, out: i64) -> bool {
         out == 5
     }
 }
 
 impl KeyValue for u8 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn has_value(self, out: i64) -> bool {
         out == 7
     }
@@ -67,8 +68,8 @@ impl<T, R: Key<T>> Index<R> for Seq<T> {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(R::has_value(index, *result))]
+#[requires(true)]
+#[ensures(R::has_value(index, *result))]
 fn _extern_spec_seq_index<R: Key<i64, Output = usize> + KeyValue>(
     s: &Seq<i64>,
     index: R,

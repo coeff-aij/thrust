@@ -5,13 +5,14 @@
 // A call of `h` through `dyn Tr` takes the contract of its default body, analyzed over `Self`
 // assuming that `g`, which has no contract on the trait, accepts any arguments. At `Self = dyn Tr`
 // that assumption would have to hold of every impl, which is not checked, so it is rejected.
+use thrust_macros::ensures;
 use thrust_models::Model;
 trait Tr {
     fn g(&self) -> u32 {
         5
     }
 
-    #[thrust_macros::ensures(result >= 1)]
+    #[ensures(result >= 1)]
     fn h(&self) -> u32 {
         self.g()
     }

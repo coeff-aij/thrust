@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A `mut` owned variable of the block: `ensures` names its final value as `x` and its entry
 // value as `old!(x)`.
+use thrust_macros::block_contract;
 #[thrust::trusted]
 #[thrust::callable]
 fn rand() -> i64 {
@@ -12,7 +13,7 @@ fn rand() -> i64 {
 fn main() {
     let n = rand();
     let mut x = 5;
-    let y = thrust_macros::block_contract!(
+    let y = block_contract!(
         |mut x: i64| -> i64
         requires(x == 5),
         ensures(old!(x) == 5 && x == 6 && result == 7),

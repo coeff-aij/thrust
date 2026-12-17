@@ -1,19 +1,20 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 #[thrust::trusted]
 fn rand() -> i64 {
     unimplemented!()
 }
 
 trait Gauge {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(x: i32) -> bool;
 
-    #[thrust_macros::ensures(Self::invariant(result))]
+    #[ensures(Self::invariant(result))]
     fn update(&mut self) -> i32;
 
     fn run(&mut self) -> i32 {
@@ -36,7 +37,7 @@ impl Model for Counter {
 }
 
 impl Gauge for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(x: i32) -> bool {
         x >= 0
     }

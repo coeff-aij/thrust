@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(PartialEq)]
 enum E {
@@ -11,8 +12,8 @@ impl Model for E {
     type Ty = E;
 }
 
-#[thrust_macros::requires(x == E::A(1) && y == E::B)]
-#[thrust_macros::ensures(true)]
+#[requires(x == E::A(1) && y == E::B)]
+#[ensures(true)]
 fn check(x: E, y: E) {
     assert!(x != y);
 }

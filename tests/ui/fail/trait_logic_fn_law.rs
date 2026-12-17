@@ -2,6 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{context, ensures, law, logic, requires};
 use thrust_models::model::Int;
 use thrust_models::Model;
 
@@ -13,12 +14,12 @@ trait Ix: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::ix(*x) == Self::ix(*y))]
-    #[thrust_macros::ensures(*x == *y)]
+    #[law]
+    #[requires(Self::ix(*x) == Self::ix(*y))]
+    #[ensures(*x == *y)]
     fn ix_injective(x: &Self, y: &Self);
 }
 
@@ -30,7 +31,7 @@ impl Model for A {
 }
 
 impl Ix for A {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int {
         self.0
     }
@@ -46,7 +47,7 @@ impl Model for B {
 }
 
 impl Ix for B {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int {
         self.0 * self.0
     }
@@ -54,9 +55,9 @@ impl Ix for B {
     fn ix_injective(x: &B, y: &B) {}
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::ix(*x) == T::ix(*y))]
-#[thrust_macros::ensures(*x == *y)]
+#[context]
+#[requires(T::ix(*x) == T::ix(*y))]
+#[ensures(*x == *y)]
 fn equal_by_ix<T: Ix>(x: &T, y: &T)
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,

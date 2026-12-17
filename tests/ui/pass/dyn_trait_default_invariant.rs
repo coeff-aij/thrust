@@ -6,14 +6,15 @@
 // contract there ensures the invariant of `&mut self`'s final value, which later calls through
 // the trait object assume. `get`, which the trait gives no contract, can be called through the
 // trait object only by code Thrust does not analyze, under the invariant, and changes nothing.
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
     fn get(&self) -> u32;
 
-    #[thrust_macros::ensures(true)]
+    #[ensures(true)]
     fn reset(&mut self) {}
 
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -26,7 +27,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

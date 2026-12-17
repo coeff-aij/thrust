@@ -4,14 +4,16 @@
 // Rejected, not Unsat. A raw SMT-LIB2 predicate names the derived predicate's symbol, as a dumped
 // query shows it; a raw body is not read, so with a derived predicate in the crate it is taken to
 // depend on it, and a trusted contract that mentions it is rejected.
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
+use thrust_models::model::Int;
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -24,7 +26,7 @@ impl Model for Small {
     type Ty = Small;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Small {
     type Item = isize;
 
@@ -40,14 +42,14 @@ impl Iter for Small {
 }
 
 #[thrust::predicate]
-fn raw_bounded(s: Small, k: thrust_models::model::Int) -> bool {
+fn raw_bounded(s: Small, k: Int) -> bool {
     "(or (not (p_produces_144ae5f3420dedf265205d4ac5b068ff<Tuple<Box<Int>>> s k)) (< k 5))";
     true
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(raw_bounded(*r, k))]
+#[requires(true)]
+#[ensures(raw_bounded(*r, k))]
 fn below_five(r: &Small, k: isize) {} //~ ERROR: assumed without being checked against a body
 
 fn main() {

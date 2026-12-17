@@ -5,14 +5,15 @@
 // `g`'s `ensures` has `produces` negated, and `main` assumes it after the call. The assumption
 // is proven in the system, by `g`'s body, of the relation the solver picks; that relation
 // contains the least one, so the negated fact holds of the least one too. Accepted.
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -26,7 +27,7 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Range {
     type Item = isize;
 
@@ -41,8 +42,8 @@ impl Iter for Range {
     }
 }
 
-#[thrust_macros::requires((*r).start >= 0)]
-#[thrust_macros::ensures(!Range::produces(*r, k) || k >= 0)]
+#[requires((*r).start >= 0)]
+#[ensures(Range::produces(*r, k) ==> k >= 0)]
 fn g(r: &Range, k: isize) {}
 
 fn main() {

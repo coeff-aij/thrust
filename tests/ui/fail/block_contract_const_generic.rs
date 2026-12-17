@@ -2,8 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A function with a const generic parameter does not take a block contract yet; the error says so.
-#[thrust_macros::requires(x == 0 && N == 3)]
-#[thrust_macros::ensures(result == 3)]
+use thrust_macros::{ensures, requires};
+#[requires(x == 0 && N == 3)]
+#[ensures(result == 3)]
 fn add_n<const N: usize>(mut x: usize) -> usize {
     thrust_macros::block_contract!(
         |mut x: usize| -> ()

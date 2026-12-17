@@ -5,20 +5,21 @@
 // The twin of `fail/traits/law_proof_self_call.rs`: an impl for a type that wraps a type
 // parameter proves a law by the law at that parameter.
 
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::Model;
 
 trait Tagged
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn small(self) -> bool {
         true
     }
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::small(*a) && *a == *b)]
+    #[law]
+    #[requires(true)]
+    #[ensures(Self::small(*a) && *a == *b)]
     fn all_small(a: &Self, b: &Self) {}
 }
 
@@ -33,16 +34,16 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = Wrap<T::Ty>;
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Tagged> Tagged for Wrap<T> {
     fn all_small(a: &Wrap<T>, b: &Wrap<T>) {
         <T as Tagged>::all_small(&a.0, &b.0)
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::small(*a))]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(T::small(*a))]
+#[ensures(true)]
 fn f<T: Tagged + PartialEq>(a: &T, b: &T) {
     assert!(*a == *b);
 }

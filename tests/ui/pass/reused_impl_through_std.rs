@@ -4,6 +4,7 @@
 
 // The twin of `fail/reused_impl_through_std.rs`: `Wrapper`'s `deref` accepts any value, as `W`'s
 // generic `clone` assumes of `F`'s.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Deref;
 
@@ -24,8 +25,8 @@ impl Deref for Wrapper {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*result == (*w).0)]
+#[requires(true)]
+#[ensures(*result == (*w).0)]
 fn _extern_spec_wrapper_deref(w: &Wrapper) -> &u64 {
     <Wrapper as Deref>::deref(w)
 }

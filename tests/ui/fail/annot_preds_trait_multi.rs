@@ -1,14 +1,15 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 trait Double {
     // Support annotations in trait definitions
-    #[thrust_macros::predicate]
+    #[predicate]
     fn is_double(self, doubled: Self) -> bool;
 
     // This annotations are applied to all implementors of the `Double` trait.
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::is_double(*self, !self))]
+    #[requires(true)]
+    #[ensures(Self::is_double(*self, !self))]
     fn double(&mut self);
 }
 
@@ -22,7 +23,7 @@ impl Model for A {
 }
 
 impl Double for A {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn is_double(self, doubled: Self) -> bool {
         self.x * 2 == doubled.x
     }
@@ -44,7 +45,7 @@ impl Model for B {
 
 impl Double for B {
     // self.x * 3 (this isn't actually doubled!) does not comply with the trait.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn is_double(self, doubled: Self) -> bool {
         self.x * 3 == doubled.x && self.y * 2 == doubled.y
     }

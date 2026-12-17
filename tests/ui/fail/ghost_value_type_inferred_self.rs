@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // Twin of the `Counter::record` of `pass/ghost_value_type_inferred.rs`: the pushed value is wrong.
 
+use thrust_macros::{ensures, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
@@ -16,8 +17,8 @@ impl thrust_models::Model for Counter {
 }
 
 impl Counter {
-    #[thrust_macros::requires((*self).1.len() == (*self).0)]
-    #[thrust_macros::ensures((!self).1.len() == (!self).0)]
+    #[requires((*self).1.len() == (*self).0)]
+    #[ensures((!self).1.len() == (!self).0)]
     fn record(&mut self, x: i64) {
         self.count += 1;
         let pushed: Ghost<Seq<Int>> = thrust_macros::ghost!(|self: &mut Self| (*self).1);

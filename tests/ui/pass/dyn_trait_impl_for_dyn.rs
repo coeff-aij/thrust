@@ -4,14 +4,15 @@
 
 // An impl for a trait object (`impl Describe for dyn Shape`) is an ordinary impl, checked at
 // `Self = dyn Shape`; a call to it is a static call, not one through the vtable.
+use thrust_macros::ensures;
 use thrust_models::Model;
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
 trait Describe {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn describe(&self) -> u32;
 }
 

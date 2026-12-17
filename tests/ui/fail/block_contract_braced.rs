@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::block_contract;
 #[thrust::trusted]
 #[thrust::callable]
 fn rand() -> i64 {
@@ -10,7 +11,7 @@ fn rand() -> i64 {
 fn main() {
     let n = rand();
     let mut x = n;
-    let y = thrust_macros::block_contract!(
+    let y = block_contract!(
         |mut x: i64| -> i64
         ensures(result == x && result >= 0),
         {

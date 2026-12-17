@@ -2,8 +2,9 @@
 
 // A quantified use takes a lemma's contract, which only a lemma's verified body establishes.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(false)]
+use thrust_macros::{ensures, lemma, requires};
+#[requires(true)]
+#[ensures(false)]
 fn helper(_n: usize) {
     loop {}
 }
@@ -13,24 +14,24 @@ fn uses_helper() {
 }
 
 // Used at every value of its parameter in its own body, a lemma would prove itself.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(false)]
+#[lemma]
+#[requires(true)]
+#[ensures(false)]
 fn circular(_n: usize) {
     thrust_macros::use_lemma!(forall(|m: usize| circular(m))); //~ ERROR: a lemma cannot use itself in `use_lemma!(forall(..))`
 }
 
 // Nor through another lemma: a quantified use is a call for the check of cycles.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(false)]
+#[lemma]
+#[requires(true)]
+#[ensures(false)]
 fn ping(_n: usize) {
     thrust_macros::use_lemma!(forall(|m: usize| pong(m)));
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(false)]
+#[lemma]
+#[requires(true)]
+#[ensures(false)]
 fn pong(_n: usize) {
     thrust_macros::use_lemma!(forall(|m: usize| ping(m))); //~ ERROR: mutual recursion between lemmas is not supported
 }

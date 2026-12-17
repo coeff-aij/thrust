@@ -3,11 +3,12 @@
 
 // Rejected, not Unsat. As `via_trusted`, through a trait method called at a type parameter whose
 // impl at `Small` is trusted.
+use thrust_macros::{context, predicate};
 use thrust_models::{forall, Model};
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
     #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
@@ -23,7 +24,7 @@ impl Model for Small {
     type Ty = Small;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Small {
     type Item = isize;
 

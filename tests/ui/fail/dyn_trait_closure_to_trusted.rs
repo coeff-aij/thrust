@@ -5,6 +5,7 @@
 // A closure behind a trait object handed to code Thrust does not analyze, through a blanket impl
 // whose method the trait gives no contract: the closure must accept every argument.
 
+use thrust_macros::{ensures, requires};
 trait Call {
     fn call(&self, x: &i64) -> bool;
 }
@@ -16,8 +17,8 @@ impl<F: Fn(&i64) -> bool> Call for F {
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn run(c: &dyn Call) -> bool {
     c.call(&100)
 }

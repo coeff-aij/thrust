@@ -4,8 +4,9 @@
 
 // std's `sum` runs the closure `map` holds on every item of the slice, so its precondition must
 // hold of each: here nothing bounds the items.
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(true)]
 fn small(v: &[u64]) -> usize {
     v.iter().map(|w| { assert!(*w < 10); 1usize }).sum()
 }

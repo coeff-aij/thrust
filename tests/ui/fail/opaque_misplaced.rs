@@ -9,7 +9,8 @@ mod plain {
 }
 
 mod with_opaque {
-    #[thrust_macros::predicate]
+    use thrust_macros::predicate;
+    #[predicate]
     #[thrust::opaque]
     pub fn small(x: i64) -> bool {
         x < 10
@@ -24,12 +25,13 @@ mod with_opaque {
 }
 
 mod other {
+    use thrust_macros::predicate;
     #[thrust::reveal]
     pub fn reveals_nothing(x: i64) -> i64 { //~ ERROR: this module has none
         x
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     pub fn transparent(x: i64) -> bool {
         x > 0
     }
@@ -66,7 +68,8 @@ mod other {
 }
 
 mod hidden {
-    #[thrust_macros::predicate]
+    use thrust_macros::predicate;
+    #[predicate]
     #[thrust::opaque]
     fn secret(x: i64) -> bool {
         x > 0

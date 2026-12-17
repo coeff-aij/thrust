@@ -4,20 +4,21 @@
 
 // A trait object of a trait with a law is rejected, as Creusot rejects it (`unsound_dyn`):
 // `dyn Level` implements `Level`, but no impl proves the law of it.
+use thrust_macros::{ensures, law, predicate};
 use thrust_models::Model;
 trait Level {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool
     where
         Self: Sized;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::ok(*a))]
+    #[law]
+    #[ensures(Self::ok(*a))]
     fn always_ok(a: &Self)
     where
         Self: Sized;
 
-    #[thrust_macros::ensures(result >= 1)]
+    #[ensures(result >= 1)]
     fn level(&self) -> u32;
 }
 
@@ -28,7 +29,7 @@ impl Model for A {
 }
 
 impl Level for A {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         true
     }
@@ -40,7 +41,7 @@ impl Level for A {
     }
 }
 
-#[thrust_macros::ensures(result >= 1)]
+#[ensures(result >= 1)]
 fn level_of(s: &dyn Level) -> u32 {
     s.level()
 }

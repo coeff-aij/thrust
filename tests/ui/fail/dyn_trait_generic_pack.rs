@@ -4,9 +4,10 @@
 
 // `pack` is analyzed at `T = C`, where packing requires `C`'s invariant, which `C { n: 1 }` breaks:
 // `bump` would return 1000.
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -19,7 +20,7 @@ impl Model for C {
 }
 
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }

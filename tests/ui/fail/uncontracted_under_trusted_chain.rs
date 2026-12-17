@@ -4,20 +4,21 @@
 // `t` states the `pre!` of `g`, but no analyzed call discharges it: only the trusted `u` calls
 // `t`. So `g` must accept every argument.
 
+use thrust_macros::{ensures, requires};
 fn g(x: i32) {
     assert!(x > 0)
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(thrust_macros::pre!(g(x)))]
-#[thrust_macros::ensures(true)]
+#[requires(thrust_macros::pre!(g(x)))]
+#[ensures(true)]
 fn t(x: i32) {
     g(x)
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn u() {
     t(0)
 }

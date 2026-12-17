@@ -71,6 +71,7 @@ fn desugar_loop(
         .map_while(|stmt| invariant_params(stmt, label_name))
         .collect();
     let (invariants, rest) = stmts.split_at(leading.len());
+    let reads_history = invariants.iter().any(reads_history);
     let mut params: Vec<_> = leading.into_iter().flatten().collect();
 
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -93,9 +94,10 @@ fn desugar_loop(
             &mut rest, label_name, &renames,
         ));
     }
-    let names_history = params
-        .iter()
-        .any(|(name, _)| name == "iter_old" || name == "produced");
+    let names_history = reads_history
+        || params
+            .iter()
+            .any(|(name, _)| name == "iter_old" || name == "produced");
     let iter_checks = type_checks(&params, "iter", &iter);
 
     let syn::ExprForLoop {
@@ -383,6 +385,27 @@ fn rename_tokens(tokens: TokenStream, renames: &[(&str, &Ident)]) -> TokenStream
         renamed.push(token);
     }
     renamed.into_iter().collect()
+}
+
+/// Whether `stmt`, an invariant macro, reads `iter_old` or `produced` in its formula, also
+/// without a binder for it, which `#[thrust_macros::context]` then fills from the ghost's
+/// declaration.
+fn reads_history(stmt: &syn::Stmt) -> bool {
+    let mac = match stmt {
+        syn::Stmt::Macro(stmt) => &stmt.mac,
+        syn::Stmt::Expr(syn::Expr::Macro(expr), _) => &expr.mac,
+        _ => return false,
+    };
+    let tokens: Vec<TokenTree> = mac.tokens.clone().into_iter().collect();
+    let bars = crate::formula_free_names::binder_bars(&tokens);
+    crate::formula_free_names::formula_free_names(crate::formula_free_names::formula_tokens(
+        &tokens, bars,
+    ))
+    .is_some_and(|free| {
+        free.vars
+            .iter()
+            .any(|var| var == "iter_old" || var == "produced")
+    })
 }
 
 /// The typed parameters of `stmt` when it is an `invariant!(|..| ..)` or a `partial_invariant!`.

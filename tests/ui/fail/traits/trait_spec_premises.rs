@@ -3,6 +3,7 @@
 // Rejected, not Unsat. `make` calls `Bag::from_iter` at its type parameter `J` without the spec
 // bounds of `FromIterator::from_iter`'s specification, which `Bag`'s impl takes as premises.
 
+use thrust_macros::predicate;
 use thrust_models::{Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Good;
@@ -20,17 +21,17 @@ impl Iterator for Good {
 }
 
 impl IteratorSpec for Good {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }
@@ -62,7 +63,7 @@ impl FromIterator<i64> for Bag {
 }
 
 impl FromIteratorSpec<i64> for Bag {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn from_iter_post(prod: Vec<i64>, res: Self) -> bool {
         res.0 == prod
     }

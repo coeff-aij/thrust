@@ -4,8 +4,9 @@
 
 // `Take::fold` over a `TrustedRandomAccess` `Skip` reads its size, 0 here, and takes nothing
 // from the inner iterator: the closure, which never returns on 0, is not run.
+use thrust_macros::closure;
 fn main() {
-    let f = thrust_macros::closure!(
+    let f = closure!(
         requires(true),
         ensures(x != 0 && result == x),
         |x: i64| -> i64 { if x == 0 { loop {} } x },

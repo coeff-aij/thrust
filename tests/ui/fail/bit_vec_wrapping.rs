@@ -1,5 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
+use thrust_macros::ensures;
 use thrust_models::Model;
 use thrust_models::model::BitVec;
 
@@ -11,19 +12,19 @@ impl Model for WrappingI32 {
 }
 
 #[thrust::trusted]
-#[thrust_macros::ensures(result.to_int() == x)]
+#[ensures(result.to_int() == x)]
 fn wrap(x: i32) -> WrappingI32 {
     WrappingI32(x)
 }
 
 #[thrust::trusted]
-#[thrust_macros::ensures(result == x + y)]
+#[ensures(result == x + y)]
 fn add(x: WrappingI32, y: WrappingI32) -> WrappingI32 {
     WrappingI32(x.0.wrapping_add(y.0))
 }
 
 #[thrust::trusted]
-#[thrust_macros::ensures(result == (x < y))]
+#[ensures(result == (x < y))]
 fn lt(x: WrappingI32, y: WrappingI32) -> bool {
     x.0 < y.0
 }
