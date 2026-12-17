@@ -2878,6 +2878,30 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self
     }
 
+    /// Reads an extern spec at the parameters of the function it specifies: each of its own
+    /// parameters becomes the target's parameter its tail call passes it as
+    /// ([`analyze::extern_spec::bind_spec_args`] at the target's identity arguments), so that its
+    /// contract is stated over the target's generics, against which its owner `owner_fn_id` reads
+    /// a parameter's index, rather than by position (a lifetime of the target's impl is no
+    /// generic of a free-function spec when only its parameter types name it). A def that is no
+    /// extern spec, or a spec whose tail call fixes some of the target's parameters, is left at
+    /// its own arguments.
+    pub fn read_at_target_params(&mut self) -> &mut Self {
+        let Some(target_args) = self.owner_fn_id_args else {
+            return self;
+        };
+        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, self.owner_fn_id);
+        let Some(args) = analyze::extern_spec::bind_spec_args(
+            self.tcx,
+            self.local_def_id,
+            target_args,
+            identity,
+        ) else {
+            return self;
+        };
+        self.generic_args(args)
+    }
+
     pub fn generic_args(&mut self, generic_args: mir_ty::GenericArgsRef<'tcx>) -> &mut Self {
         use mir_ty::TypeVisitableExt as _;
 
