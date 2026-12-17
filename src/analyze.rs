@@ -457,6 +457,9 @@ struct GenericDefTy<'tcx> {
     // The target's generic arguments at the spec's own tail call, as in `DeferredDefTy` (`None`
     // when this def is registered under its own def_id).
     target_args: Option<mir_ty::GenericArgsRef<'tcx>>,
+    // Whether the target takes ghost const arguments, which its spec's tail call may fix or
+    // repeat (see `extern_spec::bind_spec_args_of_ghost_const_target`).
+    target_takes_ghost_consts: bool,
 }
 
 impl<'tcx> GenericDefTy<'tcx> {
@@ -464,17 +467,28 @@ impl<'tcx> GenericDefTy<'tcx> {
     /// parameters bound by its tail call, so that a parameter is found by the target parameter
     /// it is passed as, not by its position (a lifetime of the target's impl is no generic of a
     /// free-function spec when only its parameter types name it). A def registered under its
-    /// own def_id, or a spec its tail call does not bind, is read at `call_args`.
+    /// own def_id is read at `call_args`. A spec is registered as the generic def only when its
+    /// tail call binds at the target's own parameters (`is_narrower_local_spec`), so a call it
+    /// does not bind is a defect, not a call to read positionally.
     fn spec_args(
         &self,
         tcx: TyCtxt<'tcx>,
         call_args: mir_ty::GenericArgsRef<'tcx>,
     ) -> mir_ty::GenericArgsRef<'tcx> {
-        self.target_args
-            .and_then(|target_args| {
-                extern_spec::bind_spec_args(tcx, self.local_def_id, target_args, call_args)
-            })
-            .unwrap_or(call_args)
+        let Some(target_args) = self.target_args else {
+            return call_args;
+        };
+        let bind = if self.target_takes_ghost_consts {
+            extern_spec::bind_spec_args_of_ghost_const_target
+        } else {
+            extern_spec::bind_spec_args
+        };
+        bind(tcx, self.local_def_id, target_args, call_args).unwrap_or_else(|| {
+            tcx.dcx().span_fatal(
+                tcx.def_span(self.local_def_id),
+                "the extern spec does not bind the arguments of a call of its target",
+            )
+        })
     }
 }
 
@@ -1770,6 +1784,7 @@ impl<'tcx> Analyzer<'tcx> {
         local_def_id: LocalDefId,
         target_args: Option<mir_ty::GenericArgsRef<'tcx>>,
         rty: Option<rty::RefinedType>,
+        target_takes_ghost_consts: bool,
     ) {
         tracing::info!(?target_def_id, ?local_def_id, ?rty, "register_generic_def");
         self.reject_second_contract(target_def_id, local_def_id);
@@ -1780,6 +1795,7 @@ impl<'tcx> Analyzer<'tcx> {
                 local_def_id,
                 cache: Rc::new(RefCell::new(HashMap::new())),
                 target_args,
+                target_takes_ghost_consts,
             }),
         );
     }

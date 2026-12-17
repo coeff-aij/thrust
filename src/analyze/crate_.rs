@@ -455,8 +455,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // root), and a call would take the contract with nothing checking the body against it.
             if trusted_derive {
                 let expected = analyzer.expected_ty();
-                self.ctx
-                    .register_generic_def(owner_fn_id, local_def_id, None, Some(expected));
+                self.ctx.register_generic_def(
+                    owner_fn_id,
+                    local_def_id,
+                    None,
+                    Some(expected),
+                    false,
+                );
             } else if owner_fn_id.as_local().is_none_or(|def_id| {
                 self.skip_analysis.contains(&def_id) || !self.tcx.is_mir_available(def_id)
             }) {
@@ -498,6 +503,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     local_def_id,
                     owner_fn_id_args,
                     Some(expected),
+                    targets_ghost_consts,
                 );
                 if too {
                     self.ctx.analyze_per_instance_too(owner_fn_id);
@@ -1781,7 +1787,9 @@ fn has_type_or_const_args(args: mir_ty::GenericArgsRef<'_>) -> bool {
 /// arguments (a trait method, an impl of one, a closure; for a function that takes them, a fixed
 /// const argument is a premise of the contract instead), or bounds an associated type the target
 /// leaves free (`R: IntoSliceIdx<I, [T], Output = usize>` where the target has `R:
-/// IntoSliceIdx<I, [T]>`). The spec `requires`/`ensures` generate for a function repeats its
+/// IntoSliceIdx<I, [T]>`), or passes its tail call's arguments in a way that does not bind to the
+/// target's own parameters (a spec parameter repeated, `f::<T, T>`: its contract holds for `A = B`
+/// only). The spec `requires`/`ensures` generate for a function repeats its
 /// bounds, so it covers all of it.
 fn is_narrower_local_spec<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -1804,6 +1812,15 @@ fn is_narrower_local_spec<'tcx>(
                 .consts()
                 .any(|ct| !matches!(ct.kind(), mir_ty::ConstKind::Param(_))));
     if fixes_an_arg {
+        return true;
+    }
+    let identity = mir_ty::GenericArgs::identity_for_item(tcx, target);
+    let bind = if target_takes_ghost_consts {
+        analyze::extern_spec::bind_spec_args_of_ghost_const_target
+    } else {
+        analyze::extern_spec::bind_spec_args
+    };
+    if bind(tcx, local_def_id, target_args, identity).is_none() {
         return true;
     }
     let target_projections: Vec<_> = tcx

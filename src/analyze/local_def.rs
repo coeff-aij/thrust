@@ -2891,13 +2891,17 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return self;
         };
         let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, self.owner_fn_id);
-        let Some(args) = analyze::extern_spec::bind_spec_args(
-            self.tcx,
-            self.local_def_id,
-            target_args,
-            identity,
-        ) else {
-            return self;
+        let bind = if self.targets_ghost_consts() {
+            analyze::extern_spec::bind_spec_args_of_ghost_const_target
+        } else {
+            analyze::extern_spec::bind_spec_args
+        };
+        let Some(args) = bind(self.tcx, self.local_def_id, target_args, identity) else {
+            // `is_narrower_local_spec` sends a spec that does not bind here to the deferred path.
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(self.local_def_id),
+                "the extern spec's tail call does not bind the target's parameters",
+            )
         };
         self.generic_args(args)
     }
