@@ -2166,7 +2166,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     return fn_ty;
                 }
                 if self.analyzer.trait_contract_promised(def_id) {
-                    self.analyzer.report_missed_trait_contract(span, def_id);
+                    self.analyzer.bug_missed_trait_contract(span, def_id);
                 }
             }
             return if names_precondition {
@@ -2176,8 +2176,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     generic_args,
                 )
             } else {
-                self.analyzer
-                    .unspecified_trait_method_ty(&self.type_builder, def_id, generic_args)
+                self.type_builder
+                    .build_unspecified_method_type(def_id, generic_args)
             };
         };
         let fn_ty = self

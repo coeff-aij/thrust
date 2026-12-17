@@ -2559,7 +2559,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     None => {
                         if self.ctx.trait_contract_promised(def_id) {
                             self.ctx
-                                .report_missed_trait_contract(self.call_span(def_id), def_id);
+                                .bug_missed_trait_contract(self.call_span(def_id), def_id);
                         }
                         tracing::debug!(?def_id, ?args, "using abstract trait method type");
                         self.abstract_callable_ty(def_id, args)
