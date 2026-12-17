@@ -456,7 +456,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             if trusted_derive {
                 let expected = analyzer.expected_ty();
                 self.ctx
-                    .register_generic_def(owner_fn_id, local_def_id, Some(expected));
+                    .register_generic_def(owner_fn_id, local_def_id, None, Some(expected));
             } else if owner_fn_id.as_local().is_none_or(|def_id| {
                 self.skip_analysis.contains(&def_id) || !self.tcx.is_mir_available(def_id)
             }) {
@@ -490,9 +490,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 // also verified once over the type parameters, as in any other crate, so that a
                 // generic function no call reaches is still checked against it.
                 let too = per_instance_too && !analyzer.is_crate_destructor();
-                let expected = expected.unwrap_or_else(|| analyzer.expected_ty());
-                self.ctx
-                    .register_generic_def(owner_fn_id, local_def_id, Some(expected));
+                // An extern spec's contract is the target's, stated over the target's parameters.
+                let expected =
+                    expected.unwrap_or_else(|| analyzer.read_at_target_params().expected_ty());
+                self.ctx.register_generic_def(
+                    owner_fn_id,
+                    local_def_id,
+                    owner_fn_id_args,
+                    Some(expected),
+                );
                 if too {
                     self.ctx.analyze_per_instance_too(owner_fn_id);
                 }
