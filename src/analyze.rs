@@ -2548,7 +2548,7 @@ impl<'tcx> Analyzer<'tcx> {
         let body_unanalyzed = !deferred_ty_mode.is_some_and(|mode| mode.should_analyze())
             || (is_generic && !self.per_instance_too.contains(&def_id));
         if def_use.runs_body(self.tcx, def_id) && body_unanalyzed {
-            self.stop_promised_invariant(def_id, local_def_id, spec_args, caller_def_id);
+            self.stop_promised_invariant(def_id, call_args, local_def_id, spec_args, caller_def_id);
         }
         if let Some(rty) = instantiated_ty_cache.borrow().get(&key) {
             return Some(rty.clone());
