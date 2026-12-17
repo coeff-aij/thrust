@@ -1,4 +1,4 @@
-//@error-in-other-file: has no specification at these arguments
+//@error-in-other-file: its extern spec covers only the instances its tail call names
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 

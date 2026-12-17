@@ -2654,9 +2654,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         caller_def_id: DefId,
     ) -> ! {
         self.tcx.dcx().fatal(format!(
-            "`{}`, called in `{}`, has no specification at these arguments: an extern spec that \
-             fixes a type or const argument or bounds an associated type covers only those \
-             instances, and a call at a type or const parameter is not one of them",
+            "`{}`, called in `{}`, has no specification at these arguments: its extern spec \
+             covers only the instances its tail call names (a fixed or repeated argument, as in \
+             `f::<T, T>`, which covers the calls whose two arguments are equal, or a bounded \
+             associated type), and this call is not one of them",
             self.tcx.def_path_str_with_args(def_id, args),
             self.tcx.def_path_str(caller_def_id),
         ))

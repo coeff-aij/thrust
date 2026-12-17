@@ -1815,12 +1815,15 @@ fn is_narrower_local_spec<'tcx>(
         return true;
     }
     let identity = mir_ty::GenericArgs::identity_for_item(tcx, target);
-    let bind = if target_takes_ghost_consts {
-        analyze::extern_spec::bind_spec_args_of_ghost_const_target
-    } else {
-        analyze::extern_spec::bind_spec_args
-    };
-    if bind(tcx, local_def_id, target_args, identity).is_none() {
+    if analyze::extern_spec::bind_spec_args_of_target(
+        tcx,
+        local_def_id,
+        target_args,
+        identity,
+        target_takes_ghost_consts,
+    )
+    .is_none()
+    {
         return true;
     }
     let target_projections: Vec<_> = tcx

@@ -58,16 +58,24 @@ pub(super) fn bind_spec_args<'tcx>(
     bind_args(tcx, spec_def_id, target_args, generic_args, false)
 }
 
-/// [`bind_spec_args`] for the spec of a target that takes ghost const arguments: a const argument
-/// the spec's tail call repeats or fixes is a premise of the contract there (`GhostTie`), not a
-/// condition on the instance, so a const that does not match is left out of the binding.
-pub(super) fn bind_spec_args_of_ghost_const_target<'tcx>(
+/// [`bind_spec_args`] for a spec of a target that may take ghost const arguments: a const
+/// argument the spec's tail call repeats or fixes is a premise of the contract there
+/// (`GhostTie`), not a condition on the instance, so a const that does not match is left out of
+/// the binding.
+pub(super) fn bind_spec_args_of_target<'tcx>(
     tcx: TyCtxt<'tcx>,
     spec_def_id: LocalDefId,
     target_args: mir_ty::GenericArgsRef<'tcx>,
     generic_args: mir_ty::GenericArgsRef<'tcx>,
+    target_takes_ghost_consts: bool,
 ) -> Option<mir_ty::GenericArgsRef<'tcx>> {
-    bind_args(tcx, spec_def_id, target_args, generic_args, true)
+    bind_args(
+        tcx,
+        spec_def_id,
+        target_args,
+        generic_args,
+        target_takes_ghost_consts,
+    )
 }
 
 fn bind_args<'tcx>(

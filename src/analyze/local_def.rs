@@ -2884,19 +2884,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// contract is stated over the target's generics, against which its owner `owner_fn_id` reads
     /// a parameter's index, rather than by position (a lifetime of the target's impl is no
     /// generic of a free-function spec when only its parameter types name it). A def that is no
-    /// extern spec, or a spec whose tail call fixes some of the target's parameters, is left at
-    /// its own arguments.
+    /// extern spec is left at its own arguments. A spec whose tail call does not bind the
+    /// target's parameters (a fixed or repeated argument) is never read here: it is a narrower
+    /// spec (`is_narrower_local_spec`), and reaching here with one is fatal.
     pub fn read_at_target_params(&mut self) -> &mut Self {
         let Some(target_args) = self.owner_fn_id_args else {
             return self;
         };
         let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, self.owner_fn_id);
-        let bind = if self.targets_ghost_consts() {
-            analyze::extern_spec::bind_spec_args_of_ghost_const_target
-        } else {
-            analyze::extern_spec::bind_spec_args
-        };
-        let Some(args) = bind(self.tcx, self.local_def_id, target_args, identity) else {
+        let Some(args) = analyze::extern_spec::bind_spec_args_of_target(
+            self.tcx,
+            self.local_def_id,
+            target_args,
+            identity,
+            self.targets_ghost_consts(),
+        ) else {
             // `is_narrower_local_spec` sends a spec that does not bind here to the deferred path.
             self.tcx.dcx().span_fatal(
                 self.tcx.def_span(self.local_def_id),

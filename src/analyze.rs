@@ -458,7 +458,7 @@ struct GenericDefTy<'tcx> {
     // when this def is registered under its own def_id).
     target_args: Option<mir_ty::GenericArgsRef<'tcx>>,
     // Whether the target takes ghost const arguments, which its spec's tail call may fix or
-    // repeat (see `extern_spec::bind_spec_args_of_ghost_const_target`).
+    // repeat (see `extern_spec::bind_spec_args_of_target`).
     target_takes_ghost_consts: bool,
 }
 
@@ -478,15 +478,17 @@ impl<'tcx> GenericDefTy<'tcx> {
         let Some(target_args) = self.target_args else {
             return call_args;
         };
-        let bind = if self.target_takes_ghost_consts {
-            extern_spec::bind_spec_args_of_ghost_const_target
-        } else {
-            extern_spec::bind_spec_args
-        };
-        bind(tcx, self.local_def_id, target_args, call_args).unwrap_or_else(|| {
+        extern_spec::bind_spec_args_of_target(
+            tcx,
+            self.local_def_id,
+            target_args,
+            call_args,
+            self.target_takes_ghost_consts,
+        )
+        .unwrap_or_else(|| {
             tcx.dcx().span_fatal(
                 tcx.def_span(self.local_def_id),
-                "the extern spec does not bind the arguments of a call of its target",
+                "the extern spec's tail call does not bind the target's parameters",
             )
         })
     }
