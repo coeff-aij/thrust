@@ -1,11 +1,13 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-// wrong twin: the host's local const K = 1 shadows the module's K = 2; the hoisted fn sees K = 2.
+// The host's local `const K = 1` shadows the module's `K = 2`, for the block in place and for the
+// copy nested in the host alike, so the contract written for the module's `K` does not hold.
 const K: i64 = 2;
 
 #[thrust_macros::context]
 #[thrust_macros::ensures(result == x + 2)]
 fn host(x: i64) -> i64 {
-    const K: i64 = 1; //~ ERROR: has an item statement
+    const K: i64 = 1;
     thrust_macros::block_contract!(
         |x: i64| -> i64 requires(true), ensures(result == x + 2), { x + K }
     )

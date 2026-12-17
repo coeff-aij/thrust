@@ -17,19 +17,55 @@ use crate::{apit, fn_outer_item::FnOuterItem, FormulaFnTypeLowering};
 
 pub fn expand_predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = TokenStream2::from(attr);
-    let derived = !attr.is_empty();
-    if derived && attr.to_string() != "derived" {
-        return syn::Error::new_spanned(attr, "expected `derived` or no argument")
-            .to_compile_error()
-            .into();
+    let form = match attr.to_string().as_str() {
+        "" => PredicateForm::Defined,
+        "derived" => PredicateForm::Derived,
+        "inline" => PredicateForm::Inline,
+        _ => {
+            return syn::Error::new_spanned(attr, "expected `derived`, `inline` or no argument")
+                .to_compile_error()
+                .into()
+        }
+    };
+    if form == PredicateForm::Inline {
+        // On an error the predicate is still declared, as one without `inline`, so that its
+        // calls type-check and the error is the only one reported.
+        let func = match syn::parse::<FnItemWithSignature>(item.clone()) {
+            Ok(func) => func,
+            Err(e) => return e.to_compile_error().into(),
+        };
+        if let Some(message) = inline_predicate_error(&func) {
+            let err = syn::Error::new_spanned(&func.sig().ident, message).to_compile_error();
+            let predicate = TokenStream2::from(expand_spec_fn(
+                item,
+                SpecFnKind::Predicate,
+                PredicateForm::Defined,
+            ));
+            return quote! { #err #predicate }.into();
+        }
     }
-    expand_spec_fn(item, SpecFnKind::Predicate, derived)
+    expand_spec_fn(item, SpecFnKind::Predicate, form)
 }
 
 /// Like a predicate, but the return type is any model type: the function is callable in the
 /// term position of a specification.
-pub fn expand_logic(item: TokenStream) -> TokenStream {
-    expand_spec_fn(item, SpecFnKind::Logic, false)
+pub fn expand_logic(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = TokenStream2::from(attr);
+    if !attr.is_empty() {
+        let err = syn::Error::new_spanned(
+            attr,
+            "`logic` takes no argument; a formula expanded where it is called is a \
+             `#[thrust_macros::predicate(inline)]`",
+        )
+        .to_compile_error();
+        let logic = TokenStream2::from(expand_spec_fn(
+            item,
+            SpecFnKind::Logic,
+            PredicateForm::Defined,
+        ));
+        return quote! { #err #logic }.into();
+    }
+    expand_spec_fn(item, SpecFnKind::Logic, PredicateForm::Defined)
 }
 
 /// `#[variant(e)]` written above `#[logic]` or `#[lemma]` is moved below it, where that attribute
@@ -60,6 +96,17 @@ pub fn expand_variant(attr: TokenStream, item: TokenStream) -> TokenStream {
 enum SpecFnKind {
     Predicate,
     Logic,
+}
+
+/// The argument of `#[thrust_macros::predicate(..)]`.
+#[derive(Clone, Copy, PartialEq)]
+enum PredicateForm {
+    /// No argument: the predicate is defined by its body.
+    Defined,
+    /// `derived`: a trait predicate an impl may leave undefined.
+    Derived,
+    /// `inline`: each call in a formula stands for the body at the call's arguments.
+    Inline,
 }
 
 pub(crate) fn has_last_segment(attr: &syn::Attribute, name: &str) -> bool {
@@ -132,6 +179,23 @@ pub(crate) fn take_variant(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Optio
     Ok(variant)
 }
 
+/// Why `func` cannot be an inline predicate, if it cannot: its body is expanded at each call,
+/// so it needs a Rust body.
+fn inline_predicate_error(func: &FnItemWithSignature) -> Option<&'static str> {
+    let Some(block) = func.block() else {
+        return Some("an inline predicate needs a body");
+    };
+    if is_raw_smt2_body(block) {
+        return Some("an inline predicate's body is a Rust expression, not SMT-LIB2");
+    }
+    if func.attrs().iter().any(is_thrust_opaque) {
+        return Some(
+            "an inline predicate cannot be `#[thrust::opaque]`: its calls are replaced by its body",
+        );
+    }
+    None
+}
+
 /// Whether `attr` is `#[thrust::opaque]`.
 fn is_thrust_opaque(attr: &syn::Attribute) -> bool {
     let segments: Vec<String> = attr
@@ -143,9 +207,11 @@ fn is_thrust_opaque(attr: &syn::Attribute) -> bool {
     segments == ["thrust", "opaque"]
 }
 
-/// `derived` marks a trait predicate declared without a body as `#[thrust::derived]`.
-fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenStream {
+/// `derived` marks a trait predicate declared without a body as `#[thrust::derived]`, `inline`
+/// marks a predicate as `#[thrust::inline]`.
+fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, form: PredicateForm) -> TokenStream {
     let mut func = parse_macro_input!(item as FnItemWithSignature);
+    let derived = form == PredicateForm::Derived;
     if derived && func.block().is_some() {
         let err = syn::Error::new_spanned(
             &func.sig().ident,
@@ -154,9 +220,14 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
         .to_compile_error();
         return quote! { #err #func }.into();
     }
-    let marker = match (&kind, derived) {
-        (SpecFnKind::Predicate, false) => quote!(#[thrust::predicate]),
-        (SpecFnKind::Predicate, true) => quote!(#[thrust::predicate] #[thrust::derived]),
+    let marker = match (&kind, form) {
+        (SpecFnKind::Predicate, PredicateForm::Defined) => quote!(#[thrust::predicate]),
+        (SpecFnKind::Predicate, PredicateForm::Derived) => {
+            quote!(#[thrust::predicate] #[thrust::derived])
+        }
+        (SpecFnKind::Predicate, PredicateForm::Inline) => {
+            quote!(#[thrust::predicate] #[thrust::inline])
+        }
         (SpecFnKind::Logic, _) => quote!(#[thrust::logic]),
     };
     let variant = match take_variant(func.attrs_mut()) {

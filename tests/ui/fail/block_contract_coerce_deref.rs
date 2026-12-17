@@ -8,7 +8,7 @@ fn main() {
     let a = 0i64;
     let b = &a;
     let r = &b;
-    let v = block_contract!( //~ ERROR: is declared
+    let v = block_contract!( //~ ERROR: mismatched types
         |r: &i64| -> i64 requires(true), ensures(result == 0), { r.which() }
     );
     assert!(v == 0);
