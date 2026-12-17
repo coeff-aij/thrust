@@ -55,7 +55,10 @@ pub fn weight_of<S: IndexSeq>(ts: Seq<Int>, s: S, k: USize, x: USize) -> Int {
 /// The weighted L3: a bound one higher adds the weight of the entries at the bound.
 #[lemma]
 #[thrust_macros::variant(k)]
-#[ensures(weight_below::<S>(ts, s, k, b + 1) == weight_below::<S>(ts, s, k, b) + weight_of::<S>(ts, s, k, b))]
+#[ensures(
+    weight_below::<S>(ts, s, k, b + 1)
+        == weight_below::<S>(ts, s, k, b) + weight_of::<S>(ts, s, k, b)
+)]
 pub fn weight_l3<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
         weight_l3(ts, s, k - 1, b);
@@ -69,7 +72,7 @@ pub fn weight_l3<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usi
 #[requires(0 <= ts[x])]
 #[ensures(
     (occ::<S>(x, s, k) != 0 || weight_of::<S>(ts, s, k, x) == 0)
-        && (occ::<S>(x, s, k) > 1 || weight_of::<S>(ts, s, k, x) <= (ts)[x])
+    && (occ::<S>(x, s, k) > 1 || weight_of::<S>(ts, s, k, x) <= (ts)[x])
 )]
 pub fn weight_of_le<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, x: usize) {
     if k > 0 {
@@ -95,7 +98,9 @@ pub fn weight_l0<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usi
 #[thrust_macros::variant(b)]
 #[requires(forall(|x: USize| x < b ==> occ::<S>(x, s1, k1) + occ::<S>(x, s2, k2) <= 1))]
 #[requires(forall(|x: Int| 0 <= x && x < b ==> 0 <= (ts)[x]))]
-#[ensures(weight_below::<S>(ts, s1, k1, b) + weight_below::<S>(ts, s2, k2, b) <= weight_first(ts, b))]
+#[ensures(
+    weight_below::<S>(ts, s1, k1, b) + weight_below::<S>(ts, s2, k2, b) <= weight_first(ts, b)
+)]
 pub fn weight_l5<S: IndexSeq>(
     ts: Ghost<Seq<Int>>,
     s1: Ghost<S>,
@@ -178,7 +183,7 @@ pub fn weight_at_le_distinct<S: IndexSeq>(s: Ghost<S>, ts: Ghost<Seq<Int>>, k: u
 #[thrust_macros::variant(k)]
 #[ensures(
     (occ::<S>(x, s, k) != 0 || weight_of::<S>(ts, s, k, x) == 0)
-        && (occ::<S>(x, s, k) != 1 || weight_of::<S>(ts, s, k, x) == (ts)[x])
+    && (occ::<S>(x, s, k) != 1 || weight_of::<S>(ts, s, k, x) == (ts)[x])
 )]
 pub fn weight_of_once<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, x: usize) {
     if k > 0 {

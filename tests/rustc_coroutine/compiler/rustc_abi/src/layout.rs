@@ -1394,9 +1394,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// `F::weight_of` is the weight of the layout `F`'s `deref` returns: `weight_of` of a value is its
     /// layout's size plus twice its alignment's bytes at every layout `post!` allows (a read of a
     /// field gives such a layout, so the field's weight is that of the layout read), and is
-    /// non-negative; `F::size_of` and `F::align_of` are that layout's size and alignment. Opaque,
-    /// so that a proof that reads no weights sees one symbol: the functions that read weights
-    /// reveal it.
+    /// non-negative. Opaque, so that a proof that reads no weights sees one symbol: the functions
+    /// that read weights reveal it.
     #[predicate]
     #[thrust::opaque]
     pub(crate) fn weight_graph<
@@ -1411,7 +1410,21 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 F::weight_of(x) == pow2(q) * 2 + (**d).size.raw
             ))
         && forall(|x: <F as Model>::Ty| F::weight_of(x) >= 0)
-        && forall(|x: <F as Model>::Ty, d: &&LayoutData<FieldIdx, VariantIdx>|
+    }
+
+    /// `F::size_of` and `F::align_of` of a value are the size and alignment of the layout `F`'s
+    /// `deref` returns. Opaque and apart from `weight_graph`, as `weight_graph` is apart from
+    /// `deref_unique`, so that a proof that reads weights but no sizes does not carry these ties:
+    /// `field_size_align_is` reveals it.
+    #[predicate]
+    #[thrust::opaque]
+    pub(crate) fn size_align_graph<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >() -> bool {
+        forall(|x: <F as Model>::Ty, d: &&LayoutData<FieldIdx, VariantIdx>|
             implies(
                 thrust_macros::post!(<F as Deref>::deref(&x), d),
                 F::size_of(x) == (**d).size.raw && F::align_of(x) == (**d).align.abi
@@ -1419,7 +1432,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     }
 
     /// `F`'s `deref` is a function (`deref_unique`) and `F::weight_of` is the weight of the layout
-    /// it returns (`weight_graph`). It is a requirement on `F` that the
+    /// it returns (`weight_graph`), and `F::size_of` and `F::align_of` are its size and alignment
+    /// (`size_align_graph`). It is a requirement on `F` that the
     /// verified functions state and no root discharges, as `deref_unique` is. A real field type
     /// satisfies it: rustc's `Layout` dereferences to the interned `&LayoutData`, `weight_of` of
     /// it is the weight of that referent, a function of the field's value as `deref` is, and a
@@ -1434,6 +1448,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     >() -> bool {
         Self::deref_unique::<FieldIdx, VariantIdx, F>()
         && Self::weight_graph::<FieldIdx, VariantIdx, F>()
+        && Self::size_align_graph::<FieldIdx, VariantIdx, F>()
     }
 
     /// An invariant of the layouts rustc computes that `place_field` relies on: the size below the
@@ -1665,13 +1680,13 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     }
 
     /// `F::size_of` and `F::align_of` of the field `field` are its layout's size and alignment
-    /// (`weight_graph`).
+    /// (`size_align_graph`).
     #[lemma]
-    #[requires(Self::weight_graph::<FieldIdx, VariantIdx, F>())]
+    #[requires(Self::size_align_graph::<FieldIdx, VariantIdx, F>())]
     #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
         thrust_macros::post!(<F as Deref>::deref(field), d)
         ==> (F::size_of(*field) == (**d).size.raw && F::align_of(*field) == (**d).align.abi)))]
-    #[thrust::reveal(LayoutCalculator::weight_graph)]
+    #[thrust::reveal(LayoutCalculator::size_align_graph)]
     fn field_size_align_is<
         'a,
         FieldIdx: Idx + Model,
@@ -1954,8 +1969,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     }
 
     /// The struct's alignment: the greatest of the alignment before the fields, the fields'
-    /// (lowered by `pack`) and the `repr` alignment.
+    /// (lowered by `pack`) and the `repr` alignment. Opaque, so that a goal that only carries
+    /// `unbiased_size` or `order_size_unbiased` sees one symbol rather than the recursive
+    /// `align_max_first`: `size_unbiased_of_placed` reveals it.
     #[logic]
+    #[thrust::opaque]
     fn struct_align<
         'a,
         FieldIdx: Idx + Model,
@@ -2105,7 +2123,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         matches!(kind, StructKind::MaybeUnsized)
         || size.raw == Self::unbiased_size::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl)
     )]
-    #[thrust::reveal(LayoutCalculator::order_size_unbiased)]
+    #[thrust::reveal(LayoutCalculator::order_size_unbiased, LayoutCalculator::struct_align)]
     fn size_unbiased_of_placed<
         'a,
         FieldIdx: Idx + Model,
