@@ -481,6 +481,26 @@ struct InstantiationKey<'tcx> {
 /// arguments, and the calling function when those arguments mention its type parameters.
 type PredicateInstanceKey<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>, Option<DefId>);
 
+/// Whether the generic arguments `new` of a definition grow from its arguments `old`: they differ,
+/// and each type in `new` contains the type at the same position in `old`, while every other
+/// argument is the same.
+fn generic_args_grow_from<'tcx>(
+    new: mir_ty::GenericArgsRef<'tcx>,
+    old: mir_ty::GenericArgsRef<'tcx>,
+) -> bool {
+    new != old
+        && new.len() == old.len()
+        && new
+            .iter()
+            .zip(old.iter())
+            .all(|(new_arg, old_arg)| match new_arg.kind() {
+                mir_ty::GenericArgKind::Type(new_ty) => new_ty.walk().any(|arg| arg == old_arg),
+                mir_ty::GenericArgKind::Lifetime(_) | mir_ty::GenericArgKind::Const(_) => {
+                    new_arg == old_arg
+                }
+            })
+}
+
 /// The arguments `def_id`'s body is instantiated at, given those Thrust analyzes it at. Thrust
 /// analyzes a closure at its parent's arguments, but its body may also name the parameters rustc
 /// adds after the parent's (the kind, the signature and the upvars), as a promoted constant such
@@ -1908,6 +1928,7 @@ impl<'tcx> Analyzer<'tcx> {
             }
             return pred.clone();
         }
+        self.refuse_growing_instance(def_id, generic_args);
         let pred = chc::UserDefinedPred::new(format!(
             "{}_{}",
             refine::user_defined_pred(self.tcx, def_id),
@@ -1997,6 +2018,68 @@ impl<'tcx> Analyzer<'tcx> {
         }
         self.defining_predicates.borrow_mut().pop();
         pred
+    }
+
+    /// Refuses to define `def_id` at `generic_args` when the definition is being defined already at
+    /// type arguments that these grow from: a predicate or logic function that calls itself at
+    /// larger type arguments (`n<T>` calling `n::<Option<T>>`, an impl for `W<T>` calling
+    /// `<W<W<T>> as Tr>::a`) would otherwise be defined at ever new instances. Thrust defines one
+    /// instance per type arguments, so this polymorphic recursion is refused, as Creusot refuses a
+    /// recursive call whose type arguments are not its own, and the message names the chain of
+    /// instances, as rustc's "reached the recursion limit while instantiating" does. The growth
+    /// shows at the second instance, since the type arguments of a recursive call that grows
+    /// contain the caller's. Recursion at smaller type arguments (an impl for `Take<I>` calling
+    /// `I`'s, with `I` a `Take<J>`) and other instances of the same definition are not growth.
+    ///
+    /// Two kinds of terminating recursion are refused as well. Growth that trait dispatch ends
+    /// after a few steps (an impl for `Option<T>` calling `T`'s, whose impl for `i64` calls the
+    /// one for `Option<Option<i64>>`) is refused at its second instance. A call at an associated
+    /// type of the definition's own type argument (`p<T>` calling `p::<T::Out>`) reaches the
+    /// definition at the projection, which is not normalized and so contains the earlier
+    /// argument; the message says so rather than claiming growth.
+    fn refuse_growing_instance(&self, def_id: DefId, generic_args: mir_ty::GenericArgsRef<'tcx>) {
+        let defining = self.defining_predicates.borrow();
+        let Some(start) = defining
+            .iter()
+            .position(|(id, args, _)| *id == def_id && generic_args_grow_from(generic_args, args))
+        else {
+            return;
+        };
+        let earlier_args = defining[start].1;
+        let projections: Vec<_> = generic_args
+            .types()
+            .zip(earlier_args.types())
+            .filter(|(ty, earlier_ty)| {
+                ty != earlier_ty && matches!(ty.kind(), mir_ty::TyKind::Alias(..))
+            })
+            .collect();
+        let chain: Vec<String> = defining[start..]
+            .iter()
+            .map(|(id, args, _)| self.tcx.def_path_str_with_args(*id, args))
+            .chain(std::iter::once(
+                self.tcx.def_path_str_with_args(def_id, generic_args),
+            ))
+            .map(|instance| format!("`{instance}`"))
+            .collect();
+        let message = if projections.is_empty() {
+            "a predicate or logic function calls itself at growing type arguments, which is not supported"
+        } else {
+            "a predicate or logic function calls itself at an associated type of its own type arguments, which is not supported"
+        };
+        let mut diag = self
+            .tcx
+            .dcx()
+            .struct_span_fatal(self.tcx.def_span(def_id), message)
+            .with_note(format!(
+                "each instance is defined separately: {}",
+                chain.join(" calls ")
+            ));
+        for (projection, earlier_ty) in projections {
+            diag = diag.with_note(format!(
+                "the type argument `{projection}` is not normalized, so it is taken to contain `{earlier_ty}` and to grow"
+            ));
+        }
+        diag.emit()
     }
 
     /// The facts of `ret`, the result type of the logic function `pred`, stated of its value at its
