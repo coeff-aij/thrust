@@ -25,9 +25,7 @@ pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilde
 pub use debug::DebugInfo;
 pub use passes::{simplify_projections, unbox_formula, unbox_sort};
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
-pub(crate) use visit::{
-    map_formula_terms, walk_atom, walk_body, walk_clause, walk_sort, walk_term, VisitMut,
-};
+pub(crate) use visit::{map_formula_terms, walk_atom, walk_body, walk_clause, walk_term, VisitMut};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///

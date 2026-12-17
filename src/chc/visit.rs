@@ -1,4 +1,11 @@
 //! A walk that changes the formulas, atoms, terms and sorts of a constraint in place.
+//!
+//! The walk enters formulas, atoms' guards and arguments, terms and the sorts they carry. It does
+//! not enter an atom's predicate: a predicate holds no term, and the sorts it holds (the datatype
+//! arguments of a matcher, the sorts of a forall predicate) are `Datatype` and `Forall` sorts,
+//! which a type-parameter substitution leaves (`Sort::Param` is never constructed: a type
+//! parameter's sort is `Sort::Forall`) and which no term rewrite reads. A walk that
+//! changes a predicate overrides `visit_atom` and handles `atom.pred` itself, as `Unbox` does.
 
 use super::{Atom, Body, Clause, Formula, Sort, Term, TermVarIdx};
 
@@ -41,7 +48,7 @@ where
     }
 }
 
-/// The guard, then the arguments in order. The predicate is not entered.
+/// The guard, then the arguments in order. The predicate is not entered (see the module doc).
 pub(crate) fn walk_atom<V, W>(visitor: &mut W, atom: &mut Atom<V>)
 where
     W: VisitMut<V> + ?Sized,
@@ -67,6 +74,8 @@ where
     }
 }
 
+/// The sort's own children, in order: the sorts a compound sort is built of. `V` is only the
+/// variable type of the visitor's trait, which a sort does not mention.
 pub(crate) fn walk_sort<V, W>(visitor: &mut W, sort: &mut Sort)
 where
     W: VisitMut<V> + ?Sized,
@@ -115,5 +124,35 @@ impl<V> VisitMut<V> for MapTerms<'_, V> {
     fn visit_term(&mut self, term: &mut Term<V>) {
         walk_term(self, term);
         *term = (self.0)(std::mem::replace(term, Term::Null));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chc::{DatatypeSymbol, MatcherPred, Pred};
+
+    struct CountSorts(usize);
+
+    impl<V> VisitMut<V> for CountSorts {
+        fn visit_sort(&mut self, sort: &mut Sort) {
+            self.0 += 1;
+            walk_sort::<V, _>(self, sort);
+        }
+    }
+
+    /// The sorts of an atom's predicate are not visited, only those of its arguments: the
+    /// argument that carries a sort is reached (the control), the predicate's is not.
+    #[test]
+    fn walk_atom_visits_argument_sorts_and_leaves_the_predicate_alone() {
+        let matcher = MatcherPred::new(DatatypeSymbol::new("d".into()), vec![Sort::int()]);
+        let mut atom: Atom<TermVarIdx> = Atom::new(Pred::Matcher(matcher), vec![Term::Null]);
+        let mut count = CountSorts(0);
+        VisitMut::<TermVarIdx>::visit_atom(&mut count, &mut atom);
+        assert_eq!(count.0, 0);
+
+        atom.args = vec![Term::SeqEmpty(Sort::int())];
+        VisitMut::<TermVarIdx>::visit_atom(&mut count, &mut atom);
+        assert_eq!(count.0, 1);
     }
 }
