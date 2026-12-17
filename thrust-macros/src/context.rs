@@ -185,12 +185,6 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
 /// The impl's generics for the free functions, with the elided lifetimes of the self type
 /// (`impl Tr for &T`) named and declared, so that every place the free function writes the self
 /// type means the same one.
-///
-/// Every lifetime of the impl is also made early-bound by `'l: 'l`. Rustc takes the lifetimes of
-/// an impl as parameters of each of its methods, while a lifetime of a free function that only
-/// its parameter types mention is late-bound and no parameter. Thrust reads the types of the
-/// wrapper and its companions at the indices of the specified method's own generics, so the two
-/// have to list the same parameters.
 fn free_function_generics(generics: &syn::Generics, self_ty: &syn::Type) -> syn::Generics {
     let mut generics = generics.clone();
     if has_elided_lifetime(self_ty) {
@@ -198,17 +192,6 @@ fn free_function_generics(generics: &syn::Generics, self_ty: &syn::Type) -> syn:
             0,
             syn::GenericParam::Lifetime(syn::LifetimeParam::new(impl_lifetime())),
         );
-    }
-    let lifetimes: Vec<syn::Lifetime> = generics
-        .lifetimes()
-        .map(|def| def.lifetime.clone())
-        .collect();
-    if lifetimes.is_empty() {
-        return generics;
-    }
-    let predicates = &mut generics.make_where_clause().predicates;
-    for lifetime in lifetimes {
-        predicates.push(syn::parse_quote!(#lifetime: #lifetime));
     }
     generics
 }

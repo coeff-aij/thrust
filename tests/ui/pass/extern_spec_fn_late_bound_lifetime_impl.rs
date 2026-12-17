@@ -3,8 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // An extern spec of a trait method of `impl Tr for &T`, written as a free function: the impl's
-// elided lifetime is a generic of the impl method, so the free function states its lifetime in a
-// where clause, which makes it a generic too instead of a late-bound lifetime.
+// elided lifetime is a generic of the impl method, while the free function's lifetimes are
+// late-bound.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
@@ -21,10 +21,7 @@ impl<T: Model> Tr for &T {
 #[thrust::extern_spec_fn]
 #[requires(x > 0)]
 #[ensures(result == x)]
-fn _extern_spec_m<'a, 'b, T: Model>(self_: &'a &'b T, x: i32) -> i32
-where
-    'b: 'b,
-{
+fn _extern_spec_m<'a, 'b, T: Model>(self_: &'a &'b T, x: i32) -> i32 {
     <&'b T as Tr>::m(self_, x)
 }
 
