@@ -1,8 +1,9 @@
 //! Counting over a sequence of indices (`IndexSeq`): how many entries of the first `k` hold the
 //! index `x`, an index below `b` or at least `b`, the lemmas that relate these counts by
-//! induction, `permutation_split` (of `n` distinct indices at least `n - b` are at least `b`)
-//! and the pigeonhole principle `every_index_occurs` (`n` distinct indices below `n` hold every
-//! index below `n`).
+//! induction, `permutation_split` (of `n` distinct indices at least `n - b` are at least `b`),
+//! the pigeonhole principle `every_index_occurs` (`n` distinct indices below `n` hold every
+//! index below `n`, each once by `occurs_once`) and `inverse_permutation` (the inverse of such a
+//! permutation is one).
 #![allow(thrust::repeated_formula, reason = "the repeated formulas are not named by predicates yet: a predicate changes the emitted clauses, so naming them is left to a change checked with the solver")]
 
 use thrust_macros::{ensures, lemma, logic, predicate, requires};
@@ -177,8 +178,23 @@ pub fn occurs<S: IndexSeq>(s: Ghost<S>, k: usize) {
     }
 }
 
-/// The pigeonhole principle for one index: `n` distinct indices below `n` hold `i < n`, as at
-/// least `i + 1` of them are below `i + 1` and at most `i` below `i`.
+/// `n` distinct indices below `n` hold `i < n` once, as at least `i + 1` of them are below `i + 1`
+/// and at most `i` below `i`.
+#[lemma]
+#[requires(
+    i < n
+        && distinct::<S>(s, n)
+        && forall(|j: USize| 0 <= j && j < n ==> S::at(s, j) < n)
+)]
+#[ensures(occ::<S>(i, s, n) == 1)]
+pub fn occurs_once<S: IndexSeq>(s: Ghost<S>, n: usize, i: usize) {
+    below_at_least(s, n, i + 1);
+    l4_all(s, n);
+    l5(s, n, i);
+    l3(s, n, i);
+}
+
+/// The pigeonhole principle for one index: `n` distinct indices below `n` hold `i < n`.
 #[lemma]
 #[requires(
     i < n
@@ -187,10 +203,7 @@ pub fn occurs<S: IndexSeq>(s: Ghost<S>, k: usize) {
 )]
 #[ensures(exists(|j: USize| 0 <= j && j < n && S::at(s, j) == i))]
 pub fn index_occurs<S: IndexSeq>(s: Ghost<S>, n: usize, i: usize) {
-    below_at_least(s, n, i + 1);
-    l4_all(s, n);
-    l5(s, n, i);
-    l3(s, n, i);
+    occurs_once(s, n, i);
     occurs(s, n);
 }
 
@@ -212,3 +225,13 @@ pub fn every_index_occurs<S: IndexSeq>(s: Ghost<S>, n: usize, m: usize) {
     }
 }
 
+/// The inverse of a permutation is one: when `s` holds `n` distinct indices below `n` and `t` holds
+/// `j` at the index `s` holds at `j`, for every `j < n`, `t` holds `n` distinct indices below `n`,
+/// as each index below `n` is one `s` holds.
+#[lemma]
+#[requires(distinct::<S>(s, n) && forall(|j: USize| 0 <= j && j < n ==> S::at(s, j) < n))]
+#[requires(forall(|j: USize| 0 <= j && j < n ==> T::at(t, S::at(s, j)) == j))]
+#[ensures(distinct::<T>(t, n) && forall(|k: USize| 0 <= k && k < n ==> T::at(t, k) < n))]
+pub fn inverse_permutation<S: IndexSeq, T: IndexSeq>(s: Ghost<S>, t: Ghost<T>, n: usize) {
+    every_index_occurs(s, n, n);
+}
