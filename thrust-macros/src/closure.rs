@@ -619,7 +619,7 @@ pub fn parse_subject(item: TokenStream) -> syn::Result<Subject> {
 fn starts_block_contract(input: ParseStream) -> bool {
     let fork = input.fork();
     fork.call(syn::Path::parse_mod_style)
-        .is_ok_and(|path| crate::block_contract::is_block_contract(&path))
+        .is_ok_and(|path| crate::block_contract::is_thrust_block_contract(&path))
         && fork.peek(syn::Token![!])
 }
 

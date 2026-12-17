@@ -659,6 +659,16 @@ impl ContextInjector<'_> {
         if !crate::block_contract::is_block_contract(&mac.path) {
             return None;
         }
+        if !crate::block_contract::is_thrust_block_contract(&mac.path) {
+            // another path: rustc decides which macro it is, as in the macro form (the call has
+            // the `@in_place` token where it is nested); with attributes, only Thrust's reads them
+            if attrs.is_empty() {
+                return None;
+            }
+            return Some(
+                crate::block_contract::foreign_path_attrs_error(&mac.path).to_compile_error(),
+            );
+        }
         let contract = match crate::block_contract::BlockContract::parse_attributed(attrs, mac) {
             Ok(contract) => contract,
             Err(_) if attrs.is_empty() => return None,
