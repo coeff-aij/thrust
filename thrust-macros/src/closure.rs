@@ -425,8 +425,8 @@ fn inferred_clauses(
             _ => {
                 return Err(syn::Error::new_spanned(
                     param,
-                    "a closure parameter whose type is left out must be a plain variable name; \
-                     write its type to destructure it",
+                    "a closure parameter whose type is left out must be a plain variable name, \
+                     which the type is taken from; write the type of a `_` or another pattern",
                 ))
             }
         }
@@ -713,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn untyped_closure_puts_clauses_after_return() {
+    fn untyped_closure_puts_clauses_after_the_break_out_of_its_body() {
         let out = expanded("requires(x > 0), ensures(result > x), |x, y: i32| x + y").unwrap();
         assert!(!out.contains("fn _thrust_closure_requires"), "{out}");
         let ret = out.find("break '__thrust_body x + y ;").expect(&out);
@@ -736,6 +736,12 @@ mod tests {
     fn untyped_destructuring_is_an_error() {
         let err = expanded("requires(a > 0), |(a, b)| a + b").unwrap_err();
         assert!(err.to_string().contains("plain variable name"), "{err}");
+    }
+
+    #[test]
+    fn untyped_wildcard_is_an_error() {
+        let err = expanded("requires(true), |_| 1").unwrap_err();
+        assert!(err.to_string().contains("type of a `_`"), "{err}");
     }
 
     #[test]

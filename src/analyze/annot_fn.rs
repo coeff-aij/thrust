@@ -1034,7 +1034,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .unwrap_or(instantiated)
     }
 
-    /// The translation, with the `pre!` receivers it recorded, its quantifier bodies' included.
     /// The signature of the formula: a formula function's, or that of the clause closure of a
     /// `closure!` contract that leaves the closure's types to inference, its arguments untupled
     /// as Creusot reads a closure's (`creusot/src/translation/specification.rs`,
@@ -1069,6 +1068,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .collect()
     }
 
+    /// The translation, with the `pre!` receivers it recorded, its quantifier bodies' included.
     pub fn into_formula_fn(self) -> FormulaFn<'tcx> {
         let (body, witnessed, exists) = if self.is_logic(self.local_def_id.to_def_id()) {
             (
