@@ -51,7 +51,7 @@ thrust_paths! {
     inline_path = "inline";
     law_path = "law";
     unreachable_path = "unreachable";
-    /// `#[thrust::extracted_block]` on the function a `block_contract!` block is extracted into.
+    /// `#[thrust::extracted_block]` on the function a `block_contract!` block is copied into.
     extracted_block_path = "extracted_block";
     formula_fn_path = "formula_fn";
     variant_path_path = "variant_path";
@@ -128,8 +128,8 @@ thrust_paths! {
     for_loop_produced_push_path = "for_loop_produced_push";
     assert_marker_path = "assert_marker";
     assume_marker_path = "assume_marker";
-    block_region_open_marker_path = "block_region_open_marker";
-    block_region_close_marker_path = "block_region_close_marker";
+    /// `#[thrust::def::block_contract_branch]` on `thrust_models::__block_contract_branch`.
+    block_contract_branch_path = "block_contract_branch";
     choose_marker_path = "choose_marker";
     witness_path = "witness";
     ghost_marker_path = "ghost_marker";

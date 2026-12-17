@@ -2,9 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A function marked `#[thrust::reveal]` reveals the opaque functions of its module to the
-// functions its `block_contract!`s are hoisted into as well: the `ensures` of the block needs the
-// definition of `big`. `Shape::make` is a method, so its block is hoisted into an associated
-// function, and `#[thrust::reveal(path)]` reveals `bounds::big` to it.
+// functions its `block_contract!`s are copied into as well: the `ensures` of the block needs the
+// definition of `big`. `Shape::make` is a method, whose block is copied into a function nested in
+// it, and `#[thrust::reveal(path)]` reveals `bounds::big` to it.
 
 use crate::bounds::big;
 use thrust_macros::{context, predicate, requires};

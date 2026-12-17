@@ -22,31 +22,44 @@
 //! ([`BlockContract::parse_attributed`]), and without it a `requires` or `ensures` attribute
 //! expands the call it is written on ([`expand_attribute`]).
 //!
-//! The body runs in place between two markers that name the extracted function, and the analysis
-//! reads the region as a call of it. The function has exactly that signature and contract and is
-//! generated from the same text; the block is verified as if it were extracted into it. Its
-//! parameters take the outer variables with their own types, which the type check of a call that
-//! never runs ensures. A parameter written `mut` may be changed by the body, and the function
-//! returns its final value after the result (a `&mut` parameter is the exception: it is passed as
-//! in a call, written through only when written `mut`, and a `&mut` parameter not written `mut`
-//! gets `!p == *p` in `ensures`, which the check of the body proves), so that `ensures` names the final value as `x`, the
-//! entry value as `old!(x)` and the result as `result`, as in a function with `&mut`. A `return`,
-//! `?` or `break` that leaves the block is an error that the analysis reports.
-//!
-//! Without `#[thrust_macros::context]` the function is nested at the block, which cannot use the
-//! enclosing function's generics. Under it the function is hoisted next to the enclosing
-//! function, with that function's generic parameters and where clause, and called by path (see
-//! [`Hoisted`]).
+//! The block expands to
+//! `{ fn COPY(..) { BODY } let b = __block_contract_branch(); if b { COPY(args) } else { BODY } }`:
+//! the marker `thrust_models::__block_contract_branch()` returns `false` when the program runs, so
+//! the body runs in place, as written, and Thrust reads a call of the marker that this crate's
+//! expansion wrote as the `if b` branch, by a rule of its own (the marker has no contract; Thrust's
+//! `analyze::block_contract`), so it reads the call of the copy. The in-place branch ends with
+//! `let _ = b;`, which tells Thrust where the block ends; `b` is mixed-site, so the body cannot
+//! name it. The copy is a function nested at the block with exactly the block's signature and
+//! contract, generated from the same text; it is verified as a function of its own. Nested at the
+//! block, a name in it means what it means in place (the host's local items and `use`s included),
+//! and a use of a host variable that is not a parameter is rustc's E0434. The host's generics,
+//! where clause and `Self` are re-declared on it as on a lifted formula fn
+//! ([`crate::formula_fn_lifting::Redeclared`]). Its parameters take the outer variables with
+//! exactly their own types, checked at the block. A parameter written `mut` may be changed by the
+//! body, and the copy returns its final value after the result, which the call assigns back (a
+//! `&mut` parameter is the exception: it is reborrowed for the call, written through only when
+//! written `mut`, and a `&mut` parameter not written `mut` gets `!p == *p` in `ensures`, which the
+//! check of the body proves), so that `ensures` names the final value as `x`, the entry value as
+//! `old!(x)` and the result as `result`. A `return` or `?` that leaves the block, and a new
+//! reference given to a `&mut` parameter, are errors that the analysis reports.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proc_macro2::TokenStream;
+use quote::ToTokens;
 use quote::{format_ident, quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
+use syn::visit_mut::VisitMut;
+
+use crate::fn_outer_item::FnOuterItem;
+use crate::formula_fn_lifting::{
+    finish_synthetic_self, redeclare_generics, redeclare_self, EnclosingContext,
+};
 
 mod kw {
     syn::custom_keyword!(requires);
     syn::custom_keyword!(ensures);
+    syn::custom_keyword!(in_place);
 }
 
 /// The parsed form: the attributes, the parameters, the result type, the contract and the block.
@@ -62,33 +75,39 @@ pub struct BlockContract {
     requires: Vec<TokenStream>,
     ensures: Vec<TokenStream>,
     body: syn::Block,
+    /// Written `@in_place` before the parameters: the call is nested in the body of another block
+    /// that runs in place, and expands to the block in place without its copy
+    /// ([`BlockContract::nested_in_place`]).
+    in_place: bool,
     /// Where the code at the block points, which the errors about the region name: the call's
-    /// path when the call was read with its attributes (a hoisted or attributed block), whose
+    /// path when the call was read with its attributes (under the context or attributed), whose
     /// expansion is not the call's own, or the call's site.
     span: proc_macro2::Span,
 }
 
-/// A parameter: `mut? name: ty`, or `mut? name` for a parameter whose type is the outer
-/// variable's, whatever it is: the extracted function takes it as a type parameter of its own
-/// (`__T<i>`, without bounds) that the call instantiates at the variable's type.
+/// A parameter: `mut? name: ty`, which takes the outer variable of that name. `ty` is the
+/// variable's type, written; a closure's type, which cannot be written, is a type parameter the
+/// block declares with its `Fn` bound (`<F: Fn(i64) -> i64> |f: F|`).
 struct Param {
     pat: syn::PatIdent,
     ty: syn::Type,
-    /// Whether `ty` is the type parameter generated for a parameter written without a type.
-    is_generated: bool,
-}
-
-/// The type parameter of the extracted function for the untyped parameter `index`.
-fn generated_type(index: usize) -> syn::Type {
-    let ident = format_ident!("__T{index}");
-    syn::parse_quote!(#ident)
 }
 
 impl Param {
     /// Whether the type is written `&mut T`: such a parameter is passed as a call argument, its
-    /// final value kept by the caller, and is not returned in-out.
+    /// final value kept by the caller, and is not returned in-out. Parentheses and the invisible
+    /// group of a `$t:ty` around the type are looked through, as rustc's lowering does, whose
+    /// result Thrust's check of the copy reads (`check_mut_ref_parameters`).
     fn is_mut_ref(&self) -> bool {
-        matches!(&self.ty, syn::Type::Reference(reference) if reference.mutability.is_some())
+        let mut ty = &self.ty;
+        loop {
+            match ty {
+                syn::Type::Paren(paren) => ty = &paren.elem,
+                syn::Type::Group(group) => ty = &group.elem,
+                _ => break,
+            }
+        }
+        matches!(ty, syn::Type::Reference(reference) if reference.mutability.is_some())
     }
 }
 
@@ -105,21 +124,57 @@ impl Parse for Param {
                 "a parameter is a name: it takes the outer variable of that name",
             ));
         }
-        if input.peek(syn::Token![:]) {
-            input.parse::<syn::Token![:]>()?;
-            return Ok(Param {
+        if !input.peek(syn::Token![:]) {
+            return Err(syn::Error::new_spanned(
                 pat,
-                ty: input.parse()?,
-                is_generated: false,
-            });
+                "a parameter has its variable's type written; for a closure, whose type cannot be \
+                 written, declare a type parameter with its `Fn` bound before the parameters \
+                 (`<F: Fn(i64) -> i64> |f: F, ..|`)",
+            ));
         }
-        // the index is set once the parameters are collected
+        input.parse::<syn::Token![:]>()?;
         Ok(Param {
             pat,
-            ty: generated_type(0),
-            is_generated: true,
+            ty: input.parse()?,
         })
     }
+}
+
+/// Checks that each type parameter the block declares stands for a closure: one bound, `Fn`,
+/// `FnMut` or `FnOnce`. A closure type has no method of its own, so a method called on the
+/// parameter in the copy resolves as on the closure in place, through that bound (the analysis
+/// checks the calls of trait methods on it, see `extracted_block_generics` in Thrust).
+fn check_closure_generics(generics: &syn::Generics) -> syn::Result<()> {
+    if let Some(where_clause) = &generics.where_clause {
+        return Err(syn::Error::new_spanned(
+            where_clause,
+            "a type parameter of a block takes its one `Fn` bound in its declaration",
+        ));
+    }
+    for param in &generics.params {
+        let syn::GenericParam::Type(ty) = param else {
+            return Err(syn::Error::new_spanned(
+                param,
+                "a block declares only type parameters, each for a closure",
+            ));
+        };
+        let is_fn_bound = |bound: &syn::TypeParamBound| match bound {
+            syn::TypeParamBound::Trait(trait_bound) => {
+                trait_bound.path.segments.last().is_some_and(|segment| {
+                    ["Fn", "FnMut", "FnOnce"].contains(&segment.ident.to_string().as_str())
+                })
+            }
+            _ => false,
+        };
+        if ty.bounds.len() != 1 || !ty.bounds.iter().all(is_fn_bound) || ty.default.is_some() {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "a type parameter of a block stands for a closure: it has one bound, `Fn`, \
+                 `FnMut` or `FnOnce`",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn clause<K: Parse>(input: ParseStream) -> syn::Result<TokenStream> {
@@ -146,9 +201,9 @@ impl BlockContract {
             if attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr") {
                 return Err(syn::Error::new_spanned(
                     attr,
-                    "a `block_contract!` call cannot be configured out: the analysis reads its \
-                     place through markers that name its function; put the `#[cfg(..)]` on a \
-                     block or a statement around the call",
+                    "a `block_contract!` call cannot be configured out: the attributes on the call \
+                     are those of the function the block is copied into; put the `#[cfg(..)]` on \
+                     a block or a statement around the call",
                 ));
             }
             match contract_clause(attr) {
@@ -165,6 +220,11 @@ impl BlockContract {
     }
 
     fn parse_in(input: ParseStream) -> syn::Result<Self> {
+        let in_place = input.peek(syn::Token![@]);
+        if in_place {
+            input.parse::<syn::Token![@]>()?;
+            input.parse::<kw::in_place>()?;
+        }
         if input.peek(syn::Token![#]) {
             return Err(input.error(
                 "the attributes of a block are written on the call: \
@@ -177,14 +237,11 @@ impl BlockContract {
             true => input.parse()?,
             false => syn::Generics::default(),
         };
+        check_closure_generics(&generics)?;
         input.parse::<syn::Token![|]>()?;
         let mut params: Vec<Param> = Vec::new();
         while !input.peek(syn::Token![|]) {
-            let mut param: Param = input.parse()?;
-            if param.is_generated {
-                param.ty = generated_type(params.len());
-            }
-            params.push(param);
+            params.push(input.parse()?);
             if input.peek(syn::Token![,]) {
                 input.parse::<syn::Token![,]>()?;
             }
@@ -212,6 +269,7 @@ impl BlockContract {
             requires,
             ensures,
             body,
+            in_place,
             span: proc_macro2::Span::call_site(),
         })
     }
@@ -236,60 +294,284 @@ fn contract_clause(attr: &syn::Attribute) -> Option<Clause> {
 /// The names of the functions this crate's expansions extract, unique in the compilation.
 fn fresh_name() -> syn::Ident {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    format_ident!(
-        "{EXTRACTED_NAME_PREFIX}{}",
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+    format_ident!("{COPY_NAME_PREFIX}{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 impl BlockContract {
-    /// The extracted function, named `name`, with the generics and where clause of the host.
-    fn function(
+    /// The result type as written, `()` when it is not.
+    fn result_ty(&self) -> TokenStream {
+        match &self.output {
+            syn::ReturnType::Default => quote!(()),
+            syn::ReturnType::Type(_, ty) => quote!(#ty),
+        }
+    }
+
+    /// The block expanded in place: the function it is copied into, nested at the block, and
+    /// `let b = marker(); if b { the call } else { the block; let _ = b; }`. `context` is the
+    /// host's under `#[thrust_macros::context]`, whose generics, where clause and `Self` the copy
+    /// re-declares, and `inherited` the host's attributes the copy carries too
+    /// ([`inherited_attrs`]).
+    pub fn expand_in_place(
+        &self,
+        context: Option<&EnclosingContext>,
+        inherited: &[syn::Attribute],
+    ) -> TokenStream {
+        if self.in_place {
+            return self.nested_in_place().into_token_stream();
+        }
+        let name = fresh_name();
+        let (copy, own_arguments) = match self.copy(&name, context, inherited) {
+            Ok(copy) => copy,
+            Err(e) => return e.to_compile_error(),
+        };
+        let callee = quote!(#name::<#(#own_arguments),*>);
+        let call = self.call(callee);
+        let checks = self.type_checks();
+        let result_ty = self.result_ty();
+        let body = self.in_place_body();
+        let branch = generated_ident("__block_contract_branch");
+        let result = generated_ident("__block_contract_result");
+        // resolved at this expansion (located at the call): Thrust takes the marker only from an
+        // expansion of this crate, which the user's tokens, resolved where they are written,
+        // cannot be
+        let marker_span = proc_macro2::Span::call_site().located_at(self.span);
+        let marker = quote_spanned!(marker_span=> crate::thrust_models::__block_contract_branch());
+        quote_spanned! {self.span=> {
+            #copy
+            let #branch: bool = #marker;
+            if #branch {
+                // the parameters' written types are the variables' (a `let` with a
+                // `PhantomData` type cannot coerce)
+                if false {
+                    #checks
+                }
+                #call
+            } else {
+                let #result: #result_ty = #body;
+                // the end of the block in place, where its paths meet (a `PlaceMention` of the
+                // marker's result in the MIR borrowck reads)
+                let _ = #branch;
+                #result
+            }
+        }}
+    }
+
+    /// The body as it runs in place: each call in it of a macro named `block_contract` (an
+    /// expression or a statement) is given `@in_place` before its arguments, so that, if it is
+    /// this macro, it expands to its body in place without a copy: only the copy carries the
+    /// nested block's expansion and the copies do not double at each level of nesting. Which
+    /// macro the call is, rustc resolves, as in the copy: another macro of that name is called in
+    /// both places, and is given the token here. A call in the arguments of another macro is not
+    /// seen and keeps its expansion.
+    fn in_place_body(&self) -> syn::Block {
+        let mut body = self.body.clone();
+        NestedInPlace.visit_block_mut(&mut body);
+        body
+    }
+
+    /// `{ let r: R = BODY; r }`, the block in place without its copy, for a block nested in the
+    /// body of another that runs in place.
+    fn nested_in_place(&self) -> syn::Expr {
+        let result_ty = self.result_ty();
+        let body = self.in_place_body();
+        let result = generated_ident("__block_contract_result");
+        syn::parse_quote!({
+            let #result: #result_ty = #body;
+            #result
+        })
+    }
+
+    /// `let _: PhantomData<T> = __type_of(&x);` (in two steps) for each parameter `x: T`, a type the block
+    /// declares written `_`, as the host does not have it.
+    fn type_checks(&self) -> TokenStream {
+        let own: Vec<String> = self
+            .generics
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                syn::GenericParam::Type(ty) => Some(ty.ident.to_string()),
+                _ => None,
+            })
+            .collect();
+        let checks = self.params.iter().map(|Param { pat, ty }| {
+            let ty = replace_idents(quote!(#ty), &own, &quote!(_));
+            let name = &pat.ident;
+            let ty_of = generated_ident("__type");
+            // the variable's type is inferred first: a written type in the same `let` would be
+            // the expected type of the argument, which could then coerce (`&&i64` to `&i64`)
+            quote! {{
+                let #ty_of = crate::thrust_models::__type_of(&#name);
+                let _: ::core::marker::PhantomData<#ty> = #ty_of;
+            }}
+        });
+        quote!(#(#checks)*)
+    }
+
+    /// The call of the copy `callee`: the variables by value, a `&mut` one reborrowed, and the
+    /// final values of the `mut` parameters assigned back to their variables.
+    fn call(&self, callee: TokenStream) -> TokenStream {
+        let arguments = self.params.iter().map(|param| {
+            let name = &param.pat.ident;
+            match param.is_mut_ref() {
+                true => quote!(&mut *#name),
+                false => quote!(#name),
+            }
+        });
+        let in_out: Vec<&syn::Ident> = self
+            .params
+            .iter()
+            .filter(|param| param.pat.mutability.is_some() && !param.is_mut_ref())
+            .map(|param| &param.pat.ident)
+            .collect();
+        if in_out.is_empty() {
+            return quote!(#callee(#(#arguments),*));
+        }
+        let finals: Vec<syn::Ident> = (0..in_out.len())
+            .map(|i| generated_ident(&format!("__block_contract_final_{i}")))
+            .collect();
+        let result = generated_ident("__block_contract_result");
+        quote! {
+            let (#result, #(#finals),*) = #callee(#(#arguments),*);
+            #(#in_out = #finals;)*
+            #result
+        }
+    }
+
+    /// The function the block is copied into, named `name`, and the generic arguments a call of
+    /// it gives (the host's, then `_` for each the block declares).
+    fn copy(
         &self,
         name: &syn::Ident,
-        attrs: TokenStream,
-        generics: &syn::Generics,
-    ) -> TokenStream {
+        context: Option<&EnclosingContext>,
+        inherited: &[syn::Attribute],
+    ) -> syn::Result<(TokenStream, Vec<TokenStream>)> {
         let BlockContract {
             attrs: own_attrs,
             params,
             requires,
+            generics: own_generics,
             ..
         } = self;
         let (output, ensures, body) = self.in_out_form();
-        let params_tokens = params.iter().map(|Param { pat, ty, .. }| quote!(#pat: #ty));
-        let (_, _, where_clause) = generics.split_for_impl();
-        let generic_params = self.extracted_generics(generics);
-        let generics = match generic_params.is_empty() {
-            true => quote!(),
-            false => quote!(<#(#generic_params),*>),
+        // the copy is a free function: a `self` parameter is renamed in all of its text
+        let has_self_param = params.iter().any(|param| param.pat.ident == "self");
+        let rename = |tokens: TokenStream| match has_self_param {
+            true => rename_self_value(tokens),
+            false => tokens,
         };
-        quote! {
+        let param_pats: Vec<syn::PatIdent> = params
+            .iter()
+            .map(|param| {
+                let mut pat = param.pat.clone();
+                if pat.ident == "self" {
+                    pat.ident = syn::Ident::new(SELF_PARAM, pat.ident.span());
+                }
+                pat
+            })
+            .collect();
+        let mut param_tys: Vec<syn::Type> = params.iter().map(|param| param.ty.clone()).collect();
+        let mut output: syn::ReturnType = syn::parse2(output)?;
+        let mut body: syn::Block = syn::parse2(body)?;
+        if has_self_param {
+            SelfValueRenamer.visit_block_mut(&mut body);
+        }
+        let mut requires: Vec<TokenStream> = requires.iter().cloned().map(rename).collect();
+        let mut ensures: Vec<TokenStream> = ensures.into_iter().map(rename).collect();
+        let mut own_generics = own_generics.clone();
+
+        let mut redeclared = redeclare_generics(context);
+        if let Some(context) = context {
+            let mut models = context.type_lowering().model_where_predicates();
+            let in_trait_impl = matches!(
+                context.outer(),
+                Some(FnOuterItem::ItemImpl(item_impl)) if item_impl.trait_.is_some()
+            );
+            if !in_trait_impl {
+                let model_eq =
+                    crate::formula_fn_type_lowering::model_partial_eq_predicates(&models);
+                models.extend(model_eq);
+            }
+            redeclared.wheres.extend(models);
+        }
+        let names_self = {
+            let tokens =
+                quote!(#(#param_tys)* #output #body #(#requires)* #(#ensures)* #own_generics);
+            crate::tokens_contain_ident(&tokens, "Self")
+        };
+        let outer = context.and_then(EnclosingContext::outer);
+        if let (true, Some(outer)) = (names_self, outer) {
+            let mut self_tokens = None;
+            let synthetic = redeclare_self(outer, &mut redeclared, |rewriter, wheres| {
+                for ty in &mut param_tys {
+                    rewriter.visit_type_mut(ty);
+                }
+                rewriter.visit_return_type_mut(&mut output);
+                rewriter.visit_block_mut(&mut body);
+                // the macros of the body (`use_lemma!`, `proof_assert!`) are tokens to it
+                SelfInMacros(rewriter.to.to_token_stream()).visit_block_mut(&mut body);
+                rewriter.visit_generics_mut(&mut own_generics);
+                for pred in wheres {
+                    rewriter.visit_where_predicate_mut(pred);
+                }
+                self_tokens = Some(rewriter.to.to_token_stream());
+            });
+            if let Some(synth) = &synthetic {
+                let models = context
+                    .expect("an outer item comes with a context")
+                    .type_lowering()
+                    .model_where_predicates_for(synth);
+                redeclared.wheres.extend(models);
+                finish_synthetic_self(outer, synth, &mut redeclared);
+            }
+            // the clauses are formulas, not Rust: `Self` in them is replaced as a token
+            let to = self_tokens.expect("the rewriter is given");
+            requires = requires
+                .into_iter()
+                .map(|t| replace_self_type(t, &to))
+                .collect();
+            ensures = ensures
+                .into_iter()
+                .map(|t| replace_self_type(t, &to))
+                .collect();
+        }
+
+        let own_params = own_generics.params.iter();
+        let def_params = redeclared.params.iter().map(|param| quote!(#param));
+        let all_params: Vec<TokenStream> =
+            def_params.chain(own_params.map(|p| quote!(#p))).collect();
+        let generics = match all_params.is_empty() {
+            true => quote!(),
+            false => quote!(<#(#all_params),*>),
+        };
+        let wheres = &redeclared.wheres;
+        let where_clause = match wheres.is_empty() {
+            true => quote!(),
+            false => quote!(where #(#wheres),*),
+        };
+        let context_attr = context.map(|_| quote!(#[::thrust_macros::context]));
+        let params_tokens = param_pats
+            .iter()
+            .zip(&param_tys)
+            .map(|(pat, ty)| quote!(#pat: #ty));
+        let copy = quote! {
             #(#[::thrust_macros::requires(#requires)])*
             #(#[::thrust_macros::ensures(#ensures)])*
             #(#own_attrs)*
-            #attrs
+            #(#inherited)*
+            #context_attr
             #[thrust::extracted_block]
-            // a `mut` `&mut` parameter is written through only, which rustc takes for an unused `mut`
-            #[allow(unused_mut)]
+            // a `mut` `&mut` parameter is written through only, which rustc takes for an unused
+            // `mut`; a renamed `self` and the host's generics keep their case
+            #[allow(unused_mut, non_snake_case, non_camel_case_types)]
             fn #name #generics (#(#params_tokens),*) #output #where_clause #body
-        }
-    }
-
-    /// The generic parameters of the extracted function: the host's, the block's own and one
-    /// for each parameter written without a type.
-    fn extracted_generics(&self, host: &syn::Generics) -> Vec<TokenStream> {
-        let generated = self
-            .params
-            .iter()
-            .filter(|param| param.is_generated)
-            .map(|param| &param.ty);
-        host.params
-            .iter()
-            .chain(self.generics.params.iter())
-            .map(|param| quote!(#param))
-            .chain(generated.map(|ty| quote!(#ty)))
-            .collect()
+        };
+        let own_count = own_generics.params.len();
+        let arguments = redeclared
+            .arguments
+            .into_iter()
+            .chain((0..own_count).map(|_| quote!(_)))
+            .collect();
+        Ok((copy, arguments))
     }
 
     /// The result type, the `ensures` and the body of the extracted function of a block:
@@ -337,117 +619,122 @@ impl BlockContract {
             .iter()
             .map(|tokens| rename_in_out(tokens.clone(), &projections))
             .collect();
+        let block_result = generated_ident("__block_result");
         let body = quote!({
-            let __block_result: #result_ty = #body;
-            (__block_result, #(#names),*)
+            let #block_result: #result_ty = #body;
+            (#block_result, #(#names),*)
         });
         (output, ensures, body)
     }
+}
 
-    /// The block in place, for `callee`, the function it is extracted into.
-    fn at_block(&self, callee: TokenStream) -> TokenStream {
-        let arguments = self.params.iter().map(|param| &param.pat.ident);
-        let BlockContract { body, output, .. } = self;
-        // the body is typed as the written result type, as the extracted function types it
-        let result_ty = match output {
-            syn::ReturnType::Default => quote!(()),
-            syn::ReturnType::Type(_, ty) => quote!(#ty),
+/// The name a `self` parameter has in the copy, a free function.
+const SELF_PARAM: &str = "__block_contract_self";
+
+/// `tokens` with each `self` that is a value (not a path's `self::` or `::self`) renamed to
+/// [`SELF_PARAM`]: the clauses, and the arguments of the body's macros, which the copy's text
+/// shares with the block. A `self` of an item written in a macro's arguments is renamed too.
+fn rename_self_value(tokens: TokenStream) -> TokenStream {
+    crate::map_tokens(tokens, &mut |tokens, i| {
+        let proc_macro2::TokenTree::Ident(ident) = &tokens[i] else {
+            return None;
         };
-        quote_spanned! {self.span=> {
-            // one path for the call and the markers, so that the type parameters of the extracted
-            // function that the call's arguments fix are the markers' too
-            let __block_contract_callee = #callee;
-            // the arguments have the outer variables' types, as the call of `callee` would pass
-            if false {
-                let _ = __block_contract_callee(#(#arguments),*);
-                loop {}
-            }
-            crate::thrust_models::__block_region_open_marker(__block_contract_callee);
-            #[allow(unused_variables)]
-            let __block_contract_result: #result_ty = #body;
-            // the marker borrows the value so that it stays in its local up to the marker: MIR
-            // optimizations would move a constant value (`{ 5 }`) past the region into its read
-            crate::thrust_models::__block_region_close_marker(
-                __block_contract_callee,
-                &__block_contract_result,
-            );
-            __block_contract_result
-        }}
+        // `self::` and `::self` are paths; `self:` (a closure's parameter) and `f: self` are the
+        // value
+        let path_sep_after = crate::is_punct_at(tokens, Some(i + 1), ':')
+            && crate::is_punct_at(tokens, Some(i + 2), ':');
+        if ident != "self" || path_sep_after || crate::after_access(tokens, i) {
+            return None;
+        }
+        let renamed = syn::Ident::new(SELF_PARAM, ident.span());
+        Some((renamed.into_token_stream(), 1))
+    })
+}
+
+/// Renames each `self` value of the copy's body to [`SELF_PARAM`]: a path `self`, and the
+/// arguments of a macro as tokens ([`rename_self_value`]), but not in an item declared in the
+/// body, whose `self` is its own.
+struct SelfValueRenamer;
+
+impl VisitMut for SelfValueRenamer {
+    fn visit_expr_path_mut(&mut self, expr: &mut syn::ExprPath) {
+        if expr.qself.is_none() && expr.path.is_ident("self") {
+            let ident = &mut expr.path.segments[0].ident;
+            *ident = syn::Ident::new(SELF_PARAM, ident.span());
+        }
+        syn::visit_mut::visit_expr_path_mut(self, expr);
     }
 
-    /// The function nested at the block and its call, for a block that needs no generics of
-    /// its host.
-    pub fn expand_nested(&self) -> TokenStream {
-        let name = fresh_name();
-        let function = self.function(&name, quote!(), &syn::Generics::default());
-        let call = self.at_block(quote!(#name));
-        quote!({ #function #call })
-    }
+    fn visit_item_mut(&mut self, _: &mut syn::Item) {}
 
-    /// The number of type and const parameters the block adds to its host's, which the call
-    /// leaves to inference.
-    fn extra_generic_count(&self) -> usize {
-        let own = self
-            .generics
-            .params
-            .iter()
-            .filter(|param| !matches!(param, syn::GenericParam::Lifetime(_)));
-        own.count()
-            + self
-                .params
-                .iter()
-                .filter(|param| param.is_generated)
-                .count()
-    }
-
-    /// The block in place, for the function `name` hoisted next to its host.
-    pub fn hoisted_block(&self, name: &syn::Ident, host: &HoistHost) -> TokenStream {
-        let turbofish = host.turbofish(self.extra_generic_count());
-        let callee = match host.is_method {
-            true => quote!(Self::#name #turbofish),
-            false => quote!(#name #turbofish),
-        };
-        self.at_block(callee)
-    }
-
-    /// The function `name` hoisted next to its host, with the host's generics and where clause.
-    pub fn hoisted_function(&self, name: &syn::Ident, host: &HoistHost) -> TokenStream {
-        let outer_attr = host
-            .outer_context
-            .map(|outer| quote!(#[thrust::_outer_context(#outer)]));
-        let inherited = &host.inherited_attrs;
-        let attrs = quote! {
-            #outer_attr
-            #(#inherited)*
-            #[::thrust_macros::context]
-        };
-        self.function(name, attrs, host.generics)
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        mac.tokens = rename_self_value(std::mem::take(&mut mac.tokens));
     }
 }
 
-/// The prefix of the names of the functions blocks are extracted into.
-const EXTRACTED_NAME_PREFIX: &str = "__block_contract_";
-
-/// A new name for a function hoisted next to `host`, unique in the compilation. The name ends in
-/// the host's: `__block_contract_<n>_of_<host>`, which Thrust reads to verify the function
-/// whenever its host is selected by `THRUST_VERIFY_ONLY` (`selection.rs` reads the same form).
-pub fn fresh_hoisted_name(host: &syn::Ident) -> syn::Ident {
-    let unique = fresh_name();
-    format_ident!("{unique}_of_{host}")
+/// `tokens` with each `Self` replaced by `to`: `<to>::` before a path's rest, `to` elsewhere.
+fn replace_self_type(tokens: TokenStream, to: &TokenStream) -> TokenStream {
+    crate::map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
+        proc_macro2::TokenTree::Ident(ident) if ident == "Self" => {
+            let before_path = crate::is_punct_at(tokens, Some(i + 1), ':');
+            let replaced = match before_path {
+                true => quote!(<#to>),
+                false => to.clone(),
+            };
+            Some((replaced, 1))
+        }
+        _ => None,
+    })
 }
 
-/// The enclosing function a block is hoisted from.
-pub struct HoistHost<'a> {
-    /// The name of the enclosing function.
-    pub name: &'a syn::Ident,
-    pub generics: &'a syn::Generics,
-    /// The enclosing `impl` header, which the hoisted method is stamped with as its host was.
-    pub outer_context: Option<&'a crate::FnOuterItem>,
-    /// Whether the host is an associated function, so that the hoisted function is one too.
-    pub is_method: bool,
-    /// The host's attributes the hoisted function carries too, see [`inherited_attrs`].
-    pub inherited_attrs: Vec<syn::Attribute>,
+/// Replaces `Self` in the tokens of each macro call by the type it stands for.
+struct SelfInMacros(TokenStream);
+
+impl VisitMut for SelfInMacros {
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        mac.tokens = replace_self_type(std::mem::take(&mut mac.tokens), &self.0);
+    }
 }
+
+/// `tokens` with each identifier of `names` replaced by `to`.
+fn replace_idents(tokens: TokenStream, names: &[String], to: &TokenStream) -> TokenStream {
+    crate::map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
+        proc_macro2::TokenTree::Ident(ident) if names.contains(&ident.to_string()) => {
+            Some((to.clone(), 1))
+        }
+        _ => None,
+    })
+}
+
+/// A name of the expansion's own, which the tokens of the call (the body, the clauses) cannot
+/// name or shadow: it resolves where the macro is defined, as a `macro_rules!` local does.
+fn generated_ident(name: &str) -> syn::Ident {
+    syn::Ident::new(name, proc_macro2::Span::mixed_site())
+}
+
+/// Gives `@in_place` to each call of a macro named `block_contract` that it reads, with its path
+/// and attributes as written ([`BlockContract::in_place_body`]); the body of the call is the
+/// macro's to read. An item declared in the body is the same item in both places and keeps its
+/// calls.
+struct NestedInPlace;
+
+impl VisitMut for NestedInPlace {
+    fn visit_item_mut(&mut self, _: &mut syn::Item) {}
+
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if !is_block_contract(&mac.path) {
+            return;
+        }
+        let tokens = &mac.tokens;
+        // at the call, where an error of another macro about the token points
+        let span = syn::spanned::Spanned::span(&mac.path);
+        mac.tokens = quote_spanned!(span=> @in_place #tokens);
+    }
+}
+
+/// The prefix of the names of the functions blocks are copied into, which a number unique in the
+/// compilation ends.
+const COPY_NAME_PREFIX: &str = "__block_contract_";
 
 /// The attributes of a host that apply to the block as well: `#[thrust::split_goals]` splits the
 /// goals of the block, and `#[thrust::reveal]` (bare or with paths) reveals the opaque functions to
@@ -464,30 +751,6 @@ pub fn inherited_attrs(host_attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
         .collect()
 }
 
-impl HoistHost<'_> {
-    /// `::<T, N, _>`: the host's type and const parameters, which a hoisted function whose
-    /// arguments do not mention them cannot infer, and `extra` placeholders for the parameters the
-    /// block adds, which its arguments fix. Lifetimes are inferred.
-    fn turbofish(&self, extra: usize) -> TokenStream {
-        let arguments: Vec<TokenStream> = self
-            .generics
-            .params
-            .iter()
-            .filter_map(|param| match param {
-                syn::GenericParam::Type(param) => Some(&param.ident),
-                syn::GenericParam::Const(param) => Some(&param.ident),
-                syn::GenericParam::Lifetime(_) => None,
-            })
-            .map(|ident| quote!(#ident))
-            .chain((0..extra).map(|_| quote!(_)))
-            .collect();
-        match arguments.is_empty() {
-            true => quote!(),
-            false => quote!(::<#(#arguments),*>),
-        }
-    }
-}
-
 /// Whether `path` names `block_contract!`.
 pub fn is_block_contract(path: &syn::Path) -> bool {
     path.segments
@@ -501,45 +764,21 @@ pub fn is_block_contract(path: &syn::Path) -> bool {
 /// result of the function it returns them from.
 fn rename_in_out(tokens: TokenStream, projections: &[(&syn::Ident, TokenStream)]) -> TokenStream {
     use proc_macro2::{Delimiter, Group, TokenTree};
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut renamed = TokenStream::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let after_dot =
-            i > 0 && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '.');
-        if let [TokenTree::Ident(old), TokenTree::Punct(bang), TokenTree::Group(group), ..] =
-            &tokens[i..]
+    crate::map_tokens(tokens, &mut |tokens, i| match &tokens[i..] {
+        [TokenTree::Ident(old), TokenTree::Punct(bang), TokenTree::Group(group), ..]
+            if old == "old"
+                && bang.as_char() == '!'
+                && group.delimiter() == Delimiter::Parenthesis =>
         {
-            if old == "old" && bang.as_char() == '!' && group.delimiter() == Delimiter::Parenthesis
-            {
-                renamed.extend(group.stream());
-                i += 3;
-                continue;
-            }
+            Some((group.stream(), 3))
         }
-        match &tokens[i] {
-            TokenTree::Ident(ident) if !after_dot => {
-                match projections.iter().find(|(name, _)| *name == ident) {
-                    Some((_, replacement)) => {
-                        let group = Group::new(Delimiter::Parenthesis, replacement.clone());
-                        renamed.extend([TokenTree::Group(group)]);
-                    }
-                    None => renamed.extend([TokenTree::Ident(ident.clone())]),
-                }
-            }
-            TokenTree::Group(group) => {
-                let mut inner = Group::new(
-                    group.delimiter(),
-                    rename_in_out(group.stream(), projections),
-                );
-                inner.set_span(group.span());
-                renamed.extend([TokenTree::Group(inner)]);
-            }
-            token => renamed.extend([token.clone()]),
+        [TokenTree::Ident(ident), ..] if !crate::is_punct_at(tokens, i.checked_sub(1), '.') => {
+            let (_, replacement) = projections.iter().find(|(name, _)| *name == ident)?;
+            let group = Group::new(Delimiter::Parenthesis, replacement.clone());
+            Some((TokenTree::Group(group).into(), 1))
         }
-        i += 1;
-    }
-    renamed
+        _ => None,
+    })
 }
 
 /// A call of `block_contract!` with the attributes written on it: what an attribute macro on it is
@@ -568,7 +807,7 @@ pub fn expand_attribute(
     attrs.insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
     match BlockContract::parse_attributed(&attrs, &mac) {
         Ok(contract) => {
-            let block = contract.expand_nested();
+            let block = contract.expand_in_place(None, &[]);
             quote!(#block #semi).into()
         }
         Err(e) => e.to_compile_error().into(),
@@ -580,5 +819,5 @@ pub fn expand(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         Ok(parsed) => parsed,
         Err(e) => return e.to_compile_error().into(),
     };
-    parsed.expand_nested().into()
+    parsed.expand_in_place(None, &[]).into()
 }

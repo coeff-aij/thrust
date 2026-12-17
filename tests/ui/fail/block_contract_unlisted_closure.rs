@@ -1,6 +1,6 @@
 //@compile-flags: -C debug-assertions=off
-// A closure the body calls shadows a function of the module in place only: the hoisted function
-// the block is verified as does not see the closure and calls the module's `foo`.
+// A closure the body calls shadows a function of the module: the copy of the block names the
+// host's local `foo` too, which it cannot capture.
 fn foo(a: i64) -> i64 {
     a + 10
 }
@@ -10,7 +10,7 @@ fn foo(a: i64) -> i64 {
 fn host() -> i64 {
     let foo = |a: i64| a + 1;
     thrust_macros::block_contract!(
-        || -> i64 requires(true), ensures(result == 11), { foo(1) //~ ERROR: uses the variable `foo`
+        || -> i64 requires(true), ensures(result == 11), { foo(1) //~ ERROR: can't capture dynamic environment in a fn item
         }
     )
 }

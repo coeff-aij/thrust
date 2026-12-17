@@ -2,7 +2,7 @@
 //@rustc-env: THRUST_SPLIT=1 THRUST_VERIFY_ONLY=host
 
 // A function marked `#[thrust::split_goals]` splits the goals of the functions its
-// `block_contract!`s are hoisted into as well: the two `ensures` of the block fail, and each is a
+// `block_contract!`s are copied into as well: the two `ensures` of the block fail, and each is a
 // part of its own, so the run reports two errors. Without the marker passed on, the extracted
 // function's goals fall into one part and one error is reported.
 use thrust_macros::{context, requires};

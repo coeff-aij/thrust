@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_VERIFY_ONLY=host
-// wrong twin: the body breaks the block's ensures; only `host` is selected, its block is hoisted.
+// wrong twin: the body breaks the block's ensures; only `host` is selected, its block's copy is verified with it.
 use thrust_macros::{context, ensures, requires};
 #[context]
 #[requires(x == 0)]

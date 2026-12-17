@@ -278,8 +278,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let outside_selection = self.is_outside_selection(local_def_id);
         let per_instance_requested = self.ctx.per_instance_generics();
         let mut analyzer = self.ctx.local_def_analyzer(local_def_id);
-        // A function a `block_contract!` block is extracted into has one call, its region: its
-        // untyped and block-declared generic parameters stand for the types the outer variables
+        // A function a `block_contract!` block is copied into has one call, at the block: its
+        // block-declared generic parameters stand for the closure types the outer variables
         // have, so it is analyzed at that instance and never over its type parameters.
         let is_extracted_block =
             analyze::selection::is_extracted_block(self.tcx, analyzer.owner_fn_id);

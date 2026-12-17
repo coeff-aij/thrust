@@ -359,32 +359,19 @@ fn rename_in_stmt(stmt: &syn::Stmt, label: Option<&str>, renames: &[(&str, &Iden
 }
 
 fn rename_tokens(tokens: TokenStream, renames: &[(&str, &Ident)]) -> TokenStream {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut after_access = false;
-    let mut renamed = Vec::with_capacity(tokens.len());
-    for (i, token) in tokens.iter().enumerate() {
-        let in_reference = crate::loop_label::reference_at(&tokens[i..]).is_some();
-        let token = match token {
-            TokenTree::Group(group) => {
-                let mut renamed = proc_macro2::Group::new(
-                    group.delimiter(),
-                    rename_tokens(group.stream(), renames),
-                );
-                renamed.set_span(group.span());
-                TokenTree::Group(renamed)
-            }
-            TokenTree::Ident(ident) if !after_access && !in_reference => renames
-                .iter()
-                .find(|(from, _)| ident == from)
-                .map(|(_, to)| TokenTree::Ident(Ident::new(&to.to_string(), ident.span())))
-                .unwrap_or_else(|| token.clone()),
-            token => token.clone(),
+    crate::map_tokens(tokens, &mut |tokens, i| {
+        let TokenTree::Ident(ident) = &tokens[i] else {
+            return None;
         };
-        after_access =
-            matches!(&token, TokenTree::Punct(p) if p.as_char() == '.' || p.as_char() == ':');
-        renamed.push(token);
-    }
-    renamed.into_iter().collect()
+        let after_access = crate::is_punct_at(tokens, i.checked_sub(1), '.')
+            || crate::is_punct_at(tokens, i.checked_sub(1), ':');
+        if after_access || crate::loop_label::reference_at(&tokens[i..]).is_some() {
+            return None;
+        }
+        let (_, to) = renames.iter().find(|(from, _)| ident == from)?;
+        let renamed = Ident::new(&to.to_string(), ident.span());
+        Some((TokenTree::Ident(renamed).into(), 1))
+    })
 }
 
 /// Whether `stmt`, an invariant macro, reads `iter_old` or `produced` in its formula, also

@@ -1,0 +1,18 @@
+//@check-pass
+//@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+// A `&mut` parameter whose type a `macro_rules!` passes as `$t:ty` is a `&mut` parameter: not
+// written `mut`, it is not written through, and its value is kept after the block.
+use thrust_macros::block_contract;
+macro_rules! read_through {
+    ($r:ident: $t:ty) => {
+        block_contract!(|$r: $t| -> i64 ensures(result == *$r), { *$r })
+    };
+}
+fn main() {
+    let mut a = 3i64;
+    let r = &mut a;
+    let v = read_through!(r: &mut i64);
+    *r += v;
+    assert!(a == 6);
+}

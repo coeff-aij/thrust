@@ -3382,6 +3382,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 if let ExprKind::Path(qpath) = &func_expr.kind {
                     let res = self.typeck.qpath_res(qpath, func_expr.hir_id);
                     if let rustc_hir::def::Res::Def(def_kind, def_id) = res {
+                        if crate::analyze::block_contract::is_branch_marker(self.tcx, def_id) {
+                            self.tcx.dcx().span_fatal(
+                                func_expr.span,
+                                crate::analyze::block_contract::MARKER_USE_ERROR,
+                            );
+                        }
                         if Some(def_id) == self.def_ids.closure_precondition() {
                             let [receiver, args] = args else {
                                 panic!(
