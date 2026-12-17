@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::{exists, forall, model::{Closure, Mut}};
 
 // Verified once over `F` from the laws of `hist_inv!` (each call's postcondition implies it, and
@@ -21,16 +21,15 @@ fn main() {
     let mut cnt: i64 = 0;
     // The second `ensures` states that the borrow of `cnt` keeps its prophecy, which the
     // postcondition includes anyway.
-    let mut c = closure!(
-        captures(cnt: &mut &mut i64),
-        requires(true),
-        ensures(*(!cnt) == 7 && result == x),
-        ensures(!(!cnt) == !(*cnt)),
+    let mut c =
+        #[thrust_macros::captures(cnt: &mut &mut i64)]
+        #[requires(true)]
+        #[ensures(*(!cnt) == 7 && result == x)]
+        #[ensures(!(!cnt) == !(*cnt))]
         |x: i64| -> i64 {
             cnt = 7;
             x
-        },
-    );
+        };
     apply_twice(&mut c, 1);
     assert!(cnt == 7);
 }

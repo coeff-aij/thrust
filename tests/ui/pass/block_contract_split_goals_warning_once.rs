@@ -16,8 +16,12 @@ use thrust_models::Model;
     #[thrust::reveal]
     #[requires(true)]
     pub fn host<T: Copy + Model>(t: T) -> i64 {
-        let a = thrust_macros::block_contract!(|| -> i64 ensures(big(result)), { 11 });
-        let b = thrust_macros::block_contract!(|| -> i64 ensures(big(result)), { 12 });
+        let a =
+            #[thrust_macros::ensures(big(result))]
+            thrust_macros::block_contract!(|| -> i64 { 11 });
+        let b =
+            #[thrust_macros::ensures(big(result))]
+            thrust_macros::block_contract!(|| -> i64 { 12 });
         a + b
     }
 

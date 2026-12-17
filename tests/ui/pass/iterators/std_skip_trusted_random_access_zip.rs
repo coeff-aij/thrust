@@ -4,13 +4,11 @@
 
 // `Zip` over `TrustedRandomAccess` iterators reads their sizes, 0 for the `Skip` here, and takes
 // nothing from either: the closure, which never returns on 0, is not run.
-use thrust_macros::closure;
 fn main() {
-    let f = closure!(
-        requires(true),
-        ensures(x != 0 && result == x),
-        |x: i64| -> i64 { if x == 0 { loop {} } x },
-    );
+    let f =
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(x != 0 && result == x)]
+        |x: i64| -> i64 { if x == 0 { loop {} } x };
     let mut z = std::iter::zip((0..1i64).map(f).skip(5), 0..3i64);
     match z.next() {
         None => {}

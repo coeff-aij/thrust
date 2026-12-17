@@ -16,11 +16,10 @@ struct S<T>(T);
 
 impl<T: Model> S<T> {
     fn m<'a, U: Clone + Model>(_t: T, _r: &'a i32, u: U) -> U {
-        let g = thrust_macros::closure!(
-            requires(true),
-            ensures(rel::<U>(x, result)),
-            |x: U| -> U { x.clone() },
-        );
+        let g =
+            #[thrust_macros::requires(true)]
+            #[thrust_macros::ensures(rel::<U>(x, result))]
+            |x: U| -> U { x.clone() };
         g(u)
     }
 }

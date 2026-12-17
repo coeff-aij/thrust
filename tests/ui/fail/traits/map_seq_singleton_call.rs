@@ -4,7 +4,7 @@
 
 // The mapper is narrower than the range it is applied to: `1..5` produces `1`,
 // which a closure defined only above `1` cannot be called on.
-use thrust_macros::{closure, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::model::{Closure, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -162,11 +162,10 @@ impl Iterator for Range {
 // The call site the guard is for: the mapper is only defined for positive
 // arguments, and every item a `1..5` range can produce is positive.
 fn main() {
-    let f = closure!(
-        requires(x > 1),
-        ensures(result == x + 1),
-        |x: i64| -> i64 { x + 1 },
-    );
+    let f =
+        #[requires(x > 1)]
+        #[ensures(result == x + 1)]
+        |x: i64| -> i64 { x + 1 };
     let mut m = Map {
         iter: Range { start: 1, end: 5 },
         func: f,

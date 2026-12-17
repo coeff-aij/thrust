@@ -9,21 +9,18 @@ impl thrust_models::Model for Counter {
 }
 impl Counter {
     fn next(&self, n: i64) -> i64 {
-        thrust_macros::block_contract!(
-            |self: &Self, n: i64| -> i64
-            requires(0 <= n && n < 100),
-            ensures(result == n + 2),
-            {
-                struct One;
-                impl One {
-                    fn get(&self) -> i64 {
-                        1
-                    }
+        #[thrust_macros::requires(0 <= n && n < 100)]
+        #[thrust_macros::ensures(result == n + 2)]
+        thrust_macros::block_contract!(|self: &Self, n: i64| -> i64 {
+            struct One;
+            impl One {
+                fn get(&self) -> i64 {
+                    1
                 }
-                let _ = self;
-                n + One.get()
             }
-        )
+            let _ = self;
+            n + One.get()
+        })
     }
 }
 fn main() {

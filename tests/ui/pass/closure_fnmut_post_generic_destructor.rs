@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::{forall, model::Closure};
 
 struct W<'a>(&'a mut i64);
@@ -20,16 +20,15 @@ fn call<F: FnMut() -> i64>(mut f: F) -> i64 {
 fn main() {
     let mut n: i64 = 0;
     let mut w = W(&mut n);
-    let c = closure!(
-        captures(w: &mut W<'_>),
-        requires(true),
-        ensures(result == 0),
-        ensures(!w == *w),
+    let c =
+        #[thrust_macros::captures(w: &mut W<'_>)]
+        #[requires(true)]
+        #[ensures(result == 0)]
+        #[ensures(!w == *w)]
         move || -> i64 {
             let _x = &mut w;
             0
-        },
-    );
+        };
     // No destructor runs where `call` drops `f`, so the drop resolves `n` at 0.
     let _r = call(c);
     assert!(n == 0);

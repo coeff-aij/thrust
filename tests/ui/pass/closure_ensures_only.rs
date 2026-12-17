@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A closure that declares only `ensures`; its precondition stays inferred as a
 // predicate variable, so the caller has nothing to establish.
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 #[requires(thrust_macros::pre!(f(x)))]
 #[ensures(thrust_macros::post!(f(x), result))]
 fn apply<F: FnOnce(i32) -> i32>(x: i32, f: F) -> i32 {
@@ -11,10 +11,9 @@ fn apply<F: FnOnce(i32) -> i32>(x: i32, f: F) -> i32 {
 }
 
 fn main() {
-    let f = closure!(
-        ensures(result > x),
-        |x: i32| -> i32 { x + 1 },
-    );
+    let f =
+        #[ensures(result > x)]
+        |x: i32| -> i32 { x + 1 };
     let r = apply(3, f);
     assert!(r > 3);
 }

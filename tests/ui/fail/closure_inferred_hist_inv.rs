@@ -18,16 +18,15 @@ fn call_twice<F: FnMut() -> i64>(f: &mut F) -> i64 {
 
 fn main() {
     let mut n: i64 = 0;
-    let mut c = thrust_macros::closure!(
-        captures(n: &mut i64),
-        requires(true),
-        ensures(!n == *n + 1 && result == !n),
-        hist_inv(*n <= !n),
+    let mut c =
+        #[thrust_macros::captures(n: &mut i64)]
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(!n == *n + 1 && result == !n)]
+        #[thrust_macros::closure_hist_inv(*n <= !n)]
         move || {
             n += 1;
             n
-        },
-    );
+        };
     let r = call_twice(&mut c);
     assert!(r >= 3);
 }

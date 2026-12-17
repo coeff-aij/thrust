@@ -7,11 +7,10 @@
 // has a single value, which stands for its receiver in that clause. The argument returns `false`,
 // so the assertion fails.
 fn wrap<P: FnMut() -> bool>(mut p: P) -> bool {
-    let mut check = thrust_macros::closure!(
-        captures(p: &mut P),
-        hist_inv(thrust_macros::hist_inv!(*p, !p)),
-        move || -> bool { p() },
-    );
+    let mut check =
+        #[thrust_macros::captures(p: &mut P)]
+        #[thrust_macros::closure_hist_inv(thrust_macros::hist_inv!(*p, !p))]
+        move || -> bool { p() };
     check()
 }
 

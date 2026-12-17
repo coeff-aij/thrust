@@ -10,12 +10,11 @@ fn apply<F: FnOnce(i32) -> i32>(x: i32, f: F) -> i32 {
 
 fn main() {
     let n = 5;
-    let f = thrust_macros::closure!(
-        captures(n: i32),
-        requires(x > n),
-        ensures(result == x + n),
-        |x| x + n,
-    );
+    let f =
+        #[thrust_macros::captures(n: i32)]
+        #[thrust_macros::requires(x > n)]
+        #[thrust_macros::ensures(result == x + n)]
+        |x| x + n;
     let r = apply(7, f);
     assert!(r == 13);
 }
