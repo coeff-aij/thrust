@@ -29,16 +29,12 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-/// Macros whose formulas are rewritten against the host's generics by `context`.
-const FORMULA_MACROS: &[&str] = &[
-    "invariant",
-    "partial_invariant",
-    "proof_assert",
-    "assume",
-    "ghost",
-    "choose",
-    "closure",
-];
+// Which macros have their formulas rewritten against the host's generics, shared with the
+// expander.
+mod formula_macro_names {
+    include!("../thrust-macros/src/formula_macro_names.rs");
+}
+use formula_macro_names::FORMULA_MACROS;
 const LOOP_INVARIANT_MACROS: &[&str] = &["invariant", "partial_invariant"];
 const HOISTED_MACROS: &[&str] = &["block_contract"];
 // `clause_of_attribute`: which attributes make a closure expression a `closure!`, shared with the
@@ -48,16 +44,12 @@ include!("../thrust-macros/src/closure_clauses.rs");
 mod formula_free_names {
     include!("../thrust-macros/src/formula_free_names.rs");
 }
-const SPEC_ATTRS: &[&str] = &[
-    "requires",
-    "ensures",
-    "_requires_ensures",
-    "law",
-    "lemma",
-    "predicate",
-    "logic",
-    "variant",
-];
+// Which attributes state a method's contract, shared with the expander.
+mod clause_attr_names {
+    include!("../thrust-macros/src/clause_attr_names.rs");
+}
+/// The attributes of a specification besides those that state a contract.
+const ITEM_SPEC_ATTRS: &[&str] = &["law", "lemma", "predicate", "logic", "variant"];
 
 /// Reads files as rustc does and rewrites the Rust sources.
 pub struct ContextInjectingLoader;
@@ -112,7 +104,19 @@ fn insert_at(text: &str, starts: &BTreeSet<(usize, usize)>) -> String {
     lines.concat()
 }
 
-const ATTRIBUTE: &str = "#[thrust_macros::context] ";
+macro_rules! injected_mark {
+    () => {
+        "/*thrust-injected*/"
+    };
+}
+
+/// The text that marks an inserted attribute as the driver's, not the user's: the spec-style
+/// lints skip it, and `scripts/apply_spec_style_fixes.py` subtracts it from the columns of the
+/// diagnostics of its line.
+pub const INJECTED_MARK: &str = injected_mark!();
+
+/// The attribute inserted before an item, ending in a space.
+const ATTRIBUTE: &str = concat!("#[thrust_macros::context", injected_mark!(), "] ");
 
 /// Appends the attribute after the code of `line`, unless the line may hold a comment (or the end
 /// of a block comment); returns whether it did.
@@ -197,6 +201,8 @@ fn start_of(attrs: &[syn::Attribute], item: &syn::Item) -> (usize, usize) {
     (start.line, start.column)
 }
 
+/// Matches by the last segment only, like [`is_spec_attr`]: an attribute named `context` is taken
+/// as Thrust's, and a missed injection or a doubled `context` is harmless.
 fn has_context(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path()
@@ -206,11 +212,14 @@ fn has_context(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+/// Matches by the last segment only: it decides whether an item gets `context`, and an extra
+/// `context` is harmless. The expander's own `is_spec_attr` (thrust-macros/src/context.rs) moves
+/// attributes and so takes only Thrust's paths as written; do not unify the two.
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    attr.path()
-        .segments
-        .last()
-        .is_some_and(|segment| SPEC_ATTRS.iter().any(|name| segment.ident == name))
+    attr.path().segments.last().is_some_and(|segment| {
+        let is = |name: &&str| segment.ident == name;
+        clause_attr_names::CLAUSE_ATTRS.iter().any(is) || ITEM_SPEC_ATTRS.iter().any(is)
+    })
 }
 
 /// The names a formula may use to refer to the host's generics, plus `extra`.
@@ -420,10 +429,15 @@ fn is_attributed_block_contract(attrs: &[syn::Attribute], mac: &syn::Macro) -> b
 
 #[cfg(test)]
 mod tests {
-    use super::inject;
+    use super::{inject, ATTRIBUTE, INJECTED_MARK};
 
     fn gets_context(source: &str) -> bool {
-        inject(source).contains("#[thrust_macros::context]")
+        inject(source).contains(ATTRIBUTE.trim_end())
+    }
+
+    #[test]
+    fn inserted_attribute_carries_the_mark() {
+        assert!(ATTRIBUTE.contains(INJECTED_MARK));
     }
 
     #[test]

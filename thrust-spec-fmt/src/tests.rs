@@ -824,6 +824,26 @@ fn keeps_a_region_with_a_comment_the_printer_does_not_place() {
 }
 
 #[test]
+fn keeps_a_region_whose_lines_an_annotation_counts() {
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa == bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+                && cccccccccccccccccccccccccccccccccccccc >= dddddddddddddddddddddddddddd";
+    let trailing = format!("#[thrust_macros::requires({long})] //~ ERROR: why\nfn f() {{}}\n");
+    let below = format!("#[thrust_macros::requires({long})]\n//~^ ERROR: why\nfn f() {{}}\n");
+    for src in [trailing, below] {
+        let formatted = format_source(&src, true).unwrap();
+        assert_no_check_failure(&formatted);
+        assert_eq!(formatted.text, src);
+        assert_eq!(formatted.kept.len(), 1, "{src}");
+    }
+    // The same number of lines keeps the annotation where it is, so the region is laid out.
+    let (src, want) = (
+        "#[thrust_macros::requires(a  ==  b)] //~ ERROR: why\nfn f() {}\n",
+        "#[thrust_macros::requires(a == b)] //~ ERROR: why\nfn f() {}\n",
+    );
+    assert_formats(src, want);
+}
+
+#[test]
 fn formats_a_partial_invariant() {
     assert_formats(
         "fn f() {\n    thrust_macros::partial_invariant!(|x: i64|   x  >=  0);\n}\n",

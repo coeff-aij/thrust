@@ -3,6 +3,7 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 
 mod apit;
 mod block_contract;
+mod clause_attr_names;
 mod closure;
 mod closure_clauses;
 mod context;
@@ -13,6 +14,7 @@ mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
 mod formula_free_names;
+mod formula_macro_names;
 mod ghost;
 mod invariant;
 mod lemma;

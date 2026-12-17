@@ -365,7 +365,8 @@ impl BlockContract {
     /// expression or a statement) is given `@in_place` before its arguments, so that, if it is
     /// this macro, it expands to its body in place without a copy: only the copy carries the
     /// nested block's expansion and the copies do not double at each level of nesting. Which
-    /// macro the call is, rustc resolves, as in the copy: another macro of that name is called in
+    /// macro the call is, rustc resolves (the attribute form's expander leaves a call of another
+    /// path to it), as in the copy: another macro of that name is called in
     /// both places, and is given the token here. A call in the arguments of another macro is not
     /// seen and keeps its expansion.
     fn in_place_body(&self) -> syn::Block {
@@ -758,11 +759,55 @@ pub fn inherited_attrs(host_attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
         .collect()
 }
 
-/// Whether `path` names `block_contract!`.
+/// The name of the macro.
+const BLOCK_CONTRACT: &str = "block_contract";
+
+/// Whether `path` is written as a call of Thrust's `block_contract!`: the bare name (a `use`; a
+/// path of one segment with a leading `::` names an external crate instead) or
+/// `thrust_macros::block_contract`, with or without a leading `::`. An attribute macro cannot
+/// resolve a path, so another path that ends in `block_contract` is not taken as Thrust's: it is
+/// left to rustc, or refused where the call carries attributes only Thrust's macro reads.
+pub fn is_thrust_block_contract(path: &syn::Path) -> bool {
+    is_thrust_macro_path(path, BLOCK_CONTRACT)
+}
+
+/// Whether `path` names Thrust's macro `name` as written: bare (imported, no leading `::`) or
+/// `thrust_macros::<name>` with or without a leading `::`, and no generic arguments.
+pub fn is_thrust_macro_path(path: &syn::Path, name: &str) -> bool {
+    let names: Vec<_> = path.segments.iter().collect();
+    if names.iter().any(|segment| !segment.arguments.is_none()) {
+        return false;
+    }
+    match names.as_slice() {
+        [macro_name] => path.leading_colon.is_none() && macro_name.ident == name,
+        [krate, macro_name] => krate.ident == "thrust_macros" && macro_name.ident == name,
+        _ => false,
+    }
+}
+
+/// Whether `path` ends in `block_contract`, the name of the macros that are given `@in_place`.
 pub fn is_block_contract(path: &syn::Path) -> bool {
     path.segments
         .last()
-        .is_some_and(|segment| segment.ident == "block_contract")
+        .is_some_and(|segment| segment.ident == BLOCK_CONTRACT)
+}
+
+/// The error for attributes on a call of a path that is not Thrust's `block_contract!` as written.
+pub fn foreign_path_attrs_error(path: &syn::Path) -> syn::Error {
+    let written = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>()
+        .join("::");
+    syn::Error::new_spanned(
+        path,
+        format!(
+            "the attributes on this call are read by Thrust's `{BLOCK_CONTRACT}!` only, and an \
+             attribute macro cannot tell whether `{written}` is that macro: call it as \
+             `thrust_macros::{BLOCK_CONTRACT}!` or `{BLOCK_CONTRACT}!` (imported)"
+        ),
+    )
 }
 
 /// `tokens` with each name of `projections` that is not a field or a method (`.x`) replaced by

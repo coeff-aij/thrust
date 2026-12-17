@@ -712,6 +712,10 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         let Some(text) = self.snippet(call_site) else {
             return;
         };
+        // The driver's `#[thrust_macros::context]` is not written by the user.
+        if text.contains(crate::context_inject::INJECTED_MARK) {
+            return;
+        }
         let start = match text.strip_prefix("#![").or_else(|| text.strip_prefix("#[")) {
             Some(rest) => text.len() - rest.len(),
             None => 0,

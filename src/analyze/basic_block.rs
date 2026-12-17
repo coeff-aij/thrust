@@ -2557,6 +2557,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         def_ty.ty
                     }
                     None => {
+                        if self.ctx.trait_contract_promised(def_id) {
+                            self.ctx
+                                .bug_missed_trait_contract(self.call_span(def_id), def_id);
+                        }
                         tracing::debug!(?def_id, ?args, "using abstract trait method type");
                         self.abstract_callable_ty(def_id, args)
                     }
@@ -2784,9 +2788,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> rty::Type<rty::Closed> {
         self.ctx
-            .record_assumed_total_method(self.type_builder.owner_fn_id(), def_id, args);
-        self.type_builder
-            .build_unspecified_method_type(def_id, args)
+            .unspecified_trait_method_ty_assumed_total(&self.type_builder, def_id, args)
             .into()
     }
 

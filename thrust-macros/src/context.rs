@@ -532,17 +532,9 @@ fn take_spec_attrs(attrs: &mut Vec<syn::Attribute>) -> Vec<syn::Attribute> {
 }
 
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    let segments = &attr.path().segments;
-    let mut idents = segments.iter().rev().map(|segment| &segment.ident);
-    let Some(name) = idents.next() else {
-        return false;
-    };
-    matches!(
-        name.to_string().as_str(),
-        "requires" | "ensures" | "_requires_ensures"
-    ) && idents
-        .next()
-        .is_some_and(|module| module == "thrust_macros")
+    crate::clause_attr_names::CLAUSE_ATTRS
+        .iter()
+        .any(|name| crate::block_contract::is_thrust_macro_path(attr.path(), name))
 }
 
 /// Rewrites each spec macro in the body into its context-carrying counterpart and, outside a
@@ -658,6 +650,16 @@ impl ContextInjector<'_> {
     ) -> Option<TokenStream2> {
         if !crate::block_contract::is_block_contract(&mac.path) {
             return None;
+        }
+        if !crate::block_contract::is_thrust_block_contract(&mac.path) {
+            // another path: rustc decides which macro it is, as in the macro form (the call has
+            // the `@in_place` token where it is nested); with attributes, only Thrust's reads them
+            if attrs.is_empty() {
+                return None;
+            }
+            return Some(
+                crate::block_contract::foreign_path_attrs_error(&mac.path).to_compile_error(),
+            );
         }
         let contract = match crate::block_contract::BlockContract::parse_attributed(attrs, mac) {
             Ok(contract) => contract,
@@ -888,6 +890,9 @@ fn unresolved_reference(mac: &syn::Macro) -> Option<crate::loop_label::Reference
 fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
     // TODO: identify the macro precisely
     let name = path.segments.last()?.ident.to_string();
+    if !crate::formula_macro_names::FORMULA_MACROS.contains(&name.as_str()) {
+        return None;
+    }
     let marker = crate::invariant::Marker::of_macro(&name)
         .or_else(|| crate::invariant::Marker::statement_of_macro(&name));
     if let Some(marker) = marker {
@@ -898,5 +903,58 @@ fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
         "choose" => Some(syn::parse_quote!(::thrust_macros::_choose_with_context)),
         "closure" => Some(syn::parse_quote!(::thrust_macros::_closure_with_context)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{context_carrying_form, is_spec_attr};
+    use crate::formula_macro_names::FORMULA_MACROS;
+
+    fn attr(text: &str) -> syn::Attribute {
+        let file: syn::File = syn::parse_str(&format!("{text} fn f() {{}}")).unwrap();
+        let syn::Item::Fn(item) = &file.items[0] else {
+            unreachable!()
+        };
+        item.attrs[0].clone()
+    }
+
+    /// The driver's loader (`src/context_inject.rs`) decides by `FORMULA_MACROS` whether a function
+    /// needs `context`, so it must name exactly the macros `context` rewrites.
+    #[test]
+    fn formula_macro_names_are_the_ones_context_rewrites() {
+        for name in FORMULA_MACROS {
+            let path: syn::Path = syn::parse_str(name).unwrap();
+            assert!(context_carrying_form(&path).is_some(), "{name}");
+        }
+        for name in ["use_lemma", "block_contract", "requires"] {
+            let path: syn::Path = syn::parse_str(name).unwrap();
+            assert!(context_carrying_form(&path).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn spec_attrs_are_thrust_macros_as_written() {
+        for text in [
+            "#[requires(true)]",
+            "#[ensures(true)]",
+            "#[thrust_macros::requires(true)]",
+            "#[::thrust_macros::ensures(true)]",
+            "#[thrust_macros::_requires_ensures(true)]",
+        ] {
+            assert!(is_spec_attr(&attr(text)), "{text}");
+        }
+    }
+
+    #[test]
+    fn another_path_is_left_to_rustc() {
+        for text in [
+            "#[other::requires(true)]",
+            "#[::requires(true)]",
+            "#[a::thrust_macros::requires(true)]",
+            "#[inline]",
+        ] {
+            assert!(!is_spec_attr(&attr(text)), "{text}");
+        }
     }
 }

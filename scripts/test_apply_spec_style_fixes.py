@@ -55,6 +55,73 @@ class FilterTest(unittest.TestCase):
             self.assertEqual(f.read(), "XbcYYf")
 
 
+class InjectedAttributeTest(unittest.TestCase):
+    """The driver compiles a text with `#[thrust_macros::context]` inserted; edits go to the file."""
+
+    ATTRIBUTE = fixes.INJECTED_ATTRIBUTE
+
+    def edit_of(self, original, shown, line, column_start, column_end):
+        directory = os.path.realpath(tempfile.mkdtemp())
+        file = os.path.join(directory, "a.rs")
+        with open(file, "w") as f:
+            f.write(original)
+        span = {
+            "file_name": file,
+            "byte_start": 999,
+            "byte_end": 999,
+            "line_start": line,
+            "line_end": line,
+            "column_start": column_start,
+            "column_end": column_end,
+            "text": [{"text": shown}],
+            "suggested_replacement": "r",
+            "suggestion_applicability": "MachineApplicable",
+            "expansion": None,
+        }
+        d = {"code": {"code": "thrust::negated_implication"}, "children": [{"spans": [span]}]}
+        [(_, start, end, _)] = fixes.lint_edits(d, [directory])
+        return start, end
+
+    def test_attribute_before_the_item_on_the_line(self):
+        original = "fn a() {}\nfn \u00e9(x: u8) { !(a ==> b) }\n"
+        shown = self.ATTRIBUTE + " fn \u00e9(x: u8) { !(a ==> b) }"
+        column = shown.index("!(") + 1
+        start, end = self.edit_of(original, shown, 2, column, column + 10)
+        self.assertEqual(original.encode()[start:end].decode(), "!(a ==> b)")
+
+    def test_attribute_at_the_end_of_the_line_before(self):
+        original = "fn a() {}\nfn g(x: u8) { !(a ==> b) }\n"
+        shown = "fn g(x: u8) { !(a ==> b) }"
+        start, end = self.edit_of(original, shown, 2, 15, 25)
+        self.assertEqual(original[start:end], "!(a ==> b)")
+
+    def test_line_without_attribute_is_unchanged(self):
+        self.assertEqual(fixes.injected_ranges("fn f() {}"), [])
+        self.assertEqual(fixes.original_column("fn f() {}", 4), 4)
+
+    def test_marks_before_the_item_and_at_the_end_of_the_line(self):
+        line = self.ATTRIBUTE + " impl A { fn f() {} } " + self.ATTRIBUTE
+        n = len(self.ATTRIBUTE) + 1
+        end = len(line) - n
+        self.assertEqual(fixes.injected_ranges(line), [(0, n), (end, n)])
+        # a column after the leading mark and before the trailing one
+        self.assertEqual(fixes.original_column(line, n + 5), 5)
+        # a column after both marks (the end of the line)
+        self.assertEqual(fixes.original_column(line, len(line) + 1), len(line) + 1 - 2 * n)
+
+    def test_mark_is_the_one_of_the_driver(self):
+        root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        with open(os.path.join(root, "src", "context_inject.rs")) as source:
+            text = source.read()
+        mark = self.ATTRIBUTE.split("context", 1)[1][:-1]
+        self.assertIn(f'"{mark}"', text)
+
+    def test_attribute_at_the_end_of_the_line(self):
+        line = "fn a() {} " + self.ATTRIBUTE
+        self.assertEqual(fixes.original_column(line, 5), 5)
+        self.assertEqual(fixes.injected_ranges(line), [(9, len(self.ATTRIBUTE) + 1)])
+
+
 class ParsingTest(unittest.TestCase):
     def test_malformed_and_non_diagnostic_lines_are_skipped(self):
         good = json.dumps({"$message_type": "diagnostic", "level": "warning"})

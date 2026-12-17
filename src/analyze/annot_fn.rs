@@ -1233,7 +1233,18 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 chc::Sort::Box(inner) if *inner == *sort => {
                     tuple.clone().tuple_proj(i).box_current()
                 }
-                _ => mismatch(witness.span),
+                chc::Sort::Null
+                | chc::Sort::Int
+                | chc::Sort::BitVec { .. }
+                | chc::Sort::Bool
+                | chc::Sort::String
+                | chc::Sort::Box(..)
+                | chc::Sort::Mut(..)
+                | chc::Sort::Tuple(..)
+                | chc::Sort::Array(..)
+                | chc::Sort::Seq(..)
+                | chc::Sort::Datatype(..)
+                | chc::Sort::Forall(..) => mismatch(witness.span),
             })
             .collect()
     }
@@ -2165,25 +2176,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 {
                     return fn_ty;
                 }
-                // A method of another crate without a spec counts as written but has no def
-                // type, and takes the unspecified type below. One with a contract (written or a
-                // std.rs spec) is promised it here; a miss would silently leave the formula
-                // unconstrained. A call at a type parameter takes the unspecified type on such a
-                // miss instead (basic_block.rs, `ResolvedCallable::Unresolved`; #538).
-                if self.analyzer.has_def_ty(def_id) {
-                    self.tcx.dcx().span_fatal(
-                        span,
-                        format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
-                    );
+                if self.analyzer.trait_contract_promised(def_id) {
+                    self.analyzer.bug_missed_trait_contract(span, def_id);
                 }
             }
-            if names_precondition {
-                self.analyzer
-                    .record_assumed_total_method(owner_fn_id, def_id, generic_args);
-            }
-            return self
-                .type_builder
-                .build_unspecified_method_type(def_id, generic_args);
+            return if names_precondition {
+                self.analyzer.unspecified_trait_method_ty_assumed_total(
+                    &self.type_builder,
+                    def_id,
+                    generic_args,
+                )
+            } else {
+                self.type_builder
+                    .build_unspecified_method_type(def_id, generic_args)
+            };
         };
         let fn_ty = self
             .analyzer
