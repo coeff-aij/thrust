@@ -493,11 +493,11 @@ fn generic_args_grow_from<'tcx>(
         && new
             .iter()
             .zip(old.iter())
-            .all(|(new, old)| match (new.kind(), old.kind()) {
-                (mir_ty::GenericArgKind::Type(new_ty), mir_ty::GenericArgKind::Type(_)) => {
-                    new_ty.walk().any(|arg| arg == old)
+            .all(|(new_arg, old_arg)| match new_arg.kind() {
+                mir_ty::GenericArgKind::Type(new_ty) => new_ty.walk().any(|arg| arg == old_arg),
+                mir_ty::GenericArgKind::Lifetime(_) | mir_ty::GenericArgKind::Const(_) => {
+                    new_arg == old_arg
                 }
-                _ => new == old,
             })
 }
 
@@ -2030,6 +2030,13 @@ impl<'tcx> Analyzer<'tcx> {
     /// shows at the second instance, since the type arguments of a recursive call that grows
     /// contain the caller's. Recursion at smaller type arguments (an impl for `Take<I>` calling
     /// `I`'s, with `I` a `Take<J>`) and other instances of the same definition are not growth.
+    ///
+    /// Two kinds of terminating recursion are refused as well. Growth that trait dispatch ends
+    /// after a few steps (an impl for `Option<T>` calling `T`'s, whose impl for `i64` calls the
+    /// one for `Option<Option<i64>>`) is refused at its second instance. A call at an associated
+    /// type of the definition's own type argument (`p<T>` calling `p::<T::Out>`) reaches the
+    /// definition at the projection, which is not normalized and so contains the earlier
+    /// argument; the message says so rather than claiming growth.
     fn refuse_growing_instance(&self, def_id: DefId, generic_args: mir_ty::GenericArgsRef<'tcx>) {
         let defining = self.defining_predicates.borrow();
         let Some(start) = defining
@@ -2038,6 +2045,14 @@ impl<'tcx> Analyzer<'tcx> {
         else {
             return;
         };
+        let earlier_args = defining[start].1;
+        let projections: Vec<_> = generic_args
+            .types()
+            .zip(earlier_args.types())
+            .filter(|(ty, earlier_ty)| {
+                ty != earlier_ty && matches!(ty.kind(), mir_ty::TyKind::Alias(..))
+            })
+            .collect();
         let chain: Vec<String> = defining[start..]
             .iter()
             .map(|(id, args, _)| self.tcx.def_path_str_with_args(*id, args))
@@ -2046,17 +2061,25 @@ impl<'tcx> Analyzer<'tcx> {
             ))
             .map(|instance| format!("`{instance}`"))
             .collect();
-        self.tcx
+        let message = if projections.is_empty() {
+            "a predicate or logic function calls itself at growing type arguments, which is not supported"
+        } else {
+            "a predicate or logic function calls itself at an associated type of its own type arguments, which is not supported"
+        };
+        let mut diag = self
+            .tcx
             .dcx()
-            .struct_span_fatal(
-                self.tcx.def_span(def_id),
-                "a predicate or logic function calls itself at growing type arguments, which is not supported",
-            )
+            .struct_span_fatal(self.tcx.def_span(def_id), message)
             .with_note(format!(
                 "each instance is defined separately: {}",
                 chain.join(" calls ")
-            ))
-            .emit()
+            ));
+        for (projection, earlier_ty) in projections {
+            diag = diag.with_note(format!(
+                "the type argument `{projection}` is not normalized, so it is taken to contain `{earlier_ty}` and to grow"
+            ));
+        }
+        diag.emit()
     }
 
     /// The facts of `ret`, the result type of the logic function `pred`, stated of its value at its
