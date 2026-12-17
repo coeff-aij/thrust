@@ -2924,6 +2924,50 @@ impl<'tcx> Analyzer<'tcx> {
         self.defs.contains_key(&def_id)
     }
 
+    /// Whether a lookup of the trait method `def_id`'s contract at type parameters that finds
+    /// nothing is a defect: the method has a contract that is written or a std.rs spec, and so a
+    /// type of its own. A method of another crate without a spec counts as written but has no
+    /// type, and is unspecified there.
+    pub fn trait_contract_promised(&self, def_id: DefId) -> bool {
+        self.trait_method_contract_written(def_id) && self.has_def_ty(def_id)
+    }
+
+    /// Reports that the contract of `def_id` at type parameters was not found, though
+    /// [`Self::trait_contract_promised`] holds. Taking the unspecified type instead would leave
+    /// the method unconstrained and hide the missing contract.
+    pub fn report_missed_trait_contract(
+        &self,
+        span: rustc_span::Span,
+        def_id: DefId,
+        use_site: &str,
+    ) -> ! {
+        self.tcx.dcx().span_fatal(
+            span,
+            format!(
+                "{use_site} the trait method `{}` at its type parameters, whose contract was not \
+                 found",
+                self.tcx.def_path_str(def_id)
+            ),
+        )
+    }
+
+    /// The type of the trait method `def_id` at type parameters when it has no contract there:
+    /// every argument is accepted and the result is free. A call and a `pre!` take the method to
+    /// accept any arguments, which `assumes_total` records for the caller
+    /// ([`Self::record_assumed_total_method`]); a `post!` does not read the precondition.
+    pub fn unspecified_trait_method_ty(
+        &self,
+        type_builder: &TypeBuilder<'tcx>,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        assumes_total: bool,
+    ) -> rty::FunctionType {
+        if assumes_total {
+            self.record_assumed_total_method(type_builder.owner_fn_id(), def_id, generic_args);
+        }
+        type_builder.build_unspecified_method_type(def_id, generic_args)
+    }
+
     /// Whether `local_def_id` is a predicate or logic function with a Rust body.
     pub fn is_formula_fn(&self, local_def_id: LocalDefId) -> bool {
         self.formula_fns.contains_key(&local_def_id)
