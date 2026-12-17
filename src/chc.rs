@@ -303,7 +303,15 @@ impl Sort {
     {
         match &self {
             Sort::Box(_) | Sort::Mut(_) | Sort::Datatype { .. } => self.pretty(allocator).parens(),
-            _ => self.pretty(allocator),
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Tuple(..)
+            | Sort::Array(..)
+            | Sort::Seq(..)
+            | Sort::Forall(..) => self.pretty(allocator),
         }
     }
 
@@ -396,21 +404,50 @@ impl Sort {
         match self {
             Sort::Box(s) => *s,
             Sort::Mut(s) => *s,
-            _ => panic!("invalid deref"),
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Tuple(..)
+            | Sort::Array(..)
+            | Sort::Seq(..)
+            | Sort::Datatype(..)
+            | Sort::Forall(..) => panic!("invalid deref"),
         }
     }
 
     pub fn tuple_elem(self, index: usize) -> Self {
         match self {
             Sort::Tuple(ss) => ss[index].clone(),
-            _ => panic!("invalid tuple_elem"),
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Box(..)
+            | Sort::Mut(..)
+            | Sort::Array(..)
+            | Sort::Seq(..)
+            | Sort::Datatype(..)
+            | Sort::Forall(..) => panic!("invalid tuple_elem"),
         }
     }
 
     pub fn as_tuple(&self) -> Option<&[Sort]> {
         match self {
             Sort::Tuple(ss) => Some(ss),
-            _ => None,
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Box(..)
+            | Sort::Mut(..)
+            | Sort::Array(..)
+            | Sort::Seq(..)
+            | Sort::Datatype(..)
+            | Sort::Forall(..) => None,
         }
     }
 
@@ -465,14 +502,34 @@ impl Sort {
     pub fn into_datatype(self) -> Option<DatatypeSort> {
         match self {
             Sort::Datatype(sort) => Some(sort),
-            _ => None,
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Box(..)
+            | Sort::Mut(..)
+            | Sort::Tuple(..)
+            | Sort::Array(..)
+            | Sort::Seq(..)
+            | Sort::Forall(..) => None,
         }
     }
 
     pub fn as_datatype(&self) -> Option<&DatatypeSort> {
         match self {
             Sort::Datatype(sort) => Some(sort),
-            _ => None,
+            Sort::Null
+            | Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Box(..)
+            | Sort::Mut(..)
+            | Sort::Tuple(..)
+            | Sort::Array(..)
+            | Sort::Seq(..)
+            | Sort::Forall(..) => None,
         }
     }
 
@@ -483,7 +540,13 @@ impl Sort {
             Sort::Box(s) => s.is_singleton(),
             Sort::Mut(s) => s.is_singleton(),
             Sort::Array(_, s) => s.is_singleton(),
-            _ => false,
+            Sort::Int
+            | Sort::BitVec { .. }
+            | Sort::Bool
+            | Sort::String
+            | Sort::Seq(..)
+            | Sort::Datatype(..)
+            | Sort::Forall(..) => false,
         }
     }
 
@@ -864,7 +927,27 @@ where
                     Term::BoxCurrent(_) | Term::MutCurrent(_) | Term::MutFinal(_) => {
                         t.pretty(allocator).parens()
                     }
-                    _ => t.pretty_atom(allocator),
+                    Term::Null
+                    | Term::ForallDefault(..)
+                    | Term::Var(..)
+                    | Term::Bool(..)
+                    | Term::Int(..)
+                    | Term::String(..)
+                    | Term::Box(..)
+                    | Term::Mut(..)
+                    | Term::App(..)
+                    | Term::ArrayEmpty(..)
+                    | Term::SeqEmpty(..)
+                    | Term::Tuple(..)
+                    | Term::TupleProj(..)
+                    | Term::DatatypeCtor(..)
+                    | Term::DatatypeDiscr(..)
+                    | Term::DatatypeSelector(..)
+                    | Term::UserDefinedFn(..)
+                    | Term::ForallFn(..)
+                    | Term::IntToBitVec { .. }
+                    | Term::UserQuantifiedVar(..)
+                    | Term::ArrayLambda(..) => t.pretty_atom(allocator),
                 };
                 t.append(allocator.text(".")).append(allocator.as_string(i))
             }
@@ -944,7 +1027,30 @@ fn payload_equality<V: Clone>(
         {
             Some((sort.clone(), ctor.clone()))
         }
-        _ => None,
+        Term::DatatypeCtor(..)
+        | Term::Null
+        | Term::ForallDefault(..)
+        | Term::Var(..)
+        | Term::Bool(..)
+        | Term::Int(..)
+        | Term::String(..)
+        | Term::Box(..)
+        | Term::Mut(..)
+        | Term::BoxCurrent(..)
+        | Term::MutCurrent(..)
+        | Term::MutFinal(..)
+        | Term::App(..)
+        | Term::ArrayEmpty(..)
+        | Term::SeqEmpty(..)
+        | Term::Tuple(..)
+        | Term::TupleProj(..)
+        | Term::DatatypeDiscr(..)
+        | Term::DatatypeSelector(..)
+        | Term::UserDefinedFn(..)
+        | Term::ForallFn(..)
+        | Term::IntToBitVec { .. }
+        | Term::UserQuantifiedVar(..)
+        | Term::ArrayLambda(..) => None,
     };
     let (a, b) = (&atom.args[0], &atom.args[1]);
     if let Some((sort, ctor)) = fields_are_vars(b).filter(|_| !names_bound(a)) {
@@ -994,7 +1100,30 @@ impl<V> Term<V> {
     {
         match &self {
             Term::App(_f, args) if !args.is_empty() => self.pretty(allocator).parens(),
-            _ => self.pretty(allocator),
+            Term::Null
+            | Term::ForallDefault(..)
+            | Term::Var(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..) => self.pretty(allocator),
         }
     }
 
@@ -1021,7 +1150,30 @@ impl<V> Term<V> {
                     self.pretty(allocator).parens()
                 }
             }
-            _ => self.pretty_atom(allocator),
+            Term::Null
+            | Term::ForallDefault(..)
+            | Term::Var(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..) => self.pretty_atom(allocator),
         }
     }
 
@@ -1280,7 +1432,29 @@ impl<V> Term<V> {
             .into_iter()
             .filter_map(|t| match t {
                 Term::ForallFn(pred, _) => Some(pred),
-                _ => None,
+                Term::Null
+                | Term::ForallDefault(..)
+                | Term::Var(..)
+                | Term::Bool(..)
+                | Term::Int(..)
+                | Term::String(..)
+                | Term::Box(..)
+                | Term::Mut(..)
+                | Term::BoxCurrent(..)
+                | Term::MutCurrent(..)
+                | Term::MutFinal(..)
+                | Term::App(..)
+                | Term::ArrayEmpty(..)
+                | Term::SeqEmpty(..)
+                | Term::Tuple(..)
+                | Term::TupleProj(..)
+                | Term::DatatypeCtor(..)
+                | Term::DatatypeDiscr(..)
+                | Term::DatatypeSelector(..)
+                | Term::UserDefinedFn(..)
+                | Term::IntToBitVec { .. }
+                | Term::UserQuantifiedVar(..)
+                | Term::ArrayLambda(..) => None,
             })
             .collect()
     }
@@ -1291,7 +1465,29 @@ impl<V> Term<V> {
             .into_iter()
             .filter_map(|t| match t {
                 Term::UserDefinedFn(symbol, _, _) => Some(symbol),
-                _ => None,
+                Term::Null
+                | Term::ForallDefault(..)
+                | Term::Var(..)
+                | Term::Bool(..)
+                | Term::Int(..)
+                | Term::String(..)
+                | Term::Box(..)
+                | Term::Mut(..)
+                | Term::BoxCurrent(..)
+                | Term::MutCurrent(..)
+                | Term::MutFinal(..)
+                | Term::App(..)
+                | Term::ArrayEmpty(..)
+                | Term::SeqEmpty(..)
+                | Term::Tuple(..)
+                | Term::TupleProj(..)
+                | Term::DatatypeCtor(..)
+                | Term::DatatypeDiscr(..)
+                | Term::DatatypeSelector(..)
+                | Term::ForallFn(..)
+                | Term::IntToBitVec { .. }
+                | Term::UserQuantifiedVar(..)
+                | Term::ArrayLambda(..) => None,
             })
             .collect()
     }
@@ -1378,6 +1574,66 @@ impl<V> Term<V> {
 
     pub fn var(v: V) -> Self {
         Term::Var(v)
+    }
+
+    /// The variable this term is.
+    pub fn as_var(&self) -> Option<&V> {
+        match self {
+            Term::Var(v) => Some(v),
+            Term::Null
+            | Term::ForallDefault(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..) => None,
+        }
+    }
+
+    /// The variable this term is, or the one it is the current value of (`*x`).
+    pub fn as_var_or_deref_var(&self) -> Option<&V> {
+        match self {
+            Term::BoxCurrent(t) => t.as_var(),
+            Term::Var(v) => Some(v),
+            Term::Null
+            | Term::ForallDefault(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..) => None,
+        }
     }
 
     pub fn int(n: impl Into<BigInt>) -> Self {
@@ -2448,7 +2704,13 @@ where
             Formula::Not(fo) => {
                 let inner = match &**fo {
                     Formula::Atom(atom) if atom.pred.is_infix() => fo.pretty(allocator).parens(),
-                    _ => fo.pretty_atom(allocator),
+                    Formula::Atom(..)
+                    | Formula::Not(..)
+                    | Formula::And(..)
+                    | Formula::Or(..)
+                    | Formula::Implies(..)
+                    | Formula::Exists(..)
+                    | Formula::Forall(..) => fo.pretty_atom(allocator),
                 };
                 allocator.text("¬").append(inner).group()
             }
@@ -2637,7 +2899,7 @@ impl<V> Formula<V> {
             | Formula::Implies { .. }
             | Formula::Exists { .. }
             | Formula::Forall { .. } => self.pretty(allocator).parens(),
-            _ => self.pretty(allocator),
+            Formula::Atom(..) | Formula::Not(..) => self.pretty(allocator),
         }
     }
 
@@ -2676,7 +2938,12 @@ impl<V> Formula<V> {
     pub fn not(self) -> Self {
         match self {
             Formula::Not(fo) => *fo,
-            _ => Formula::Not(Box::new(self)),
+            Formula::Atom(..)
+            | Formula::And(..)
+            | Formula::Or(..)
+            | Formula::Implies(..)
+            | Formula::Exists(..)
+            | Formula::Forall(..) => Formula::Not(Box::new(self)),
         }
     }
 
@@ -2720,7 +2987,12 @@ impl<V> Formula<V> {
         fn flatten<V>(f: Formula<V>, out: &mut Vec<Formula<V>>) {
             match f {
                 Formula::And(fs) => fs.into_iter().for_each(|f| flatten(f, out)),
-                f => out.push(f),
+                f @ (Formula::Atom(..)
+                | Formula::Not(..)
+                | Formula::Or(..)
+                | Formula::Implies(..)
+                | Formula::Exists(..)
+                | Formula::Forall(..)) => out.push(f),
             }
         }
         let mut conjuncts = Vec::new();
@@ -2768,7 +3040,30 @@ impl<V> Formula<V> {
     {
         map_formula_terms(self, &mut |t| match t {
             Term::UserQuantifiedVar(_, var) if terms.contains_key(&var) => terms[&var].clone(),
-            t => t,
+            t @ (Term::Null
+            | Term::ForallDefault(..)
+            | Term::Var(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..)) => t,
         })
     }
 
@@ -2833,7 +3128,12 @@ impl<V> Formula<V> {
             Formula::And(fs) => {
                 fs.push(other);
             }
-            _ => {
+            Formula::Atom(..)
+            | Formula::Not(..)
+            | Formula::Or(..)
+            | Formula::Implies(..)
+            | Formula::Exists(..)
+            | Formula::Forall(..) => {
                 let orig = std::mem::take(self);
                 *self = Formula::And(vec![orig, other]);
             }
@@ -2909,8 +3209,18 @@ impl<V> Formula<V> {
 pub fn conjuncts<V: Clone>(formula: &Formula<V>) -> Vec<Formula<V>> {
     match formula {
         Formula::And(fs) => fs.iter().flat_map(conjuncts).collect(),
-        f if f.is_top() => Vec::new(),
-        f => vec![f.clone()],
+        f @ (Formula::Atom(..)
+        | Formula::Not(..)
+        | Formula::Or(..)
+        | Formula::Implies(..)
+        | Formula::Exists(..)
+        | Formula::Forall(..)) => {
+            if f.is_top() {
+                Vec::new()
+            } else {
+                vec![f.clone()]
+            }
+        }
     }
 }
 

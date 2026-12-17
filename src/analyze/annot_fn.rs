@@ -1233,7 +1233,18 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 chc::Sort::Box(inner) if *inner == *sort => {
                     tuple.clone().tuple_proj(i).box_current()
                 }
-                _ => mismatch(witness.span),
+                chc::Sort::Null
+                | chc::Sort::Int
+                | chc::Sort::BitVec { .. }
+                | chc::Sort::Bool
+                | chc::Sort::String
+                | chc::Sort::Box(..)
+                | chc::Sort::Mut(..)
+                | chc::Sort::Tuple(..)
+                | chc::Sort::Array(..)
+                | chc::Sort::Seq(..)
+                | chc::Sort::Datatype(..)
+                | chc::Sort::Forall(..) => mismatch(witness.span),
             })
             .collect()
     }

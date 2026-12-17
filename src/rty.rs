@@ -2169,7 +2169,17 @@ fn any_value<V: Clone>(
         Type::Function(_) => None,
         _ => match ty.to_sort() {
             chc::Sort::Datatype(_) => None,
-            sort => Some(chc::Term::default_for(&sort)),
+            sort @ (chc::Sort::Null
+            | chc::Sort::Int
+            | chc::Sort::BitVec { .. }
+            | chc::Sort::Bool
+            | chc::Sort::String
+            | chc::Sort::Box(..)
+            | chc::Sort::Mut(..)
+            | chc::Sort::Tuple(..)
+            | chc::Sort::Array(..)
+            | chc::Sort::Seq(..)
+            | chc::Sort::Forall(..)) => Some(chc::Term::default_for(&sort)),
         },
     }
 }

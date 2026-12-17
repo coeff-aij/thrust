@@ -342,7 +342,8 @@ impl<'a> Conjuncts<'a> {
             }
             Formula::Or(fs) => self.disjunctions.push(fs),
             Formula::Atom(atom) => self.equalities.extend(equality_args(atom)),
-            _ => {}
+            Formula::Not(..) | Formula::Implies(..) | Formula::Exists(..) | Formula::Forall(..) => {
+            }
         }
     }
 }

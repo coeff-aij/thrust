@@ -40,9 +40,9 @@ where
             .atom_args
             .iter()
             .zip(self.arg_descriptions)
-            .map(|(arg, described)| match arg {
-                chc::Term::Var(v) => described.or_else(|| Some(chc::debug::ErasedVar::new(*v))),
-                _ => None,
+            .map(|(arg, described)| {
+                arg.as_var()
+                    .and_then(|v| described.or_else(|| Some(chc::debug::ErasedVar::new(*v))))
             })
             .collect();
         let pred_var = pred_var_generator(self.pred_sig, args);

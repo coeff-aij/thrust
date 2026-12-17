@@ -2999,14 +2999,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut position = HashMap::new();
         for (k, arg) in pred_atom.args.iter().enumerate() {
             let at = chc::Term::var(chc::TermVarIdx::from_usize(k));
-            match arg {
-                chc::Term::Var(v) => position.insert(*v, at),
-                chc::Term::BoxCurrent(t) => match &**t {
-                    chc::Term::Var(v) => position.insert(*v, chc::Term::box_(at)),
-                    _ => None,
-                },
-                _ => None,
+            let Some(v) = arg.as_var_or_deref_var() else {
+                continue;
             };
+            let value = if matches!(arg, chc::Term::BoxCurrent(_)) {
+                chc::Term::box_(at)
+            } else {
+                at
+            };
+            position.insert(*v, value);
         }
         body.atoms
             .iter()
