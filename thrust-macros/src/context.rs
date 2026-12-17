@@ -28,8 +28,8 @@
 //! On an `impl Trait for Ty`, the method-level `requires`/`ensures` are additionally
 //! moved out to a sibling inherent `impl Ty` as extern-spec wrappers
 //! (see [`extern_spec_impl`]), since their expansion cannot live in a trait impl. On a blanket
-//! impl (`impl<T: ..> Trait for T`) there is no nominal type to put an inherent impl on, so the
-//! wrappers are free functions instead (see [`blanket_extern_spec_fns`]).
+//! impl (`impl<T: ..> Trait for T`), or any self type that is not a local nominal type, rustc takes no inherent impl, so the
+//! wrappers are free functions instead (see [`free_function_self_ty`]).
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -146,7 +146,17 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
         })
         .collect();
 
-    let blanket_param = blanket_self_param(item_impl);
+    let written_self_ty = free_function_self_ty(item_impl);
+    let free_generics = written_self_ty
+        .as_ref()
+        .map(|ty| generics_with_impl_lifetime(&item_impl.generics, ty));
+    let free_self_ty = written_self_ty.map(|mut ty| {
+        ElidedToSelfLifetime {
+            lifetime: &impl_lifetime(),
+        }
+        .visit_type_mut(&mut ty);
+        ty
+    });
     let mut wrappers = Vec::new();
     for item in &mut item_impl.items {
         let syn::ImplItem::Fn(method) = item else {
@@ -163,24 +173,24 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
                  is dropped, so Thrust checks it under `requires(true)` and infers its effect",
             ));
         }
-        wrappers.push(match &blanket_param {
-            Some(param) => blanket_extern_spec_fn(
+        wrappers.push(match (&free_self_ty, &free_generics) {
+            (Some(self_ty), Some(generics)) => blanket_extern_spec_fn(
                 method,
                 &specs,
                 &BlanketHost {
-                    generics: &item_impl.generics,
-                    param,
+                    generics,
+                    self_ty,
                     trait_path: &trait_path,
                     assoc_types: &assoc_types,
                 },
             )?,
-            None => extern_spec_wrapper(method, &specs, &self_ty, &trait_path, &assoc_types)?,
+            _ => extern_spec_wrapper(method, &specs, &self_ty, &trait_path, &assoc_types)?,
         });
     }
     if wrappers.is_empty() {
         return Ok(TokenStream2::new());
     }
-    if blanket_param.is_some() {
+    if free_self_ty.is_some() {
         return Ok(quote!(#(#wrappers)*));
     }
 
@@ -193,25 +203,107 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
     })
 }
 
-/// The type parameter an impl is for, when its self type is that bare parameter (`impl<T> Tr
-/// for T`): rustc takes no inherent impl there (E0118).
-fn blanket_self_param(item_impl: &syn::ItemImpl) -> Option<syn::Ident> {
-    let syn::Type::Path(type_path) = &*item_impl.self_ty else {
-        return None;
+/// The self type of an impl whose wrappers must be free functions, because rustc takes no
+/// inherent impl for it in this crate: a bare type parameter (E0118), a reference, tuple, slice,
+/// array, pointer or other non-path type (E0390, E0118), or a path to a primitive or a standard
+/// library type (E0390, E0116). Any other path is taken for a local type and keeps the
+/// inherent impl. The choice is syntactic and errs towards free functions, which are valid for
+/// every self type: a local type taken for foreign only gets another placement, while a foreign
+/// type reached through a path that does not look foreign (an import, an alias) keeps the
+/// error rustc gave before.
+fn free_function_self_ty(item_impl: &syn::ItemImpl) -> Option<syn::Type> {
+    let self_ty = &*item_impl.self_ty;
+    let syn::Type::Path(type_path) = self_ty else {
+        return Some(self_ty.clone());
     };
-    let ident = type_path.path.get_ident()?;
-    item_impl
-        .generics
-        .type_params()
-        .any(|param| param.ident == *ident)
-        .then(|| ident.clone())
+    if type_path.qself.is_some() {
+        return Some(self_ty.clone());
+    }
+    let path = &type_path.path;
+    if let Some(ident) = path.get_ident() {
+        if item_impl.generics.type_params().any(|p| p.ident == *ident) {
+            return Some(self_ty.clone());
+        }
+    }
+    let first = path.segments.first()?.ident.to_string();
+    let foreign_root = matches!(first.as_str(), "std" | "core" | "alloc");
+    // the prelude's and the primitive types; a path to a local type of the same name is
+    // still correct as a free function
+    let known_foreign = path.segments.len() == 1
+        && matches!(
+            first.as_str(),
+            "bool"
+                | "char"
+                | "str"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "f32"
+                | "f64"
+                | "Vec"
+                | "String"
+                | "Box"
+                | "Option"
+                | "Result"
+        );
+    (foreign_root || known_foreign).then(|| self_ty.clone())
+}
+
+/// The impl's generics, with the elided lifetimes of `self_ty` (`impl Tr for &T`) named and
+/// declared, so that every place the free function writes the self type means the same one.
+fn generics_with_impl_lifetime(generics: &syn::Generics, self_ty: &syn::Type) -> syn::Generics {
+    let mut generics = generics.clone();
+    if !has_elided_lifetime(self_ty) {
+        return generics;
+    }
+    let lifetime = impl_lifetime();
+    generics.params.insert(
+        0,
+        syn::GenericParam::Lifetime(syn::LifetimeParam::new(lifetime.clone())),
+    );
+    // The impl's anonymous lifetime is early-bound, because rustc assumes `T: 'a` for
+    // `&'a T`; stating it keeps the free function's generics aligned with the impl's.
+    if let syn::Type::Reference(reference) = self_ty {
+        let elided = reference.lifetime.as_ref().is_none_or(|l| l.ident == "_");
+        if !elided {
+            return generics;
+        }
+        let referent = &reference.elem;
+        generics
+            .make_where_clause()
+            .predicates
+            .push(syn::parse_quote!(#referent: #lifetime));
+    }
+    generics
+}
+
+fn impl_lifetime() -> syn::Lifetime {
+    syn::Lifetime::new("'_thrust_impl", proc_macro2::Span::mixed_site())
+}
+
+fn has_elided_lifetime(ty: &syn::Type) -> bool {
+    let mut named = ty.clone();
+    ElidedToSelfLifetime {
+        lifetime: &impl_lifetime(),
+    }
+    .visit_type_mut(&mut named);
+    named != *ty
 }
 
 /// What a blanket impl gives the free functions that stand for its methods.
 struct BlanketHost<'a> {
     generics: &'a syn::Generics,
-    /// The type parameter the impl is for, which `Self` stands for in the free functions.
-    param: &'a syn::Ident,
+    /// The impl's self type, which `Self` stands for in the free functions.
+    self_ty: &'a syn::Type,
     trait_path: &'a syn::Path,
     assoc_types: &'a [(syn::Ident, syn::Type)],
 }
@@ -240,9 +332,9 @@ fn blanket_extern_spec_fn(
         give_result_the_receiver_lifetime(&mut sig, lifetime);
     }
     ParamAsSelf { host }.visit_signature_mut(&mut sig);
-    let specs = read_specs_at_param(specs, host.param);
+    let specs = read_specs_at_self_ty(specs, host.self_ty);
 
-    let param = host.param;
+    let param = host.self_ty;
     let trait_path = host.trait_path;
     Ok(quote! {
         #[thrust::extern_spec_fn]
@@ -335,14 +427,14 @@ fn give_result_the_receiver_lifetime(sig: &mut syn::Signature, lifetime: &syn::L
 }
 
 /// The specification attributes with `self` and `Self` in their tokens read at `self_` and
-/// `param`.
-fn read_specs_at_param(specs: &[syn::Attribute], param: &syn::Ident) -> Vec<syn::Attribute> {
+/// `self_ty`.
+fn read_specs_at_self_ty(specs: &[syn::Attribute], self_ty: &syn::Type) -> Vec<syn::Attribute> {
     specs
         .iter()
         .map(|spec| {
             let mut spec = spec.clone();
             if let syn::Meta::List(list) = &mut spec.meta {
-                list.tokens = reread_self_in_tokens(list.tokens.clone(), param);
+                list.tokens = reread_self_in_tokens(list.tokens.clone(), self_ty);
             }
             spec
         })
@@ -370,29 +462,43 @@ fn merged_generics(
     merged
 }
 
-/// Reads `self` as the parameter `self_` and `Self` as `param` in a specification's tokens.
-fn reread_self_in_tokens(tokens: TokenStream2, param: &syn::Ident) -> TokenStream2 {
+/// Reads `self` as the parameter `self_` and `Self` as `self_ty` in a specification's tokens.
+/// A `Self::` that is not a bare parameter reads as `<self_ty>::`, which is how a path
+/// continues from a type that is not a path.
+fn reread_self_in_tokens(tokens: TokenStream2, self_ty: &syn::Type) -> TokenStream2 {
     use proc_macro2::TokenTree;
-    tokens
-        .into_iter()
-        .map(|token| match token {
+    use quote::ToTokens as _;
+    let is_path = matches!(self_ty, syn::Type::Path(_));
+    let mut out = Vec::new();
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
             TokenTree::Ident(ident) if ident == "self" => {
-                TokenTree::Ident(syn::Ident::new("self_", ident.span()))
+                out.push(TokenTree::Ident(syn::Ident::new("self_", ident.span())))
             }
             TokenTree::Ident(ident) if ident == "Self" => {
-                TokenTree::Ident(syn::Ident::new(&param.to_string(), ident.span()))
+                let continues = matches!(
+                    tokens.peek(),
+                    Some(TokenTree::Punct(punct)) if punct.as_char() == ':'
+                );
+                if continues && !is_path {
+                    out.extend(quote!(<#self_ty>));
+                } else {
+                    out.extend(self_ty.to_token_stream());
+                }
             }
             TokenTree::Group(group) => {
                 let mut rewritten = proc_macro2::Group::new(
                     group.delimiter(),
-                    reread_self_in_tokens(group.stream(), param),
+                    reread_self_in_tokens(group.stream(), self_ty),
                 );
                 rewritten.set_span(group.span());
-                TokenTree::Group(rewritten)
+                out.push(TokenTree::Group(rewritten));
             }
-            token => token,
-        })
-        .collect()
+            token => out.push(token),
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Gives the elided lifetimes of a return type the lifetime of the receiver, as elision does in
@@ -416,8 +522,8 @@ impl VisitMut for ElidedToSelfLifetime<'_> {
     }
 }
 
-/// Rewrites `Self` as the impl's type parameter: `Self` itself; `Self::Assoc` as the impl's own
-/// definition of `Assoc` when it has one, else as the trait's projection on the parameter.
+/// Rewrites `Self` as the impl's self type: `Self` itself; `Self::Assoc` as the impl's own
+/// definition of `Assoc` when it has one, else as the trait's projection on the self type.
 struct ParamAsSelf<'a> {
     host: &'a BlanketHost<'a>,
 }
@@ -444,7 +550,7 @@ impl ParamAsSelf<'_> {
         if segments.next()?.ident != "Self" {
             return None;
         }
-        let param = self.host.param;
+        let param = self.host.self_ty;
         let rest: Vec<_> = segments.collect();
         let Some(first) = rest.first() else {
             return Some(syn::parse_quote!(#param));
