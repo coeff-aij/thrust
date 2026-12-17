@@ -10,16 +10,23 @@
 //! Here the facts are the conjuncts of the state on the edge into the head that name only
 //! unchanged variables and the function's entry values, with no predicate variable. They are
 //! conjoined to the precondition of the head and of every block of the loop that has one of its
-//! own, so each edge into those blocks checks them as it checks a written invariant: if a variable
-//! taken for unchanged is changed by the loop, the edge back to the head has to prove the fact of
-//! its new value, and verification fails rather than passes. No unknown is added, and the facts
-//! hold no predicate variable, so the cone of no goal grows.
+//! own. The edge into the head checks them; the edges inside the loop assume them, as Why3 and
+//! Creusot keep the variables a loop does not write. That holds because Thrust changes the value
+//! of a local only at a statement on a place of it: a write, a mutable borrow, a move or a drop. A
+//! write through a mutable reference taken before the loop changes the reference; the local holds
+//! the value that reference leaves, which the loop does not change. A local whose type has
+//! interior mutability is not taken for unchanged. A function that takes or holds a raw pointer or
+//! runs inline assembly may change a local with no such statement, so there every edge into
+//! those blocks checks the facts, and a local taken for unchanged that the loop does change makes
+//! verification fail. No unknown is added, and the facts hold no predicate variable, so the cone
+//! of no goal grows.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rustc_middle::mir::visit::{PlaceContext, Visitor};
 use rustc_middle::mir::{self, BasicBlock, Body, Local};
+use rustc_middle::ty::{TyCtxt, TypeVisitableExt};
 
 use crate::analyze;
 use crate::chc;
@@ -32,8 +39,13 @@ pub struct LoopFrame {
     pub blocks: HashSet<BasicBlock>,
     /// The blocks of the loop with a precondition of their own, the head first, then in order.
     pub blocks_with_precondition: Vec<BasicBlock>,
-    /// The locals no block of the loop writes, mutably borrows or moves out.
+    /// The locals no block of the loop writes, mutably borrows or moves out, of a type without
+    /// interior mutability.
     pub unchanged: HashSet<Local>,
+    /// Whether the blocks of the loop assume the facts, which only the edge into the head checks,
+    /// or every edge into them checks them, where the function may change a local through a
+    /// raw pointer or inline assembly.
+    pub assumes_facts: bool,
     /// The heads of every loop of the function. The analysis reaches the edges back to a head
     /// after the blocks of its loop, so the clauses defining its template are not all there yet.
     pub loop_heads: Rc<HashSet<BasicBlock>>,
@@ -43,10 +55,13 @@ pub struct LoopFrame {
 /// `invariant!` at its head (`written_heads`) and each loop around one, whose head carries the
 /// facts to the inner one. A head entered from outside its loop by more than one edge keeps
 /// none, as the facts are those of one edge.
-pub fn loop_frames(
-    body: &Body<'_>,
+pub fn loop_frames<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
     written_heads: &HashSet<BasicBlock>,
 ) -> HashMap<BasicBlock, LoopFrame> {
+    let typing_env = body.typing_env(tcx);
+    let assumes_facts = !reaches_locals_unseen(body);
     let reachable = mir::traversal::reachable_as_bitset(body);
     let loops = natural_loops(body);
     let loop_heads = Rc::new(loops.keys().copied().collect::<HashSet<_>>());
@@ -75,7 +90,10 @@ pub fn loop_frames(
         let unchanged = body
             .local_decls
             .indices()
-            .filter(|local| !changed.contains(local))
+            .filter(|&local| {
+                let ty = body.local_decls[local].ty;
+                !changed.contains(&local) && (ty.has_param() || ty.is_freeze(tcx, typing_env))
+            })
             .collect();
         frames.insert(
             *head,
@@ -83,6 +101,7 @@ pub fn loop_frames(
                 blocks: blocks.clone(),
                 blocks_with_precondition,
                 unchanged,
+                assumes_facts,
                 loop_heads: Rc::clone(&loop_heads),
             },
         );
@@ -113,6 +132,34 @@ fn natural_loops(body: &Body<'_>) -> HashMap<BasicBlock, HashSet<BasicBlock>> {
         }
     }
     loops
+}
+
+/// Whether `body` may change a local other than through its place: it takes a raw pointer, has a
+/// local of a type that holds one, or runs inline assembly. A write through a raw pointer has no
+/// place of the local it writes.
+fn reaches_locals_unseen(body: &Body<'_>) -> bool {
+    let holds_raw_pointer = body.local_decls.iter().any(|decl| {
+        decl.ty
+            .walk()
+            .any(|arg| arg.as_type().is_some_and(|ty| ty.is_raw_ptr()))
+    });
+    let takes_raw_pointer = body.basic_blocks.iter().any(|data| {
+        data.statements.iter().any(|stmt| {
+            matches!(
+                &stmt.kind,
+                mir::StatementKind::Assign(assign)
+                    if matches!(assign.1, mir::Rvalue::RawPtr(kind, _)
+                        if kind != mir::RawPtrKind::FakeForPtrMetadata)
+            )
+        })
+    });
+    let runs_assembly = body.basic_blocks.iter().any(|data| {
+        matches!(
+            data.terminator().kind,
+            mir::TerminatorKind::InlineAsm { .. }
+        )
+    });
+    holds_raw_pointer || takes_raw_pointer || runs_assembly
 }
 
 /// The locals some block of `blocks` writes, mutably borrows or moves out, as a whole or in part.

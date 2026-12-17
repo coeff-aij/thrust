@@ -613,6 +613,12 @@ struct BasicBlockDef {
     ty: BasicBlockType,
     has_precondition: bool,
     has_param_types: bool,
+    /// The facts of the precondition each loop, by head, keeps from its entry and assumes in its
+    /// blocks: the edges from inside that loop do not check them.
+    assumed_entry_facts: Vec<(
+        BasicBlock,
+        Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
+    )>,
 }
 
 /// The definitions of the enums the crate's types name: those whose datatypes the query declares
@@ -2819,6 +2825,7 @@ impl<'tcx> Analyzer<'tcx> {
                 ty: rty,
                 has_precondition: true,
                 has_param_types: bb == rustc_middle::mir::START_BLOCK,
+                assumed_entry_facts: Vec::new(),
             },
         );
     }
@@ -2836,6 +2843,7 @@ impl<'tcx> Analyzer<'tcx> {
                 ty: rty,
                 has_precondition: false,
                 has_param_types: false,
+                assumed_entry_facts: Vec::new(),
             },
         );
     }
@@ -2903,6 +2911,51 @@ impl<'tcx> Analyzer<'tcx> {
             "basic block does not have precondition"
         );
         def.ty.conjoin_precondition_facts(facts);
+    }
+
+    /// Adds `facts` to the precondition of `bb` as [`Self::conjoin_basic_block_precondition_facts`]
+    /// does, as facts the loop headed by `head` assumes: the edge into `head` from outside its loop
+    /// checks them, the edges inside it do not ([`Self::basic_block_ty_on_edge`]).
+    pub fn assume_basic_block_precondition_facts(
+        &mut self,
+        key: AnalysisKey<'tcx>,
+        bb: BasicBlock,
+        head: BasicBlock,
+        facts: Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
+    ) {
+        let def = self
+            .basic_blocks
+            .get_mut(&key)
+            .unwrap()
+            .get_mut(&bb)
+            .unwrap();
+        assert!(
+            def.has_precondition,
+            "basic block does not have precondition"
+        );
+        let conjoined = def.ty.conjoin_precondition_facts(facts);
+        def.assumed_entry_facts.push((head, conjoined));
+    }
+
+    /// The type of `bb` that an edge checks, without the facts of each loop that assumes them
+    /// whose blocks `inside` accepts the edge's source for.
+    pub fn basic_block_ty_on_edge(
+        &self,
+        key: AnalysisKey<'tcx>,
+        bb: BasicBlock,
+        inside: impl Fn(BasicBlock) -> bool,
+    ) -> BasicBlockType {
+        let def = &self.basic_blocks[&key][&bb];
+        let assumed: Vec<_> = def
+            .assumed_entry_facts
+            .iter()
+            .filter(|(head, _)| inside(*head))
+            .flat_map(|(_, facts)| facts.iter().cloned())
+            .collect();
+        if assumed.is_empty() {
+            return def.ty.clone();
+        }
+        def.ty.without_precondition_facts(&assumed)
     }
 
     /// The clauses so far whose head applies one of `preds`.

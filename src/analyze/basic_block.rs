@@ -2074,7 +2074,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .inherit_basic_block_param_types(self.analysis_key, bb, types);
         }
-        let bty = self.basic_block_ty_with_precondition(bb);
+        let source = self.basic_block;
+        let loop_frames = Rc::clone(&self.loop_frames);
+        let bty = self
+            .ctx
+            .basic_block_ty_on_edge(self.analysis_key, bb, |head| {
+                loop_frames[&head].blocks.contains(&source)
+            });
         let clauses = self.relate_fn_param_sub_types(bty.as_ref().params.clone(), expected_args);
         self.ctx.extend_clauses(clauses);
     }
@@ -2135,8 +2141,17 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         for &block in &frame.blocks_with_precondition {
             let block_ty = self.ctx.basic_block_ty(self.analysis_key, block);
             let at_block = analyze::loop_entry_facts::facts_at_block(&facts, &head_ty, block_ty);
-            self.ctx
-                .conjoin_basic_block_precondition_facts(self.analysis_key, block, at_block);
+            if frame.assumes_facts {
+                self.ctx.assume_basic_block_precondition_facts(
+                    self.analysis_key,
+                    block,
+                    head,
+                    at_block,
+                );
+            } else {
+                self.ctx
+                    .conjoin_basic_block_precondition_facts(self.analysis_key, block, at_block);
+            }
         }
     }
 

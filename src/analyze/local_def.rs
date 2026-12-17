@@ -2459,6 +2459,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .map(|(&head, _)| head)
             .collect();
         self.loop_frames = Rc::new(analyze::loop_entry_facts::loop_frames(
+            self.tcx,
             &self.body,
             &written_heads,
         ));
