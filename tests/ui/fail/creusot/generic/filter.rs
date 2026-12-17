@@ -9,11 +9,11 @@ use thrust_models::model::{Closure, Mut};
 use thrust_models::model::{Int, Seq};
 use thrust_models::{Ghost, Model};
 
-/// The model of `usize`, which carries its width while `THRUST_INT_RANGE` is set: `Seq::len`
+/// The model of `usize`, which carries its width while `THRUST_CHECK_OVERFLOW` is set: `Seq::len`
 /// returns it, and the ghost `idx` holds lengths.
-#[cfg(not(thrust_int_range))]
+#[cfg(not(thrust_check_overflow))]
 type USize = UInt;
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 type USize = UIntN<64>;
 
 // `filter` collected into a `Vec`, generic in the iterator `I` and an `FnMut` predicate `P`, as

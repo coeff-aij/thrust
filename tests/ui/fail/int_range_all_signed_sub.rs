@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=all
+//@rustc-env: THRUST_CHECK_OVERFLOW=all
 
 // Soundness check for the signed integer range: `x - 1` overflows at `x == -128` (it wraps to 127
 // at run time, so the `assert!` fails). The result has type `i8`, whose values are assumed at

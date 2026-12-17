@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use num_bigint::BigInt;
 use rustc_abi::FieldIdx;
@@ -584,6 +585,26 @@ pub fn names_binding(
         && binding.normalize_to_macro_rules() == name.normalize_to_macro_rules()
 }
 
+/// The opaque resolution, by forall sort, of each closure type parameter among the types of
+/// `local_decls` that drops resolve abstractly ([`analyze::Analyzer::params_resolved_at_drops`]),
+/// which a drop of a value holding one assumes of it.
+fn param_resolutions<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    type_builder: &TypeBuilder<'tcx>,
+    local_decls: &IndexVec<Local, mir::LocalDecl<'tcx>>,
+) -> HashMap<chc::ForallSortIdx, chc::Pred> {
+    let mut resolutions = HashMap::new();
+    for param in ctx.params_resolved_at_drops(type_builder, local_decls) {
+        let chc::Sort::Forall(idx) = type_builder.build(param.to_ty(ctx.tcx)).ty.to_sort() else {
+            continue;
+        };
+        resolutions
+            .entry(idx)
+            .or_insert_with(|| type_builder.closure_resolve_pred(param).into());
+    }
+    resolutions
+}
+
 /// Whether `elem` takes an element or a subslice out of a slice or an array by its position, as a
 /// slice pattern does.
 fn is_slice_pattern_elem(elem: mir::PlaceElem<'_>) -> bool {
@@ -785,7 +806,7 @@ impl<'tcx, F: Fn(PlaceContext) -> bool> Visitor<'tcx> for FindUse<F> {
 }
 
 /// Whether `context` moves a value out.
-fn is_move(context: PlaceContext) -> bool {
+pub(super) fn is_move(context: PlaceContext) -> bool {
     context == PlaceContext::NonMutatingUse(NonMutatingUseContext::Move)
 }
 
@@ -827,6 +848,11 @@ pub struct Analyzer<'tcx, 'ctx> {
     drop_points: DropPoints,
     /// The variables formulas name in the windows of two-phase borrows.
     window_reads: analyze::two_phase_borrow::WindowReads<'tcx>,
+    /// The loops that keep the facts of their entry, by head.
+    loop_frames: Rc<HashMap<BasicBlock, analyze::loop_entry_facts::LoopFrame>>,
+    /// The clauses that will relate the function's contract to the entry block's precondition,
+    /// which are added once the body has been analyzed.
+    entry_definition: Rc<Vec<chc::Clause>>,
     basic_block: BasicBlock,
     body: Cow<'tcx, Body<'tcx>>,
 
@@ -1529,7 +1555,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         ty: &rty::Type<Var>,
         term: &chc::Term<PlaceTypeVar>,
     ) {
-        if rty::int_range_mode() != rty::IntRange::All {
+        if rty::check_overflow_mode() != rty::IntRange::All {
             return;
         }
         let (signed, width) = match ty {
@@ -1545,22 +1571,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             no_overflow = term.clone().ge(chc::Term::int(min)).and(no_overflow);
         }
         self.assert_term(builder.clone(), no_overflow);
-    }
-
-    /// The result of an arithmetic operation of type `ty`. In the unsigned-fact check mode
-    /// ([`rty::check_uint_facts_mode`]) an unsigned result is required non-negative where it is
-    /// computed, instead of being assumed so.
-    fn arith_result(
-        &mut self,
-        builder: PlaceTypeBuilder,
-        ty: rty::Type<Var>,
-        term: chc::Term<PlaceTypeVar>,
-    ) -> PlaceType {
-        if matches!(ty, rty::Type::UInt(_)) && rty::check_uint_facts_mode() {
-            let nonnegative = term.clone().ge(chc::Term::int(0));
-            self.assert_term(builder.clone(), nonnegative);
-        }
-        builder.build(ty, term)
     }
 
     fn rvalue_type(&mut self, rvalue: Rvalue<'tcx>) -> PlaceType {
@@ -1607,7 +1617,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Add) => {
                         let result = lhs_term.add(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Sub) => {
                         let result = lhs_term.sub(rhs_term);
@@ -1628,13 +1638,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Mul) => {
                         let result = lhs_term.mul(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Div) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.div_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.div_trunc(rhs_term))
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Rem) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.rem_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.rem_trunc(rhs_term))
                     }
                     // On `bool` these are the non-short-circuiting connectives, and rustc
                     // builds the overflow guard of `/` and `%` out of one of them. On integers
@@ -1873,7 +1883,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // A `char` is its code point. The only cast to it is from `u8`, whose values are
                 // scalar values; the result keeps the operand's term, of which that is assumed, as
-                // of every `char` (`rty::Type::Char`): without `THRUST_INT_RANGE` the operand's
+                // of every `char` (`rty::Type::Char`): without `THRUST_CHECK_OVERFLOW` the operand's
                 // own upper bound is not.
                 if ty.is_char() {
                     let mut builder = PlaceTypeBuilder::default();
@@ -2009,6 +2019,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.install_inherited_bb_ty(bb, outer_fn_param_vars);
             return;
         }
+        if let Some(frame) = self.loop_frames.get(&bb).cloned() {
+            if !frame.blocks.contains(&self.basic_block) {
+                self.keep_entry_facts(bb, &frame, outer_fn_param_vars);
+            }
+        }
         let bty = self.basic_block_ty_with_precondition(bb);
         let expected_args: IndexVec<_, _> = bty
             .as_ref()
@@ -2059,9 +2074,100 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .inherit_basic_block_param_types(self.analysis_key, bb, types);
         }
-        let bty = self.basic_block_ty_with_precondition(bb);
+        let source = self.basic_block;
+        let loop_frames = Rc::clone(&self.loop_frames);
+        let bty = self
+            .ctx
+            .basic_block_ty_on_edge(self.analysis_key, bb, |head| {
+                loop_frames[&head].blocks.contains(&source)
+            });
         let clauses = self.relate_fn_param_sub_types(bty.as_ref().params.clone(), expected_args);
         self.ctx.extend_clauses(clauses);
+    }
+
+    /// Adds to the precondition of the blocks of the loop headed by `head` that have one, as facts
+    /// the loop assumes, what the state on this edge into `head` gives about the variables the
+    /// loop does not change (see [`analyze::loop_entry_facts`]).
+    fn keep_entry_facts(
+        &mut self,
+        head: BasicBlock,
+        frame: &analyze::loop_entry_facts::LoopFrame,
+        outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
+    ) {
+        let head_ty = self.ctx.basic_block_ty(self.analysis_key, head).clone();
+        let state = self.entry_edge_state(&head_ty, outer_fn_param_vars);
+        let state = self.with_single_definitions(state, frame);
+        let type_facts = analyze::loop_entry_facts::type_facts(&head_ty);
+        let kept = |idx| match head_ty.param_kind(idx) {
+            BasicBlockTypeParamKind::Local(local, _) => frame.unchanged.contains(&local),
+            BasicBlockTypeParamKind::OuterFnParam(_) => true,
+            BasicBlockTypeParamKind::Synthetic | BasicBlockTypeParamKind::Captured => false,
+        };
+        let facts = analyze::loop_entry_facts::kept_conjuncts(state, kept, &type_facts);
+        tracing::debug!(?head, facts = facts.len(), "facts kept from the loop entry");
+        for &block in &frame.blocks_with_precondition {
+            let block_ty = self.ctx.basic_block_ty(self.analysis_key, block);
+            let at_block = analyze::loop_entry_facts::facts_at_block(&facts, &head_ty, block_ty);
+            self.ctx.assume_basic_block_precondition_facts(
+                self.analysis_key,
+                block,
+                head,
+                at_block,
+            );
+        }
+    }
+
+    /// The state on this edge over the parameters of the block of type `head_ty`, as an
+    /// inherited precondition captures it.
+    fn entry_edge_state(
+        &self,
+        head_ty: &BasicBlockType,
+        outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
+    ) -> rty::Refinement<rty::FunctionParamIdx> {
+        let mut capture = PrecondCapture::default();
+        for (idx, param) in head_ty.as_ref().params.iter_enumerated() {
+            if param.ty.to_sort().is_singleton() {
+                continue;
+            }
+            let pty = match head_ty.param_kind(idx) {
+                BasicBlockTypeParamKind::Local(local, _) if self.env.contains_local(local) => {
+                    self.env.local_type(local)
+                }
+                BasicBlockTypeParamKind::OuterFnParam(outer) => {
+                    self.env.var_type(outer_fn_param_vars[&outer])
+                }
+                _ => continue,
+            };
+            capture.push(rty::RefinedTypeVar::Free(idx), pty);
+        }
+        capture.push_env_state(&self.env);
+        capture.finish(&self.env).0
+    }
+
+    /// `state` with each predicate variable that one clause defines read through that clause
+    /// ([`analyze::loop_entry_facts::with_definitions`]), the function's entry block through
+    /// its definition. A loop head's template is also defined by the edges back to it, which the
+    /// analysis has not reached yet, so it is left as it is.
+    fn with_single_definitions(
+        &self,
+        state: rty::Refinement<rty::FunctionParamIdx>,
+        frame: &analyze::loop_entry_facts::LoopFrame,
+    ) -> rty::Refinement<rty::FunctionParamIdx> {
+        let block_preds = self
+            .ctx
+            .basic_block_template_preds(self.analysis_key, &frame.loop_heads);
+        let preds = state
+            .body
+            .atoms
+            .iter()
+            .filter_map(|atom| match atom.pred {
+                chc::Pred::Var(pred) if !block_preds.contains(&pred) => Some(pred),
+                _ => None,
+            })
+            .collect();
+        let mut definitions = self.ctx.clauses_defining(&preds);
+        definitions.extend(self.entry_definition.iter().cloned());
+        analyze::loop_entry_facts::with_definitions(state, &definitions)
     }
 
     fn basic_block_var_projections(
@@ -2451,6 +2557,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         def_ty.ty
                     }
                     None => {
+                        if self.ctx.trait_contract_promised(def_id) {
+                            self.ctx
+                                .bug_missed_trait_contract(self.call_span(def_id), def_id);
+                        }
                         tracing::debug!(?def_id, ?args, "using abstract trait method type");
                         self.abstract_callable_ty(def_id, args)
                     }
@@ -2487,10 +2597,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     analyze::is_unchecked_foreign_impl(self.tcx, def_id, resolved_def_id);
                 if unchecked_foreign_impl {
                     return self.unspecified_extern_ty(def_id, resolved_def_id, resolved_args);
-                }
-                // Nor is an ignored impl method's body checked against it.
-                if analyze::is_ignored_crate_fn(self.tcx, resolved_def_id) {
-                    analyze::fatal_ignored_call(self.tcx, resolved_def_id, resolved_args);
                 }
                 let def_ty = if resolved_def_id == def_id {
                     self.ctx
@@ -2552,9 +2658,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         caller_def_id: DefId,
     ) -> ! {
         self.tcx.dcx().fatal(format!(
-            "`{}`, called in `{}`, has no specification at these arguments: an extern spec that \
-             fixes a type or const argument or bounds an associated type covers only those \
-             instances, and a call at a type or const parameter is not one of them",
+            "`{}`, called in `{}`, has no specification at these arguments: its extern spec \
+             covers only the instances its tail call names (a fixed or repeated argument, as in \
+             `f::<T, T>`, which covers the calls whose two arguments are equal, or a bounded \
+             associated type), and this call is not one of them",
             self.tcx.def_path_str_with_args(def_id, args),
             self.tcx.def_path_str(caller_def_id),
         ))
@@ -2681,9 +2788,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> rty::Type<rty::Closed> {
         self.ctx
-            .record_assumed_total_method(self.type_builder.owner_fn_id(), def_id, args);
-        self.type_builder
-            .build_unspecified_method_type(def_id, args)
+            .unspecified_trait_method_ty_assumed_total(&self.type_builder, def_id, args)
             .into()
     }
 
@@ -2812,7 +2917,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let func_ty = if let Some((def_id, args)) = func.const_fn_def() {
             self.record_called_fn(def_id, args);
             let ty = self.callable_ty(def_id, args);
-            if analyze::candidate_atoms_enabled() {
+            if self.ctx.pass_options.wants_loop_heads() {
                 self.record_called_fn_ty(&ty);
             }
             ty.vacuous()
@@ -3083,7 +3188,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.reject_ghost_fn_items_in(generic_args);
         self.record_called_fn(def_id, generic_args);
         let ty = self.callable_ty(def_id, generic_args);
-        if analyze::candidate_atoms_enabled() {
+        if self.ctx.pass_options.wants_loop_heads() {
             self.record_called_fn_ty(&ty);
         }
         let fn_ty = match ty {
@@ -4495,6 +4600,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             analysis_key,
             drop_points,
             window_reads: Default::default(),
+            loop_frames: Default::default(),
+            entry_definition: Default::default(),
             basic_block,
             body,
             type_builder,
@@ -4515,6 +4622,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         window_reads: analyze::two_phase_borrow::WindowReads<'tcx>,
     ) -> &mut Self {
         self.window_reads = window_reads;
+        self
+    }
+
+    pub fn loop_frames(
+        &mut self,
+        loop_frames: Rc<HashMap<BasicBlock, analyze::loop_entry_facts::LoopFrame>>,
+    ) -> &mut Self {
+        self.loop_frames = loop_frames;
+        self
+    }
+
+    pub fn entry_definition(&mut self, entry_definition: Rc<Vec<chc::Clause>>) -> &mut Self {
+        self.entry_definition = entry_definition;
         self
     }
 
@@ -4541,6 +4661,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.register_enum_defs();
         let places = self.enum_places_to_expand();
         self.env.set_enum_places_to_expand(places);
+        let resolutions = param_resolutions(self.ctx, &self.type_builder, &self.local_decls);
+        self.env.set_param_resolutions(resolutions);
 
         let outer_fn_param_vars = self.bind_locals(&expected.as_ref().params);
         self.alloc_prophecies();

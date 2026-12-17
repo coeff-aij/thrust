@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::{exists, forall, model::{Closure, Mut}};
 
 // Verified once over `F` from the laws of `hist_inv!` (each call's postcondition implies it, and
@@ -22,15 +22,14 @@ fn main() {
     // The contract does not say that the call keeps the capture's prophecy: the postcondition
     // the closure is checked against and callers use includes it, as Creusot's
     // `postcondition_mut` includes `hist_inv(self, ^self)`.
-    let mut c = closure!(
-        captures(cnt: &mut &mut i64),
-        requires(true),
-        ensures(*(!cnt) == 7 && result == x),
+    let mut c =
+        #[thrust_macros::captures(cnt: &mut &mut i64)]
+        #[requires(true)]
+        #[ensures(*(!cnt) == 7 && result == x)]
         |x: i64| -> i64 {
             cnt = 7;
             x
-        },
-    );
+        };
     apply_twice(&mut c, 1);
     // `cnt` is 7
     assert!(cnt == 8);

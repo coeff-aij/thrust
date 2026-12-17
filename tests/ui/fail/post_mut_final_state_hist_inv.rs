@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-use thrust_macros::{closure, requires};
+use thrust_macros::requires;
 use thrust_models::{forall, model::{Closure, Mut}};
 
 // A closure's precondition survives a call (the fail twin demands it of `e - 1`): `post!` at the closure with the final state `f2` states
@@ -16,11 +16,10 @@ fn needs_precondition_preserved<F: FnMut(i64) -> i64>(func: F) {}
 
 fn main() {
     let n: i64 = 5;
-    let f = closure!(
-        captures(n: &i64),
-        requires(x > *n),
-        ensures(result == x),
-        |x: i64| -> i64 { if x > n { x } else { x } },
-    );
+    let f =
+        #[thrust_macros::captures(n: &i64)]
+        #[requires(x > *n)]
+        #[thrust_macros::ensures(result == x)]
+        |x: i64| -> i64 { if x > n { x } else { x } };
     needs_precondition_preserved(f);
 }

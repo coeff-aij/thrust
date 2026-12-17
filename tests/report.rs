@@ -711,8 +711,11 @@ fn each_function_says_what_was_done_with_its_body() {
     assert!(function_line(&lines, "main").starts_with(main), "{lines:?}");
     let trusted = r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null,"entered":null}"##;
     assert!(function_line(&lines, "inc").ends_with(trusted), "{lines:?}");
-    let ignored = r##""body":"ignored","reason":"#[thrust::ignored]","parts":null,"verdict":null,"entered":null}"##;
-    assert!(function_line(&lines, "log").ends_with(ignored), "{lines:?}");
+    let unreachable = r##""body":"trusted","reason":"#[thrust::unreachable]","parts":null,"verdict":null,"entered":null}"##;
+    assert!(
+        function_line(&lines, "log").ends_with(unreachable),
+        "{lines:?}"
+    );
 }
 
 /// Outside `THRUST_VERIFY_ONLY`, a function with a written contract is unselected and one left
@@ -748,8 +751,9 @@ fn a_function_line_says_why_a_body_is_not_checked() {
 }
 
 /// A checked body is `entered` when a clause made at it is derivable, so that a goal in it would
-/// be in the query: a function with no contract that nothing analyzed calls is not, one that is
-/// called is, also when no goal depends on its result.
+/// be in the query: functions with no contract that only call each other are not, one that is
+/// called is, also when no goal depends on its result, and so is one that no other code names,
+/// which is checked as an entry.
 #[test]
 fn a_function_line_says_whether_the_body_is_entered() {
     let lines = function_lines("entered.rs", &[]);
@@ -762,6 +766,10 @@ fn a_function_line_says_whether_the_body_is_entered() {
     let entered = checked(true);
     assert!(
         function_line(&lines, "uncalled").ends_with(&never),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "entry").ends_with(&entered),
         "{lines:?}"
     );
     assert!(
@@ -790,7 +798,7 @@ fn the_human_report_lists_the_functions() {
     let output = report("function_bodies.rs", "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("note: thrust: 6 functions: 4 checked, 1 trusted, 1 ignored"),
+        stderr.contains("note: thrust: 6 functions: 4 checked, 2 trusted"),
         "{stderr}"
     );
     assert!(

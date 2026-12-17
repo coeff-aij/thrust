@@ -138,11 +138,10 @@ impl Iterator for Range {
 )]
 #[ensures(result == (!r).2[(!r).1.len()] && (!r).2.len() == (!r).1.len() + 1)]
 fn sum_range(r: &mut Run<Range>) -> i64 {
-    let f = thrust_macros::closure!(
-        requires(true),
-        ensures(result == a + x),
-        |a: i64, x: i64| -> i64 { a + x },
-    );
+    let f =
+        #[requires(true)]
+        #[ensures(result == a + x)]
+        |a: i64, x: i64| -> i64 { a + x };
     fold(r, 0, f)
 }
 
@@ -172,11 +171,10 @@ fn monotone_chain<I: Iterator<Item = i64> + Model>(r: &Run<I>) {}
 )]
 #[ensures(result >= 0)]
 fn sum_range_nonneg(r: &mut Run<Range>) -> i64 {
-    let f = thrust_macros::closure!(
-        requires(true),
-        ensures(result >= a),
-        |a: i64, x: i64| -> i64 { if x > 0 { a + x } else { a } },
-    );
+    let f =
+        #[requires(true)]
+        #[ensures(result >= a)]
+        |a: i64, x: i64| -> i64 { if x > 0 { a + x } else { a } };
     let res = fold(&mut *r, 0, f);
     monotone_chain(&*r);
     res

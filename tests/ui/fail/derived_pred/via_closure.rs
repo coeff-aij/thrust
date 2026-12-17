@@ -4,7 +4,7 @@
 // Rejected, not Unsat. A closure's `ensures` has `produces` negated; a trusted generic contract
 // states the closure's postcondition at 7, true of the least relation, inside the verified generic
 // `via`, which `main` calls with the closure.
-use thrust_macros::{closure, context, ensures, predicate, requires};
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
 trait Iter {
     type Item;
@@ -52,11 +52,10 @@ fn via<F: Fn(isize)>(f: &F, k: isize) {
 }
 
 fn main() {
-    let f = closure!(
-        requires(true),
-        ensures(Small::produces(Small { n: 0 }, x) ==> x < 5),
-        |x: isize| -> () { () }
-    );
+    let f =
+        #[requires(true)]
+        #[ensures(Small::produces(Small { n: 0 }, x) ==> x < 5)]
+        |x: isize| -> () { () };
     via(&f, 7);
     assert!(false);
 }

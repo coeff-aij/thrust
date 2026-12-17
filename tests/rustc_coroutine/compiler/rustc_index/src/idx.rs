@@ -100,14 +100,14 @@ impl Idx for usize {
 }
 
 impl Idx for u32 {
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     #[logic]
     fn index_logic(self) -> USize {
         self
     }
 
-    // With `THRUST_INT_RANGE` the model of a `u32` has 32 bits and that of a `usize` 64.
-    #[cfg(thrust_int_range)]
+    // With `THRUST_CHECK_OVERFLOW` the model of a `u32` has 32 bits and that of a `usize` 64.
+    #[cfg(thrust_check_overflow)]
     #[logic]
     fn index_logic(self) -> USize {
         self.to_uint().to_uint_n::<64>()

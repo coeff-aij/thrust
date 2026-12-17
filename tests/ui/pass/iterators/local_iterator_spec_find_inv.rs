@@ -4,7 +4,7 @@
 
 // `find` keeps `inv`, as each `next` it takes does. `produces` here does not bound the state it
 // reaches, so that is where `c.cur <= c.end` comes from.
-use thrust_macros::{closure, predicate};
+use thrust_macros::predicate;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -63,10 +63,9 @@ impl IteratorSpec for Counter {
 
 fn main() {
     let mut c = Counter { cur: 0, end: 3 };
-    let _ = c.find(closure!(
-        requires(true),
-        ensures(result == (*x == 5)),
-        |x: &i64| -> bool { *x == 5 },
-    ));
+    let _ = c.find(
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == (*x == 5))]
+        |x: &i64| -> bool { *x == 5 });
     assert!(c.cur <= c.end);
 }

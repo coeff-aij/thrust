@@ -11,33 +11,21 @@ use crate::pretty::PrettyDisplayExt as _;
 
 pub mod answer;
 mod cache;
-mod candidate_atoms;
 mod clause_builder;
-mod components;
-mod cones;
 pub mod debug;
-mod dedup;
-mod flatten;
 pub(crate) mod format_context;
 mod hoice;
-mod prune;
-pub use prune::derivable_clause_ids;
+pub mod passes;
 pub mod sexp;
 mod smtlib2;
 mod solver;
-mod standalone;
-mod unbox;
 mod visit;
 
-pub use candidate_atoms::{conjuncts, instances, CandidateAtoms, CandidateAtomsMode, HeadTerms};
-pub use clause_builder::{ClauseBuilder, Var};
-pub use cones::{goals_by_conjunct, split_conjuncts_in_body, split_goals, NotHorn};
+pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilder, Var};
 pub use debug::DebugInfo;
-pub use dedup::dedup_pred_args;
-pub use flatten::flatten_recursive_pred_args;
+pub use passes::{simplify_projections, unbox_formula, unbox_sort};
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
-pub use unbox::{unbox, unbox_formula, unbox_sort};
-pub(crate) use visit::{walk_atom, walk_body, walk_clause, walk_sort, walk_term, VisitMut};
+pub(crate) use visit::{map_formula_terms, walk_atom, walk_body, walk_clause, walk_term, VisitMut};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///
@@ -2789,7 +2777,7 @@ impl<V> Formula<V> {
     where
         V: Clone,
     {
-        candidate_atoms::map_formula_terms(self, &mut |t| match t {
+        map_formula_terms(self, &mut |t| match t {
             Term::UserQuantifiedVar(_, var) if terms.contains_key(&var) => terms[&var].clone(),
             t => t,
         })
@@ -2925,6 +2913,15 @@ impl<V> Formula<V> {
                 fo.simplify();
             }
         }
+    }
+}
+
+/// The top-level conjuncts of `formula`.
+pub fn conjuncts<V: Clone>(formula: &Formula<V>) -> Vec<Formula<V>> {
+    match formula {
+        Formula::And(fs) => fs.iter().flat_map(conjuncts).collect(),
+        f if f.is_top() => Vec::new(),
+        f => vec![f.clone()],
     }
 }
 
@@ -3427,6 +3424,13 @@ impl PredVarReach {
     }
 }
 
+/// The candidate atoms declared for one predicate variable, over its arguments by position.
+#[derive(Debug, Clone)]
+pub struct CandidateAtoms {
+    pub pred: PredVarId,
+    pub atoms: Vec<Formula>,
+}
+
 /// A CHC system.
 #[derive(Debug, Clone, Default)]
 pub struct System {
@@ -3862,13 +3866,25 @@ impl System {
     /// about predicate variables. A raw SMT-LIB2 body read off the source names none, since the
     /// variables are numbered by the analysis.
     pub fn pred_var_reach_of(&self, symbol: &UserDefinedPred) -> PredVarReach {
+        self.pred_var_reach_of_except(symbol, &HashSet::new())
+    }
+
+    /// [`System::pred_var_reach_of`], with the predicate variables in `defined_elsewhere` not
+    /// counted, as those that are self-defined are not.
+    pub fn pred_var_reach_of_except(
+        &self,
+        symbol: &UserDefinedPred,
+        defined_elsewhere: &HashSet<PredVarId>,
+    ) -> PredVarReach {
         let mut reach = PredVarReach::default();
         self.walk_definitions(symbol, |atom| match atom {
             None => reach.undefined = true,
             Some(Atom {
                 pred: Pred::Var(id),
                 ..
-            }) if !self.is_self_defined(*id) => reach.found = true,
+            }) if !self.is_self_defined(*id) && !defined_elsewhere.contains(id) => {
+                reach.found = true
+            }
             Some(_) => {}
         });
         reach
@@ -4406,110 +4422,6 @@ impl System {
         format_context::FormatContext::from_system(self, capabilities).declared_symbols()
     }
 
-    pub fn smtlib2(&self, capabilities: Capabilities) -> smtlib2::System<'_> {
-        smtlib2::System::new(self, capabilities)
-    }
-
-    /// The query `config`'s solver is given, with the comments `config` decided on.
-    fn query(&self, config: &Config) -> smtlib2::System<'_> {
-        self.smtlib2(config.capabilities())
-            .with_comments(config.comments)
-    }
-
-    /// Solves the CHC using an external SMT solver.
-    ///
-    /// This method first performs some optimization of the CHC,
-    /// then formats it to SMT-LIB2, and finally calls the configured CHC solver.
-    /// The solver and its arguments can be configured using environment
-    /// variables
-    /// (see <https://github.com/coord-e/thrust?tab=readme-ov-file#configuration>).
-    pub fn solve(&self) -> Result<(), CheckSatError> {
-        self.solve_with(Requests::default()).result
-    }
-
-    /// Solves the system, also asking the solver for the evidence `requests` names (see
-    /// [`Config::answers`]).
-    pub fn solve_with(&self, requests: Requests) -> Answer {
-        let config = Config::from_env();
-        let system = self.clone().prepared();
-        if let Ok(file) = std::env::var("THRUST_PRETTY_OUTPUT") {
-            let mut f = std::fs::File::create(file).unwrap();
-            for (idx, c) in system.clauses.iter_enumerated() {
-                use crate::pretty::PrettyDisplayExt as _;
-                use std::io::Write as _;
-                writeln!(f, "{:?}: {}", idx, c.display()).unwrap();
-            }
-        }
-        let query = system.query(&config).to_string();
-        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query) {
-            return Answer::of(Err(err.into()));
-        }
-        self.answer(&config, query, requests)
-    }
-
-    /// Solves a part of the system (see [`System::part`]) once more for the evidence `requests`
-    /// names. Its query was saved when its verdict was taken ([`System::solve_parts`]), so this
-    /// writes no file.
-    pub fn solve_part_with(&self, config: &Config, requests: Requests) -> Answer {
-        let query = self.clone().part_query(config);
-        self.answer(config, query, requests)
-    }
-
-    /// The query `config`'s solver is given for a part ([`System::part`]) and for a refutation,
-    /// which declares only what its clauses use and numbers its names within it
-    /// ([`standalone::standalone_query`]).
-    fn part_query(self, config: &Config) -> String {
-        standalone::standalone_query(&self.prepared().query(config).to_string())
-    }
-
-    /// The answer to `query`, the system's, with the evidence `requests` names.
-    fn answer(&self, config: &Config, query: String, requests: Requests) -> Answer {
-        // A verdict alone may be that of an earlier run (`THRUST_CACHE_DIR`); the cache keeps no
-        // model or refutation.
-        let mut answer = if config.answers(requests) {
-            config.check_sat_with(&query, requests)
-        } else {
-            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query).result)
-        };
-        if requests.model {
-            answer.query = Some(query);
-        }
-        // The refutation is asked of a second run on the system with its goals marked, so that
-        // the verdict is the one the query alone gets.
-        let refuted = matches!(answer.result, Err(CheckSatError::Unsat));
-        if requests.proof && refuted && config.answers(requests) {
-            self.refute(config, &mut answer);
-        }
-        if refuted && config.asks_z3_to_refute(requests) {
-            self.refute_by_z3(&mut answer);
-        }
-        answer
-    }
-
-    /// Asks `config`'s solver for the refutation of the system, which is refuted, with its
-    /// clauses tagged and its goals marked. The query is made as a part's is
-    /// ([`System::part_query`]), so a part is refuted on the text its verdict was taken of; a
-    /// whole query left with fewer declarations is refuted whenever the whole one is.
-    fn refute(&self, config: &Config, answer: &mut Answer) {
-        let mut marked = self.clone();
-        answer.clause_tags = marked.tag_clauses();
-        answer.goal_markers = marked.mark_goals();
-        match config.refute(marked.part_query(config)) {
-            Ok(proof) => answer.proof = Some(proof),
-            Err(refused) => answer.z3_refused = Some(refused),
-        }
-    }
-
-    /// Asks `z3` for the refutation of the system, which another solver refuted (PCSat, which
-    /// gives none), when `z3` reads its query.
-    pub fn refute_by_z3(&self, answer: &mut Answer) {
-        if !self.z3_reads_same_query() {
-            return;
-        }
-        self.refute(&Config::z3_in_place_of_solver(), answer);
-        answer.proof_by_z3 = true;
-    }
-
     /// Whether the query uses what `z3` does not read: a forall sort or a sequence in a clause,
     /// an unknown's signature or a definition's.
     pub fn needs_pcsat(&self) -> bool {
@@ -4537,185 +4449,6 @@ impl System {
                 .iter()
                 .any(|def| self.opaque_preds.contains(&def.symbol))
     }
-
-    /// Solves each of `parts` on its own: the classes of clauses that share an unknown
-    /// ([`System::components`]) or the cones of the goals ([`System::goal_cones`]), `jobs` at a
-    /// time, reusing the verdicts `THRUST_CACHE_DIR` keeps. The system is satisfiable exactly when
-    /// every part is. `THRUST_OUTPUT_DIR` gets each part's query as `thrust_output_part<i>.smt2`,
-    /// numbered from 1 as the parts are named, with a `; goal: <location>` line for each of the
-    /// locations in `goals[i]`, where the goals of part `i` are in the source.
-    pub fn solve_parts(
-        &self,
-        jobs: usize,
-        parts: Vec<Vec<ClauseId>>,
-        goals: &[Vec<String>],
-    ) -> Vec<Part> {
-        let config = Config::from_env();
-        let cache = cache::Cache::from_env();
-        let solve = |i: usize| {
-            let query = self.part(&parts[i]).part_query(&config);
-            let file = format!("thrust_output_part{}.smt2", i + 1);
-            let notes: Vec<String> = goals[i]
-                .iter()
-                .map(|goal| format!("goal: {goal}"))
-                .collect();
-            if let Err(err) = config.save_query(&file, &notes, &query) {
-                return cache::Verdict {
-                    result: Err(err.into()),
-                    cached: false,
-                };
-            }
-            cache::solve(&config, cache.as_ref(), &query)
-        };
-        let verdicts = in_parallel(jobs, parts.len(), solve);
-        parts
-            .into_iter()
-            .zip(verdicts)
-            .map(|(clauses, verdict)| Part {
-                clauses,
-                result: verdict.result,
-                cached: verdict.cached,
-            })
-            .collect()
-    }
-
-    /// The system as the query states it.
-    fn prepared(mut self) -> System {
-        self.populate_user_defined_pred_dependencies();
-        let mut system = unbox(self);
-        // With `THRUST_FLAT_PRED_ARGS` set, the tuple, `Box` and `Mut` arguments of the loop
-        // heads are split into their components (see `flatten`); with `THRUST_DEDUP_PRED_ARGS`
-        // set, the loop heads' arguments inductively equal to another are removed (see `dedup`).
-        if flat_pred_args_enabled() {
-            system = flatten_recursive_pred_args(system);
-        }
-        if dedup_pred_args_enabled() {
-            system = dedup_pred_args(system);
-        }
-        system.populate_user_defined_pred_dependencies();
-        if CandidateAtomsMode::from_env() == CandidateAtomsMode::ContractsAndEntry {
-            system.add_entry_candidate_atoms();
-        }
-        system
-    }
-
-    /// Gives each clause a nullary predicate variable of its own as a premise, made true by a
-    /// fact: `t ⇐ true` and `head ⇐ t ∧ body`, which the system is satisfiable with exactly when
-    /// it is without. A refutation then shows, at each step, the clause the step applies. Returns
-    /// the tags with their clauses.
-    fn tag_clauses(&mut self) -> Vec<(PredVarId, ClauseId)> {
-        let ids: Vec<ClauseId> = self.clauses.indices().collect();
-        let mut tags = Vec::new();
-        for id in ids {
-            let tag = self.new_pred_var(PredSig::new(), DebugInfo::default());
-            self.clauses[id]
-                .body
-                .atoms
-                .push(Atom::new(tag.into(), vec![]));
-            self.clauses.push(Clause {
-                origin: debug::origin::ClauseOrigin {
-                    environment: Vec::new(),
-                    body: Vec::new(),
-                    head: debug::origin::Entry::described("tag of a clause".to_owned()),
-                },
-                vars: IndexVec::new(),
-                head: Atom::new(tag.into(), vec![]),
-                body: Body::new(Vec::new(), Formula::top()),
-                debug_info: DebugInfo::default(),
-            });
-            tags.push((tag, id));
-        }
-        tags
-    }
-
-    /// Gives each goal (a clause whose head is no predicate variable: `false`, or a formula the
-    /// clause checks) a predicate variable of its own over the goal's variables between its body
-    /// and `false`, which the system is satisfiable with exactly when it is without:
-    /// `g(x) ⇐ body ∧ ¬head` and `false ⇐ g(x)`. A refutation then derives the marker of the
-    /// goal it refutes, at the values of its variables. Returns the markers with their goals.
-    fn mark_goals(&mut self) -> Vec<(PredVarId, ClauseId)> {
-        let goals: Vec<ClauseId> = self
-            .clauses
-            .iter_enumerated()
-            .filter(|(_, clause)| {
-                !matches!(clause.head.pred, Pred::Var(_)) && !clause.head.is_top()
-            })
-            .map(|(id, _)| id)
-            .collect();
-        let mut markers = Vec::new();
-        for id in goals {
-            // The marker takes the goal's variables, so that the refutation's last fact gives the
-            // values they have where the goal fails.
-            let vars = self.clauses[id].vars.clone();
-            let args: Vec<Term> = vars.indices().map(Term::Var).collect();
-            let marker = self.new_pred_var(vars.raw.clone(), DebugInfo::default());
-            let clause = &mut self.clauses[id];
-            let marked = Atom::new(marker.into(), args.clone());
-            let head = std::mem::replace(&mut clause.head, marked);
-            if !head.is_bottom() {
-                clause.body.formula.push_conj(Formula::Atom(head).not());
-            }
-            self.clauses.push(Clause {
-                origin: debug::origin::ClauseOrigin {
-                    environment: Vec::new(),
-                    body: Vec::new(),
-                    head: debug::origin::Entry::described("marker of a goal".to_owned()),
-                },
-                vars,
-                head: Atom::bottom(),
-                body: Body::new(vec![Atom::new(marker.into(), args)], Formula::top()),
-                debug_info: DebugInfo::default(),
-            });
-            markers.push((marker, id));
-        }
-        markers
-    }
-}
-
-fn flat_pred_args_enabled() -> bool {
-    std::env::var_os("THRUST_FLAT_PRED_ARGS").is_some()
-}
-
-fn dedup_pred_args_enabled() -> bool {
-    std::env::var_os("THRUST_DEDUP_PRED_ARGS").is_some()
-}
-
-/// Whether the arguments of the loop heads' predicate variables are rewritten before the query is
-/// written (`THRUST_FLAT_PRED_ARGS`, `THRUST_DEDUP_PRED_ARGS`), so that a model of the query
-/// interprets them over other arguments than the system's.
-pub fn pred_args_rewritten() -> bool {
-    flat_pred_args_enabled() || dedup_pred_args_enabled()
-}
-
-/// `f` of `0..n`, `jobs` at a time, in that order.
-pub fn in_parallel<T: Send + Sync>(jobs: usize, n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let results: Vec<std::sync::OnceLock<T>> = (0..n).map(|_| std::sync::OnceLock::new()).collect();
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..jobs {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= n {
-                    break;
-                }
-                let _ = results[i].set(f(i));
-            });
-        }
-    });
-    results
-        .into_iter()
-        .map(|result| result.into_inner().unwrap())
-        .collect()
-}
-
-/// A part of the system solved on its own.
-#[derive(Debug)]
-pub struct Part {
-    pub clauses: Vec<ClauseId>,
-    pub result: Result<(), CheckSatError>,
-    /// Whether the verdict was that of an earlier run (`THRUST_CACHE_DIR`).
-    pub cached: bool,
 }
 
 /// Collects the forall sorts referenced via [`Term::ForallDefault`] in `term`
@@ -4790,7 +4523,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             smt.matches("(declare-forall-fun default_a0 () a0)").count(),
             1
@@ -4816,7 +4549,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             smt.matches("(declare-forall-fun default_a0 () a0)").count(),
             1
@@ -4829,48 +4562,9 @@ mod tests {
         system.new_forall_sort(DebugInfo::default());
         system.new_forall_sort(DebugInfo::default());
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-fun default_").count(), 0);
         assert_eq!(smt.matches("(declare-forall-sort").count(), 0);
-    }
-
-    /// Of `p(x) ⇐ x = 0`, `r(x) ⇐ p(x)`, `p(x) ⇒ x = 0` and `q(x) ⇒ x = 0`, only the
-    /// definition of `p` and its goal are emitted: `q` has no defining clause, and nothing reads
-    /// `r`.
-    #[test]
-    fn leaves_out_underivable_and_unused_clauses() {
-        let mut system = System::default();
-        let p = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
-        let q = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
-        let r = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
-        let x = || vec![Term::var(0usize.into())];
-        let is_zero = Atom::new(
-            Pred::Known(KnownPred::EQUAL),
-            vec![Term::var(0usize.into()), Term::int(0)],
-        );
-        let clauses = [
-            (Atom::new(Pred::Var(p), x()), Body::from(is_zero.clone())),
-            (
-                Atom::new(Pred::Var(r), x()),
-                Atom::new(Pred::Var(p), x()).into(),
-            ),
-            (is_zero.clone(), Atom::new(Pred::Var(p), x()).into()),
-            (is_zero, Atom::new(Pred::Var(q), x()).into()),
-        ];
-        for (head, body) in clauses {
-            system.push_clause(Clause {
-                origin: test_origin(0usize.into(), &Sort::int()),
-                vars: [Sort::int()].into_iter().collect(),
-                head,
-                body,
-                debug_info: DebugInfo::default(),
-            });
-        }
-
-        let smt = system.smtlib2(PCSAT).to_string();
-        assert_eq!(smt.matches("(assert ").count(), 2);
-        assert_eq!(smt.matches("(declare-dep-exists-fun p0 ").count(), 1);
-        assert!(!smt.contains("p1") && !smt.contains("p2"));
     }
 
     #[test]
@@ -4896,7 +4590,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let pcsat = system.smtlib2(PCSAT).to_string();
+        let pcsat = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             pcsat
                 .matches("(declare-dep-exists-fun p0 () (Int) Bool)")
@@ -4905,7 +4599,12 @@ mod tests {
         );
         assert_eq!(pcsat.matches("(declare-fun p0 ").count(), 0);
 
-        let z3 = system.smtlib2(Config::default().capabilities()).to_string();
+        let z3 = passes::pruned_query(
+            &system,
+            Config::default().capabilities(),
+            &passes::Options::default(),
+        )
+        .to_string();
         assert_eq!(z3.matches("(declare-fun p0 (Int) Bool)").count(), 1);
         assert_eq!(z3.matches("declare-dep-exists-fun").count(), 0);
     }
@@ -4955,7 +4654,7 @@ mod tests {
             vec![Sort::forall(used)],
         ));
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-sort a0)").count(), 1);
         assert_eq!(smt.matches("(declare-forall-sort a1)").count(), 0);
     }
@@ -4968,7 +4667,7 @@ mod tests {
             command: "(declare-fun opaque (a0) Bool)".to_string(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-sort a0)").count(), 1);
     }
 
@@ -4986,8 +4685,7 @@ mod tests {
         ));
 
         // The query carries the debug info in comments only at the full comment level.
-        let smt = system
-            .smtlib2(PCSAT)
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default())
             .with_comments(smtlib2::Comments::Full)
             .to_string();
         assert!(smt.contains("; type_param=ParamTy T/#0 (decl=DefId(...))"));
@@ -5006,7 +4704,7 @@ mod tests {
             vec![tuple, Sort::int()],
         ));
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         let declared = smt
             .find("(A0_Tuple<a0-Int> 0)")
             .expect("tuple datatype declared");
@@ -5028,7 +4726,7 @@ mod tests {
             "true".into(),
         );
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         let declared = smt
             .find("(A0_Tuple<Int-Int> 0)")
             .expect("tuple datatype declared");

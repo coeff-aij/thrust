@@ -392,7 +392,7 @@ where
             );
         }
         // An enum's payloads have facts (`RefinedType::formula_with`): those of its `char`s, and
-        // under `THRUST_INT_RANGE` those of its integers. A value entering the type at other
+        // under `THRUST_CHECK_OVERFLOW` those of its integers. A value entering the type at other
         // arguments (a type parameter, an alias, another integer type) is checked against them
         // when the type has any; without the enums' definitions that cannot be told, which no
         // analysis scope lacks.

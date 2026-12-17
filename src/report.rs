@@ -194,6 +194,8 @@ pub struct Input<'a> {
     /// The parts of the system solved on their own (`THRUST_SPLIT`); the system is then that of
     /// the parts refuted.
     pub parts: &'a [Part],
+    /// The options of the passes the queries were made with.
+    pub pass_options: &'a chc::passes::Options,
 }
 
 /// A part of the system solved once more for the report (`THRUST_SPLIT`): for its refutation
@@ -451,7 +453,7 @@ pub enum Refuted {
 /// Reports `input`, and returns how it shows the refutation of each answer.
 pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted> {
     // The clauses are read as the solver is given them, a `Box` being its content.
-    let system = chc::unbox(input.system.clone());
+    let system = chc::passes::unbox(input.system.clone());
     let input = Input {
         system: &system,
         contracts: input.contracts.clone(),
@@ -466,21 +468,31 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
         body_checks: input.body_checks,
         called_fns: input.called_fns,
         parts: input.parts,
+        pass_options: input.pass_options,
     };
     // An answer is over the symbols of the query it answers: the whole system's, or a part's,
     // which numbers its own sorts.
     let capabilities = chc::Config::from_env().capabilities();
     let symbols: Vec<chc::answer::Symbols> = (0..input.answers.len())
         .map(|i| match input.asked.get(i) {
-            Some(asked) => {
-                chc::answer::Symbols::of(&chc::unbox(system.part(&asked.clauses)), capabilities)
-            }
+            Some(asked) => chc::answer::Symbols::of(
+                &chc::passes::unbox(system.part(&asked.clauses, input.pass_options)),
+                capabilities,
+            ),
             None => chc::answer::Symbols::of(&system, capabilities),
         })
         .collect();
     let (entries, names) = entries(tcx, config, &input);
     let split = !input.parts.is_empty();
-    let solution = Solution::of_parts(input.answers, input.asked, &system, &symbols, &names);
+    let models_map_back = input.pass_options.models_map_back();
+    let solution = Solution::of_parts(
+        input.answers,
+        input.asked,
+        &system,
+        &symbols,
+        &names,
+        models_map_back,
+    );
     let verdict = if split {
         let verdicts: Vec<&'static str> = input.parts.iter().map(|p| p.verdict).collect();
         parts::crate_verdict(&verdicts)

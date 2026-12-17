@@ -47,9 +47,11 @@ thrust_paths! {
     lemma_variant_obligation_path = "lemma_variant_obligation";
     lemma_variant_companion_path = "lemma_variant_companion";
     derived_path = "derived";
+    /// `#[thrust::inline]` on a predicate: a call in a formula is replaced by its body.
+    inline_path = "inline";
     law_path = "law";
-    ignored_path = "ignored";
-    /// `#[thrust::extracted_block]` on the function a `block_contract!` block is extracted into.
+    unreachable_path = "unreachable";
+    /// `#[thrust::extracted_block]` on the function a `block_contract!` block is copied into.
     extracted_block_path = "extracted_block";
     formula_fn_path = "formula_fn";
     variant_path_path = "variant_path";
@@ -85,6 +87,9 @@ thrust_paths! {
     partial_ord_spec_path = "partial_ord_spec";
     model_eq_path = "model_eq";
     no_model_path = "no_model";
+    /// `#[thrust::def::model_operation]` on a function of `std.rs` that only specifications use, an
+    /// operation on models (`Int + Int`, `Mut::new`): it is neither typed nor run.
+    model_operation_path = "model_operation";
     dyn_model_path = "dyn_model";
     ghost_model_path = "ghost_model";
     mut_model_new_path = "mut_new";
@@ -123,8 +128,8 @@ thrust_paths! {
     for_loop_produced_push_path = "for_loop_produced_push";
     assert_marker_path = "assert_marker";
     assume_marker_path = "assume_marker";
-    block_region_open_marker_path = "block_region_open_marker";
-    block_region_close_marker_path = "block_region_close_marker";
+    /// `#[thrust::def::block_contract_branch]` on `thrust_models::__block_contract_branch`.
+    block_contract_branch_path = "block_contract_branch";
     choose_marker_path = "choose_marker";
     witness_path = "witness";
     ghost_marker_path = "ghost_marker";

@@ -22,15 +22,13 @@ impl<C> S<C> {
     fn g<T: Model>(&self, t: &T) -> i64 {
         call(
             1,
-            thrust_macros::closure!(
-                captures(t: &mut &T),
-                requires(true),
-                ensures(result == *x),
-                |x: &i64| -> i64 {
-                    id(t);
-                    *x
-                },
-            ),
+            #[thrust_macros::captures(t: &mut &T)]
+            #[requires(true)]
+            #[ensures(result == *x)]
+            |x: &i64| -> i64 {
+                id(t);
+                *x
+            },
         )
     }
 }

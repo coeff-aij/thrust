@@ -75,6 +75,14 @@ impl Marker {
         }
     }
 
+    /// Whether the form may read a parameter's entry value, `old!(x)`.
+    pub fn reads_entry_values(self) -> bool {
+        match self {
+            Marker::Full | Marker::Partial | Marker::Assert => true,
+            Marker::Assume => false,
+        }
+    }
+
     /// The context-carrying counterpart `#[thrust_macros::context]` rewrites the form into.
     pub fn with_context_path(self) -> syn::Path {
         match self {
@@ -110,6 +118,9 @@ impl Marker {
 /// context.
 pub fn expand(input: TokenStream, marker: Marker) -> TokenStream {
     if let Some(e) = crate::loop_label::outside_context_error(&input.clone().into()) {
+        return e.to_compile_error().into();
+    }
+    if let Some(e) = crate::scope_binders::outside_context_error(&input.clone().into()) {
         return e.to_compile_error().into();
     }
     let input = match rename_entry_values(input.into(), marker) {

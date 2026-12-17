@@ -12,9 +12,9 @@ fn g(a: i64) -> i64 {
 fn host() -> i64 {
     let h = |a: i64| a + 1;
     let _ = h(0);
-    thrust_macros::block_contract!(
-        || -> i64 requires(true), ensures(result == 100), { g(1) }
-    )
+    #[thrust_macros::requires(true)]
+    #[ensures(result == 100)]
+    thrust_macros::block_contract!(|| -> i64 { g(1) })
 }
 
 fn main() {

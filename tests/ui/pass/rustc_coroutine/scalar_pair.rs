@@ -24,7 +24,6 @@ pub mod case_study;
 // `max_by_key` on the iterator form `scalar_pair` passes it, a chain of two options, with concrete
 // items: the fail twin asserts false after the call, and its refutation shows the code after such
 // a call reachable under `max_by_key`'s contract.
-#[thrust::callable]
 fn drive_max_by_key() {
     let best = Some(1u32)
         .into_iter()

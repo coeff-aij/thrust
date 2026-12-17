@@ -162,7 +162,10 @@ impl SpecStyle {
                     for (site, _) in &sites[1..] {
                         diag.span_note(*site, "also written here");
                     }
-                    diag.help("name it with a `#[thrust_macros::predicate]` or `logic` function");
+                    diag.help(
+                        "name it with a `#[thrust_macros::predicate(inline)]`, which leaves the \
+                         formula's translation as it is, or with a `predicate` or `logic` function",
+                    );
                 });
             reported.extend(sites.iter().map(|(site, _)| *site));
         }
@@ -709,6 +712,10 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
         let Some(text) = self.snippet(call_site) else {
             return;
         };
+        // The driver's `#[thrust_macros::context]` is not written by the user.
+        if text.contains(crate::context_inject::INJECTED_MARK) {
+            return;
+        }
         let start = match text.strip_prefix("#![").or_else(|| text.strip_prefix("#[")) {
             Some(rest) => text.len() - rest.len(),
             None => 0,

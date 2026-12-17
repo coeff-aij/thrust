@@ -8,10 +8,10 @@ use thrust_models::model::UInt;
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
-/// The model of `u32`, which carries its width while `THRUST_INT_RANGE` is set.
-#[cfg(not(thrust_int_range))]
+/// The model of `u32`, which carries its width while `THRUST_CHECK_OVERFLOW` is set.
+#[cfg(not(thrust_check_overflow))]
 type U32 = UInt;
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 type U32 = UIntN<32>;
 
 // Creusot's `counter` (`examples/iterators/03_std_iterators.rs`, 3620de437), with Creusot's
@@ -263,7 +263,6 @@ impl<'a> Iterator for core::slice::Iter<'a, u32> {
 }
 
 #[context]
-#[thrust::callable]
 pub fn counter(v: Vec<u32>) {
     let mut cnt: usize = 0;
     // Creusot's closure (line 46) has no written contract: Creusot takes it from the body
