@@ -1,7 +1,8 @@
 //@compile-flags: -C debug-assertions=off
 
 // The errors `thrust_macros` gives at `old!`: an argument that is not a parameter's name, an
-// `old!(x)` the formula reads without declaring it, and an `old!` outside a loop invariant.
+// `old!(x)` the formula reads without declaring it where `x` is no parameter (the binder of a
+// parameter's is filled from the signature), and an `old!` outside a loop invariant.
 
 #[thrust_macros::context]
 fn not_a_name(v: Vec<i64>) -> Vec<i64> {
@@ -20,7 +21,7 @@ fn undeclared(v: Vec<i64>) -> Vec<i64> {
     let mut w = v;
     while w.len() < 3 {
         thrust_macros::invariant!(
-            |w: Vec<i64>| w.len() >= old!(v).len() //~ ERROR: the invariant reads `old!(v)` but does not declare it
+            |w: Vec<i64>| w.len() >= old!(w).len() //~ ERROR: the invariant reads `old!(w)` but does not declare it
         );
         w.push(0);
     }

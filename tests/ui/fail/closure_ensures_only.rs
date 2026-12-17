@@ -4,7 +4,7 @@
 // The declared postcondition `result > x` hides the body's exact result, so `r == 4`
 // is not provable. Were the postcondition inferred instead, it would be exact and the
 // assertion would hold.
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 #[requires(thrust_macros::pre!(f(x)))]
 #[ensures(thrust_macros::post!(f(x), result))]
 fn apply<F: FnOnce(i32) -> i32>(x: i32, f: F) -> i32 {
@@ -12,10 +12,9 @@ fn apply<F: FnOnce(i32) -> i32>(x: i32, f: F) -> i32 {
 }
 
 fn main() {
-    let f = closure!(
-        ensures(result > x),
-        |x: i32| -> i32 { x + 1 },
-    );
+    let f =
+        #[ensures(result > x)]
+        |x: i32| -> i32 { x + 1 };
     let r = apply(3, f);
     assert!(r == 4);
 }

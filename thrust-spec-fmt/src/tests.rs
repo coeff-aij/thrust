@@ -89,6 +89,15 @@ fn formats_the_contract_of_a_block_contract_but_not_its_block() {
 }
 
 #[test]
+fn formats_a_contract_attribute_on_a_block_contract() {
+    let src = "use thrust_macros::ensures;\nfn f(mut a: i64) {\n    #[thrust::trusted]\n    #[ensures(a  >  old!(a))]\n    thrust_macros::block_contract!(|mut a: i64| requires(a  >=  0), {  a  +=  1;  });\n}\n";
+    assert_formats(
+        src,
+        "use thrust_macros::ensures;\nfn f(mut a: i64) {\n    #[thrust::trusted]\n    #[ensures(a > old!(a))]\n    thrust_macros::block_contract!(|mut a: i64| requires(a >= 0), {  a  +=  1;  });\n}\n",
+    );
+}
+
+#[test]
 fn reads_bare_names_only_where_imported() {
     let imported = "use thrust_macros::{requires, ensures};\n#[requires(a  ==  b)]\nfn f() {}\n";
     assert_eq!(
@@ -812,6 +821,26 @@ fn keeps_a_region_with_a_comment_the_printer_does_not_place() {
     kept("#[thrust_macros::requires(a  ==  b\n    // why\n    + c)]\nfn f() {}\n");
     kept("#[thrust_macros::requires(a  ==  b &&\n    // why\n    c)]\nfn f() {}\n");
     kept("#[thrust_macros::requires(a  ==  b\n    /// why\n    && c)]\nfn f() {}\n");
+}
+
+#[test]
+fn keeps_a_region_whose_lines_an_annotation_counts() {
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa == bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+                && cccccccccccccccccccccccccccccccccccccc >= dddddddddddddddddddddddddddd";
+    let trailing = format!("#[thrust_macros::requires({long})] //~ ERROR: why\nfn f() {{}}\n");
+    let below = format!("#[thrust_macros::requires({long})]\n//~^ ERROR: why\nfn f() {{}}\n");
+    for src in [trailing, below] {
+        let formatted = format_source(&src, true).unwrap();
+        assert_no_check_failure(&formatted);
+        assert_eq!(formatted.text, src);
+        assert_eq!(formatted.kept.len(), 1, "{src}");
+    }
+    // The same number of lines keeps the annotation where it is, so the region is laid out.
+    let (src, want) = (
+        "#[thrust_macros::requires(a  ==  b)] //~ ERROR: why\nfn f() {}\n",
+        "#[thrust_macros::requires(a == b)] //~ ERROR: why\nfn f() {}\n",
+    );
+    assert_formats(src, want);
 }
 
 #[test]

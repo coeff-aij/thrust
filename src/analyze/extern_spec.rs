@@ -55,9 +55,41 @@ pub(super) fn bind_spec_args<'tcx>(
     target_args: mir_ty::GenericArgsRef<'tcx>,
     generic_args: mir_ty::GenericArgsRef<'tcx>,
 ) -> Option<mir_ty::GenericArgsRef<'tcx>> {
+    bind_args(tcx, spec_def_id, target_args, generic_args, false)
+}
+
+/// [`bind_spec_args`] for a spec of a target that may take ghost const arguments: a const
+/// argument the spec's tail call repeats or fixes is a premise of the contract there
+/// (`GhostTie`), not a condition on the instance, so a const that does not match is left out of
+/// the binding.
+pub(super) fn bind_spec_args_of_target<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    spec_def_id: LocalDefId,
+    target_args: mir_ty::GenericArgsRef<'tcx>,
+    generic_args: mir_ty::GenericArgsRef<'tcx>,
+    target_takes_ghost_consts: bool,
+) -> Option<mir_ty::GenericArgsRef<'tcx>> {
+    bind_args(
+        tcx,
+        spec_def_id,
+        target_args,
+        generic_args,
+        target_takes_ghost_consts,
+    )
+}
+
+fn bind_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    spec_def_id: LocalDefId,
+    target_args: mir_ty::GenericArgsRef<'tcx>,
+    generic_args: mir_ty::GenericArgsRef<'tcx>,
+    consts_are_premises: bool,
+) -> Option<mir_ty::GenericArgsRef<'tcx>> {
     let mut bound = HashMap::new();
     for (spec_arg, actual_arg) in target_args.iter().zip(generic_args.iter()) {
-        if !match_spec_arg(tcx, spec_arg, actual_arg, &mut bound) {
+        let matched = match_spec_arg(tcx, spec_arg, actual_arg, &mut bound);
+        let is_const_premise = consts_are_premises && spec_arg.as_const().is_some();
+        if !matched && !is_const_premise {
             return None;
         }
     }

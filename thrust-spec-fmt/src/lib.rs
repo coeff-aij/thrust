@@ -225,7 +225,26 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
     let formatted = formatted
         .replace(GROUP_OPEN_CHAR, "(")
         .replace(GROUP_CLOSE_CHAR, ")");
+    let lines_change = formatted.matches('\n').count() != inner.matches('\n').count();
+    if lines_change && annotation_counts_lines_of(src, line_start, line_end) {
+        return Err("a `//~` annotation of the ui tests counts the region's lines".to_owned());
+    }
     Ok((formatted != inner).then_some(formatted))
+}
+
+/// Whether a `//~` annotation of the ui tests stands outside the region but is read against its
+/// lines: on a line of the region (after its closing delimiter or before its opening one), or on
+/// the own-line `//~^` comments right after it. Laying the region out in another number of lines
+/// would move the annotation off the line its diagnostic is on.
+fn annotation_counts_lines_of(src: &str, line_start: usize, line_end: usize) -> bool {
+    if src[line_start..line_end].contains("//~") {
+        return true;
+    }
+    src[line_end..]
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim_start().starts_with("//"))
+        .any(|line| line.trim_start().starts_with("//~"))
 }
 
 /// The checks `--debug-check` runs on a formatted region `formatted`, in which the printer marks

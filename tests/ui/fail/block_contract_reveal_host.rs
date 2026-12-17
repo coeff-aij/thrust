@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // The pass file without the reveals: the `ensures` of the blocks need the definitions of the
-// opaque `small` and `bounds::big`, which the hoisted functions do not see.
+// opaque `small` and `bounds::big`, which the copies do not see.
 
 use crate::bounds::big;
 use thrust_macros::{context, predicate, requires};
@@ -24,11 +24,8 @@ fn small(x: i64) -> bool {
 #[context]
 #[requires(true)]
 fn host() -> i64 {
-    thrust_macros::block_contract!(
-        || -> i64
-            ensures(small(result)),
-        { 1 }
-    )
+    #[thrust_macros::ensures(small(result))]
+    thrust_macros::block_contract!(|| -> i64 { 1 })
 }
 
 struct Shape;
@@ -36,11 +33,8 @@ struct Shape;
 impl Shape {
     #[requires(true)]
     fn make() -> i64 {
-        thrust_macros::block_contract!(
-            || -> i64
-                ensures(big(result)),
-            { 11 }
-        )
+        #[thrust_macros::ensures(big(result))]
+        thrust_macros::block_contract!(|| -> i64 { 11 })
     }
 }
 

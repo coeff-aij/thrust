@@ -26,7 +26,7 @@ pub struct Function {
     /// Of a checked body, the verdict of the query or of the parts its clauses are in.
     pub verdict: Option<&'static str>,
     /// Of a checked body, whether any clause made at it (or at a closure in it) is derivable
-    /// ([`chc::derivable_clause_ids`]), the clauses the pruning keeps before it drops the unused
+    /// ([`chc::passes::derivable_clause_ids`]), the clauses the pruning keeps before it drops the unused
     /// ones: a goal in the body would be in the query. A body none of whose clauses is, as one
     /// without a contract that nothing analysed enters, is never entered from a checked entry.
     pub entered: Option<bool>,
@@ -52,7 +52,7 @@ pub fn functions(
     input: &Input<'_>,
     verdict: &'static str,
 ) -> Vec<Function> {
-    let derivable: Vec<chc::ClauseId> = chc::derivable_clause_ids(input.system);
+    let derivable: Vec<chc::ClauseId> = chc::passes::derivable_clause_ids(input.system);
     let entered: HashSet<LocalDefId> = parts::code(tcx, input.system, &derivable)
         .into_iter()
         .map(|code| code.def)
@@ -198,7 +198,6 @@ fn is_specification(tcx: TyCtxt<'_>, input: &Input<'_>, callee: DefId) -> bool {
         Some(
             BodyCheck::Checked
             | BodyCheck::Trusted(_)
-            | BodyCheck::Ignored(_)
             | BodyCheck::Unselected(_)
             | BodyCheck::NotAnalyzed(_),
         ) => false,
@@ -234,7 +233,7 @@ impl Function {
     }
 }
 
-/// `4 functions: 2 checked, 1 trusted, 1 ignored`, and `; 1 \`assume!\`` when the checked ones
+/// `4 functions: 2 checked, 1 trusted, 1 unselected`, and `; 1 \`assume!\`` when the checked ones
 /// assume something.
 pub fn summary(functions: &[Function]) -> String {
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
@@ -269,10 +268,4 @@ pub fn summary(functions: &[Function]) -> String {
     format!("{} {noun}: {}{assumed}", functions.len(), counts.join(", "))
 }
 
-const STATUSES: [&str; 5] = [
-    "checked",
-    "trusted",
-    "ignored",
-    "unselected",
-    "not_analyzed",
-];
+const STATUSES: [&str; 4] = ["checked", "trusted", "unselected", "not_analyzed"];

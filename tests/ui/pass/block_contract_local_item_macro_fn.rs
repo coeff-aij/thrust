@@ -10,9 +10,9 @@ fn g(a: i64) -> i64 {
 #[context]
 #[ensures(result == x + 2)]
 fn host(x: i64) -> i64 {
-    thrust_macros::block_contract!(
-        |x: i64| -> i64 requires(true), ensures(result == x + 2), { g(x) }
-    )
+    #[thrust_macros::requires(true)]
+    #[ensures(result == x + 2)]
+    thrust_macros::block_contract!(|x: i64| -> i64 { g(x) })
 }
 
 fn main() {

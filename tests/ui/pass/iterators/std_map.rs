@@ -11,7 +11,7 @@
 
 use core::iter::Map;
 use core::ops::Range;
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::forall;
 
@@ -37,10 +37,9 @@ fn count_nonneg<F: FnMut(i64) -> i64>(f: F) -> i64 {
 }
 
 fn main() {
-    let f = closure!(
-        requires(0 <= x && x < 1000),
-        ensures(result == x * 2),
-        |x: i64| -> i64 { x * 2 }
-    );
+    let f =
+        #[requires(0 <= x && x < 1000)]
+        #[ensures(result == x * 2)]
+        |x: i64| -> i64 { x * 2 };
     assert!(count_nonneg(f) == 10);
 }

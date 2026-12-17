@@ -7,10 +7,10 @@ use thrust_models::model::UInt;
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost, Model};
 
-/// The model of `u32`, which carries its width while `THRUST_INT_RANGE` is set.
-#[cfg(not(thrust_int_range))]
+/// The model of `u32`, which carries its width while `THRUST_CHECK_OVERFLOW` is set.
+#[cfg(not(thrust_check_overflow))]
 type U32 = UInt;
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 type U32 = UIntN<32>;
 
 // Fail twin: every element is off by one.
@@ -259,7 +259,6 @@ impl Iterator for core::ops::Range<u32> {
 }
 
 #[context]
-#[thrust::callable]
 pub fn decuple_range() {
     let v: Vec<u32> = (0..10)
         .map_inv(thrust_macros::closure!(

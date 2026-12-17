@@ -11,7 +11,7 @@
 // arguments, so entering `next` there needs the adapter's invariant — the
 // mapper is defined on everything the inner iterator can still produce — read
 // at that instantiation.
-use thrust_macros::{closure, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::model::{Closure, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -169,11 +169,10 @@ impl Iterator for Range {
 // The call site the guard is for: the mapper is only defined for positive
 // arguments, and every item a `1..5` range can produce is positive.
 fn main() {
-    let f = closure!(
-        requires(x > 0),
-        ensures(result == x + 1),
-        |x: i64| -> i64 { x + 1 },
-    );
+    let f =
+        #[requires(x > 0)]
+        #[ensures(result == x + 1)]
+        |x: i64| -> i64 { x + 1 };
     let mut m = Map {
         iter: Range { start: 1, end: 5 },
         func: f,

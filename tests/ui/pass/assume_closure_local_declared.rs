@@ -5,7 +5,7 @@
 // written type names it, as a `_` is; the formula names it, and its bound lets the formula use
 // `Wrap<P>`'s predicate, which requires one. The assumed `callable` of `w`'s own closure is what
 // `call` requires.
-use thrust_macros::{assume, closure, ensures, predicate, requires};
+use thrust_macros::{assume, ensures, predicate, requires};
 use thrust_models::{Model, model::Closure};
 pub struct Wrap<F> {
     n: i64,
@@ -31,16 +31,14 @@ impl<F: Fn(i64) -> i64> Wrap<F> {
 
 #[requires(true)]
 fn run(n: i64) -> i64 {
-    let f = closure!(
-        requires(x > 0),
-        ensures(result == x),
-        |x: i64| -> i64 { x },
-    );
-    let g = closure!(
-        requires(true),
-        ensures(result == x),
-        |x: i64| -> i64 { x },
-    );
+    let f =
+        #[requires(x > 0)]
+        #[ensures(result == x)]
+        |x: i64| -> i64 { x };
+    let g =
+        #[requires(true)]
+        #[ensures(result == x)]
+        |x: i64| -> i64 { x };
     let mut w = Wrap { n, f };
     assume!(<P: Fn(i64) -> i64> |w: Wrap<P>, g: _| Wrap::<P>::callable(w.1, w.0));
     let _ = g(n);

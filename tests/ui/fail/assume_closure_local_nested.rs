@@ -4,7 +4,7 @@
 // A `_` inside a written type, behind `&mut` in a generic struct (`&mut Wrap<_>`), stands for the
 // closure type at that position of the local's type. The assumed `n >= 0` does not give the closure's
 // precondition at `n`, which `call` requires, at 0.
-use thrust_macros::{assume, closure, ensures, predicate, requires};
+use thrust_macros::{assume, ensures, predicate, requires};
 use thrust_models::{Model, model::Closure};
 pub struct Wrap<F> {
     n: i64,
@@ -30,11 +30,10 @@ impl<F: Fn(i64) -> i64> Wrap<F> {
 
 #[requires(true)]
 fn run(n: i64) -> i64 {
-    let f = closure!(
-        requires(x > 0),
-        ensures(result == x),
-        |x: i64| -> i64 { x },
-    );
+    let f =
+        #[requires(x > 0)]
+        #[ensures(result == x)]
+        |x: i64| -> i64 { x };
     let mut w = Wrap { n, f };
     let r = &mut w;
     assume!(|r: &mut Wrap<_>| (*r).0 >= 0);

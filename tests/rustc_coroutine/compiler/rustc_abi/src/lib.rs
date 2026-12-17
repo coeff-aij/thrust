@@ -392,7 +392,7 @@ impl Endian {
 }
 
 impl fmt::Debug for Endian {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -405,7 +405,7 @@ pub struct Size {
 }
 
 impl fmt::Debug for Size {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Size({} bytes)", self.bytes())
     }
@@ -433,9 +433,8 @@ impl Size {
     }
 
     #[inline]
-    // Temporary: the solver can infer this result, but in `univariant_biased.rs` it leaves
-    // 13 to 16 of its 70 goals over `bytes` unanswered without it (fptprove thrust-benchmarks
-    // `unsolved/coroutine_univariant_biased_size_bytes_2026-12-04/`). Drop it once it does.
+    // The solver can infer this result, but in `univariant_biased.rs` it leaves
+    // 13 to 16 of its 70 goals over `bytes` unanswered without it.
     #[thrust_macros::ensures(result == self.raw)]
     pub fn bytes(self) -> u64 {
         self.raw
@@ -552,7 +551,7 @@ pub struct Align {
 }
 
 impl fmt::Debug for Align {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Align({} bytes)", self.bytes())
     }
@@ -821,7 +820,7 @@ pub struct WrappingRange {
 }
 
 impl fmt::Debug for WrappingRange {
-    #[thrust::ignored]
+    #[thrust::unreachable]
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.start > self.end {
             write!(fmt, "(..={}) | ({}..)", self.end, self.start)?;

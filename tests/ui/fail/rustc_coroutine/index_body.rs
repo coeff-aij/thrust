@@ -5,8 +5,8 @@
 //@rustc-env: THRUST_VERIFY_ONLY=rustc_index::**,crate
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // Twin of the index.rs pass root: `cfg(thrust_index_body_fail)` makes `IndexSlice::index` panic, which
-// its extern specification (whose `requires` rules a panic out) does not allow, so `read_entry` pins that the body is
-// checked.
+// its extern specification (whose `requires` rules a panic out) does not allow: the body is checked against it once,
+// over its type parameters.
 // Stages 2 to 4 of the rustc-coroutine verification target: rustc_index (`Idx`, `IndexVec` and
 // `IndexSlice`, the bit sets, and the own iterators of rewrites.md R2 to R4), and the test code of
 // this file (`crate`): `filled`, `two_members` and `column_bound`, the callers the trusted
@@ -45,8 +45,8 @@ impl<I: Idx, T> IndexVec<I, T> {
     }
 }
 
-// A read through `Index` on `IndexSlice`, as rustc's code reads `variant_fields[v]`: the call
-// that checks `IndexSlice::index`'s body against its extern specification.
+// A read through `Index` on `IndexSlice`, as rustc's code reads `variant_fields[v]`, at a generic
+// `I`: `IndexSlice::index`'s extern specification, over every `R`, serves it at `R = I`.
 #[context]
 #[requires(<I as Idx>::index_logic(index) < (*slice).len())]
 #[ensures(*result == (*slice)[<I as Idx>::index_logic(index)])]

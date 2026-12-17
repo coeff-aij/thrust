@@ -1237,7 +1237,7 @@ mod count {
 
     /// The set bits among the first `m` bits of `words`, bit `i` being bit `i % 64` of word
     /// `i / 64` as in `DenseBitSet::mem`. A count, it returns `Int`, as `card` does: at `USize`,
-    /// its definition would have to show it below `2^64` under `THRUST_INT_RANGE`.
+    /// its definition would have to show it below `2^64` under `THRUST_CHECK_OVERFLOW`.
     #[logic]
     #[thrust::opaque]
     #[thrust_macros::variant(m)]

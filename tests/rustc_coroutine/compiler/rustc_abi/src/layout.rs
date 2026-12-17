@@ -80,7 +80,7 @@ pub struct LayoutCalculator<Cx> {
 /// `2^q`, the bytes of `Align { pow2: q }` below 64, where `Align::bytes` gives `1 << (q & 63)`;
 /// above, `2^q` overcounts it, so a weight stays an upper bound. Unsigned and unbounded: every
 /// value is `>= 0`, which a weight needs, and none is checked below `2^64`, also where
-/// `THRUST_INT_RANGE` gives `USize` its width.
+/// `THRUST_CHECK_OVERFLOW` gives `USize` its width.
 #[logic]
 #[thrust_macros::variant(q)]
 pub(crate) fn pow2(q: u64) -> UInt {
@@ -500,6 +500,34 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as Model>::Ty>>, k:
     weight_seq_nth::<F>(k);
 }
 
+/// `dl`'s pointer size is one Rust supports: 16, 32 or 64 bits.
+#[predicate(inline)]
+fn supported_pointer_size(dl: TargetDataLayout) -> bool {
+    dl.default_address_space_pointer_spec.pointer_size.raw == 2
+    || dl.default_address_space_pointer_spec.pointer_size.raw == 4
+    || dl.default_address_space_pointer_spec.pointer_size.raw == 8
+}
+
+/// `fs` lists the fields of `local_layouts` at the `m` (`mu`) positions `f` of a selection of the
+/// entries of class `e` of `vf`.
+#[predicate(inline)]
+fn selected_fields<F: Weighted, J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
+    vf: &IndexVec<J, L>,
+    a: &IndexVec<K, T>,
+    e: &T,
+    local_layouts: &IndexSlice<L, F>,
+    fs: Seq<<F as Model>::Ty>,
+    f: Array<Int, Int>,
+    m: Int,
+    mu: USize,
+) -> bool {
+    m == mu
+    && mu == fs.len()
+    && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
+    && forall(|k: Int|
+        implies(0 <= k && k < fs.len(), fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+}
+
 /// The weight of the fields a selection of the entries of class `e` of `vf` holds, with the weight
 /// of a list of distinct entries of `local_layouts` of another class, is at most the weight of all
 /// of `local_layouts`: the two share no local, as the class sets the list and the selection come
@@ -576,12 +604,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> (distinct::<IndexVec<u32, L>>(sel_list::<J, L>(*vf, f, mu), mu)
                 && forall(|j: Int|
                     0 <= j && j < mu
@@ -599,12 +622,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> forall(|x: USize|
                 (occ::<IndexVec<u32, L>>(x, p, c)
                     + occ::<IndexVec<u32, L>>(x, sel_list::<J, L>(*vf, f, mu), mu))
@@ -619,12 +637,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> ((weight_first(weight_seq::<F>(fs, fs.len()), fs.len())
                 == weight_at::<IndexVec<u32, L>>(
                     weight_seq::<F>(*local_layouts, n),
@@ -642,12 +655,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> ((weight_at::<IndexVec<u32, L>>(weight_seq::<F>(*local_layouts, n), p, c)
                 + weight_at::<IndexVec<u32, L>>(
                     weight_seq::<F>(*local_layouts, n),
@@ -745,7 +753,7 @@ fn niche_ends_by(niche: Option<Niche>, dl: TargetDataLayout, end: Size) -> bool 
         ))
 }
 
-/// Temporary (triage): `niche_ends_by` unfolded, for a body that does not reveal it.
+/// `niche_ends_by` unfolded, for a body that does not reveal it.
 #[lemma]
 #[requires(niche_ends_by(*niche, *dl, end))]
 #[ensures(forall(|n: Niche, s: Size|
@@ -755,13 +763,13 @@ fn niche_ends_by(niche: Option<Niche>, dl: TargetDataLayout, end: Size) -> bool 
 #[thrust::reveal(niche_ends_by)]
 fn niche_ends_by_unfold(niche: &Option<Niche>, dl: &TargetDataLayout, end: Size) {}
 
-/// Temporary (triage): `size` and `2^q` are below `t`, a sum of `weighs`' body.
+/// `size` and `2^q` are below `t`, a sum of `weighs`' body.
 #[predicate]
 fn below_sum(size: Size, q: USize, t: Int) -> bool {
     size.raw < t && pow2(q) <= t
 }
 
-/// Temporary (triage): an alignment `pack` lowers `a` to has at most `a`'s `2^pow2`.
+/// An alignment `pack` lowers `a` to has at most `a`'s `2^pow2`.
 #[lemma]
 #[ensures(forall(|p: Align, qp: USize, qa: USize|
     pack == Some(p) && p.pow2 < a.pow2 && qp == p.pow2 && qa == a.pow2 ==> pow2(qp) <= pow2(qa)))]
@@ -873,9 +881,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         forall(|k: USize| implies(0 <= k && k <= (*fields).len(), <FieldIdx as Idx>::can_new(k)))
         && forall(|z: USize| implies(z == 0usize, <VariantIdx as Idx>::can_new(z)))
         && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
-        && (Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 2
-            || Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 4
-            || Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 8)
+        && supported_pointer_size(Cx::dl(self))
         && forall(|ps: Size, pa: Align|
             kind != StructKind::Prefixed(ps, pa) || ps.raw < super::obj_bound(Cx::dl(self)))
         && forall(|
@@ -1355,7 +1361,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     ) {
     }
 
-    /// Temporary (triage): `n` offsets with a memory order that `order_ok` holds of make an
+    /// `n` offsets with a memory order that `order_ok` holds of make an
     /// `Arbitrary` shape that `arbitrary_of` holds of.
     #[lemma]
     #[requires(o.len() == n && Self::order_ok::<FieldIdx>(m, n, kind))]
@@ -1375,7 +1381,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     ) {
     }
 
-    /// Temporary (triage): a bound on `size` and `2^align` by the sum of `weighs`' body is one by
+    /// A bound on `size` and `2^align` by the sum of `weighs`' body is one by
     /// every `s` that `weighs` holds of. The sum is stated per case of the prefix and the `repr`
     /// alignment by a `match`, with the fields' weight the term `weight_total`, so that each
     /// quantifier of the `requires` binds one value (`q == align.pow2`) and the prefix's and the
@@ -1711,7 +1717,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         ) == Self::unbiased_size::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl)
     }
 
-    /// Temporary (triage): the size `univariant_biased_place` computes from the end and the
+    /// The size `univariant_biased_place` computes from the end and the
     /// alignment `place_fields` leaves, with the `repr` alignment, is `unbiased_size` under
     /// `order_size_unbiased`, as the alignment does not depend on the order
     /// (`align_max_at_permutation`).
@@ -1853,7 +1859,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 )))
     }
 
-    /// Temporary (triage): `univariant_biased_post` from its ten conjuncts, for the returns of
+    /// `univariant_biased_post` from its ten conjuncts, for the returns of
     /// `univariant_biased_place`, where the solver does not fold the conjuncts it proves.
     #[lemma]
     #[requires(forall(|l: LayoutData<FieldIdx, VariantIdx>|
@@ -1969,14 +1975,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let pack = repr.pack;
         // Rewrite (rewrites.md R8): `collect_index_vec` for `collect`.
         let mut in_memory_order: IndexVec<u32, FieldIdx> = collect_index_vec(fields.indices());
-        thrust_macros::proof_assert!(|
-            in_memory_order: IndexVec<u32, FieldIdx>,
-            fields: &IndexSlice<FieldIdx, F>
-        |
+        thrust_macros::proof_assert!(
             in_memory_order.len() == (*fields).len()
             && forall(|j: USize|
                 0 <= j && j < (*fields).len()
-                ==> <FieldIdx as Idx>::index_logic(in_memory_order[j]) == j));
+                ==> <FieldIdx as Idx>::index_logic(in_memory_order[j]) == j)
+        );
         let optimize_field_order = !repr.inhibit_struct_field_reordering();
         let end = if let StructKind::MaybeUnsized = kind { fields.len() - 1 } else { fields.len() };
         let optimizing = &mut in_memory_order.raw[..end];
@@ -2028,20 +2032,26 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         ))
                     },
                 );
+                // the block only reads `field_iter`, which the code after it moves
+                let field_iter_ref = &field_iter;
                 thrust_macros::block_contract!(
                     <P: FnMut(&F) -> u128>
                     |self: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, kind: StructKind, dl: &TargetDataLayout,
-                     field_iter: Iter<'_, F>, niche_available: P| -> ()
+                     field_iter_ref: &Iter<'_, F>, niche_available: P| -> ()
                     requires(
                         Self::layout_pre::<FieldIdx, VariantIdx, F>(*self, fields, kind)
                         && *dl == Cx::dl(*self)
-                        && <Iter<'_, F> as crate::IteratorSpec>::inv(field_iter)
+                        && <Iter<'_, F> as crate::IteratorSpec>::inv(*field_iter_ref)
                         && forall(|
                             s: Seq<<&F as Model>::Ty>,
                             e: <&F as Model>::Ty,
                             i: <Iter<'_, F> as Model>::Ty
                         |
-                            <Iter<'_, F> as crate::IteratorSpec>::produces(field_iter, s.push(e), i)
+                            <Iter<'_, F> as crate::IteratorSpec>::produces(
+                                *field_iter_ref,
+                                s.push(e),
+                                i
+                            )
                             ==> exists(|j: USize|
                                 0 <= j && j < (*fields).len() && e == (&(*fields)[j])))
                         && forall(|e: <&F as Model>::Ty|
@@ -2052,22 +2062,25 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                             || thrust_macros::pre!(niche_available(e)))
                     ),
                     ensures(
-                        <Iter<'_, F> as crate::IteratorSpec>::inv(field_iter)
+                        <Iter<'_, F> as crate::IteratorSpec>::inv(*field_iter_ref)
                         && Map::<Iter<'_, F>, P>::reinitialize()
-                        && Map::<Iter<'_, F>, P>::preservation_inv(field_iter, niche_available)
-                        && Map::<Iter<'_, F>, P>::next_precondition(field_iter, niche_available)
+                        && Map::<Iter<'_, F>, P>::preservation_inv(*field_iter_ref, niche_available)
+                        && Map::<Iter<'_, F>, P>::next_precondition(
+                            *field_iter_ref,
+                            niche_available
+                        )
                     ),
                     {
                         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
-                        thrust_macros::use_lemma!(Map::preservation_inv_of_stable_closure(&field_iter, &niche_available));
-                        // Temporary (triage): toward `next_precondition`, the first produced element is a
+                        thrust_macros::use_lemma!(Map::preservation_inv_of_stable_closure(field_iter_ref, &niche_available));
+                        // Toward `next_precondition`, the first produced element is a
                         // field, and its niche is well formed.
-                        thrust_macros::proof_assert!(|field_iter: Iter<'_, F>, fields: &IndexSlice<FieldIdx, F>|
+                        thrust_macros::proof_assert!(|field_iter_ref: &Iter<'_, F>, fields: &IndexSlice<FieldIdx, F>|
                             forall(|e: <&F as Model>::Ty, i: <Iter<'_, F> as Model>::Ty|
-                                <Iter<'_, F> as crate::IteratorSpec>::produces(field_iter, Seq::singleton(e), i) ==> exists(|j: USize| 0 <= j && j < (*fields).len() && e == (&(*fields)[j]))));
-                        thrust_macros::proof_assert!(|field_iter: Iter<'_, F>, dl: &TargetDataLayout|
+                                <Iter<'_, F> as crate::IteratorSpec>::produces(*field_iter_ref, Seq::singleton(e), i) ==> exists(|j: USize| 0 <= j && j < (*fields).len() && e == (&(*fields)[j]))));
+                        thrust_macros::proof_assert!(|field_iter_ref: &Iter<'_, F>, dl: &TargetDataLayout|
                             forall(|e: <&F as Model>::Ty, i: <Iter<'_, F> as Model>::Ty|
-                                <Iter<'_, F> as crate::IteratorSpec>::produces(field_iter, Seq::singleton(e), i) ==> forall(|d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+                                <Iter<'_, F> as crate::IteratorSpec>::produces(*field_iter_ref, Seq::singleton(e), i) ==> forall(|d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
                                         thrust_macros::post!(<F as Deref>::deref(e), d) && (**d).largest_niche == Some(n) ==> Niche::wf_in(n, *dl))));
                     }
                 );
@@ -2202,13 +2215,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                 )
                             },
                         );
-                        // Temporary: the solver can derive these; without them univariant_biased's goal at 1382 gets
-                        // no answer (fptprove thrust-benchmarks pair, to be added). Drop them once it does.
+                        // The solver can derive these; without them univariant_biased's goal at 1382 gets
+                        // no answer.
                         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
-                        thrust_macros::proof_assert!(|
-                            fields: &IndexSlice<FieldIdx, F>,
-                            dl: &TargetDataLayout
-                        |
+                        thrust_macros::proof_assert!(|dl: &TargetDataLayout|
                             forall(|i: usize, d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
                                 (0 <= i && i < (*fields).len()
                                     && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
@@ -2265,26 +2275,19 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // the sort permutes the first `end` entries of the identity order and keeps the rest, so
         // the indices stay distinct and below `n`, and every field occurs by the pigeonhole
         // principle (`lemmas::every_index_occurs`).
-        thrust_macros::proof_assert!(|
-            in_memory_order: IndexVec<u32, FieldIdx>,
-            fields: &IndexSlice<FieldIdx, F>,
-            kind: StructKind
-        |
+        thrust_macros::proof_assert!(
             in_memory_order.len() == (*fields).len()
             && forall(|j: USize|
                 0 <= j && j < (*fields).len()
                 ==> <FieldIdx as Idx>::index_logic(in_memory_order[j]) < (*fields).len())
             && (!matches!(kind, StructKind::MaybeUnsized)
                 || (<FieldIdx as Idx>::index_logic(in_memory_order[(*fields).len() - 1])
-                    == (*fields).len() - 1)));
-        thrust_macros::proof_assert!(|
-            in_memory_order: IndexVec<u32, FieldIdx>,
-            fields: &IndexSlice<FieldIdx, F>
-        |
-            distinct::<IndexVec<u32, FieldIdx>>(in_memory_order, (*fields).len()));
-        let order = thrust_macros::ghost!(|
-            in_memory_order: IndexVec<u32, FieldIdx>
-        | -> IndexVec<u32, FieldIdx> { in_memory_order });
+                    == (*fields).len() - 1))
+        );
+        thrust_macros::proof_assert!(
+            distinct::<IndexVec<u32, FieldIdx>>(in_memory_order, (*fields).len())
+        );
+        let order = thrust_macros::ghost!(|| -> IndexVec<u32, FieldIdx> { in_memory_order });
         thrust_macros::use_lemma!(lemmas::every_index_occurs(order, fields.len(), fields.len()));
 
         // `univariant_biased_place`'s `requires` `order_ok` is the conjunction of the facts asserted
@@ -2351,12 +2354,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let mut offset = Size::ZERO;
         let mut largest_niche = None;
         let mut largest_niche_available = 0;
-        // The "Temporary (triage)" steps of this body state the bounds from the prefix, the `repr`
-        // alignment and `place_fields`' growth to `weighs`, and the postcondition at each return.
-        // The solver does not carry these facts across the joins and the call of `place_fields`
-        // to the postcondition within 300 s without them; they go once it answers without them.
+        // The proof steps of this body state the bounds from the prefix, the `repr` alignment and
+        // `place_fields`' growth to `weighs`, and the postcondition at each return. The solver does
+        // not carry these facts across the joins and the call of `place_fields` to the
+        // postcondition within 300 s without them.
         if let StructKind::Prefixed(prefix_size, prefix_align) = kind {
-            // Temporary (triage): `pack` lowers the prefix's alignment to one of no greater `pow2`.
+            // `pack` lowers the prefix's alignment to one of no greater `pow2`.
             thrust_macros::use_lemma!(pack_lowers(prefix_align, pack));
             let prefix_align = if let Some(pack) = pack {
                 prefix_align.min(pack)
@@ -2365,9 +2368,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             };
             align = align.max(prefix_align);
             offset = prefix_size.align_to(prefix_align);
-            // Temporary (triage): the first field starts below the prefix's size plus `2^` its alignment.
+            // The first field starts below the prefix's size plus `2^` its alignment.
             thrust_macros::use_lemma!(aligned_within(prefix_size, prefix_align, offset));
-            // Temporary (triage): the start bound, in the prefixed case.
+            // The start bound, in the prefixed case.
             thrust_macros::proof_assert!(|
                 offset: Size,
                 align: Align,
@@ -2382,10 +2385,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         && q2 == (*dl).i8_align.pow2)
                     ==> offset.raw + pow2(q) <= ps.raw + pow2(qp) * 2 + pow2(q1) + pow2(q2)));
         }
-        // Temporary (triage): the offset and the alignment before the fields are placed.
+        // The offset and the alignment before the fields are placed.
         let offset0 = thrust_macros::ghost!(|offset: Size| -> Size { offset });
         let align0 = thrust_macros::ghost!(|align: Align| -> Align { align });
-        // Temporary (triage): they are `fields_start` and `start_align`, which `unbiased_size` reads.
+        // They are `fields_start` and `start_align`, which `unbiased_size` reads.
         thrust_macros::proof_assert!(|
             offset0: Ghost<Size>,
             align0: Ghost<Align>,
@@ -2394,7 +2397,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             dl: &TargetDataLayout
         |
             offset0.raw == Self::fields_start(kind, pack) && align0 == Self::start_align(kind, pack, *dl));
-        // Temporary (triage): the start bound: the offset plus `2^` the alignment before the fields is at
+        // The start bound: the offset plus `2^` the alignment before the fields is at
         // most the prefix's part of `weighs` plus `2^` the aggregate and the `i8` alignments.
         thrust_macros::proof_assert!(|offset0: Ghost<Size>, align0: Ghost<Align>, dl: &TargetDataLayout, kind: StructKind|
             forall(|q: USize, q1: USize, q2: USize|
@@ -2409,7 +2412,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
         // The proof steps below name `self` as `me`.
         let me = self;
-        // Temporary (triage): when the fields fit in any order, `place_fields`' premise for never
+        // When the fields fit in any order, `place_fields`' premise for never
         // failing with `SizeOverflow` holds at the offset and the alignment before the fields.
         thrust_macros::proof_assert!(|
             me: &LayoutCalculator<Cx>,
@@ -2425,7 +2428,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q0 == align0.pow2)
                 || (offset0.raw + pow2(q0) + weight_first(ts, (*fields).len())
                     <= super::obj_bound(*dl))));
-        // Temporary (triage): `match` in place of rustc's `?`, for the step at the `Err` return.
+        // `match` in place of rustc's `?`, for the step at the `Err` return.
         let unsized_field = match Self::place_fields::<FieldIdx, VariantIdx, F>(
             fields,
             &in_memory_order,
@@ -2442,9 +2445,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         ) {
             Ok(unsized_field) => unsized_field,
             Err(e) => {
-                // Temporary (triage): the postcondition at this return, before the join of the returns.
+                // The postcondition at this return, before the join of the returns.
                 let result: LayoutCalculatorResult<FieldIdx, VariantIdx, F> = Err(e);
-                // Temporary (triage): the postcondition from its conjuncts, in a lemma.
+                // The postcondition from its conjuncts, in a lemma.
                 thrust_macros::use_lemma!(
                     Self::univariant_biased_post_of_conjuncts::<FieldIdx, VariantIdx, F>(
                         me,
@@ -2459,7 +2462,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             }
         };
 
-        // Temporary (triage): `place_fields`' growth bound at the offset and the alignment it leaves.
+        // `place_fields`' growth bound at the offset and the alignment it leaves.
         thrust_macros::proof_assert!(|
             offset: Size,
             align: Align,
@@ -2479,14 +2482,14 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         }
 
         let align = align;
-        // Temporary (triage): the `repr` alignment adds at most the `repr` part of `weighs`.
+        // The `repr` alignment adds at most the `repr` part of `weighs`.
         thrust_macros::proof_assert!(|align: Align, unadjusted_abi_align: Align, repr: &ReprOptions|
             forall(|q: USize, qu: USize|
                 q == align.pow2 && qu == unadjusted_abi_align.pow2 ==> match (*repr).align {
                     Some(ra) => forall(|qr: USize| qr != ra.pow2 || pow2(q) <= pow2(qu) + pow2(qr)),
                     None => pow2(q) <= pow2(qu),
                 }));
-        // Temporary (triage): `place_fields`' growth bound with the fields' weight `weight_total`.
+        // `place_fields`' growth bound with the fields' weight `weight_total`.
         thrust_macros::proof_assert!(|
             offset: Size,
             unadjusted_abi_align: Align,
@@ -2502,11 +2505,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         debug!("univariant min_size: {:?}", offset);
         let min_size = offset;
         let size = min_size.align_to(align);
-        // Temporary (triage): the memory order the size and the layout are built from.
+        // The memory order the size and the layout are built from.
         let order_ghost = thrust_macros::ghost!(|
             in_memory_order: IndexVec<u32, FieldIdx>
         | -> IndexVec<u32, FieldIdx> { in_memory_order });
-        // Temporary (triage): the size is `unbiased_size`, the postcondition's tenth conjunct.
+        // The size is `unbiased_size`, the postcondition's tenth conjunct.
         thrust_macros::use_lemma!(
             Self::size_unbiased_of_placed::<FieldIdx, VariantIdx, F>(
                 fields,
@@ -2525,9 +2528,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             )
         );
 
-        // Temporary (triage): `align_to` keeps the size at or above the placed fields' end and below it plus `2^align`.
+        // `align_to` keeps the size at or above the placed fields' end and below it plus `2^align`.
         thrust_macros::use_lemma!(aligned_within(min_size, align, size));
-        // Temporary (triage): the step from `weighs`' body, per case of the prefix and the `repr`
+        // The step from `weighs`' body, per case of the prefix and the `repr`
         // alignment, to `weighs`, in a lemma.
         thrust_macros::use_lemma!(
             Self::weighs_bound_of_unfolded::<FieldIdx, VariantIdx, F>(
@@ -2539,7 +2542,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 align
             )
         );
-        // Temporary (triage): the postcondition's `weighs` conjunct at the layout `data_layout` returns.
+        // The postcondition's `weighs` conjunct at the layout `data_layout` returns.
         thrust_macros::proof_assert!(|
             size: Size,
             align: Align,
@@ -2553,9 +2556,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     && q == align.pow2)
                 || (size.raw < s && pow2(q) <= s)));
         if size.bytes() >= dl.obj_size_bound() {
-            // Temporary (triage): the postcondition at this return, before the join of the returns.
+            // The postcondition at this return, before the join of the returns.
             let result: LayoutCalculatorResult<FieldIdx, VariantIdx, F> = Err(LayoutCalculatorError::SizeOverflow);
-            // Temporary (triage): the postcondition from its conjuncts, in a lemma.
+            // The postcondition from its conjuncts, in a lemma.
             thrust_macros::use_lemma!(
                 Self::univariant_biased_post_of_conjuncts::<FieldIdx, VariantIdx, F>(
                     me,
@@ -2568,12 +2571,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             );
             return result;
         }
-        // Temporary (triage): the size is below the object size bound of the layout `data_layout` returns.
+        // The size is below the object size bound of the layout `data_layout` returns.
         thrust_macros::proof_assert!(|size: Size, dl: &TargetDataLayout|
             size.raw < super::obj_bound(*dl));
-        // Temporary (triage): `place_fields`' `niche_ends_by` at the fields' end, unfolded.
+        // `place_fields`' `niche_ends_by` at the fields' end, unfolded.
         thrust_macros::use_lemma!(niche_ends_by_unfold(&largest_niche, dl, min_size));
-        // Temporary (triage): the postcondition's niche conjunct at the layout `data_layout` returns.
+        // The postcondition's niche conjunct at the layout `data_layout` returns.
         thrust_macros::proof_assert!(|
             largest_niche: Option<Niche>,
             dl: &TargetDataLayout,
@@ -2586,7 +2589,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         ==> n.offset.raw + s.raw <= size.raw))));
         // Rewrite (rewrites.md R24): the layout from the placed fields in
         // `univariant_biased_finish`, whose `ensures` give the fields the postcondition reads.
-        // Temporary (triage): the offsets the layout is built from.
+        // The offsets and the memory order the layout is built from.
         let offsets_ghost = thrust_macros::ghost!(|
             offsets: IndexVec<FieldIdx, Size>
         | -> IndexVec<FieldIdx, Size> { offsets });
@@ -2602,7 +2605,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             fields, repr, kind, offsets, in_memory_order, largest_niche, align, size, max_repr_align,
             unadjusted_abi_align, unsized_field.is_none(), field_seed,
         ));
-        // Temporary (triage): the postcondition at the `Ok` return, before the join of the returns,
+        // The postcondition at the `Ok` return, before the join of the returns,
         // from its conjuncts, in a lemma.
         thrust_macros::use_lemma!(
             Self::univariant_biased_post_of_conjuncts::<FieldIdx, VariantIdx, F>(
@@ -2669,12 +2672,14 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // unadjusted alignment, so that what the postcondition reads reaches the return without
         // the joins of that code. Its `ensures` says nothing of them, which the postcondition
         // does not read.
+        // the block only reads `offsets`, which the code after it uses
+        let offsets_ref = &offsets;
         let (abi, unadjusted_abi_align) = thrust_macros::block_contract!(
-            |self: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, kind: StructKind, offsets: IndexVec<FieldIdx, Size>,
+            |self: &LayoutCalculator<Cx>, fields: &IndexSlice<FieldIdx, F>, kind: StructKind, offsets_ref: &IndexVec<FieldIdx, Size>,
              repr: &ReprOptions, sized: bool, size: Size, align: Align, unadjusted_abi_align: Align| -> (BackendRepr, Align)
             requires(
                 Self::layout_pre::<FieldIdx, VariantIdx, F>(*self, fields, kind)
-                && offsets.len() == (*fields).len()
+                && (*offsets_ref).len() == (*fields).len()
                 && Self::deref_functional::<FieldIdx, VariantIdx, F>()
             ),
             ensures(true),
@@ -2725,12 +2730,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         },
                     ) {
                         (Some((i, field)), None, None) => {
-                            // Temporary steps (triage): the position of `i` within `fields`, then `offsets[i]`'s requires.
+                            // The position of `i` within `fields`, then `offsets[i]`'s requires.
                             thrust_macros::proof_assert!(|i: FieldIdx, fields: &IndexSlice<FieldIdx, F>| <FieldIdx as Idx>::index_logic(i) < (*fields).len());
-                            thrust_macros::proof_assert!(|i: FieldIdx, offsets: IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < offsets.len());
+                            thrust_macros::proof_assert!(|i: FieldIdx, offsets_ref: &IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < (*offsets_ref).len());
                             layout_of_single_non_zst_field = Some(field);
 
-                            if offsets[i].bytes() == 0 && align == field.align.abi && size == field.size {
+                            if offsets_ref[i].bytes() == 0 && align == field.align.abi && size == field.size {
                                 match field.backend_repr {
                                     BackendRepr::Scalar(_) | BackendRepr::SimdVector { .. }
                                         if optimize_abi =>
@@ -2747,14 +2752,14 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         }
 
                         (Some((i, a)), Some((j, b)), None) => {
-                            // Temporary steps (triage): the two fields are the entries of `fields` at their positions.
+                            // The two fields are the entries of `fields` at their positions.
                             thrust_macros::proof_assert!(|i: FieldIdx, a: &F, fields: &IndexSlice<FieldIdx, F>| <FieldIdx as Idx>::index_logic(i) < (*fields).len() && a == &(*fields)[<FieldIdx as Idx>::index_logic(i)]);
                             thrust_macros::proof_assert!(|j: FieldIdx, b: &F, fields: &IndexSlice<FieldIdx, F>| <FieldIdx as Idx>::index_logic(j) < (*fields).len() && b == &(*fields)[<FieldIdx as Idx>::index_logic(j)]);
                             match (a.backend_repr, b.backend_repr) {
                                 (BackendRepr::Scalar(a), BackendRepr::Scalar(b)) => {
                                     // A step of `scalar_pair`'s `requires`, before the order of the pair is
                                     // chosen.
-                                    // Temporary steps (triage): each scalar on its own.
+                                    // Each scalar on its own.
                                     thrust_macros::proof_assert!(|a: Scalar, self: &LayoutCalculator<Cx>| Scalar::wf_in(a, Cx::dl(*self)));
                                     thrust_macros::proof_assert!(|b: Scalar, self: &LayoutCalculator<Cx>| Scalar::wf_in(b, Cx::dl(*self)));
                                     thrust_macros::proof_assert!(|a: Scalar, b: Scalar, self: &LayoutCalculator<Cx>|
@@ -2762,13 +2767,13 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     // The indexes `offsets[i]` and `offsets[j]`'s requires. They hold: `i` and `j` are
                                     // positions of `iter_enumerated(fields)`, and `offsets` has as many entries as
                                     // `fields` (the `requires`).
-                                    thrust_macros::proof_assert!(|i: FieldIdx, offsets: IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < offsets.len());
-                                    thrust_macros::proof_assert!(|j: FieldIdx, offsets: IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(j) < offsets.len());
+                                    thrust_macros::proof_assert!(|i: FieldIdx, offsets_ref: &IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < (*offsets_ref).len());
+                                    thrust_macros::proof_assert!(|j: FieldIdx, offsets_ref: &IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(j) < (*offsets_ref).len());
                                     #[cfg(thrust_univariant_biased_reach = "pair")]
                                     thrust_macros::proof_assert!(|kind: StructKind| false);
-                                    // Temporary (triage): the pair's order through a function with a contract,
+                                    // The pair's order through a function with a contract,
                                     // so that the facts about `i` and `j` do not cross the join of the two arms.
-                                    let ((i, a), (j, b)) = order_pair(i, a, j, b, &offsets);
+                                    let ((i, a), (j, b)) = order_pair(i, a, j, b, offsets_ref);
                                     // `scalar_pair`'s requires, on the pair as ordered.
                                     thrust_macros::proof_assert!(|a: Scalar, b: Scalar, self: &LayoutCalculator<Cx>|
                                         Scalar::wf_in(a, Cx::dl(*self)) && Scalar::wf_in(b, Cx::dl(*self))
@@ -2801,8 +2806,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     // which binds the two indices to `k0` and `k1` so that they can be stated.
                                     // They hold: `i` and `j` are positions of `iter_enumerated(fields)`, `offsets` has as
                                     // many entries as `fields` (the `requires`), and `FieldIdx::new(0)` is in range.
-                                    thrust_macros::proof_assert!(|i: FieldIdx, offsets: IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < offsets.len());
-                                    thrust_macros::proof_assert!(|j: FieldIdx, offsets: IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(j) < offsets.len());
+                                    thrust_macros::proof_assert!(|i: FieldIdx, offsets_ref: &IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i) < (*offsets_ref).len());
+                                    thrust_macros::proof_assert!(|j: FieldIdx, offsets_ref: &IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(j) < (*offsets_ref).len());
                                     thrust_macros::proof_assert!(|kind: StructKind| forall(|z: USize| z == 0usize ==> <FieldIdx as Idx>::can_new(z)));
                                     let k0 = FieldIdx::new(0);
                                     thrust_macros::proof_assert!(|kind: StructKind| forall(|z: USize| z == 1usize ==> <FieldIdx as Idx>::can_new(z)));
@@ -2811,8 +2816,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                                     thrust_macros::proof_assert!(|k1: FieldIdx, pair_offsets: &IndexVec<FieldIdx, Size>| <FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(k1) < (*pair_offsets).len());
                                     #[cfg(thrust_univariant_biased_reach = "pair_condition")]
                                     thrust_macros::proof_assert!(|kind: StructKind| false);
-                                    if offsets[i] == pair_offsets[k0]
-                                        && offsets[j] == pair_offsets[k1]
+                                    if offsets_ref[i] == pair_offsets[k0]
+                                        && offsets_ref[j] == pair_offsets[k1]
                                         && align == pair.align.abi
                                         && size == pair.size
                                     {
@@ -3024,7 +3029,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         } else {
             field.align
         };
-        // Temporary (triage): the alignment the field is placed at is its layout's, `packed`.
+        // The alignment the field is placed at is its layout's, `packed`.
         thrust_macros::proof_assert!(|field: &F, field_align: AbiAlign, pack: Option<Align>|
             forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
                 thrust_macros::post!(<F as Deref>::deref(field), d)
@@ -3061,7 +3066,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 *align = (*align).max(field_align.abi);
             }
         );
-        // Temporary (triage): the offset and the alignment after the padding, at the field's layout,
+        // The offset and the alignment after the padding, at the field's layout,
         // before the calls up to the `Ok` return.
         thrust_macros::proof_assert!(|
             offset: &mut Size,
@@ -3099,7 +3104,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         );
 
         Self::offer_niche::<FieldIdx, VariantIdx, F>(largest_niche, largest_niche_available, field, *offset, niche_bias, dl);
-        // Temporary (triage): the same facts after the write of the offset and the niche choice.
+        // The same facts after the write of the offset and the niche choice.
         thrust_macros::proof_assert!(|
             offset: &mut Size,
             align: &mut Align,
@@ -3117,7 +3122,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         *offset = (*offset)
             .checked_add(field.size, dl)
             .ok_or(LayoutCalculatorError::SizeOverflow)?;
-        // Temporary (triage): the offset after the field and the alignment, at the field's layout,
+        // The offset after the field and the alignment, at the field's layout,
         // as the postconditions state them.
         thrust_macros::proof_assert!(|
             offset: &mut Size,
@@ -3397,8 +3402,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 return Err(LayoutCalculatorError::UnexpectedUnsized(*unsized_field));
             }
 
-            // Temporary (triage): the unsized check under a block contract (a block cannot `return`, so
-            // it gives the check's error and `?` after it returns it), for a solver gap: without it the
+            // The unsized check under a block contract (a block cannot `return`, so
+            // it gives the check's error and `?` after it returns it). Without it the
             // join of the check's branches is one unknown over the loop body's live variables, and the
             // loop's facts do not reach the call of `place_field` within 300 s; the contract states
             // what the check does with the field's layout (`deref`'s one result, `deref_unique`)
@@ -3515,7 +3520,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     thrust_macros::use_lemma!(Self::weights_nonneg::<FieldIdx, VariantIdx, F>(fields, fields.len()));
                 }
             );
-            // Temporary (triage): the offset bound with this field's weight added at its position,
+            // The offset bound with this field's weight added at its position,
             // before the call of `place_field`, which the solver does not derive for the
             // postcondition's `SizeOverflow` conjunct at the call's error return.
             thrust_macros::proof_assert!(|
@@ -3609,11 +3614,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     }
 }
 
-// Temporary (triage): `univariant_biased_finish`'s choice of the order of a scalar pair, with a
-// contract that names both outcomes. Checked where `univariant_biased.rs` selects it. This and the
-// other "Temporary (triage)" steps of `univariant_biased` and `univariant_biased_finish` go once the
-// solver answers their goals without them (the with/without pairs are in fptprove thrust-benchmarks
-// `unsolved/coroutine_univariant_biased_steps_2026-12-04/`).
+// `univariant_biased_finish`'s choice of the order of a scalar pair, with a
+// contract that names both outcomes. Checked where `univariant_biased.rs` selects it.
 #[requires(
     (<FieldIdx as crate::rustc_index::IntoSliceIdx<FieldIdx, [Size]>>::into_logic(i)
         < (*offsets).len())
