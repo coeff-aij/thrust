@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
-//@rustc-env: THRUST_VERIFY_ONLY=case_study::lemmas::permutation_split_le,case_study::lemmas::distinct_of_injective
+//@rustc-env: THRUST_VERIFY_ONLY=case_study::lemmas::permutation_split_le,case_study::lemmas::distinct_of_injective,case_study::index_lib::index_count::below_at_least,case_study::index_lib::index_count::l6,case_study::index_lib::index_count::all_below,case_study::index_lib::index_count::l3,case_study::index_lib::index_count::l4_all,case_study::index_lib::index_count::absent
 //@rustc-env: THRUST_TRY_SPECS=1
 // Generated root: the call graph of `layout()` reaches the functions of row standins this root selects; see README.md.
 #![feature(new_range_api)]

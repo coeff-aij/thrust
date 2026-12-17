@@ -33,7 +33,7 @@
  #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
  pub mod rustc_hashes;
  #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
-@@ -23,21 +33,26 @@
+@@ -23,9 +33,10 @@
  use rustc_abi::{HasDataLayout, LayoutCalculator, LayoutData, ReprOptions, StructKind};
  use rustc_index::{Idx, IndexSlice};
  
@@ -45,16 +45,14 @@
 +#[context]
 +#[requires(
      LayoutCalculator::<Cx>::layout_pre::<FieldIdx, VariantIdx, F>(*calc, fields, kind)
--        && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(*calc, fields, repr, kind)
--        && LayoutCalculator::<Cx>::deref_functional::<FieldIdx, VariantIdx, F>()
--        && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
-+    && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
-+        *calc,
-+        fields,
-+        repr,
-+        kind
-+    )
-+    && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
+     && LayoutCalculator::<Cx>::fits_in_any_order::<FieldIdx, VariantIdx, F>(
+         *calc,
+@@ -33,16 +44,15 @@
+         repr,
+         kind
+     )
+-    && LayoutCalculator::<Cx>::deref_functional::<FieldIdx, VariantIdx, F>()
+     && LayoutCalculator::<Cx>::prefix_fits(repr, kind)
  )]
 -#[thrust_macros::ensures(true)]
 -fn drive<
