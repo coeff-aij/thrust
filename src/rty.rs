@@ -3311,7 +3311,7 @@ impl<FV> Refinement<FV> {
     pub fn subst_ty_params_in_sorts<T>(&mut self, subst: &TypeParamSubst<T>) {
         let mut visitor = SubstTypeParams(subst);
         for sort in &mut self.existentials {
-            chc::VisitMut::<RefinedTypeVar<FV>>::visit_sort(&mut visitor, sort);
+            visitor.substitute(sort);
         }
         chc::walk_body(&mut visitor, &mut self.body);
     }
@@ -3802,8 +3802,9 @@ impl RefinedType<Closed> {
 /// Replaces the type parameters a substitution maps, in every sort of a constraint.
 struct SubstTypeParams<'a, T>(&'a TypeParamSubst<T>);
 
-impl<T, V> chc::VisitMut<V> for SubstTypeParams<'_, T> {
-    fn visit_sort(&mut self, sort: &mut chc::Sort) {
+impl<T> SubstTypeParams<'_, T> {
+    /// Replaces the parameters in `sort` and the sorts inside it.
+    fn substitute(&self, sort: &mut chc::Sort) {
         if let chc::Sort::Param(idx) = sort {
             let type_param_idx = TypeParamIdx::from_usize(*idx);
             if let Some(rty) = self.0.get(type_param_idx) {
@@ -3811,7 +3812,15 @@ impl<T, V> chc::VisitMut<V> for SubstTypeParams<'_, T> {
             }
             return;
         }
-        chc::walk_sort::<V, _>(self, sort);
+        for child in sort.children_mut() {
+            self.substitute(child);
+        }
+    }
+}
+
+impl<T, V> chc::VisitMut<V> for SubstTypeParams<'_, T> {
+    fn visit_sort(&mut self, sort: &mut chc::Sort) {
+        self.substitute(sort);
     }
 }
 
