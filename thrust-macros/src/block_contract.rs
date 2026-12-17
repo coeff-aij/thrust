@@ -759,16 +759,22 @@ pub fn inherited_attrs(host_attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
         .collect()
 }
 
-/// Whether `path` is written as a call of Thrust's `block_contract!`: the bare name (a `use`) or
-/// `thrust_macros::block_contract`. An attribute macro cannot resolve a path, so another path
-/// that ends in `block_contract` is not taken as Thrust's: it is left to rustc, or refused where
-/// the call carries attributes only Thrust's macro reads.
+/// The name of the macro.
+const BLOCK_CONTRACT: &str = "block_contract";
+
+/// Whether `path` is written as a call of Thrust's `block_contract!`: the bare name (a `use`; a
+/// path of one segment with a leading `::` names an external crate instead) or
+/// `thrust_macros::block_contract`, with or without a leading `::`. An attribute macro cannot
+/// resolve a path, so another path that ends in `block_contract` is not taken as Thrust's: it is
+/// left to rustc, or refused where the call carries attributes only Thrust's macro reads.
 pub fn is_thrust_block_contract(path: &syn::Path) -> bool {
     let names: Vec<_> = path.segments.iter().collect();
-    let plain = names.iter().all(|s| s.arguments.is_none());
+    if names.iter().any(|segment| !segment.arguments.is_none()) {
+        return false;
+    }
     match names.as_slice() {
-        [name] => plain && name.ident == "block_contract",
-        [krate, name] => plain && krate.ident == "thrust_macros" && name.ident == "block_contract",
+        [name] => path.leading_colon.is_none() && name.ident == BLOCK_CONTRACT,
+        [krate, name] => krate.ident == "thrust_macros" && name.ident == BLOCK_CONTRACT,
         _ => false,
     }
 }
@@ -777,7 +783,25 @@ pub fn is_thrust_block_contract(path: &syn::Path) -> bool {
 pub fn is_block_contract(path: &syn::Path) -> bool {
     path.segments
         .last()
-        .is_some_and(|segment| segment.ident == "block_contract")
+        .is_some_and(|segment| segment.ident == BLOCK_CONTRACT)
+}
+
+/// The error for attributes on a call of a path that is not Thrust's `block_contract!` as written.
+pub fn foreign_path_attrs_error(path: &syn::Path) -> syn::Error {
+    let written = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>()
+        .join("::");
+    syn::Error::new_spanned(
+        path,
+        format!(
+            "the attributes on this call are read by Thrust's `{BLOCK_CONTRACT}!` only, and an \
+             attribute macro cannot tell whether `{written}` is that macro: call it as \
+             `thrust_macros::{BLOCK_CONTRACT}!` or `{BLOCK_CONTRACT}!` (imported)"
+        ),
+    )
 }
 
 /// `tokens` with each name of `projections` that is not a field or a method (`.x`) replaced by
