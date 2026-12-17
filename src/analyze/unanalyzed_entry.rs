@@ -28,9 +28,9 @@
 //!   contract of `F`, and the instance a function item or closure runs from it is not an entry.
 //! - A method of a vtable that analyzed code makes is called by whoever holds the trait object,
 //!   so it is entered from the virtual call, which covers it only when the trait writes its
-//!   contract, also when the method is trusted, whose own `requires` the entry checks; a
-//!   function that analyzed code reifies and Thrust does not analyze is walked with nothing
-//!   covered (`follow_coercions`).
+//!   contract; a method without one is an entry, trusted or not, whose own `requires` must hold
+//!   of every argument. A function that analyzed code reifies and Thrust does not analyze is
+//!   walked with nothing covered (`follow_coercions`).
 
 use std::collections::{HashSet, VecDeque};
 
