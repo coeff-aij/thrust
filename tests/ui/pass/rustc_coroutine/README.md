@@ -53,9 +53,10 @@ the case study instantiates; the trait methods these callees call at a type para
 `univariant_biased.rs` selects). Selecting them would add no check, only the analysis of the largest
 functions again in their callers' roots. A root whose functions another root with the same settings
 selects too is not written. A reached function whose goals are not all answered can be parked: its
-root of its own is then `//@ignore-on-host`; none is parked now. One defined
-function is not reached and no root selects it:
-`IndexVec::extend_from` (thrust/iter.rs).
+root of its own is then `//@ignore-on-host`; none is parked now. Three defined
+functions are not reached and no root selects them: `IndexVec::extend_from` (thrust/iter.rs), and
+the lemma `index_logic_nonneg` and `IndexVec`'s proof of the law `IndexSeq::at_nonneg`
+(thrust/lemmas.rs).
 The roots written by hand drive the code with their own functions (`crate`, `main`), which take the
 case study's functions on their contracts, and select besides the functions with type parameters
 they run at their instances: `index.rs`, `values.rs`, `lemmas.rs`, `scalar_pair.rs`, `simple.rs`,
@@ -142,10 +143,10 @@ because the harness splits the header like a shell and drops unquoted double quo
 | root | Table row | kind | selection |
 | --- | --- | --- | --- |
 | `coroutine_saved_local_eligibility.rs` | coroutine_saved_local_eligibility | own | `rustc_abi::layout::coroutine::coroutine_saved_local_eligibility` and 20 functions it runs at its instances or with it |
-| `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 97 functions it runs at its instances or with it |
+| `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 115 functions it runs at its instances or with it |
 | `layout_rustc_abi_layout_coroutine_helpers_counts.rs` | layout | group | 3 functions |
-| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 91 functions |
-| `place_fields.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::place_fields` and 22 functions it runs at its instances or with it |
+| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 109 functions |
+| `place_fields.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::place_fields` and 31 functions it runs at its instances or with it |
 | `rustc_abi_helpers_repr_options_default.rs` | rustc_abi | group | 4 functions |
 | `rustc_abi_helpers_values.rs` | rustc_abi | group | 47 functions |
 | `rustc_hashes_helpers.rs` | rustc_hashes | group | 2 functions |
@@ -154,24 +155,26 @@ because the harness splits the header like a shell and drops unquoted double quo
 | `rustc_index_slice_helpers.rs` | rustc_index | group | 14 functions |
 | `rustc_index_vec_helpers.rs` | rustc_index | group | 16 functions |
 | `standins_case_study_counts_helpers.rs` | standins | group | 23 functions |
+| `standins_case_study_index_lib_index_count_helpers.rs` | standins | group | 12 functions |
+| `standins_case_study_index_lib_index_weight_helpers.rs` | standins | group | 10 functions |
 | `standins_case_study_iter_helpers_filter.rs` | standins | group | 11 functions |
 | `standins_case_study_iter_helpers_layout.rs` | standins | group | 15 functions |
-| `standins_case_study_lemmas_helpers.rs` | standins | group | 2 functions |
+| `standins_case_study_lemmas_helpers.rs` | standins | group | 8 functions |
 | `standins_case_study_selection_weights_helpers.rs` | standins | group | 2 functions |
 | `standins_case_study_weights_helpers.rs` | standins | group | `case_study::weights::weight_at_common_prefix` |
 | `standins_rustc_index_bit_set_helpers.rs` | standins | group | 4 functions |
 | `standins_rustc_index_idx_helpers.rs` | standins | group | 5 functions |
 | `standins_rustc_index_slice_helpers.rs` | standins | group | 4 functions |
 | `univariant.rs` | univariant | own | `rustc_abi::layout::LayoutCalculator::univariant` and 2 functions it runs at its instances or with it |
-| `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` and 18 functions it runs at its instances or with it |
+| `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` and 28 functions it runs at its instances or with it |
 | `univariant_biased_case_study_iter_helpers.rs` | univariant_biased | group | 2 functions |
 | `univariant_biased_place.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased_place` and 27 functions it runs at its instances or with it |
-| `univariant_biased_rustc_abi_layout_helpers_layout.rs` | univariant_biased | group | 13 functions |
+| `univariant_biased_rustc_abi_layout_helpers_layout.rs` | univariant_biased | group | 22 functions |
 | `univariant_biased_rustc_abi_layout_helpers_place_field.rs` | univariant_biased | group | 17 functions |
 | `univariant_biased_rustc_abi_layout_helpers_univariant_biased.rs` | univariant_biased | group | 22 functions |
 | `univariant_biased_rustc_abi_layout_helpers_univariant_biased_place.rs` | univariant_biased | group | 3 functions |
 | `univariant_biased_rustc_abi_layout_simple_helpers.rs` | univariant_biased | group | 7 functions |
-| `univariant_rustc_abi_layout_helpers_place_fields.rs` | univariant | group | 8 functions |
+| `univariant_rustc_abi_layout_helpers_place_fields.rs` | univariant | group | 17 functions |
 | `univariant_rustc_abi_layout_helpers_univariant_biased.rs` | univariant | group | `rustc_abi::layout::LayoutCalculator::fields_ok_of_layout_pre` |
 | `univariant_rustc_abi_layout_helpers_univariant_biased_place.rs` | univariant | group | 2 functions |
 | `index.rs` | rustc_index | by hand | `crate`: `filled`, `two_members`, `column_bound` and their drivers, over rustc_index |
