@@ -10,9 +10,9 @@ fn rand() -> i64 {
 
 fn f(x: i64) -> i64 {
     let y = #[thrust_macros::ensures(result == x)]
-    thrust_macros::block_contract!(|x: i64| -> i64 { //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
+    thrust_macros::block_contract!(|x: i64| -> i64 {
         if x < 0 {
-            return 0;
+            return 0; //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
         }
         x
     });

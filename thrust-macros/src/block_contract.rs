@@ -59,6 +59,7 @@ use crate::formula_fn_lifting::{
 mod kw {
     syn::custom_keyword!(requires);
     syn::custom_keyword!(ensures);
+    syn::custom_keyword!(in_place);
 }
 
 /// The parsed form: the attributes, the parameters, the result type, the contract and the block.
@@ -74,6 +75,10 @@ pub struct BlockContract {
     requires: Vec<TokenStream>,
     ensures: Vec<TokenStream>,
     body: syn::Block,
+    /// Written `@in_place` before the parameters: the call is nested in the body of another block
+    /// that runs in place, and expands to the block in place without its copy
+    /// ([`BlockContract::nested_in_place`]).
+    in_place: bool,
     /// Where the code at the block points, which the errors about the region name: the call's
     /// path when the call was read with its attributes (under the context or attributed), whose
     /// expansion is not the call's own, or the call's site.
@@ -90,9 +95,19 @@ struct Param {
 
 impl Param {
     /// Whether the type is written `&mut T`: such a parameter is passed as a call argument, its
-    /// final value kept by the caller, and is not returned in-out.
+    /// final value kept by the caller, and is not returned in-out. Parentheses and the invisible
+    /// group of a `$t:ty` around the type are looked through, as rustc's lowering does, whose
+    /// result Thrust's check of the copy reads (`check_mut_ref_parameters`).
     fn is_mut_ref(&self) -> bool {
-        matches!(&self.ty, syn::Type::Reference(reference) if reference.mutability.is_some())
+        let mut ty = &self.ty;
+        loop {
+            match ty {
+                syn::Type::Paren(paren) => ty = &paren.elem,
+                syn::Type::Group(group) => ty = &group.elem,
+                _ => break,
+            }
+        }
+        matches!(ty, syn::Type::Reference(reference) if reference.mutability.is_some())
     }
 }
 
@@ -205,6 +220,11 @@ impl BlockContract {
     }
 
     fn parse_in(input: ParseStream) -> syn::Result<Self> {
+        let in_place = input.peek(syn::Token![@]);
+        if in_place {
+            input.parse::<syn::Token![@]>()?;
+            input.parse::<kw::in_place>()?;
+        }
         if input.peek(syn::Token![#]) {
             return Err(input.error(
                 "the attributes of a block are written on the call: \
@@ -249,6 +269,7 @@ impl BlockContract {
             requires,
             ensures,
             body,
+            in_place,
             span: proc_macro2::Span::call_site(),
         })
     }
@@ -295,6 +316,9 @@ impl BlockContract {
         context: Option<&EnclosingContext>,
         inherited: &[syn::Attribute],
     ) -> TokenStream {
+        if self.in_place {
+            return self.nested_in_place().into_token_stream();
+        }
         let name = fresh_name();
         let (copy, own_arguments) = match self.copy(&name, context, inherited) {
             Ok(copy) => copy,
@@ -332,11 +356,13 @@ impl BlockContract {
         }}
     }
 
-    /// The body as it runs in place: each `block_contract!` call written in it (an expression or
-    /// a statement, with its attributes) is its own body in place, so that only the copy carries
-    /// the nested block's expansion and the copies do not double at each level of nesting. A call
-    /// this cannot read (an error, which the copy reports) keeps its expansion, as does one in the
-    /// arguments of another macro, which it does not see.
+    /// The body as it runs in place: each call in it of a macro named `block_contract` (an
+    /// expression or a statement) is given `@in_place` before its arguments, so that, if it is
+    /// this macro, it expands to its body in place without a copy: only the copy carries the
+    /// nested block's expansion and the copies do not double at each level of nesting. Which
+    /// macro the call is, rustc resolves, as in the copy: another macro of that name is called in
+    /// both places, and is given the token here. A call in the arguments of another macro is not
+    /// seen and keeps its expansion.
     fn in_place_body(&self) -> syn::Block {
         let mut body = self.body.clone();
         NestedInPlace.visit_block_mut(&mut body);
@@ -686,39 +712,23 @@ fn generated_ident(name: &str) -> syn::Ident {
     syn::Ident::new(name, proc_macro2::Span::mixed_site())
 }
 
-/// Replaces each `block_contract!` call it reads by the block in place without its copy
-/// ([`BlockContract::nested_in_place`]).
+/// Gives `@in_place` to each call of a macro named `block_contract` that it reads, with its path
+/// and attributes as written ([`BlockContract::in_place_body`]); the body of the call is the
+/// macro's to read. An item declared in the body is the same item in both places and keeps its
+/// calls.
 struct NestedInPlace;
 
-impl NestedInPlace {
-    fn in_place(attrs: &[syn::Attribute], mac: &syn::Macro) -> Option<syn::Expr> {
-        if !is_block_contract(&mac.path) {
-            return None;
-        }
-        let contract = BlockContract::parse_attributed(attrs, mac).ok()?;
-        Some(contract.nested_in_place())
-    }
-}
-
 impl VisitMut for NestedInPlace {
-    fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
-        if let syn::Expr::Macro(expr_macro) = expr {
-            if let Some(in_place) = Self::in_place(&expr_macro.attrs, &expr_macro.mac) {
-                *expr = in_place;
-                return;
-            }
-        }
-        syn::visit_mut::visit_expr_mut(self, expr);
-    }
+    fn visit_item_mut(&mut self, _: &mut syn::Item) {}
 
-    fn visit_stmt_mut(&mut self, stmt: &mut syn::Stmt) {
-        if let syn::Stmt::Macro(stmt_macro) = stmt {
-            if let Some(in_place) = Self::in_place(&stmt_macro.attrs, &stmt_macro.mac) {
-                *stmt = syn::Stmt::Expr(in_place, stmt_macro.semi_token);
-                return;
-            }
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if !is_block_contract(&mac.path) {
+            return;
         }
-        syn::visit_mut::visit_stmt_mut(self, stmt);
+        let tokens = &mac.tokens;
+        // at the call, where an error of another macro about the token points
+        let span = syn::spanned::Spanned::span(&mac.path);
+        mac.tokens = quote_spanned!(span=> @in_place #tokens);
     }
 }
 

@@ -4,12 +4,12 @@
 use thrust_macros::block_contract;
 fn main() {
     let f = |n: i64| -> i64 {
-        let r = block_contract!( //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
+        let r = block_contract!(
             |n: i64| -> i64
             ensures(result == 0),
             {
                 if n > 0 {
-                    return 0;
+                    return 0; //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
                 }
                 0
             }

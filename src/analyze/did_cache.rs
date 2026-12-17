@@ -108,7 +108,6 @@ annotated_defs! {
     witness => witness_path;
     assert_marker => assert_marker_path;
     assume_marker => assume_marker_path;
-    block_contract_branch => block_contract_branch_path;
     fn_param_wrapper => fn_param_wrapper_path;
     fn_param_at_entry => fn_param_at_entry_path;
     closure_precondition => closure_precondition_path;

@@ -10,7 +10,7 @@ fn rand() -> i64 {
 }
 
 fn f(x: i64) -> i64 {
-    let y = block_contract!( //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
+    let y = block_contract!(
         |x: i64| -> i64
         ensures(result == x),
         {
@@ -20,7 +20,7 @@ fn f(x: i64) -> i64 {
                 { x }
             );
             if z < 0 {
-                return 0;
+                return 0; //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
             }
             z
         }

@@ -11,12 +11,12 @@ fn rand() -> i64 {
 
 fn f(mut x: i64) -> i64 {
     loop {
-        x = block_contract!( //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
+        x = block_contract!(
             |x: i64| -> i64
             ensures(result == x - 1),
             {
                 if x < 0 {
-                    return 0;
+                    return 0; //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
                 }
                 x - 1
             }
