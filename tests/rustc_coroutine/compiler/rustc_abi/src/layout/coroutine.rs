@@ -974,6 +974,19 @@ fn assigned_entry_counted<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantI
     assigned_cnt_le(variant_fields, assignments, index, n);
 }
 
+/// Every entry of `promoted_memory_index` is an index of it.
+#[predicate(inline)]
+fn memory_index_in_bounds<FieldIdx: Idx + Model>(
+    promoted_memory_index: &IndexVec<FieldIdx, u32>,
+) -> bool {
+    forall(|k: USize, i: USize|
+        implies(
+            0 <= k && k < (*promoted_memory_index).len()
+            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i),
+            i < (*promoted_memory_index).len()
+        ))
+}
+
 /// What `combine_offsets` reads of the variant's entries and the promoted fields, which do not
 /// depend on its m: `FieldIdx` reaching the entries' number, the promoted memory index's entries
 /// below its length, every entry a local below n that is not `Unassigned` (property 1), and
@@ -989,12 +1002,7 @@ fn combine_wf<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Mo
 ) -> bool {
     forall(|k: USize|
         implies(0 <= k && k <= (*variant_fields).len(), <FieldIdx as Idx>::can_new(k)))
-    && forall(|k: USize, i: USize|
-        implies(
-            0 <= k && k < (*promoted_memory_index).len()
-            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i),
-            i < (*promoted_memory_index).len()
-        ))
+    && memory_index_in_bounds::<FieldIdx>(promoted_memory_index)
     && forall(|f: usize, i: USize|
         implies(
             0 <= f && f < (*variant_fields).len()
@@ -1012,10 +1020,7 @@ fn combine_wf<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx + Mo
 #[lemma]
 #[requires(
     forall(|k: USize| 0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k))
-    && forall(|k: USize, i: USize|
-        (0 <= k && k < (*promoted_memory_index).len()
-            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
-        ==> i < (*promoted_memory_index).len())
+    && memory_index_in_bounds::<FieldIdx>(promoted_memory_index)
     && forall(|f: usize, i: USize|
         (0 <= f && f < (*variant_fields).len()
             && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
@@ -1495,6 +1500,14 @@ fn weighs_always_sized_of<
 ) {
 }
 
+/// `b` bounds the size of an object on a target of `dl`'s pointer size.
+#[predicate(inline)]
+fn object_size_bound(dl: TargetDataLayout, b: USize) -> bool {
+    (dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
+    || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
+    || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64)
+}
+
 // `variant_fits_wf` of a variant from the weights: the fields of a selection of the variant's
 // Assigned entries weigh, with the promoted locals, at most all of `local_layouts`
 // (`selection_weight_bound`, as the last `requires`), and the prefix after the promotion weighs `ww`
@@ -1507,11 +1520,7 @@ fn weighs_always_sized_of<
 #[requires(exists(|b: USize, qa: USize, qi: USize|
     qa == C::dl(*calc).aggregate_align.pow2
     && qi == C::dl(*calc).i8_align.pow2
-    && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-            && b == 2147483648u64)
-        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
-            && b == 2305843009213693952u64))
+    && object_size_bound(C::dl(*calc), b)
     && ((3 * (ww + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
         + pow2(qa) + pow2(qi))
         < b)))]
@@ -1630,12 +1639,7 @@ fn variant_fits_of_weights<
                     local_layouts
                 ))
             ==> exists(|b: USize|
-                ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-                    && b == 32768u64)
-                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-                        && b == 2147483648u64)
-                    || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
-                        && b == 2305843009213693952u64))
+                object_size_bound(C::dl(*calc), b)
                 && ((weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len()) + pow2(q) * 2
                     + prefix_size.raw + pow2(qa) + pow2(qi))
                     < b))));
@@ -1686,11 +1690,7 @@ fn variant_weights_ok<
     && exists(|b: USize, qa: USize, qi: USize|
         qa == C::dl(calc).aggregate_align.pow2
         && qi == C::dl(calc).i8_align.pow2
-        && ((C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
-                && b == 2147483648u64)
-            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8
-                && b == 2305843009213693952u64))
+        && object_size_bound(C::dl(calc), b)
         && ((3 * (
             super::weight_total::<FieldIdx, F>(new)
                 - weight_at::<IndexVec<u32, LocalIdx>>(
@@ -1945,11 +1945,7 @@ fn size_bound_ok<
     exists(|b: USize, qa: USize, qi: USize|
         qa == C::dl(calc).aggregate_align.pow2
         && qi == C::dl(calc).i8_align.pow2
-        && ((C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
-                && b == 2147483648u64)
-            || (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8
-                && b == 2305843009213693952u64))
+        && object_size_bound(C::dl(calc), b)
         && ((3 * (
             super::weight_total::<FieldIdx, F>(entry) + F::weight_of(tag_layout)
                 + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
@@ -1963,11 +1959,7 @@ fn size_bound_ok<
 #[requires(exists(|b: USize, qa: USize, qi: USize|
     qa == C::dl(*calc).aggregate_align.pow2
     && qi == C::dl(*calc).i8_align.pow2
-    && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
-        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-            && b == 2147483648u64)
-        || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
-            && b == 2305843009213693952u64))
+    && object_size_bound(C::dl(*calc), b)
     && ((3 * (
         super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
             + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
@@ -2650,9 +2642,7 @@ fn layouts_wf_of_entries<
     && forall(|k: USize| 0 <= k && k <= (*fields).len() ==> <FieldIdx as Idx>::can_new(k))
     && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
     && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
-    && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && super::supported_pointer_size(C::dl(*calc))
     && forall(|ps: Size, pa: Align|
         kind != StructKind::Prefixed(ps, pa) || ps.raw < obj_bound(C::dl(*calc)))
 )]
@@ -2745,9 +2735,7 @@ fn variant_env_wf<
     && (*local_layouts).len() <= 4294967295usize
     && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
     && forall(|z: USize| implies(z == 0usize, <VariantIdx as Idx>::can_new(z)))
-    && (C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 2
-        || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 4
-        || C::dl(calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && super::supported_pointer_size(C::dl(calc))
     && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(calc, local_layouts)
 }
 
@@ -2825,12 +2813,7 @@ fn variant_promoted_wf<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx:
         promoted_offsets,
         promoted_memory_index
     )
-    && forall(|k: USize, i: USize|
-        implies(
-            0 <= k && k < (*promoted_memory_index).len()
-            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i),
-            i < (*promoted_memory_index).len()
-        ))
+    && memory_index_in_bounds::<FieldIdx>(promoted_memory_index)
     && (((*promoted_memory_index).len()
         + class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
             *assignments,
@@ -2848,9 +2831,7 @@ fn variant_promoted_wf<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx:
     && (*local_layouts).len() <= 4294967295usize
     && LayoutCalculator::<C>::deref_functional::<FieldIdx, VariantIdx, F>()
     && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
-    && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && super::supported_pointer_size(C::dl(*calc))
     && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
 )]
 #[ensures(
@@ -2980,10 +2961,7 @@ fn ineligible_below_of<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx:
     )
     && (*promoted_offsets).len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
     && (*promoted_memory_index).len() == DenseBitSet::<LocalIdx>::card(*ineligible_locals)
-    && forall(|k: USize, i: USize|
-        (0 <= k && k < (*promoted_memory_index).len()
-            && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
-        ==> i < (*promoted_memory_index).len())
+    && memory_index_in_bounds::<FieldIdx>(promoted_memory_index)
     && forall(|vi: <VariantIdx as Model>::Ty|
         ((*promoted_memory_index).len()
             + class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
@@ -3245,10 +3223,7 @@ fn variant_layout<
             promoted_offsets,
             promoted_memory_index
         )
-        && forall(|k: USize, i: USize|
-            (0 <= k && k < (*promoted_memory_index).len()
-                && <u32 as Idx>::index_is((*promoted_memory_index)[k], i))
-            ==> i < (*promoted_memory_index).len()));
+        && memory_index_in_bounds::<FieldIdx>(promoted_memory_index));
     thrust_macros::use_lemma!(
         combine_wf_of(variant_fields, assignments, promoted_offsets, promoted_memory_index)
     );
@@ -3599,9 +3574,7 @@ fn variant_layout<
         0 <= v && v < (*variant_fields).len() && 0 <= k && k <= (*variant_fields)[v].len()
         ==> <FieldIdx as Idx>::can_new(k))
     && prefix_layouts.len() + 1 + (*local_layouts).len() <= 4294967295usize
-    && (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-        || C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8)
+    && super::supported_pointer_size(C::dl(*calc))
     && layouts_wf::<LocalIdx, F, FieldIdx, VariantIdx, C>(*calc, local_layouts)
     && layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, &prefix_layouts)
     && forall(|ti: Integer, tg: WrappingRange, s: Scalar, r: <F as Model>::Ty|
@@ -3635,12 +3608,7 @@ fn variant_layout<
             && q == l.align.abi.pow2
             && qa == C::dl(*calc).aggregate_align.pow2
             && qi == C::dl(*calc).i8_align.pow2
-            && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-                && b == 32768u64)
-                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-                    && b == 2147483648u64)
-                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
-                    && b == 2305843009213693952u64))
+            && object_size_bound(C::dl(*calc), b)
             && (3 * (wp + pow2(q) * 2 + l.size.raw + wl + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi)
                 < b)))
 )]
@@ -3737,12 +3705,7 @@ pub fn layout<
         exists(|b: USize, qa: USize, qi: USize|
             qa == C::dl(*calc).aggregate_align.pow2
             && qi == C::dl(*calc).i8_align.pow2
-            && ((C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 2
-                && b == 32768u64)
-                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 4
-                    && b == 2147483648u64)
-                || (C::dl(*calc).default_address_space_pointer_spec.pointer_size.raw == 8
-                    && b == 2305843009213693952u64))
+            && object_size_bound(C::dl(*calc), b)
             && ((3 * (
                 super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
                     + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
