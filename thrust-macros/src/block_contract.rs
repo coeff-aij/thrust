@@ -768,13 +768,19 @@ const BLOCK_CONTRACT: &str = "block_contract";
 /// resolve a path, so another path that ends in `block_contract` is not taken as Thrust's: it is
 /// left to rustc, or refused where the call carries attributes only Thrust's macro reads.
 pub fn is_thrust_block_contract(path: &syn::Path) -> bool {
+    is_thrust_macro_path(path, BLOCK_CONTRACT)
+}
+
+/// Whether `path` names Thrust's macro `name` as written: bare (imported, no leading `::`) or
+/// `thrust_macros::<name>` with or without a leading `::`, and no generic arguments.
+pub fn is_thrust_macro_path(path: &syn::Path, name: &str) -> bool {
     let names: Vec<_> = path.segments.iter().collect();
     if names.iter().any(|segment| !segment.arguments.is_none()) {
         return false;
     }
     match names.as_slice() {
-        [name] => path.leading_colon.is_none() && name.ident == BLOCK_CONTRACT,
-        [krate, name] => krate.ident == "thrust_macros" && name.ident == BLOCK_CONTRACT,
+        [macro_name] => path.leading_colon.is_none() && macro_name.ident == name,
+        [krate, macro_name] => krate.ident == "thrust_macros" && macro_name.ident == name,
         _ => false,
     }
 }

@@ -202,6 +202,9 @@ fn has_context(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+/// Matches by the last segment only: it decides whether an item gets `context`, and an extra
+/// `context` is harmless. The expander's own `is_spec_attr` (thrust-macros/src/context.rs) moves
+/// attributes and so takes only Thrust's paths as written; do not unify the two.
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
     attr.path().segments.last().is_some_and(|segment| {
         let is = |name: &&str| segment.ident == name;
