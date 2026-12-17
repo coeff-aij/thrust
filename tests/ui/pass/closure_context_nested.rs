@@ -15,9 +15,12 @@ fn apply<T, R, F: Fn(T) -> R>(f: F, x: T) -> R {
 #[ensures(result == d)]
 fn g<D: Copy + Model<Ty: PartialEq>>(d: D) -> D {
     apply(
-        thrust_macros::closure!(ensures(result == x), |x: D| -> D {
-            apply(thrust_macros::closure!(ensures(result == y), |y: D| -> D { y }), x)
-        }),
+        #[ensures(result == x)]
+        |x: D| -> D {
+        apply(
+            #[ensures(result == y)]
+            |y: D| -> D { y }, x)
+    },
         d,
     )
 }

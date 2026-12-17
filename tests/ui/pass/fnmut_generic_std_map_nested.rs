@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::{exists, forall, model::{Int, Seq}, Model};
 
 // std's `Map` holding an `FnMut` closure, given to a function generic over the iterator. The
@@ -17,16 +17,15 @@ fn first<I: Iterator<Item = i64> + IteratorSpec>(mut it: I) -> Option<i64> {
 
 fn main() {
     let mut cnt: i64 = 0;
-    let c = closure!(
-        captures(cnt: &mut &mut i64),
-        requires(0 <= x && x < 1000),
-        ensures(*(!cnt) == *(*cnt) + 1 && result == x * 2),
-        ensures(!(!cnt) == !(*cnt)),
+    let c =
+        #[thrust_macros::captures(cnt: &mut &mut i64)]
+        #[requires(0 <= x && x < 1000)]
+        #[ensures(*(!cnt) == *(*cnt) + 1 && result == x * 2)]
+        #[ensures(!(!cnt) == !(*cnt))]
         |x: i64| -> i64 {
             cnt += 1;
             x * 2
-        },
-    );
+        };
     let r = first((0..10).map(c));
     assert!(matches!(r, Some(0)) || matches!(r, None));
 }

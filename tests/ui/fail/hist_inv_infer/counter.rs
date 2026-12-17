@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-use thrust_macros::{closure, ensures, requires};
+use thrust_macros::{ensures, requires};
 use thrust_models::{exists, forall, model::{Closure, Mut}};
 
 // `closure_hist_inv_clause.rs` without its `hist_inv` clause: the relation between the closure's
@@ -17,15 +17,14 @@ fn call_twice<F: FnMut() -> i64>(f: &mut F) -> i64 {
 
 fn main() {
     let mut n: i64 = 0;
-    let mut c = closure!(
-        captures(n: &mut i64),
-        requires(true),
-        ensures(!n == *n + 1 && result == !n),
+    let mut c =
+        #[thrust_macros::captures(n: &mut i64)]
+        #[requires(true)]
+        #[ensures(!n == *n + 1 && result == !n)]
         move || -> i64 {
             n += 1;
             n
-        },
-    );
+        };
     let r = call_twice(&mut c);
     assert!(r >= 3);
 }

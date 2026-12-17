@@ -21,15 +21,13 @@ trait Tr: Model + Sized {
         let s = self;
         call(
             1,
-            thrust_macros::closure!(
-                captures(s: &mut &Self),
-                requires(**s == **s),
-                ensures(result == *x),
-                |x: &i64| -> i64 {
-                    id(s);
-                    *x
-                },
-            ),
+            #[thrust_macros::captures(s: &mut &Self)]
+            #[requires(**s == **s)]
+            #[ensures(result == *x)]
+            |x: &i64| -> i64 {
+                id(s);
+                *x
+            },
         )
     }
 }

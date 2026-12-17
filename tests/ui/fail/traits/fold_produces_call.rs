@@ -148,11 +148,10 @@ impl Iterator for Range {
 )]
 #[ensures(result == (!r).2[(!r).1.len()] && (!r).2.len() == (!r).1.len() + 1)]
 fn sum_pos(r: &mut Run<Range>) -> i64 {
-    let f = thrust_macros::closure!(
-        requires(x > 5),
-        ensures(result == a + x),
-        |a: i64, x: i64| -> i64 { a + x },
-    );
+    let f =
+        #[requires(x > 5)]
+        #[ensures(result == a + x)]
+        |a: i64, x: i64| -> i64 { a + x };
     fold(r, 0, f)
 }
 

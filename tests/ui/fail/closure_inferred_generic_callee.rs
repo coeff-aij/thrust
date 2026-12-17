@@ -11,7 +11,9 @@ fn apply<T, F: Fn(&T) -> bool>(f: F, x: &T) -> bool {
 
 fn main() {
     let r = apply(
-        thrust_macros::closure!(requires(*x > 0), ensures(result == (*x > 1)), |x| *x > 1),
+        #[thrust_macros::requires(*x > 0)]
+        #[thrust_macros::ensures(result == (*x > 1))]
+        |x| *x > 1,
         &2,
     );
     assert!(!r);

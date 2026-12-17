@@ -19,15 +19,13 @@ fn id<T>(t: &T) -> &T {
 fn g<T>(t: T) -> i64 {
     call(
         1,
-        thrust_macros::closure!(
-            captures(t: &mut T),
-            requires(true),
-            ensures(true),
-            move |x: &i64| -> i64 {
-                id(&t);
-                *x
-            },
-        ),
+        #[thrust_macros::captures(t: &mut T)]
+        #[requires(true)]
+        #[ensures(true)]
+        move |x: &i64| -> i64 {
+            id(&t);
+            *x
+        },
     )
 }
 
