@@ -1335,6 +1335,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .collect();
                 PlaceType::tuple(pts)
             }
+            (mir_ty::TyKind::Tuple(tys), ConstValue::Scalar(_)) => {
+                // the value is a scalar only when the tuple has exactly one non-ZST field, which
+                // holds the scalar
+                let typing_env = self.typing_env;
+                let pts = tys
+                    .iter()
+                    .map(|field_ty| {
+                        let field_layout = self
+                            .tcx
+                            .layout_of(typing_env.as_query_input(field_ty))
+                            .unwrap();
+                        let field_val = if field_layout.is_zst() {
+                            ConstValue::ZeroSized
+                        } else {
+                            *val
+                        };
+                        self.const_value_ty(&field_val, &field_ty).boxed()
+                    })
+                    .collect();
+                PlaceType::tuple(pts)
+            }
             (mir_ty::TyKind::Adt(def, args), ConstValue::Scalar(_) | ConstValue::ZeroSized)
                 if def.is_struct() =>
             {
