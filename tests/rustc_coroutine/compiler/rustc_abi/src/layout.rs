@@ -238,6 +238,34 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as Model>::Ty>>, k:
     weight_seq_nth::<F>(k);
 }
 
+/// `dl`'s pointer size is one Rust supports: 16, 32 or 64 bits.
+#[predicate(inline)]
+fn supported_pointer_size(dl: TargetDataLayout) -> bool {
+    dl.default_address_space_pointer_spec.pointer_size.raw == 2
+    || dl.default_address_space_pointer_spec.pointer_size.raw == 4
+    || dl.default_address_space_pointer_spec.pointer_size.raw == 8
+}
+
+/// `fs` lists the fields of `local_layouts` at the `m` (`mu`) positions `f` of a selection of the
+/// entries of class `e` of `vf`.
+#[predicate(inline)]
+fn selected_fields<F: Weighted, J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
+    vf: &IndexVec<J, L>,
+    a: &IndexVec<K, T>,
+    e: &T,
+    local_layouts: &IndexSlice<L, F>,
+    fs: Seq<<F as Model>::Ty>,
+    f: Array<Int, Int>,
+    m: Int,
+    mu: USize,
+) -> bool {
+    m == mu
+    && mu == fs.len()
+    && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
+    && forall(|k: Int|
+        implies(0 <= k && k < fs.len(), fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+}
+
 /// The weight of the fields a selection of the entries of class `e` of `vf` holds, with the weight
 /// of a list of distinct entries of `local_layouts` of another class, is at most the weight of all
 /// of `local_layouts`: the two share no local, as the class sets the list and the selection come
@@ -314,12 +342,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> (distinct::<IndexVec<u32, L>>(sel_list::<J, L>(*vf, f, mu), mu)
                 && forall(|j: Int|
                     0 <= j && j < mu
@@ -337,12 +360,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> forall(|x: USize|
                 (occ::<IndexVec<u32, L>>(x, p, c)
                     + occ::<IndexVec<u32, L>>(x, sel_list::<J, L>(*vf, f, mu), mu))
@@ -357,12 +375,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> ((weight_first(weight_seq::<F>(fs, fs.len()), fs.len())
                 == weight_at::<IndexVec<u32, L>>(
                     weight_seq::<F>(*local_layouts, n),
@@ -380,12 +393,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         n: usize
     |
         forall(|fs: Seq<<F as Model>::Ty>, f: Array<Int, Int>, m: Int, mu: USize|
-            (m == mu
-                && mu == fs.len()
-                && selects::<J, L, K, T>(*vf, *a, *e, f, m, (*vf).len())
-                && forall(|k: Int|
-                    0 <= k && k < fs.len()
-                    ==> fs[k] == (*local_layouts)[L::index_logic((*vf)[f[k]])]))
+            selected_fields::<F, J, L, K, T>(vf, a, e, local_layouts, fs, f, m, mu)
             ==> ((weight_at::<IndexVec<u32, L>>(weight_seq::<F>(*local_layouts, n), p, c)
                 + weight_at::<IndexVec<u32, L>>(
                     weight_seq::<F>(*local_layouts, n),
@@ -611,9 +619,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         forall(|k: USize| implies(0 <= k && k <= (*fields).len(), <FieldIdx as Idx>::can_new(k)))
         && forall(|z: USize| implies(z == 0usize, <VariantIdx as Idx>::can_new(z)))
         && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
-        && (Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 2
-            || Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 4
-            || Cx::dl(self).default_address_space_pointer_spec.pointer_size.raw == 8)
+        && supported_pointer_size(Cx::dl(self))
         && forall(|ps: Size, pa: Align|
             kind != StructKind::Prefixed(ps, pa) || ps.raw < super::obj_bound(Cx::dl(self)))
         && forall(|

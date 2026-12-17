@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -413,7 +413,17 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     /// function this formula is the `requires` or `ensures` of: the formula's parameters are
     /// followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
+    /// The functions, at their generic arguments, whose formulas expand the inline predicate this
+    /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
+    inlined_into: Vec<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)>,
+    /// The inline predicates expanded so far in the formula this translator is part of, shared
+    /// with the translators of the expansions and of quantifier bodies.
+    inline_expansions: Rc<Cell<usize>>,
 }
+
+/// How many inline predicates one formula may expand: nested calls grow the expanded formula
+/// exponentially (a predicate calling another twice, ten deep, expands it 1024 times).
+const INLINE_EXPANSION_LIMIT: usize = 1000;
 
 impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     pub fn new(
@@ -447,6 +457,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             env: HashMap::default(),
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
+            inlined_into: Vec::new(),
+            inline_expansions: Rc::default(),
         };
         translator.reject_clause_captures();
         translator.build_env_from_params();
@@ -1334,6 +1346,94 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             vars,
             body.subst_var(|idx| arg_terms[idx.as_usize()].clone()),
         )
+    }
+
+    /// The formula of a call of an inline predicate (`#[thrust::inline]`): the predicate's body,
+    /// translated at this call with its parameters bound to the call's arguments, as if it were
+    /// written out here; `None` if `instance` is no inline predicate. The body is translated
+    /// anew at each call rather than taken from [`analyze::Analyzer::formula_fn_with_args`],
+    /// which translates it once per owner: each call then binds its own quantified variables,
+    /// numbered as the written-out formula's would be.
+    fn inline_predicate_call(
+        &self,
+        instance: mir_ty::Instance<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+        span: rustc_span::Span,
+    ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
+        let local = instance.def_id().as_local()?;
+        if !analyze::annot::has_thrust_attr(
+            self.tcx,
+            local.to_def_id(),
+            &analyze::annot::inline_path(),
+        ) {
+            return None;
+        }
+        if local == self.local_def_id || self.inlined_into.iter().any(|(outer, _)| *outer == local)
+        {
+            self.tcx.dcx().span_fatal(
+                span,
+                "an inline predicate cannot call itself, also not through other inline predicates",
+            );
+        }
+        let expansions = self.inline_expansions.get() + 1;
+        if expansions > INLINE_EXPANSION_LIMIT {
+            let chain: Vec<String> = self
+                .inlined_into
+                .iter()
+                .map(|(outer, _)| *outer)
+                .chain([self.local_def_id, local])
+                .map(|f| format!("`{}`", self.tcx.def_path_str(f)))
+                .collect();
+            self.tcx
+                .dcx()
+                .struct_span_fatal(
+                    span,
+                    format!(
+                        "the formula expands inline predicates more than \
+                         {INLINE_EXPANSION_LIMIT} times"
+                    ),
+                )
+                .with_note(format!("expanding {}", chain.join(" -> ")))
+                .with_help("declare one of them without `inline`: the query defines it once")
+                .emit();
+        }
+        self.inline_expansions.set(expansions);
+        let mut translator = AnnotFnTranslator::new(
+            self.analyzer,
+            local,
+            instance.args,
+            self.type_builder.owner_fn_id(),
+        )
+        .with_def_id_cache(self.def_ids.clone());
+        translator.pre_receivers = Rc::clone(&self.pre_receivers);
+        translator.inline_expansions = Rc::clone(&self.inline_expansions);
+        translator.inlined_into = self.inlined_into.clone();
+        translator
+            .inlined_into
+            .push((self.local_def_id, self.generic_args));
+        let body = translator.to_formula(translator.body.value);
+        let arg_terms: Vec<_> = args.iter().map(|e| self.to_term(e)).collect();
+        Some(body.subst_var(|idx| arg_terms[idx.as_usize()].clone()))
+    }
+
+    /// Stops at a call, in the body of an inline predicate, of a function whose formula expands
+    /// it: the definition of that function would call itself, past the checks a call of itself
+    /// written in its own body gets.
+    fn reject_call_through_inline_predicate(
+        &self,
+        instance: mir_ty::Instance<'tcx>,
+        span: rustc_span::Span,
+    ) {
+        let calls_outer = self
+            .inlined_into
+            .iter()
+            .any(|(outer, args)| outer.to_def_id() == instance.def_id() && *args == instance.args);
+        if calls_outer {
+            self.tcx.dcx().span_fatal(
+                span,
+                "a predicate or logic function cannot call itself through an inline predicate",
+            );
+        }
     }
 
     fn not_an_exists(&self, span: rustc_span::Span) -> ! {
@@ -3427,6 +3527,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                                     "the implementation of a logic function is a #[thrust_macros::logic] function",
                                 );
                             }
+                            self.reject_call_through_inline_predicate(instance, hir.span);
                             if instance.def_id() == self.local_def_id.to_def_id() {
                                 if !self.logic_body_expr().1 {
                                     self.tcx.dcx().span_fatal(
@@ -3492,6 +3593,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                                     pred.into()
                                 }
                                 Some(instance) => {
+                                    if let Some(formula) =
+                                        self.inline_predicate_call(instance, args, hir.span)
+                                    {
+                                        return FormulaOrTerm::Formula(formula);
+                                    }
+                                    self.reject_call_through_inline_predicate(instance, hir.span);
                                     // A call at other type arguments, such as an adapter's
                                     // predicate calling the same impl's at the adapted
                                     // iterator, defines another predicate.
