@@ -6,7 +6,7 @@ layout under `tests/rustc_coroutine/compiler/` (`rustc_hashes`, `rustc_index`, `
 crate of three modules), with the case study's own code (the iterator adapters of rewrites.md R8,
 `Model` declarations, std specifications, lemmas) under
 `tests/rustc_coroutine/thrust/`. The counting and sum lemmas that do not mention a case-study type are
-the library `tests/lib/` (`index_count.rs`, `index_weight.rs`, over a sequence of indices, `IndexSeq`),
+the library `tests/lib/` (`index_count.rs`, `index_sum.rs`, `index_weight.rs`, over a sequence of indices, `IndexSeq`),
 which a crate includes with `#[path]`. The goal is a proof that `layout()` does not panic. The module
 tree is meant to keep the smallest part of rustc's code that compiles with `layout()`: an item nothing
 needs in order to compile is dropped, also where `target.rs` still has it.
@@ -143,19 +143,20 @@ because the harness splits the header like a shell and drops unquoted double quo
 | root | Table row | kind | selection |
 | --- | --- | --- | --- |
 | `coroutine_saved_local_eligibility.rs` | coroutine_saved_local_eligibility | own | `rustc_abi::layout::coroutine::coroutine_saved_local_eligibility` and 20 functions it runs at its instances or with it |
-| `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 115 functions it runs at its instances or with it |
+| `layout.rs` | layout | own | `rustc_abi::layout::coroutine::layout` and 125 functions it runs at its instances or with it |
 | `layout_rustc_abi_layout_coroutine_helpers_counts.rs` | layout | group | 3 functions |
-| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 109 functions |
+| `layout_rustc_abi_layout_coroutine_helpers_layout.rs` | layout | group | 119 functions |
 | `place_fields.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::place_fields` and 31 functions it runs at its instances or with it |
 | `rustc_abi_helpers_repr_options_default.rs` | rustc_abi | group | 4 functions |
 | `rustc_abi_helpers_values.rs` | rustc_abi | group | 47 functions |
 | `rustc_hashes_helpers.rs` | rustc_hashes | group | 2 functions |
 | `rustc_index_bit_set_helpers.rs` | rustc_index | group | 62 functions |
 | `rustc_index_idx_helpers.rs` | rustc_index | group | 15 functions |
-| `rustc_index_slice_helpers.rs` | rustc_index | group | 14 functions |
+| `rustc_index_slice_helpers.rs` | rustc_index | group | 33 functions |
 | `rustc_index_vec_helpers.rs` | rustc_index | group | 16 functions |
 | `standins_case_study_counts_helpers.rs` | standins | group | 23 functions |
-| `standins_case_study_index_lib_index_count_helpers.rs` | standins | group | 12 functions |
+| `standins_case_study_index_lib_index_count_helpers.rs` | standins | group | 14 functions |
+| `standins_case_study_index_lib_index_sum_helpers.rs` | standins | group | 14 functions |
 | `standins_case_study_index_lib_index_weight_helpers.rs` | standins | group | 10 functions |
 | `standins_case_study_iter_helpers_filter.rs` | standins | group | 11 functions |
 | `standins_case_study_iter_helpers_layout.rs` | standins | group | 15 functions |
@@ -166,7 +167,7 @@ because the harness splits the header like a shell and drops unquoted double quo
 | `standins_rustc_index_idx_helpers.rs` | standins | group | 5 functions |
 | `standins_rustc_index_slice_helpers.rs` | standins | group | 4 functions |
 | `univariant.rs` | univariant | own | `rustc_abi::layout::LayoutCalculator::univariant` and 2 functions it runs at its instances or with it |
-| `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` and 28 functions it runs at its instances or with it |
+| `univariant_biased.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased` and 29 functions it runs at its instances or with it |
 | `univariant_biased_case_study_iter_helpers.rs` | univariant_biased | group | 2 functions |
 | `univariant_biased_place.rs` | univariant_biased | own | `rustc_abi::layout::LayoutCalculator::univariant_biased_place` and 27 functions it runs at its instances or with it |
 | `univariant_biased_rustc_abi_layout_helpers_layout.rs` | univariant_biased | group | 22 functions |
