@@ -437,56 +437,8 @@ fn name_preds(
     }
     let mut named = Vec::new();
     for (i, own, name, p, atom) in found {
-        let var = |t: &chc::Term<rty::RefinedTypeVar<rty::FunctionParamIdx>>| match t {
-            chc::Term::Var(v) => Some(*v),
-            chc::Term::BoxCurrent(inner) => match &**inner {
-                chc::Term::Var(v) => Some(*v),
-                chc::Term::Null
-                | chc::Term::ForallDefault(..)
-                | chc::Term::Bool(..)
-                | chc::Term::Int(..)
-                | chc::Term::String(..)
-                | chc::Term::Box(..)
-                | chc::Term::Mut(..)
-                | chc::Term::BoxCurrent(..)
-                | chc::Term::MutCurrent(..)
-                | chc::Term::MutFinal(..)
-                | chc::Term::App(..)
-                | chc::Term::ArrayEmpty(..)
-                | chc::Term::SeqEmpty(..)
-                | chc::Term::Tuple(..)
-                | chc::Term::TupleProj(..)
-                | chc::Term::DatatypeCtor(..)
-                | chc::Term::DatatypeDiscr(..)
-                | chc::Term::DatatypeSelector(..)
-                | chc::Term::UserDefinedFn(..)
-                | chc::Term::ForallFn(..)
-                | chc::Term::IntToBitVec { .. }
-                | chc::Term::UserQuantifiedVar(..)
-                | chc::Term::ArrayLambda(..) => None,
-            },
-            chc::Term::Null
-            | chc::Term::ForallDefault(..)
-            | chc::Term::Bool(..)
-            | chc::Term::Int(..)
-            | chc::Term::String(..)
-            | chc::Term::Box(..)
-            | chc::Term::Mut(..)
-            | chc::Term::MutCurrent(..)
-            | chc::Term::MutFinal(..)
-            | chc::Term::App(..)
-            | chc::Term::ArrayEmpty(..)
-            | chc::Term::SeqEmpty(..)
-            | chc::Term::Tuple(..)
-            | chc::Term::TupleProj(..)
-            | chc::Term::DatatypeCtor(..)
-            | chc::Term::DatatypeDiscr(..)
-            | chc::Term::DatatypeSelector(..)
-            | chc::Term::UserDefinedFn(..)
-            | chc::Term::ForallFn(..)
-            | chc::Term::IntToBitVec { .. }
-            | chc::Term::UserQuantifiedVar(..)
-            | chc::Term::ArrayLambda(..) => None,
+        let var = |t: &chc::Term<rty::RefinedTypeVar<rty::FunctionParamIdx>>| {
+            t.as_var_or_deref_var().copied()
         };
         // The arguments are shown in the order of the parameters they are, the others after.
         let position = |t| match var(t)? {
@@ -710,57 +662,7 @@ fn whole_template(params: &[Param<'_>]) -> Option<(chc::PredVarId, Vec<usize>)> 
             .args
             .iter()
             .map(|arg| {
-                let var = match arg {
-                    chc::Term::Var(v) => v,
-                    chc::Term::BoxCurrent(inner) => match &**inner {
-                        chc::Term::Var(v) => v,
-                        chc::Term::Null
-                        | chc::Term::ForallDefault(..)
-                        | chc::Term::Bool(..)
-                        | chc::Term::Int(..)
-                        | chc::Term::String(..)
-                        | chc::Term::Box(..)
-                        | chc::Term::Mut(..)
-                        | chc::Term::BoxCurrent(..)
-                        | chc::Term::MutCurrent(..)
-                        | chc::Term::MutFinal(..)
-                        | chc::Term::App(..)
-                        | chc::Term::ArrayEmpty(..)
-                        | chc::Term::SeqEmpty(..)
-                        | chc::Term::Tuple(..)
-                        | chc::Term::TupleProj(..)
-                        | chc::Term::DatatypeCtor(..)
-                        | chc::Term::DatatypeDiscr(..)
-                        | chc::Term::DatatypeSelector(..)
-                        | chc::Term::UserDefinedFn(..)
-                        | chc::Term::ForallFn(..)
-                        | chc::Term::IntToBitVec { .. }
-                        | chc::Term::UserQuantifiedVar(..)
-                        | chc::Term::ArrayLambda(..) => return None,
-                    },
-                    chc::Term::Null
-                    | chc::Term::ForallDefault(..)
-                    | chc::Term::Bool(..)
-                    | chc::Term::Int(..)
-                    | chc::Term::String(..)
-                    | chc::Term::Box(..)
-                    | chc::Term::Mut(..)
-                    | chc::Term::MutCurrent(..)
-                    | chc::Term::MutFinal(..)
-                    | chc::Term::App(..)
-                    | chc::Term::ArrayEmpty(..)
-                    | chc::Term::SeqEmpty(..)
-                    | chc::Term::Tuple(..)
-                    | chc::Term::TupleProj(..)
-                    | chc::Term::DatatypeCtor(..)
-                    | chc::Term::DatatypeDiscr(..)
-                    | chc::Term::DatatypeSelector(..)
-                    | chc::Term::UserDefinedFn(..)
-                    | chc::Term::ForallFn(..)
-                    | chc::Term::IntToBitVec { .. }
-                    | chc::Term::UserQuantifiedVar(..)
-                    | chc::Term::ArrayLambda(..) => return None,
-                };
+                let var = arg.as_var_or_deref_var()?;
                 match var {
                     rty::RefinedTypeVar::Value => Some(i),
                     rty::RefinedTypeVar::Free(idx) => Some(idx.index()),

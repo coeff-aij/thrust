@@ -412,110 +412,30 @@ pub fn simplify_projections<V>(formula: Formula<V>) -> Formula<V> {
 
 fn simplify_term<V>(term: Term<V>) -> Term<V> {
     match term {
-        Term::MutCurrent(t) => match *t {
-            Term::Mut(current, _) => *current,
-            t @ (Term::Null
-            | Term::ForallDefault(..)
-            | Term::Var(..)
-            | Term::Bool(..)
-            | Term::Int(..)
-            | Term::String(..)
-            | Term::Box(..)
-            | Term::BoxCurrent(..)
-            | Term::MutCurrent(..)
-            | Term::MutFinal(..)
-            | Term::App(..)
-            | Term::ArrayEmpty(..)
-            | Term::SeqEmpty(..)
-            | Term::Tuple(..)
-            | Term::TupleProj(..)
-            | Term::DatatypeCtor(..)
-            | Term::DatatypeDiscr(..)
-            | Term::DatatypeSelector(..)
-            | Term::UserDefinedFn(..)
-            | Term::ForallFn(..)
-            | Term::IntToBitVec { .. }
-            | Term::UserQuantifiedVar(..)
-            | Term::ArrayLambda(..)) => Term::MutCurrent(Box::new(t)),
-        },
-        Term::MutFinal(t) => match *t {
-            Term::Mut(_, final_) => *final_,
-            t @ (Term::Null
-            | Term::ForallDefault(..)
-            | Term::Var(..)
-            | Term::Bool(..)
-            | Term::Int(..)
-            | Term::String(..)
-            | Term::Box(..)
-            | Term::BoxCurrent(..)
-            | Term::MutCurrent(..)
-            | Term::MutFinal(..)
-            | Term::App(..)
-            | Term::ArrayEmpty(..)
-            | Term::SeqEmpty(..)
-            | Term::Tuple(..)
-            | Term::TupleProj(..)
-            | Term::DatatypeCtor(..)
-            | Term::DatatypeDiscr(..)
-            | Term::DatatypeSelector(..)
-            | Term::UserDefinedFn(..)
-            | Term::ForallFn(..)
-            | Term::IntToBitVec { .. }
-            | Term::UserQuantifiedVar(..)
-            | Term::ArrayLambda(..)) => Term::MutFinal(Box::new(t)),
-        },
-        Term::BoxCurrent(t) => match *t {
-            Term::Box(inner) => *inner,
-            t @ (Term::Null
-            | Term::ForallDefault(..)
-            | Term::Var(..)
-            | Term::Bool(..)
-            | Term::Int(..)
-            | Term::String(..)
-            | Term::Mut(..)
-            | Term::BoxCurrent(..)
-            | Term::MutCurrent(..)
-            | Term::MutFinal(..)
-            | Term::App(..)
-            | Term::ArrayEmpty(..)
-            | Term::SeqEmpty(..)
-            | Term::Tuple(..)
-            | Term::TupleProj(..)
-            | Term::DatatypeCtor(..)
-            | Term::DatatypeDiscr(..)
-            | Term::DatatypeSelector(..)
-            | Term::UserDefinedFn(..)
-            | Term::ForallFn(..)
-            | Term::IntToBitVec { .. }
-            | Term::UserQuantifiedVar(..)
-            | Term::ArrayLambda(..)) => Term::BoxCurrent(Box::new(t)),
-        },
-        Term::TupleProj(t, i) => match *t {
-            Term::Tuple(mut ts) => ts.swap_remove(i),
-            t @ (Term::Null
-            | Term::ForallDefault(..)
-            | Term::Var(..)
-            | Term::Bool(..)
-            | Term::Int(..)
-            | Term::String(..)
-            | Term::Box(..)
-            | Term::Mut(..)
-            | Term::BoxCurrent(..)
-            | Term::MutCurrent(..)
-            | Term::MutFinal(..)
-            | Term::App(..)
-            | Term::ArrayEmpty(..)
-            | Term::SeqEmpty(..)
-            | Term::TupleProj(..)
-            | Term::DatatypeCtor(..)
-            | Term::DatatypeDiscr(..)
-            | Term::DatatypeSelector(..)
-            | Term::UserDefinedFn(..)
-            | Term::ForallFn(..)
-            | Term::IntToBitVec { .. }
-            | Term::UserQuantifiedVar(..)
-            | Term::ArrayLambda(..)) => Term::TupleProj(Box::new(t), i),
-        },
+        Term::MutCurrent(t) => {
+            let Term::Mut(current, _) = *t else {
+                return Term::MutCurrent(t);
+            };
+            *current
+        }
+        Term::MutFinal(t) => {
+            let Term::Mut(_, final_) = *t else {
+                return Term::MutFinal(t);
+            };
+            *final_
+        }
+        Term::BoxCurrent(t) => {
+            let Term::Box(inner) = *t else {
+                return Term::BoxCurrent(t);
+            };
+            *inner
+        }
+        Term::TupleProj(t, i) => {
+            let Term::Tuple(mut ts) = *t else {
+                return Term::TupleProj(t, i);
+            };
+            ts.swap_remove(i)
+        }
         t @ (Term::Null
         | Term::ForallDefault(..)
         | Term::Var(..)

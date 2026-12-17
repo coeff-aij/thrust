@@ -229,58 +229,20 @@ fn tidy_term<V>(t: chc::Term<V>) -> chc::Term<V> {
     use chc::{Function, Term};
     let tidy = |t: Box<Term<V>>| Box::new(tidy_term(*t));
     match t {
-        Term::MutCurrent(m) => match tidy_term(*m) {
-            Term::Mut(c, _) => *c,
-            m @ (Term::Null
-            | Term::ForallDefault(..)
-            | Term::Var(..)
-            | Term::Bool(..)
-            | Term::Int(..)
-            | Term::String(..)
-            | Term::Box(..)
-            | Term::BoxCurrent(..)
-            | Term::MutCurrent(..)
-            | Term::MutFinal(..)
-            | Term::App(..)
-            | Term::ArrayEmpty(..)
-            | Term::SeqEmpty(..)
-            | Term::Tuple(..)
-            | Term::TupleProj(..)
-            | Term::DatatypeCtor(..)
-            | Term::DatatypeDiscr(..)
-            | Term::DatatypeSelector(..)
-            | Term::UserDefinedFn(..)
-            | Term::ForallFn(..)
-            | Term::IntToBitVec { .. }
-            | Term::UserQuantifiedVar(..)
-            | Term::ArrayLambda(..)) => Term::MutCurrent(Box::new(m)),
-        },
-        Term::MutFinal(m) => match tidy_term(*m) {
-            Term::Mut(_, f) => *f,
-            m @ (Term::Null
-            | Term::ForallDefault(..)
-            | Term::Var(..)
-            | Term::Bool(..)
-            | Term::Int(..)
-            | Term::String(..)
-            | Term::Box(..)
-            | Term::BoxCurrent(..)
-            | Term::MutCurrent(..)
-            | Term::MutFinal(..)
-            | Term::App(..)
-            | Term::ArrayEmpty(..)
-            | Term::SeqEmpty(..)
-            | Term::Tuple(..)
-            | Term::TupleProj(..)
-            | Term::DatatypeCtor(..)
-            | Term::DatatypeDiscr(..)
-            | Term::DatatypeSelector(..)
-            | Term::UserDefinedFn(..)
-            | Term::ForallFn(..)
-            | Term::IntToBitVec { .. }
-            | Term::UserQuantifiedVar(..)
-            | Term::ArrayLambda(..)) => Term::MutFinal(Box::new(m)),
-        },
+        Term::MutCurrent(m) => {
+            let m = tidy_term(*m);
+            let Term::Mut(c, _) = m else {
+                return Term::MutCurrent(Box::new(m));
+            };
+            *c
+        }
+        Term::MutFinal(m) => {
+            let m = tidy_term(*m);
+            let Term::Mut(_, f) = m else {
+                return Term::MutFinal(Box::new(m));
+            };
+            *f
+        }
         Term::Mut(c, f) => Term::Mut(tidy(c), tidy(f)),
         Term::App(f, args) => {
             let args: Vec<Term<V>> = args.into_iter().map(tidy_term).collect();
@@ -568,7 +530,13 @@ pub fn tidy<V: Clone + PartialEq>(f: chc::Formula<V>) -> chc::Formula<V> {
                 pred: chc::Pred::Known(p),
                 args,
             }) if negated(p).is_some() => chc::Atom::new(negated(p).unwrap().into(), args).into(),
-            f => f.not(),
+            f @ (Formula::Atom(..)
+            | Formula::Not(..)
+            | Formula::And(..)
+            | Formula::Or(..)
+            | Formula::Implies(..)
+            | Formula::Exists(..)
+            | Formula::Forall(..)) => f.not(),
         },
         Formula::And(fs) => Formula::And(equalities(all(fs))),
         f @ (Formula::Or(_) | Formula::Implies(..) | Formula::Exists(..) | Formula::Forall(..)) => {

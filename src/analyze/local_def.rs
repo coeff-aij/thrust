@@ -2999,57 +2999,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut position = HashMap::new();
         for (k, arg) in pred_atom.args.iter().enumerate() {
             let at = chc::Term::var(chc::TermVarIdx::from_usize(k));
-            match arg {
-                chc::Term::Var(v) => position.insert(*v, at),
-                chc::Term::BoxCurrent(t) => match &**t {
-                    chc::Term::Var(v) => position.insert(*v, chc::Term::box_(at)),
-                    chc::Term::Null
-                    | chc::Term::ForallDefault(..)
-                    | chc::Term::Bool(..)
-                    | chc::Term::Int(..)
-                    | chc::Term::String(..)
-                    | chc::Term::Box(..)
-                    | chc::Term::Mut(..)
-                    | chc::Term::BoxCurrent(..)
-                    | chc::Term::MutCurrent(..)
-                    | chc::Term::MutFinal(..)
-                    | chc::Term::App(..)
-                    | chc::Term::ArrayEmpty(..)
-                    | chc::Term::SeqEmpty(..)
-                    | chc::Term::Tuple(..)
-                    | chc::Term::TupleProj(..)
-                    | chc::Term::DatatypeCtor(..)
-                    | chc::Term::DatatypeDiscr(..)
-                    | chc::Term::DatatypeSelector(..)
-                    | chc::Term::UserDefinedFn(..)
-                    | chc::Term::ForallFn(..)
-                    | chc::Term::IntToBitVec { .. }
-                    | chc::Term::UserQuantifiedVar(..)
-                    | chc::Term::ArrayLambda(..) => None,
-                },
-                chc::Term::Null
-                | chc::Term::ForallDefault(..)
-                | chc::Term::Bool(..)
-                | chc::Term::Int(..)
-                | chc::Term::String(..)
-                | chc::Term::Box(..)
-                | chc::Term::Mut(..)
-                | chc::Term::MutCurrent(..)
-                | chc::Term::MutFinal(..)
-                | chc::Term::App(..)
-                | chc::Term::ArrayEmpty(..)
-                | chc::Term::SeqEmpty(..)
-                | chc::Term::Tuple(..)
-                | chc::Term::TupleProj(..)
-                | chc::Term::DatatypeCtor(..)
-                | chc::Term::DatatypeDiscr(..)
-                | chc::Term::DatatypeSelector(..)
-                | chc::Term::UserDefinedFn(..)
-                | chc::Term::ForallFn(..)
-                | chc::Term::IntToBitVec { .. }
-                | chc::Term::UserQuantifiedVar(..)
-                | chc::Term::ArrayLambda(..) => None,
+            let Some(v) = arg.as_var_or_deref_var() else {
+                continue;
             };
+            let value = if matches!(arg, chc::Term::BoxCurrent(_)) {
+                chc::Term::box_(at)
+            } else {
+                at
+            };
+            position.insert(*v, value);
         }
         body.atoms
             .iter()

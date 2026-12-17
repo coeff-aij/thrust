@@ -1576,6 +1576,66 @@ impl<V> Term<V> {
         Term::Var(v)
     }
 
+    /// The variable this term is.
+    pub fn as_var(&self) -> Option<&V> {
+        match self {
+            Term::Var(v) => Some(v),
+            Term::Null
+            | Term::ForallDefault(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..) => None,
+        }
+    }
+
+    /// The variable this term is, or the one it is the current value of (`*x`).
+    pub fn as_var_or_deref_var(&self) -> Option<&V> {
+        match self {
+            Term::BoxCurrent(t) => t.as_var(),
+            Term::Var(v) => Some(v),
+            Term::Null
+            | Term::ForallDefault(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..) => None,
+        }
+    }
+
     pub fn int(n: impl Into<BigInt>) -> Self {
         Term::Int(n.into())
     }
@@ -3154,17 +3214,13 @@ pub fn conjuncts<V: Clone>(formula: &Formula<V>) -> Vec<Formula<V>> {
         | Formula::Or(..)
         | Formula::Implies(..)
         | Formula::Exists(..)
-        | Formula::Forall(..))
-            if f.is_top() =>
-        {
-            Vec::new()
+        | Formula::Forall(..)) => {
+            if f.is_top() {
+                Vec::new()
+            } else {
+                vec![f.clone()]
+            }
         }
-        f @ (Formula::Atom(..)
-        | Formula::Not(..)
-        | Formula::Or(..)
-        | Formula::Implies(..)
-        | Formula::Exists(..)
-        | Formula::Forall(..)) => vec![f.clone()],
     }
 }
 
