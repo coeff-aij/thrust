@@ -294,11 +294,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let is_checked = analyzer.is_fully_annotated()
                 || (is_law_impl
                     && (analyzer.is_injected_std() || !analyzer.expected_ty().has_pred_var()));
-            assert!(
-                is_checked,
-                "`#[thrust::trusted]` needs both `requires` and `ensures` (or `#[thrust::callable]`), or the contract of the trait law it defines, on `{}`",
-                self.tcx.def_path_str(local_def_id)
-            );
+            if !is_checked {
+                self.tcx
+                    .dcx()
+                    .struct_span_fatal(
+                        self.tcx.def_span(local_def_id),
+                        format!(
+                            "`#[thrust::trusted]` needs both `requires` and `ensures` (or `#[thrust::callable]`), or the contract of the trait law it defines, on `{}`",
+                            self.tcx.def_path_str(local_def_id)
+                        ),
+                    )
+                    .with_help(
+                        "a trusted body is not analyzed, so its contract is taken as given: \
+                         add `#[thrust_macros::requires(..)]` and `#[thrust_macros::ensures(..)]`, \
+                         or `#[thrust::callable]` for `requires(true)` and `ensures(true)`",
+                    )
+                    .emit();
+            }
             self.skip_analysis.insert(local_def_id);
             self.trusted.insert(local_def_id);
             let reason = if analyzer.is_annotated_as_unreachable() {

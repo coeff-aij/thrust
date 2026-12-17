@@ -27,7 +27,9 @@
 //!
 //! On an `impl Trait for Ty`, the method-level `requires`/`ensures` are additionally
 //! moved out to a sibling inherent `impl Ty` as extern-spec wrappers
-//! (see [`extern_spec_impl`]), since their expansion cannot live in a trait impl.
+//! (see [`extern_spec_impl`]), since their expansion cannot live in a trait impl. On a blanket
+//! impl (`impl<T: ..> Trait for T`) there is no nominal type to put an inherent impl on, so the
+//! wrappers are free functions instead (see [`blanket_extern_spec_fns`]).
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -143,6 +145,7 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
         })
         .collect();
 
+    let blanket_param = blanket_self_param(item_impl);
     let mut wrappers = Vec::new();
     for item in &mut item_impl.items {
         let syn::ImplItem::Fn(method) = item else {
@@ -159,16 +162,25 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
                  is dropped, so Thrust checks it under `requires(true)` and infers its effect",
             ));
         }
-        wrappers.push(extern_spec_wrapper(
-            method,
-            &specs,
-            &self_ty,
-            &trait_path,
-            &assoc_types,
-        )?);
+        wrappers.push(match &blanket_param {
+            Some(param) => blanket_extern_spec_fn(
+                method,
+                &specs,
+                &BlanketHost {
+                    generics: &item_impl.generics,
+                    param,
+                    trait_path: &trait_path,
+                    assoc_types: &assoc_types,
+                },
+            )?,
+            None => extern_spec_wrapper(method, &specs, &self_ty, &trait_path, &assoc_types)?,
+        });
     }
     if wrappers.is_empty() {
         return Ok(TokenStream2::new());
+    }
+    if blanket_param.is_some() {
+        return Ok(quote!(#(#wrappers)*));
     }
 
     let (impl_generics, _, where_clause) = item_impl.generics.split_for_impl();
@@ -178,6 +190,275 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
             #(#wrappers)*
         }
     })
+}
+
+/// The type parameter an impl is for, when its self type is that bare parameter (`impl<T> Tr
+/// for T`): rustc takes no inherent impl there (E0118).
+fn blanket_self_param(item_impl: &syn::ItemImpl) -> Option<syn::Ident> {
+    let syn::Type::Path(type_path) = &*item_impl.self_ty else {
+        return None;
+    };
+    let ident = type_path.path.get_ident()?;
+    item_impl
+        .generics
+        .type_params()
+        .any(|param| param.ident == *ident)
+        .then(|| ident.clone())
+}
+
+/// What a blanket impl gives the free functions that stand for its methods.
+struct BlanketHost<'a> {
+    generics: &'a syn::Generics,
+    /// The type parameter the impl is for, which `Self` stands for in the free functions.
+    param: &'a syn::Ident,
+    trait_path: &'a syn::Path,
+    assoc_types: &'a [(syn::Ident, syn::Type)],
+}
+
+/// The extern-spec wrapper of one specified method of a blanket impl, as a free function: the
+/// impl's generics followed by the method's, the receiver as a parameter named `self_` (which is
+/// what the specification macros lower `self` to), and `Self` read as the impl's type parameter.
+/// Without a nominal self type the wrapper has no impl to live in; a free function is what
+/// the specification macros take for any function, and it tail-calls the method as the wrapper
+/// of an inherent impl does. The name carries the whole trait path (see
+/// [`blanket_wrapper_name`]), so blanket impls of different traits, or of one trait at different
+/// arguments, that share a method name do not clash.
+fn blanket_extern_spec_fn(
+    method: &syn::ImplItemFn,
+    specs: &[syn::Attribute],
+    host: &BlanketHost,
+) -> syn::Result<TokenStream2> {
+    let name = &method.sig.ident;
+    let turbofish = crate::spec::generic_turbofish(&method.sig.generics);
+
+    let mut sig = method.sig.clone();
+    sig.ident = blanket_wrapper_name(host.trait_path, name);
+    sig.generics = merged_generics(host.generics, &sig.generics);
+    let (args, receiver_lifetime) = receiver_as_parameter(&mut sig)?;
+    if let Some(lifetime) = &receiver_lifetime {
+        give_result_the_receiver_lifetime(&mut sig, lifetime);
+    }
+    ParamAsSelf { host }.visit_signature_mut(&mut sig);
+    let specs = read_specs_at_param(specs, host.param);
+
+    let param = host.param;
+    let trait_path = host.trait_path;
+    Ok(quote! {
+        #[thrust::extern_spec_fn]
+        #[allow(dead_code)]
+        #(#specs)*
+        #sig {
+            <#param as #trait_path>::#name #turbofish(#(#args),*)
+        }
+    })
+}
+
+/// The name of a blanket impl's wrapper: the trait's last segment and a hash of the whole path
+/// tokens, which tell `a::Tr` from `b::Tr` and `Tr<i32>` from `Tr<u32>`, then the method's name.
+fn blanket_wrapper_name(trait_path: &syn::Path, method: &syn::Ident) -> syn::Ident {
+    use quote::ToTokens as _;
+    // FNV-1a: stable across runs, unlike the standard hasher
+    let hash = trait_path
+        .to_token_stream()
+        .to_string()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    let trait_name = &trait_path
+        .segments
+        .last()
+        .expect("a trait path has a segment")
+        .ident;
+    format_ident!(
+        "_thrust_extern_spec_{}_{:08x}_{}",
+        trait_name,
+        hash as u32,
+        method
+    )
+}
+
+/// Turns the receiver of `sig` into a parameter `self_` and names each parameter by an
+/// argument, which are returned. The lifetime of a reference receiver is also returned, named
+/// when it was elided, since elision gives it to the result.
+fn receiver_as_parameter(
+    sig: &mut syn::Signature,
+) -> syn::Result<(Vec<TokenStream2>, Option<syn::Lifetime>)> {
+    let mut args = Vec::new();
+    let mut lifetime = None;
+    for arg in &mut sig.inputs {
+        match arg {
+            syn::FnArg::Receiver(receiver) => {
+                let self_ = format_ident!("self_");
+                let mutability = receiver.mutability;
+                let mut ty = crate::receiver_type(receiver);
+                if let syn::Type::Reference(reference) = &mut ty {
+                    let named = reference.lifetime.get_or_insert_with(|| {
+                        syn::Lifetime::new("'_thrust_self", proc_macro2::Span::mixed_site())
+                    });
+                    lifetime = Some(named.clone());
+                }
+                *arg = syn::parse_quote!(#mutability #self_: #ty);
+                args.push(quote!(#self_));
+            }
+            syn::FnArg::Typed(pat_type) => {
+                let syn::Pat::Ident(pat_ident) = &*pat_type.pat else {
+                    return Err(syn::Error::new_spanned(
+                        &pat_type.pat,
+                        "a specified method of a trait impl takes each parameter by name",
+                    ));
+                };
+                let ident = &pat_ident.ident;
+                args.push(quote!(#ident));
+            }
+        }
+    }
+    Ok((args, lifetime))
+}
+
+/// Gives the elided lifetimes of the result the receiver's, as elision does in a method, and
+/// declares that lifetime when the receiver left it elided.
+fn give_result_the_receiver_lifetime(sig: &mut syn::Signature, lifetime: &syn::Lifetime) {
+    ElidedToSelfLifetime { lifetime }.visit_return_type_mut(&mut sig.output);
+    if sig
+        .generics
+        .lifetimes()
+        .any(|def| def.lifetime == *lifetime)
+    {
+        return;
+    }
+    sig.generics.params.insert(
+        0,
+        syn::GenericParam::Lifetime(syn::LifetimeParam::new(lifetime.clone())),
+    );
+}
+
+/// The specification attributes with `self` and `Self` in their tokens read at `self_` and
+/// `param`.
+fn read_specs_at_param(specs: &[syn::Attribute], param: &syn::Ident) -> Vec<syn::Attribute> {
+    specs
+        .iter()
+        .map(|spec| {
+            let mut spec = spec.clone();
+            if let syn::Meta::List(list) = &mut spec.meta {
+                list.tokens = reread_self_in_tokens(list.tokens.clone(), param);
+            }
+            spec
+        })
+        .collect()
+}
+
+/// The impl's generics followed by the method's, lifetimes first as rustc requires.
+fn merged_generics(
+    impl_generics: &syn::Generics,
+    method_generics: &syn::Generics,
+) -> syn::Generics {
+    let mut merged = impl_generics.clone();
+    merged.params.extend(method_generics.params.iter().cloned());
+    let (lifetimes, others): (Vec<_>, Vec<_>) = merged
+        .params
+        .into_iter()
+        .partition(|param| matches!(param, syn::GenericParam::Lifetime(_)));
+    merged.params = lifetimes.into_iter().chain(others).collect();
+    if let Some(method_where) = &method_generics.where_clause {
+        merged
+            .make_where_clause()
+            .predicates
+            .extend(method_where.predicates.iter().cloned());
+    }
+    merged
+}
+
+/// Reads `self` as the parameter `self_` and `Self` as `param` in a specification's tokens.
+fn reread_self_in_tokens(tokens: TokenStream2, param: &syn::Ident) -> TokenStream2 {
+    use proc_macro2::TokenTree;
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            TokenTree::Ident(ident) if ident == "self" => {
+                TokenTree::Ident(syn::Ident::new("self_", ident.span()))
+            }
+            TokenTree::Ident(ident) if ident == "Self" => {
+                TokenTree::Ident(syn::Ident::new(&param.to_string(), ident.span()))
+            }
+            TokenTree::Group(group) => {
+                let mut rewritten = proc_macro2::Group::new(
+                    group.delimiter(),
+                    reread_self_in_tokens(group.stream(), param),
+                );
+                rewritten.set_span(group.span());
+                TokenTree::Group(rewritten)
+            }
+            token => token,
+        })
+        .collect()
+}
+
+/// Gives the elided lifetimes of a return type the lifetime of the receiver, as elision does in
+/// a method.
+struct ElidedToSelfLifetime<'a> {
+    lifetime: &'a syn::Lifetime,
+}
+
+impl VisitMut for ElidedToSelfLifetime<'_> {
+    fn visit_type_reference_mut(&mut self, reference: &mut syn::TypeReference) {
+        syn::visit_mut::visit_type_reference_mut(self, reference);
+        reference
+            .lifetime
+            .get_or_insert_with(|| self.lifetime.clone());
+    }
+
+    fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
+        if lifetime.ident == "_" {
+            *lifetime = self.lifetime.clone();
+        }
+    }
+}
+
+/// Rewrites `Self` as the impl's type parameter: `Self` itself; `Self::Assoc` as the impl's own
+/// definition of `Assoc` when it has one, else as the trait's projection on the parameter.
+struct ParamAsSelf<'a> {
+    host: &'a BlanketHost<'a>,
+}
+
+impl VisitMut for ParamAsSelf<'_> {
+    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+        if let Some(read) = self.read_self_path(ty) {
+            *ty = read;
+        }
+        syn::visit_mut::visit_type_mut(self, ty);
+    }
+}
+
+impl ParamAsSelf<'_> {
+    /// What the path type `ty` is when it starts with `Self`.
+    fn read_self_path(&self, ty: &syn::Type) -> Option<syn::Type> {
+        let syn::Type::Path(type_path) = ty else {
+            return None;
+        };
+        if type_path.qself.is_some() {
+            return None;
+        }
+        let mut segments = type_path.path.segments.iter();
+        if segments.next()?.ident != "Self" {
+            return None;
+        }
+        let param = self.host.param;
+        let rest: Vec<_> = segments.collect();
+        let Some(first) = rest.first() else {
+            return Some(syn::parse_quote!(#param));
+        };
+        let defined = self
+            .host
+            .assoc_types
+            .iter()
+            .find(|(name, _)| *name == first.ident);
+        if let (Some((_, definition)), 1) = (defined, rest.len()) {
+            return Some(definition.clone());
+        }
+        let trait_path = self.host.trait_path;
+        Some(syn::parse_quote!(<#param as #trait_path>::#(#rest)::*))
+    }
 }
 
 /// The extern-spec wrapper for one specified method of a trait impl: the method's own
