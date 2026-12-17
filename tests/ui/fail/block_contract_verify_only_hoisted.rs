@@ -7,9 +7,9 @@ use thrust_macros::{context, ensures, requires};
 #[requires(x == 0)]
 #[ensures(result == 1)]
 fn host(mut x: i64) -> i64 {
-    thrust_macros::block_contract!(
-        |mut x: i64| -> () requires(true), ensures(x == old!(x) + 1), { x += 2; }
-    );
+    #[requires(true)]
+    #[ensures(x == old!(x) + 1)]
+    thrust_macros::block_contract!(|mut x: i64| -> () { x += 2; });
     x
 }
 fn main() {}

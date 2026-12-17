@@ -29,16 +29,14 @@ impl<C: Copy + Model<Ty: PartialEq>> Calc<C> {
     #[requires(0 <= n)]
     #[ensures(0 <= result)]
     fn step(&self, n: i64) -> i64 {
-        let m = thrust_macros::block_contract!(
-            |self: &Self, n: i64| -> i64
-            requires(0 <= n),
-            ensures(Self::below(*self, result) && result == n),
-            {
+        let m =
+            #[requires(0 <= n)]
+            #[ensures(Self::below(*self, result) && result == n)]
+            thrust_macros::block_contract!(|self: &Self, n: i64| -> i64 {
                 thrust_macros::use_lemma!(Self::below_of_nonneg(*self, n));
                 thrust_macros::proof_assert!(|self: &Calc<C>, n: i64| Self::below(*self, n - 1));
                 n
-            }
-        );
+            });
         m
     }
 }

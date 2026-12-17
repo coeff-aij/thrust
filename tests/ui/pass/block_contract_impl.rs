@@ -16,11 +16,8 @@ impl<C: Copy + thrust_models::Model> Calc<C> {
     #[ensures(result.1 == (*self).1)]
     fn read(&self, c: C) -> (C, i64) {
         let me = self;
-        thrust_macros::block_contract!(
-            |me: &Self, c: C| -> (C, i64)
-            ensures(result.1 == (*me).1 && (*me).1 == (*me).1),
-            { (c, me.n) }
-        )
+        #[ensures(result.1 == (*me).1 && (*me).1 == (*me).1)]
+        thrust_macros::block_contract!(|me: &Self, c: C| -> (C, i64) { (c, me.n) })
     }
 }
 

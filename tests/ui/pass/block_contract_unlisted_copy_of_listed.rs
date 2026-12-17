@@ -10,9 +10,9 @@ fn foo(a: i64) -> i64 {
 fn host<F: Fn(i64) -> i64 + Copy>(f: F) -> i64 {
     let copy = f;
     let _ = &copy;
-    thrust_macros::block_contract!(
-        |f: F| -> i64 requires(true), ensures(result == 11), { foo(1) }
-    )
+    #[thrust_macros::requires(true)]
+    #[thrust_macros::ensures(result == 11)]
+    thrust_macros::block_contract!(|f: F| -> i64 { foo(1) })
 }
 
 fn main() {}
