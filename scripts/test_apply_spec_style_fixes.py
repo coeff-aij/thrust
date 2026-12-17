@@ -99,6 +99,23 @@ class InjectedAttributeTest(unittest.TestCase):
         self.assertEqual(fixes.injected_ranges("fn f() {}"), [])
         self.assertEqual(fixes.original_column("fn f() {}", 4), 4)
 
+    def test_marks_before_the_item_and_at_the_end_of_the_line(self):
+        line = self.ATTRIBUTE + " impl A { fn f() {} } " + self.ATTRIBUTE
+        n = len(self.ATTRIBUTE) + 1
+        end = len(line) - n
+        self.assertEqual(fixes.injected_ranges(line), [(0, n), (end, n)])
+        # a column after the leading mark and before the trailing one
+        self.assertEqual(fixes.original_column(line, n + 5), 5)
+        # a column after both marks (the end of the line)
+        self.assertEqual(fixes.original_column(line, len(line) + 1), len(line) + 1 - 2 * n)
+
+    def test_mark_is_the_one_of_the_driver(self):
+        root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        with open(os.path.join(root, "src", "context_inject.rs")) as source:
+            text = source.read()
+        mark = self.ATTRIBUTE.split("context", 1)[1][:-1]
+        self.assertIn(f'"{mark}"', text)
+
     def test_attribute_at_the_end_of_the_line(self):
         line = "fn a() {} " + self.ATTRIBUTE
         self.assertEqual(fixes.original_column(line, 5), 5)

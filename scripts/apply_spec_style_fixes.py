@@ -25,6 +25,7 @@ usage: scripts/apply_spec_style_fixes.py [--list] [--source-dir DIR]... <thrust-
 - `--list` writes nothing and prints the edits of the first round as `file:start-end replacement`.
 - `python3 -m unittest discover scripts` tests the filter and the parsing.
 """
+import functools
 import json
 import os
 import subprocess
@@ -42,16 +43,19 @@ INJECTED_ATTRIBUTE = "#[thrust_macros::context/*thrust-injected*/]"
 def injected_ranges(line):
     """The (start, length) of each attribute the driver inserted in `line`, in characters.
 
-    It stands before the item with a space after it, or at the end of the line after a space.
+    One stands before an item with a space after it, or at the end of the line after a space; a
+    line can hold both kinds.
     """
     body = line.rstrip("\r\n")
-    if body.endswith(" " + INJECTED_ATTRIBUTE):
-        return [(len(body) - len(INJECTED_ATTRIBUTE) - 1, len(INJECTED_ATTRIBUTE) + 1)]
     ranges = []
-    at = body.find(INJECTED_ATTRIBUTE + " ")
+    at = body.find(INJECTED_ATTRIBUTE)
     while at != -1:
-        ranges.append((at, len(INJECTED_ATTRIBUTE) + 1))
-        at = body.find(INJECTED_ATTRIBUTE + " ", at + 1)
+        end = at + len(INJECTED_ATTRIBUTE)
+        if body[end : end + 1] == " ":
+            ranges.append((at, len(INJECTED_ATTRIBUTE) + 1))
+        elif end == len(body) and at > 0 and body[at - 1] == " ":
+            ranges.append((at - 1, len(INJECTED_ATTRIBUTE) + 1))
+        at = body.find(INJECTED_ATTRIBUTE, end)
     return ranges
 
 
@@ -86,11 +90,12 @@ def original_span(span, lines):
     return start, end
 
 
+@functools.lru_cache(maxsize=None)
 def file_lines(file):
     """The lines of the file, each with its newline."""
     with open(file, "rb") as source:
         parts = source.read().decode().split("\n")
-    return [part + "\n" for part in parts[:-1]] + [parts[-1]]
+    return tuple(part + "\n" for part in parts[:-1]) + (parts[-1],)
 
 
 def inside(file, source_dirs):
@@ -133,6 +138,7 @@ def parse_diagnostics(stderr):
 
 def compile_crate(command, source_dirs):
     """The set of edits of the lints; exits if the compilation does not succeed."""
+    file_lines.cache_clear()  # the files were edited since the last compilation
     environment = dict(os.environ, THRUST_SOLVER=ANSWER_SAT)
     result = subprocess.run(command, capture_output=True, text=True, env=environment)
     if result.returncode != 0:

@@ -112,13 +112,19 @@ fn insert_at(text: &str, starts: &BTreeSet<(usize, usize)>) -> String {
     lines.concat()
 }
 
+macro_rules! injected_mark {
+    () => {
+        "/*thrust-injected*/"
+    };
+}
+
 /// The text that marks an inserted attribute as the driver's, not the user's: the spec-style
 /// lints skip it, and `scripts/apply_spec_style_fixes.py` subtracts it from the columns of the
 /// diagnostics of its line.
-pub const INJECTED_MARK: &str = "/*thrust-injected*/";
+pub const INJECTED_MARK: &str = injected_mark!();
 
 /// The attribute inserted before an item, ending in a space.
-const ATTRIBUTE: &str = "#[thrust_macros::context/*thrust-injected*/] ";
+const ATTRIBUTE: &str = concat!("#[thrust_macros::context", injected_mark!(), "] ");
 
 /// Appends the attribute after the code of `line`, unless the line may hold a comment (or the end
 /// of a block comment); returns whether it did.
@@ -435,7 +441,6 @@ mod tests {
     #[test]
     fn inserted_attribute_carries_the_mark() {
         assert!(ATTRIBUTE.contains(INJECTED_MARK));
-        assert_eq!(INJECTED_MARK, "/*thrust-injected*/");
     }
 
     #[test]
