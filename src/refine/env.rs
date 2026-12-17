@@ -681,6 +681,9 @@ pub struct Env<T> {
     /// The enum places of the body's locals to expand; any other enum place of a local is bound
     /// to its value as one variable.
     enum_places_to_expand: EnumPlacesToExpand,
+    /// The opaque resolution of each type parameter, by its forall sort, that a dropped value of
+    /// the parameter assumes ([`rty::Type::resolution`]).
+    param_resolutions: HashMap<chc::ForallSortIdx, chc::Pred>,
 }
 
 impl<T> rty::ClauseScope for Env<T>
@@ -780,7 +783,13 @@ where
                 .unwrap_or(2),
             enum_values: HashSet::new(),
             enum_places_to_expand: EnumPlacesToExpand::new(),
+            param_resolutions: HashMap::new(),
         }
+    }
+
+    /// Sets the opaque resolutions of type parameters that drops assume.
+    pub fn set_param_resolutions(&mut self, resolutions: HashMap<chc::ForallSortIdx, chc::Pred>) {
+        self.param_resolutions = resolutions;
     }
 
     /// Expands only the enum places in `places` of the locals bound from now on; any other enum
@@ -1701,7 +1710,9 @@ where
             mut formula,
         } = self.path_type(path);
         let mut fresh = |sort| chc::Term::var(existentials.push(sort).into());
-        formula.push_conj(ty.resolution(term, &self.enum_defs, &mut fresh));
+        let resolutions = &self.param_resolutions;
+        let params = |param: &rty::ParamType| resolutions.get(&param.forall_sort_index()).cloned();
+        formula.push_conj(ty.resolution(term, &self.enum_defs, &params, &mut fresh));
         Assumption::new(existentials, formula)
     }
 

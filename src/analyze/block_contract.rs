@@ -4,7 +4,8 @@
 //! The macro expands the block to `if verifying() { call of the copy } else { the block }`:
 //! `verifying()` returns `false` when the program runs and has the trusted contract
 //! `ensures(result)`, so the block runs in place and the analysis reads the call, as any call of
-//! a function with a contract. The copy is the block's text in a function nested at the block,
+//! a function with a contract, and not the block, which that contract rules out
+//! (`local_def::Analyzer::reachable_blocks`). The copy is the block's text in a function nested at the block,
 //! so a name in it means what it means in place, and a use of a variable of the host that is not
 //! a parameter is rustc's error E0434.
 //!

@@ -3868,13 +3868,25 @@ impl System {
     /// about predicate variables. A raw SMT-LIB2 body read off the source names none, since the
     /// variables are numbered by the analysis.
     pub fn pred_var_reach_of(&self, symbol: &UserDefinedPred) -> PredVarReach {
+        self.pred_var_reach_of_except(symbol, &HashSet::new())
+    }
+
+    /// [`System::pred_var_reach_of`], with the predicate variables in `defined_elsewhere` not
+    /// counted, as those that are self-defined are not.
+    pub fn pred_var_reach_of_except(
+        &self,
+        symbol: &UserDefinedPred,
+        defined_elsewhere: &HashSet<PredVarId>,
+    ) -> PredVarReach {
         let mut reach = PredVarReach::default();
         self.walk_definitions(symbol, |atom| match atom {
             None => reach.undefined = true,
             Some(Atom {
                 pred: Pred::Var(id),
                 ..
-            }) if !self.is_self_defined(*id) => reach.found = true,
+            }) if !self.is_self_defined(*id) && !defined_elsewhere.contains(id) => {
+                reach.found = true
+            }
             Some(_) => {}
         });
         reach

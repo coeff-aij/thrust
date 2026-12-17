@@ -14,7 +14,8 @@
 //! (see [`mod@crate::loop_label`]).
 //! That also extends the function's where clause with the `Model` predicates for every
 //! in-scope type parameter (and for `Self` when used), since each injected marker call
-//! instantiates a `Model`-bounded formula function with the host's own generics.
+//! instantiates a `Model`-bounded formula function with the host's own generics; a method of a
+//! trait impl, which cannot add a bound its trait lacks, gets none.
 //!
 //! A `thrust_macros::block_contract!(...)` in the body is expanded in place with the function it is
 //! copied into nested at it, which re-declares the host's generics, where clause and `Self` (see
@@ -38,6 +39,7 @@ use syn::{
 };
 
 use crate::formula_fn_lifting::EnclosingContext;
+use crate::scope_binders::Scope;
 use crate::{fn_outer_item::FnOuterItem, spec::FnItemWithSignature};
 
 pub fn expand(item: TokenStream) -> TokenStream {
@@ -285,14 +287,16 @@ impl VisitMut for SelfAssocResolver<'_> {
     }
 }
 
-/// Rewrites each spec macro in the body into its context-carrying counterpart and extends
-/// the where clause with the `Model` predicates those calls need. A body naming no spec
-/// macro — or a trait method that has no body at all — is left as it is.
+/// Rewrites each spec macro in the body into its context-carrying counterpart and, outside a
+/// trait impl, extends the where clause with the `Model` predicates those calls need. A body
+/// naming no spec macro — or a trait method that has no body at all — is left as it is.
 ///
-/// Outside a trait impl, the where clause also gets `<T as Model>::Ty: PartialEq` of each such
-/// `T`, which formulas no longer need (their `==` is `log_eq_args`): functions of
-/// `tests/rustc_coroutine` rely on it to call iterators whose impls still state that bound. A
-/// method of a trait impl cannot add a bound its trait lacks.
+/// The where clause also gets `<T as Model>::Ty: PartialEq` of each such `T`, which formulas no
+/// longer need (their `==` is `log_eq_args`): functions of `tests/rustc_coroutine` rely on it to
+/// call iterators whose impls still state that bound. A method of a trait impl cannot add a bound
+/// its trait lacks (rustc's E0276), so there a bound is either implied by the impl's own
+/// predicates already or an error: it gets none, and a formula that needs a `Model` bound the
+/// impl does not state fails at the formula, with rustc's E0277.
 fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
     let outer = match crate::extract_outer_context(func.attrs()) {
         Ok(outer) => outer,
@@ -306,6 +310,7 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
         outer: outer.as_ref(),
         injected: false,
         inherited_attrs: &inherited_attrs,
+        scope: Scope::of_fn(&host_sig),
     };
     if let Some(body) = func.block_mut() {
         injector.visit_block_mut(body);
@@ -322,10 +327,11 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
     // type, whose `Model` the impl's own predicates give: a `Self: Model` here would shadow the
     // `Model` impl, so that `<Self as Model>::Ty` no longer normalizes in the function and its
     // formulas read `Self` at a sort of its own.
-    let mut predicates = type_lowering.model_where_predicates();
     let in_trait_impl =
         matches!(&outer, Some(FnOuterItem::ItemImpl(item_impl)) if item_impl.trait_.is_some());
+    let mut predicates = Vec::new();
     if !in_trait_impl {
+        predicates = type_lowering.model_where_predicates();
         let model_eq = crate::formula_fn_type_lowering::model_partial_eq_predicates(&predicates);
         predicates.extend(model_eq);
     }
@@ -350,6 +356,7 @@ pub(crate) fn inject_into_expr(sig: &Signature, outer: Option<&FnOuterItem>, exp
         outer,
         injected: false,
         inherited_attrs: &[],
+        scope: Scope::default(),
     };
     injector.visit_expr_mut(expr);
 }
@@ -361,6 +368,8 @@ struct ContextInjector<'a> {
     /// The host's attributes that the functions its `block_contract!` blocks are copied into
     /// carry too.
     inherited_attrs: &'a [syn::Attribute],
+    /// The declarations in scope where the walk is, which give the binders a formula leaves out.
+    scope: Scope,
 }
 
 impl ContextInjector<'_> {
@@ -411,6 +420,77 @@ impl VisitMut for ContextInjector<'_> {
             return;
         }
         syn::visit_mut::visit_item_fn_mut(self, item);
+    }
+
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        self.scope.enter();
+        syn::visit_mut::visit_block_mut(self, block);
+        self.scope.leave();
+    }
+
+    fn visit_local_mut(&mut self, local: &mut syn::Local) {
+        let declared = local.clone();
+        syn::visit_mut::visit_local_mut(self, local);
+        self.scope.declare_local(&declared);
+    }
+
+    fn visit_expr_closure_mut(&mut self, closure: &mut syn::ExprClosure) {
+        self.scope.enter();
+        for input in &closure.inputs {
+            self.scope.declare_pat(input, None);
+        }
+        self.visit_expr_mut(&mut closure.body);
+        self.scope.leave();
+    }
+
+    fn visit_arm_mut(&mut self, arm: &mut syn::Arm) {
+        self.scope.enter();
+        self.scope.declare_pat(&arm.pat, None);
+        syn::visit_mut::visit_arm_mut(self, arm);
+        self.scope.leave();
+    }
+
+    /// The names an `if let` or `while let` binds are in scope in its body only.
+    fn visit_expr_if_mut(&mut self, expr_if: &mut syn::ExprIf) {
+        self.scope.enter();
+        self.visit_expr_mut(&mut expr_if.cond);
+        self.visit_block_mut(&mut expr_if.then_branch);
+        self.scope.leave();
+        if let Some((_, else_branch)) = &mut expr_if.else_branch {
+            self.visit_expr_mut(else_branch);
+        }
+    }
+
+    fn visit_expr_while_mut(&mut self, expr_while: &mut syn::ExprWhile) {
+        self.scope.enter();
+        self.visit_expr_mut(&mut expr_while.cond);
+        self.visit_block_mut(&mut expr_while.body);
+        self.scope.leave();
+    }
+
+    fn visit_expr_let_mut(&mut self, expr_let: &mut syn::ExprLet) {
+        self.visit_expr_mut(&mut expr_let.expr);
+        self.scope.declare_pat(&expr_let.pat, None);
+    }
+
+    fn visit_expr_for_loop_mut(&mut self, for_loop: &mut syn::ExprForLoop) {
+        self.visit_expr_mut(&mut for_loop.expr);
+        self.scope.enter();
+        self.scope.declare_pat(&for_loop.pat, None);
+        self.visit_block_mut(&mut for_loop.body);
+        self.scope.leave();
+    }
+
+    /// An item declared in the body sees none of the body's variables; a function sees its own
+    /// parameters.
+    fn visit_item_mut(&mut self, item: &mut syn::Item) {
+        let own = match item {
+            syn::Item::Fn(item_fn) => Scope::of_fn(&item_fn.sig),
+            _ => Scope::default(),
+        };
+        let outer = std::mem::replace(&mut self.scope, own);
+        syn::visit_mut::visit_item_mut(self, item);
+        self.scope = outer;
     }
 
     fn visit_stmt_mut(&mut self, stmt: &mut syn::Stmt) {
@@ -476,6 +556,16 @@ impl VisitMut for ContextInjector<'_> {
             crate::loop_label::replace_with_error(mac, reference.span, &message);
             return;
         }
+        if let Some(entry_values) = fills_binders(&mac.path) {
+            match self.scope.fill_binders(mac.tokens.clone(), entry_values) {
+                Ok(tokens) => mac.tokens = tokens,
+                Err(e) => {
+                    let message = e.to_string();
+                    crate::loop_label::replace_with_error(mac, e.span(), &message);
+                    return;
+                }
+            }
+        }
         self.injected = true;
         mac.tokens = self.inject_context(&mac.tokens);
         mac.path = with_context;
@@ -486,6 +576,18 @@ impl VisitMut for ContextInjector<'_> {
 fn is_extracted_block_attr(attr: &syn::Attribute) -> bool {
     let expected: syn::Path = syn::parse_quote!(thrust::extracted_block);
     attr.path() == &expected
+}
+
+/// For a formula macro whose binders [`Scope::fill_binders`] fills, whether it reads parameters'
+/// entry values (`old!(x)`); `None` for any other macro.
+fn fills_binders(path: &syn::Path) -> Option<bool> {
+    let name = path.segments.last()?.ident.to_string();
+    match crate::invariant::Marker::of_macro(&name)
+        .or_else(|| crate::invariant::Marker::statement_of_macro(&name))
+    {
+        Some(marker) => Some(marker.reads_entry_values()),
+        None => matches!(name.as_str(), "ghost" | "choose").then_some(false),
+    }
 }
 
 fn is_use_lemma(path: &syn::Path) -> bool {

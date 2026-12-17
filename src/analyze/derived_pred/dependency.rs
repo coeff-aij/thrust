@@ -76,12 +76,9 @@ pub fn contract_fns(tcx: TyCtxt<'_>, owner: LocalDefId) -> Vec<DefId> {
     let Some(body) = tcx.hir_maybe_body_owned_by(owner) else {
         return Vec::new();
     };
-    let rustc_hir::ExprKind::Block(block, _) = body.value.kind else {
-        return Vec::new();
-    };
     let typeck = tcx.typeck(owner);
     let mut fns = Vec::new();
-    for stmt in block.stmts {
+    for stmt in analyze::contract_stmts(body.value) {
         let marked = tcx
             .hir_attrs(stmt.hir_id)
             .iter()
@@ -89,6 +86,13 @@ pub fn contract_fns(tcx: TyCtxt<'_>, owner: LocalDefId) -> Vec<DefId> {
         let rustc_hir::StmtKind::Semi(expr) = stmt.kind else {
             continue;
         };
+        if let (true, Some(clause)) = (marked, analyze::inferred_clause_closure(expr)) {
+            let rustc_hir::ExprKind::Closure(closure) = clause.kind else {
+                unreachable!("`inferred_clause_closure` gives a closure");
+            };
+            fns.push(closure.def_id.to_def_id());
+            continue;
+        }
         let rustc_hir::ExprKind::Path(qpath) = &expr.kind else {
             continue;
         };

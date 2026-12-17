@@ -400,13 +400,9 @@ impl System {
             return Err(NotHorn::RecursiveDefinition);
         }
         let occurrences = self.occurrences(&definitions);
-        // a goal the pruning leaves out of every query that holds it is no part
-        let derivable: HashSet<ClauseId> = super::prune::derivable_clause_ids(self)
-            .into_iter()
-            .collect();
         let mut goals = Vec::new();
         for (id, clause) in self.clauses.iter_enumerated() {
-            if !occurrences.contains_key(&id) || !derivable.contains(&id) {
+            if !occurrences.contains_key(&id) {
                 continue;
             }
             if definitions.clause_heads(id, clause)?.constraint {
@@ -552,17 +548,13 @@ mod tests {
         let mut system = System::default();
         let [p, q] = [(); 2].map(|()| system.new_pred_var(vec![], DebugInfo::default()));
         let negated = Formula::Atom(atom(q)).not();
-        // `p` is derived, so that the goal is not one the pruning leaves out
-        let base = system
-            .push_clause(clause(atom(p), vec![], Formula::top()))
-            .unwrap();
         let c0 = system
             .push_clause(clause(Atom::bottom(), vec![atom(p)], negated))
             .unwrap();
         let c1 = system
             .push_clause(clause(Atom::bottom(), vec![atom(q)], Formula::top()))
             .unwrap();
-        assert_eq!(system.goal_cones().unwrap(), vec![vec![base, c0, c1]]);
+        assert_eq!(system.goal_cones().unwrap(), vec![vec![c0, c1]]);
     }
 
     #[test]

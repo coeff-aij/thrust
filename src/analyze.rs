@@ -95,6 +95,63 @@ fn fn_operand<'tcx>(
     }))
 }
 
+/// The statements of a body that may carry a contract marker: those of its block, and those of
+/// the labelled block its block ends with, where the clauses of a `closure!` contract that
+/// leaves the closure's types to inference sit (`thrust-macros/src/closure.rs`,
+/// `append_dead_clauses`).
+pub fn contract_stmts<'tcx>(
+    body: &'tcx rustc_hir::Expr<'tcx>,
+) -> impl Iterator<Item = &'tcx rustc_hir::Stmt<'tcx>> {
+    let rustc_hir::ExprKind::Block(block, _) = body.kind else {
+        return [].iter().chain([].iter());
+    };
+    let labelled = match block.expr.map(|tail| tail.kind) {
+        Some(rustc_hir::ExprKind::Block(inner, Some(_))) => inner.stmts,
+        _ => &[],
+    };
+    block.stmts.iter().chain(labelled.iter())
+}
+
+/// The clause closure of a `closure!` contract that leaves the closure's types to inference:
+/// the last argument of the helper call the marked statement is
+/// (`thrust-macros/src/closure.rs`, `inferred_clauses`).
+pub fn inferred_clause_closure<'tcx>(
+    expr: &'tcx rustc_hir::Expr<'tcx>,
+) -> Option<&'tcx rustc_hir::Expr<'tcx>> {
+    let rustc_hir::ExprKind::Call(_, [.., clause]) = expr.kind else {
+        return None;
+    };
+    matches!(clause.kind, rustc_hir::ExprKind::Closure(_)).then_some(clause)
+}
+
+/// The MIR of `local_def_id`, with the body of a formula closure (the clause of a `closure!`
+/// contract that leaves the closure's types to inference) replaced by `unreachable`. Such a
+/// closure is read from its HIR ([`annot_fn`]) and never runs, but rustc borrow checks it together
+/// with the function it is written in, where a formula function's own borrow check is skipped
+/// ([`mir_borrowck_skip_formula_fn`]). Creusot empties its specification closures the same way
+/// (`creusot/src/cleanup_spec_closures.rs`).
+pub fn mir_built_erase_formula_closure(
+    tcx: rustc_middle::ty::TyCtxt<'_>,
+    local_def_id: LocalDefId,
+) -> &rustc_data_structures::steal::Steal<mir::Body<'_>> {
+    let built = (rustc_interface::DEFAULT_QUERY_PROVIDERS.queries.mir_built)(tcx, local_def_id);
+    let def_id = local_def_id.to_def_id();
+    if !tcx.is_closure_like(def_id)
+        || !analyze::annot::has_thrust_attr(tcx, def_id, &analyze::annot::formula_fn_path())
+    {
+        return built;
+    }
+    let mut body = built.steal();
+    let unreachable = mir::Terminator {
+        source_info: mir::SourceInfo::outermost(body.span),
+        kind: mir::TerminatorKind::Unreachable,
+    };
+    let mut blocks = rustc_index::IndexVec::new();
+    blocks.push(mir::BasicBlockData::new(Some(unreachable), false));
+    *body.basic_blocks_mut() = blocks;
+    tcx.alloc_steal_mir(body)
+}
+
 pub fn mir_borrowck_skip_formula_fn(
     tcx: rustc_middle::ty::TyCtxt<'_>,
     local_def_id: rustc_span::def_id::LocalDefId,
@@ -2505,9 +2562,13 @@ impl<'tcx> Analyzer<'tcx> {
         let analyze_body = may_analyze_body
             && (!is_generic
                 || self.per_instance_too.contains(&def_id)
-                || ((has_fn_mut_closure(generic_args) || fn_mut_bounded)
-                    && !self.reuse_fn_mut_generic(def_id, &expected, generic_args, caller_def_id))
-                || self.may_have_pred_var(&expected, generic_args, caller_def_id)
+                || self.needs_body_at_instance(
+                    def_id,
+                    &expected,
+                    generic_args,
+                    caller_def_id,
+                    fn_mut_bounded,
+                )
                 || narrower_spec);
         if is_generic && !analyze_body {
             self.reused_generic_instances
@@ -2620,6 +2681,25 @@ impl<'tcx> Analyzer<'tcx> {
         self.concrete_instances.borrow().contains(&local_def_id)
     }
 
+    /// Whether the instance of the generic `def_id` at `generic_args` is analyzed at its own
+    /// type arguments rather than using `expected`, its contract as instantiated. An instance at
+    /// an `FnMut` closure, or of an `FnMut`-bounded def, is not when it reuses the generic
+    /// analysis ([`Analyzer::reuse_fn_mut_generic`]), which allows unknowns of the closures'
+    /// inferred contracts; any other instance is when its contract may name an unknown.
+    fn needs_body_at_instance(
+        &mut self,
+        def_id: DefId,
+        expected: &rty::RefinedType,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        fn_mut_bounded: bool,
+    ) -> bool {
+        if has_fn_mut_closure(generic_args) || fn_mut_bounded {
+            return !self.reuse_fn_mut_generic(def_id, expected, generic_args, caller_def_id);
+        }
+        self.may_have_pred_var(expected, generic_args, caller_def_id)
+    }
+
     /// Whether a refinement in `rty`, a contract at `generic_args` made from `caller_def_id`,
     /// may name a predicate variable: directly, through the definition of a user-defined
     /// predicate it calls, or through a predicate instance not defined yet. Such an instance's
@@ -2631,7 +2711,19 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
     ) -> bool {
-        let reach = self.pred_var_reach(rty);
+        self.may_have_pred_var_except(rty, generic_args, caller_def_id, &HashSet::new())
+    }
+
+    /// [`Analyzer::may_have_pred_var`], with the predicate variables in `defined_elsewhere` not
+    /// counted.
+    fn may_have_pred_var_except(
+        &self,
+        rty: &rty::RefinedType,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        defined_elsewhere: &HashSet<chc::PredVarId>,
+    ) -> bool {
+        let reach = self.pred_var_reach_except(rty, defined_elsewhere);
         if reach.found {
             return true;
         }
@@ -2652,20 +2744,38 @@ impl<'tcx> Analyzer<'tcx> {
                 ) else {
                     return true;
                 };
-                let reach =
-                    self.pred_var_reach(&rty::RefinedType::<rty::Closed>::unrefined(fn_ty.into()));
+                let reach = self.pred_var_reach_except(
+                    &rty::RefinedType::<rty::Closed>::unrefined(fn_ty.into()),
+                    defined_elsewhere,
+                );
                 reach.found || reach.undefined
             })
         })
     }
 
     fn pred_var_reach<FV>(&self, rty: &rty::RefinedType<FV>) -> chc::PredVarReach {
+        self.pred_var_reach_except(rty, &HashSet::new())
+    }
+
+    /// [`Analyzer::pred_var_reach`], with the predicate variables in `defined_elsewhere` not
+    /// counted.
+    fn pred_var_reach_except<FV>(
+        &self,
+        rty: &rty::RefinedType<FV>,
+        defined_elsewhere: &HashSet<chc::PredVarId>,
+    ) -> chc::PredVarReach {
         let system = self.system.borrow();
         let mut reach = chc::PredVarReach::default();
         rty.any_pred(&mut |pred| {
             match pred {
-                chc::Pred::Var(id) if !system.is_self_defined(*id) => reach.found = true,
-                chc::Pred::UserDefined(p) => reach.join(system.pred_var_reach_of(p)),
+                chc::Pred::Var(id)
+                    if !system.is_self_defined(*id) && !defined_elsewhere.contains(id) =>
+                {
+                    reach.found = true
+                }
+                chc::Pred::UserDefined(p) => {
+                    reach.join(system.pred_var_reach_of_except(p, defined_elsewhere))
+                }
                 _ => {}
             }
             reach.found
@@ -3516,10 +3626,7 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let body = self.tcx.hir_maybe_body_owned_by(local_def_id)?;
 
-        let rustc_hir::ExprKind::Block(block, _) = body.value.kind else {
-            return None;
-        };
-        for stmt in block.stmts {
+        for stmt in contract_stmts(body.value) {
             if self
                 .tcx
                 .hir_attrs(stmt.hir_id)
@@ -3535,6 +3642,14 @@ impl<'tcx> Analyzer<'tcx> {
                 );
                 continue;
             };
+            let typeck = self.tcx.typeck(local_def_id);
+            if let Some(clause) = inferred_clause_closure(expr) {
+                let mir_ty::TyKind::Closure(def_id, args) = *typeck.node_type(clause.hir_id).kind()
+                else {
+                    unreachable!("a closure expression has a closure type");
+                };
+                return Some((def_id, args));
+            }
             let rustc_hir::ExprKind::Path(qpath) = expr.kind else {
                 self.tcx.dcx().span_err(
                     expr.span,
@@ -3542,7 +3657,6 @@ impl<'tcx> Analyzer<'tcx> {
                 );
                 continue;
             };
-            let typeck = self.tcx.typeck(local_def_id);
             let rustc_hir::def::Res::Def(_, def_id) = typeck.qpath_res(&qpath, expr.hir_id) else {
                 self.tcx.dcx().span_err(
                     expr.span,
@@ -3630,6 +3744,19 @@ impl<'tcx> Analyzer<'tcx> {
         let mut analyzer = self.local_def_analyzer(spec);
         analyzer.owner_fn_id(caller_def_id).generic_args(args);
         analyzer.ensures_final_invariant(idx)
+    }
+
+    /// The type invariants the contract of the non-generic `local_def_id` requires of its
+    /// parameters ([`local_def::Analyzer::required_type_invariants`]).
+    pub fn required_type_invariants(
+        &mut self,
+        local_def_id: LocalDefId,
+    ) -> Vec<(
+        rty::FunctionParamIdx,
+        rty::Refinement<rty::FunctionParamIdx>,
+    )> {
+        self.local_def_analyzer(local_def_id)
+            .required_type_invariants()
     }
 
     /// The defs whose expected types give the contract of `def_id`: itself, or the extern specs

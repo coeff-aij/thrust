@@ -68,7 +68,6 @@ where
 }
 
 #[context]
-#[thrust::callable]
 fn advance_three() {
     let mut r = 0..10i64;
     let res = advance_by(&mut r, 3);

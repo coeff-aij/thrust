@@ -861,6 +861,44 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// precondition, D57) get none, and a type parameter, whose
     /// `Invariant` impl does not resolve, has none.
     fn conjoin_type_invariants(&mut self, sig: mir_ty::FnSig<'tcx>, fn_ty: &mut rty::FunctionType) {
+        let (requires, ensures) = self.type_invariant_conjuncts(sig);
+        for (idx, formula) in requires {
+            fn_ty.params[idx].extend_refinement(formula);
+        }
+        for formula in ensures {
+            fn_ty.ret.extend_refinement(formula);
+        }
+    }
+
+    /// The type invariants this def's contract requires of its parameters
+    /// ([`Self::conjoin_type_invariants`]), each with the parameter whose refinement it extends:
+    /// what a written `requires(true)` gives the body besides `true`.
+    pub fn required_type_invariants(
+        &self,
+    ) -> Vec<(
+        rty::FunctionParamIdx,
+        rty::Refinement<rty::FunctionParamIdx>,
+    )> {
+        let sig = self
+            .ctx
+            .fn_sig_with_body(self.local_def_id.to_def_id(), &self.body);
+        self.type_invariant_conjuncts(sig).0
+    }
+
+    /// The conjuncts [`Self::conjoin_type_invariants`] adds: those the parameters' refinements
+    /// require, each with the parameter it refines (the last one, which may name the others), and
+    /// those the result's ensures.
+    #[allow(clippy::type_complexity)]
+    fn type_invariant_conjuncts(
+        &self,
+        sig: mir_ty::FnSig<'tcx>,
+    ) -> (
+        Vec<(
+            rty::FunctionParamIdx,
+            rty::Refinement<rty::FunctionParamIdx>,
+        )>,
+        Vec<rty::Refinement<rty::FunctionParamIdx>>,
+    ) {
         let last = sig.inputs().len().wrapping_sub(1);
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
@@ -897,19 +935,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             };
             let atom = type_invariant_atom(&pred, term);
             if site.is_required() {
-                requires.push(atom);
+                requires.push((rty::FunctionParamIdx::from_usize(last), atom.into()));
             } else {
-                ensures.push(atom);
+                ensures.push(atom.into());
             }
         }
-        if let Some(last_idx) = fn_ty.params.last_index() {
-            for formula in requires {
-                fn_ty.params[last_idx].extend_refinement(formula.into());
-            }
-        }
-        for formula in ensures {
-            fn_ty.ret.extend_refinement(formula.into());
-        }
+        (requires, ensures)
     }
 
     /// Whether the contract this def gives at its generic arguments ensures the type invariant of
@@ -2443,11 +2474,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut uninit = MaybeUninitializedPlaces::new(self.tcx, &self.body, move_data)
             .iterate_to_fixpoint(self.tcx, &self.body, None)
             .into_results_cursor(&self.body);
+        let resolved_at_drops = self
+            .ctx
+            .params_resolved_at_drops(&self.type_builder, &self.body.local_decls);
+        let holds_param_resolved_at_drops = |ty: mir_ty::Ty<'tcx>| {
+            ty.walk().any(|arg| {
+                matches!(arg.as_type().map(|ty| *ty.kind()),
+                    Some(mir_ty::TyKind::Param(param)) if resolved_at_drops.contains(&param))
+            })
+        };
         let mut moves = analyze::basic_block::MoveState {
             tcx: self.tcx,
             typing_env: self.analysis_key().typing_env(self.tcx),
             move_data,
             uninit: &mut uninit,
+            holds_param_resolved_at_drops: &holds_param_resolved_at_drops,
         };
 
         let mut builder = analyze::basic_block::DropPoints::builder(&self.body);
@@ -2609,10 +2650,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             mir::START_BLOCK,
             entry,
         );
+        let reachable = self.reachable_blocks();
         // Reverse postorder guarantees each block that inherits its precondition
         // is visited after the predecessor that lazily materialized its type.
         for (bb, data) in mir::traversal::reverse_postorder(&self.body) {
-            if data.is_cleanup {
+            if data.is_cleanup || !reachable.contains(&bb) {
                 continue;
             }
             let rty = self
@@ -2627,6 +2669,106 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .window_reads(self.window_reads.clone())
                 .run(&rty, expected_fn_ty);
         }
+    }
+
+    /// The blocks the body can reach when a switch on the `bool` result of a call takes only the
+    /// arm the callee's contract allows: a callee whose `ensures` fixes its result to one value
+    /// (`ensures(result)`), returning to a block that only switches on that result. Thrust does
+    /// not analyze the blocks it cannot reach, so the code under a branch a contract rules out
+    /// gives no constraint, as code under `if false` gives none after rustc's MIR simplification.
+    /// The contract is checked on the callee's body, or trusted.
+    fn reachable_blocks(&self) -> HashSet<BasicBlock> {
+        let mut ruled_out = HashSet::new();
+        for data in self.body.basic_blocks.iter() {
+            let mir::TerminatorKind::Call {
+                func,
+                destination,
+                target: Some(target),
+                ..
+            } = &data.terminator().kind
+            else {
+                continue;
+            };
+            let Some(result) = func
+                .const_fn_def()
+                .and_then(|(callee, _)| self.fixed_bool_result(callee))
+            else {
+                continue;
+            };
+            let Some(switch) = self.switch_on(*target, destination.local) else {
+                continue;
+            };
+            let taken = switch.target_for_value(u128::from(result));
+            ruled_out.extend(
+                switch
+                    .all_targets()
+                    .iter()
+                    .filter(|arm| **arm != taken)
+                    .map(|arm| (*target, *arm)),
+            );
+        }
+        let mut reachable = HashSet::new();
+        let mut pending = vec![mir::START_BLOCK];
+        while let Some(bb) = pending.pop() {
+            if !reachable.insert(bb) {
+                continue;
+            }
+            let successors = self.body.basic_blocks[bb].terminator().successors();
+            pending.extend(successors.filter(|succ| !ruled_out.contains(&(bb, *succ))));
+        }
+        reachable
+    }
+
+    /// The targets of `bb`'s switch on `local`, when `bb` is reached only from the call that
+    /// writes `local` (its one predecessor) and does nothing else to `local` before switching.
+    fn switch_on(&self, bb: BasicBlock, local: Local) -> Option<&mir::SwitchTargets> {
+        if self.body.basic_blocks.predecessors()[bb].len() != 1 {
+            return None;
+        }
+        let data = &self.body.basic_blocks[bb];
+        let writes_local = data.statements.iter().any(|statement| {
+            !matches!(
+                statement.kind,
+                mir::StatementKind::StorageLive(_)
+                    | mir::StatementKind::StorageDead(_)
+                    | mir::StatementKind::Nop
+            ) && statement_mentions(statement, local)
+        });
+        let mir::TerminatorKind::SwitchInt { discr, targets } = &data.terminator().kind else {
+            return None;
+        };
+        let on_local = discr.place().and_then(|place| place.as_local()) == Some(local);
+        (on_local && !writes_local).then_some(targets)
+    }
+
+    /// The value `callee`'s contract fixes its `bool` result to: an equation of the result with
+    /// `true` or `false` at the top level of its `ensures`.
+    fn fixed_bool_result(&self, callee: DefId) -> Option<bool> {
+        let fn_ty = self.ctx.concrete_def_ty(callee)?.ty.as_function()?;
+        if !matches!(fn_ty.ret.ty, rty::Type::Bool) {
+            return None;
+        }
+        let body = &fn_ty.ret.refinement.body;
+        let value = chc::Term::var(rty::RefinedTypeVar::Value);
+        let fixed = |atom: &chc::Atom<rty::RefinedTypeVar<rty::FunctionParamIdx>>| {
+            if atom.guard.is_some() || atom.pred != chc::Pred::Known(chc::KnownPred::EQUAL) {
+                return None;
+            }
+            match atom.args.as_slice() {
+                [v, chc::Term::Bool(b)] | [chc::Term::Bool(b), v] if *v == value => Some(*b),
+                _ => None,
+            }
+        };
+        let conjuncts = match &body.formula {
+            chc::Formula::And(conjuncts) => conjuncts.iter().collect(),
+            formula => vec![formula],
+        };
+        body.atoms.iter().find_map(fixed).or_else(|| {
+            conjuncts.into_iter().find_map(|formula| match formula {
+                chc::Formula::Atom(atom) => fixed(atom),
+                _ => None,
+            })
+        })
     }
 
     fn elaborate_mut_params(&self, fn_ty: &mut rty::FunctionType) {
@@ -3504,3 +3646,23 @@ type FnItems<'tcx> = (
     Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>,
     Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>,
 );
+
+/// Whether `statement` reads or writes `local`.
+fn statement_mentions(statement: &mir::Statement<'_>, local: Local) -> bool {
+    use rustc_middle::mir::visit::{PlaceContext, Visitor};
+    struct Finder {
+        local: Local,
+        found: bool,
+    }
+    impl<'tcx> Visitor<'tcx> for Finder {
+        fn visit_local(&mut self, local: Local, _: PlaceContext, _: mir::Location) {
+            self.found |= local == self.local;
+        }
+    }
+    let mut finder = Finder {
+        local,
+        found: false,
+    };
+    finder.visit_statement(statement, mir::Location::START);
+    finder.found
+}
