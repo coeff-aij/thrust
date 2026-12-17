@@ -13,16 +13,14 @@ fn g<T>(t: T, a: &mut i64) -> i64 {
     let p = (t, a);
     call(
         1,
-        thrust_macros::closure!(
-            captures(p: (T, i64)), //~ ERROR: this `FnOnce` closure holds `p` at type `(T, &mut i64)`, which `captures` restates at another type (only shared references and boxes may differ)
-            requires(true),
-            ensures(true),
-            move |x: i64| -> i64 {
-                let q = p;
-                *q.1 += x;
-                x
-            },
-        ),
+        #[thrust_macros::captures(p: (T, i64))] //~ ERROR: this `FnOnce` closure holds `p` at type `(T, &mut i64)`, which `captures` restates at another type (only shared references and boxes may differ)
+        #[requires(true)]
+        #[ensures(true)]
+        move |x: i64| -> i64 {
+            let q = p;
+            *q.1 += x;
+            x
+        },
     )
 }
 

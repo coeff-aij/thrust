@@ -1,7 +1,6 @@
 //@compile-flags: -C debug-assertions=off
 // A parameter without a type is refused: a type parameter without bounds would give the copy a
 // blanket impl's method that the inherent method of the same name shadows in place.
-use thrust_macros::block_contract;
 trait K {
     fn k(&self) -> i64 {
         2
@@ -16,11 +15,9 @@ impl S {
 }
 fn main() {
     let s = S;
-    let y = block_contract!(
-        |s| -> i64 //~ ERROR: a parameter has its variable's type written
-        requires(true),
-        ensures(result == 2),
-        { s.k() }
-    );
+    let y =
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == 2)]
+        thrust_macros::block_contract!(|s| -> i64 { s.k() }); //~ ERROR: a parameter has its variable's type written
     assert!(y == 2);
 }
