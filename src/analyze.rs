@@ -454,6 +454,28 @@ struct GenericDefTy<'tcx> {
     local_def_id: LocalDefId,
     cache: Rc<RefCell<HashMap<InstantiationKey<'tcx>, rty::RefinedType>>>,
     rty: Option<rty::RefinedType>,
+    // The target's generic arguments at the spec's own tail call, as in `DeferredDefTy` (`None`
+    // when this def is registered under its own def_id).
+    target_args: Option<mir_ty::GenericArgsRef<'tcx>>,
+}
+
+impl<'tcx> GenericDefTy<'tcx> {
+    /// The arguments its spec is read at for a call of the target at `call_args`: the spec's own
+    /// parameters bound by its tail call, so that a parameter is found by the target parameter
+    /// it is passed as, not by its position (a lifetime of the target's impl is no generic of a
+    /// free-function spec when only its parameter types name it). A def registered under its
+    /// own def_id, or a spec its tail call does not bind, is read at `call_args`.
+    fn spec_args(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        call_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> mir_ty::GenericArgsRef<'tcx> {
+        self.target_args
+            .and_then(|target_args| {
+                extern_spec::bind_spec_args(tcx, self.local_def_id, target_args, call_args)
+            })
+            .unwrap_or(call_args)
+    }
 }
 
 // TODO: key this on the callee and its arguments alone, once analyzing a body no longer
@@ -1746,6 +1768,7 @@ impl<'tcx> Analyzer<'tcx> {
         &mut self,
         target_def_id: DefId,
         local_def_id: LocalDefId,
+        target_args: Option<mir_ty::GenericArgsRef<'tcx>>,
         rty: Option<rty::RefinedType>,
     ) {
         tracing::info!(?target_def_id, ?local_def_id, ?rty, "register_generic_def");
@@ -1756,6 +1779,7 @@ impl<'tcx> Analyzer<'tcx> {
                 rty,
                 local_def_id,
                 cache: Rc::new(RefCell::new(HashMap::new())),
+                target_args,
             }),
         );
     }
@@ -2546,7 +2570,9 @@ impl<'tcx> Analyzer<'tcx> {
         let call_args = generic_args;
 
         let is_generic = matches!(self.defs.get(&def_id)?, DefTy::Generic(_));
-        let (local_def_id, instantiated_ty_cache, deferred_ty_mode, generic_args) =
+        // `generic_args` keys the instance; `spec_args` are the arguments the def carrying the
+        // contract is read at (a generic def's extern spec binds the call's by its tail call).
+        let (local_def_id, instantiated_ty_cache, deferred_ty_mode, generic_args, spec_args) =
             match self.defs.get(&def_id)? {
                 DefTy::Concrete(rty, _) => {
                     let mut def_ty = rty.clone();
@@ -2578,6 +2604,7 @@ impl<'tcx> Analyzer<'tcx> {
                         def_id != caller_def_id && generic.local_def_id.to_def_id() == def_id
                     }),
                     generic_args,
+                    generic.spec_args(self.tcx, generic_args),
                 ),
                 DefTy::Deferred(specs) => {
                     let (spec, generic_args) = specs.iter().find_map(|spec| {
@@ -2591,6 +2618,7 @@ impl<'tcx> Analyzer<'tcx> {
                         Rc::clone(&spec.cache),
                         Some(spec.mode),
                         generic_args,
+                        generic_args,
                     )
                 }
             };
@@ -2603,7 +2631,7 @@ impl<'tcx> Analyzer<'tcx> {
         let body_unanalyzed = !deferred_ty_mode.is_some_and(|mode| mode.should_analyze())
             || (is_generic && !self.per_instance_too.contains(&def_id));
         if def_use.runs_body(self.tcx, def_id) && body_unanalyzed {
-            self.stop_promised_invariant(def_id, local_def_id, generic_args, caller_def_id);
+            self.stop_promised_invariant(def_id, call_args, local_def_id, spec_args, caller_def_id);
         }
         if let Some(rty) = instantiated_ty_cache.borrow().get(&key) {
             return Some(rty.clone());
@@ -2611,9 +2639,7 @@ impl<'tcx> Analyzer<'tcx> {
 
         let expected = {
             let mut analyzer = self.local_def_analyzer(local_def_id);
-            analyzer
-                .owner_fn_id(caller_def_id)
-                .generic_args(generic_args);
+            analyzer.owner_fn_id(caller_def_id).generic_args(spec_args);
             analyzer.expected_ty()
         };
         instantiated_ty_cache
@@ -3898,7 +3924,10 @@ impl<'tcx> Analyzer<'tcx> {
         idx: usize,
     ) -> bool {
         let spec = match self.defs.get(&def_id) {
-            Some(DefTy::Generic(generic)) => Some((generic.local_def_id, generic_args)),
+            Some(DefTy::Generic(generic)) => Some((
+                generic.local_def_id,
+                generic.spec_args(self.tcx, generic_args),
+            )),
             Some(DefTy::Deferred(specs)) => specs.iter().find_map(|spec| {
                 Some((
                     spec.local_def_id,
