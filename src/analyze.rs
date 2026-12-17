@@ -1971,10 +1971,18 @@ impl<'tcx> Analyzer<'tcx> {
             return pred.clone();
         }
         self.refuse_growing_instance(def_id, generic_args);
+        // Numbered among the predicate's own instances, so that the name does not change with
+        // the instances of other predicates.
+        let earlier_instances = self
+            .predicate_instances
+            .borrow()
+            .keys()
+            .filter(|(instance_of, ..)| *instance_of == def_id)
+            .count();
         let pred = chc::UserDefinedPred::new(format!(
             "{}_{}",
             refine::user_defined_pred(self.tcx, def_id),
-            self.predicate_instances.borrow().len(),
+            earlier_instances,
         ))
         .named(self.tcx.def_path_str(def_id));
         self.predicate_instances

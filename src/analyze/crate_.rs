@@ -92,14 +92,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // Prioritize trait method specs so that they are always available when refining trait impl
         // functions; see the partialeq_impl.rs case.
         let mut keys = self.tcx.mir_keys(()).clone();
-        // Refinement order decides how predicate variables are numbered, so collect these
-        // in the order `mir_keys` yields them rather than in a hash order.
+        // Refinement order decides the order of the unknowns and the forall sorts, so these are
+        // collected, and the keys left, in the order `mir_keys` yields them: a swap removal would
+        // move the last item, from the injected `std.rs`, into each hole.
         let mut trait_method_spec_keys = Vec::new();
         let mut impl_methods_with_own_contract = Vec::new();
         let mut local_spec_targets = Vec::new();
         for local_def_id in self.tcx.mir_keys(()) {
             if !self.tcx.def_kind(*local_def_id).is_fn_like() {
-                keys.swap_remove(local_def_id);
+                keys.shift_remove(local_def_id);
                 continue;
             }
             self.ctx.collect_lemma_variant(*local_def_id);
@@ -113,7 +114,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             analyze::local_def::UNREACHABLE_WITH_CONTRACT_ERROR,
                         );
                     }
-                    keys.swap_remove(&local_target_def_id);
+                    keys.shift_remove(&local_target_def_id);
                     if analyze::is_trait_impl_method(self.tcx, target_def_id) {
                         impl_methods_with_own_contract.push(target_def_id);
                     }
@@ -136,7 +137,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     rustc_hir::def::DefKind::AssocFn
                 ) {
                     trait_method_spec_keys.push(*local_def_id);
-                    keys.swap_remove(local_def_id);
+                    keys.shift_remove(local_def_id);
                 }
             }
             if analyzer.is_crate_destructor() {
@@ -175,7 +176,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.skip_analysis.insert(*local_def_id);
                 self.body_checks
                     .record(*local_def_id, analyze::BodyCheck::Specification);
-                keys.swap_remove(local_def_id);
+                keys.shift_remove(local_def_id);
             }
         }
         for def_id in impl_methods_with_own_contract {
