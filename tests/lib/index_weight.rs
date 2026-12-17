@@ -9,7 +9,7 @@ use crate::thrust_models;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Ghost};
 
-use super::index_count::{counted, distinct, every_index_occurs, l4_all, occ};
+use super::index_count::{distinct, l4_all, occ, occurs_once};
 use super::{IndexSeq, USize};
 
 /// The sum of the first `k` entries of `ts`.
@@ -186,18 +186,20 @@ pub fn weight_of_once<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, x
     }
 }
 
-/// Entries that hold every index below `b` once weigh, below `b`, the first `b` weights.
+/// `n` distinct indices below `n` weigh, below `b <= n`, the first `b` weights, as they hold each
+/// index below `n` once (`occurs_once`).
 #[lemma]
 #[thrust_macros::variant(b)]
-#[requires(forall(|x: USize| 0 <= x && x < b ==> occ::<S>(x, s, k) == 1))]
-#[ensures(weight_below::<S>(ts, s, k, b) == weight_first(ts, b))]
-pub fn weight_below_once<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usize) {
+#[requires(b <= n && distinct::<S>(s, n) && forall(|j: USize| 0 <= j && j < n ==> S::at(s, j) < n))]
+#[ensures(weight_below::<S>(ts, s, n, b) == weight_first(ts, b))]
+pub fn weight_below_once<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, n: usize, b: usize) {
     if b > 0 {
-        weight_below_once(ts, s, k, b - 1);
-        weight_l3(ts, s, k, b - 1);
-        weight_of_once(ts, s, k, b - 1);
+        weight_below_once(ts, s, n, b - 1);
+        weight_l3(ts, s, n, b - 1);
+        occurs_once(s, n, b - 1);
+        weight_of_once(ts, s, n, b - 1);
     } else {
-        weight_l0(ts, s, k, b);
+        weight_l0(ts, s, n, b);
     }
 }
 
@@ -208,9 +210,6 @@ pub fn weight_below_once<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize
 #[requires(forall(|j: USize| 0 <= j && j < n ==> S::at(s, j) < n))]
 #[ensures(weight_at::<S>(ts, s, n) == weight_first(ts, n))]
 pub fn weight_at_permutation<S: IndexSeq>(s: Ghost<S>, ts: Ghost<Seq<Int>>, n: usize) {
-    l4_all(s, n);
-    every_index_occurs(s, n, n);
-    counted(s, n);
     weight_below_once(ts, s, n, n);
     weight_all_below(ts, s, n, n);
 }

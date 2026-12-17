@@ -220,12 +220,16 @@ where
 }
 
 // `IndexSlice::invert_bijective_mapping` with its contract, which the case study proves of
-// rustc's body.
+// rustc's body: `order` is a permutation of `0..len`, its indices below the length and distinct
+// (the case study states distinctness by `index_logic`, which this probe's `Idx` does not have).
 #[thrust::trusted]
 #[context]
 #[requires(forall(|k: USize| 0 <= k && k <= (*order).len() ==> I::can_new(k)))]
 #[requires(forall(|k: USize, i: USize|
     0 <= k && k < (*order).len() && J::index_is((*order)[k], i) ==> i < (*order).len()))]
+#[requires(forall(|k: USize, k2: USize, i: USize|
+    0 <= k && k < k2 && k2 < (*order).len() && J::index_is((*order)[k], i)
+    ==> !J::index_is((*order)[k2], i)))]
 #[ensures(result.len() == (*order).len())]
 #[ensures(forall(|k: USize, i: USize|
     0 <= k && k < result.len() && I::index_is(result[k], i) ==> i < result.len()))]
