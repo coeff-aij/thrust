@@ -740,6 +740,10 @@ impl AbiAlign {
 
     #[inline]
     #[thrust_macros::ensures(result.abi.pow2 <= self.abi.pow2 && result.abi.pow2 <= other.abi.pow2)]
+    #[thrust_macros::ensures(
+        (other.abi.pow2 < self.abi.pow2 && result.abi == other.abi)
+        || (self.abi.pow2 <= other.abi.pow2 && result.abi == self.abi)
+    )]
     pub fn min(self, other: AbiAlign) -> AbiAlign {
         AbiAlign {
             abi: self.abi.min(other.abi),
