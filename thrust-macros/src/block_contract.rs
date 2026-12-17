@@ -292,17 +292,22 @@ fn contract_clause(attr: &syn::Attribute) -> Option<Clause> {
 }
 
 /// The names of the functions this crate's expansions extract, unique in the compilation.
-fn fresh_name() -> syn::Ident {
+fn fresh_name(location: proc_macro2::Span) -> syn::Ident {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    format_ident!("{COPY_NAME_PREFIX}{}", NEXT.fetch_add(1, Ordering::Relaxed))
+    let span = proc_macro2::Span::call_site().located_at(location);
+    format_ident!(
+        "{COPY_NAME_PREFIX}{}",
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        span = span
+    )
 }
 
 impl BlockContract {
     /// The result type as written, `()` when it is not.
     fn result_ty(&self) -> TokenStream {
         match &self.output {
-            syn::ReturnType::Default => quote!(()),
-            syn::ReturnType::Type(_, ty) => quote!(#ty),
+            syn::ReturnType::Default => quote_spanned!(self.span=> ()),
+            syn::ReturnType::Type(_, ty) => quote_spanned!(self.span=> #ty),
         }
     }
 
@@ -319,18 +324,18 @@ impl BlockContract {
         if self.in_place {
             return self.nested_in_place().into_token_stream();
         }
-        let name = fresh_name();
+        let name = fresh_name(self.span);
         let (copy, own_arguments) = match self.copy(&name, context, inherited) {
             Ok(copy) => copy,
             Err(e) => return e.to_compile_error(),
         };
-        let callee = quote!(#name::<#(#own_arguments),*>);
+        let callee = quote_spanned!(self.span=> #name::<#(#own_arguments),*>);
         let call = self.call(callee);
         let checks = self.type_checks();
         let result_ty = self.result_ty();
         let body = self.in_place_body();
-        let branch = generated_ident("__block_contract_branch");
-        let result = generated_ident("__block_contract_result");
+        let branch = generated_ident("__block_contract_branch", self.span);
+        let result = generated_ident("__block_contract_result", self.span);
         // resolved at this expansion (located at the call): Thrust takes the marker only from an
         // expansion of this crate, which the user's tokens, resolved where they are written,
         // cannot be
@@ -374,7 +379,7 @@ impl BlockContract {
     fn nested_in_place(&self) -> syn::Expr {
         let result_ty = self.result_ty();
         let body = self.in_place_body();
-        let result = generated_ident("__block_contract_result");
+        let result = generated_ident("__block_contract_result", self.span);
         syn::parse_quote!({
             let #result: #result_ty = #body;
             #result
@@ -396,15 +401,15 @@ impl BlockContract {
         let checks = self.params.iter().map(|Param { pat, ty }| {
             let ty = replace_idents(quote!(#ty), &own, &quote!(_));
             let name = &pat.ident;
-            let ty_of = generated_ident("__type");
+            let ty_of = generated_ident("__type", self.span);
             // the variable's type is inferred first: a written type in the same `let` would be
             // the expected type of the argument, which could then coerce (`&&i64` to `&i64`)
-            quote! {{
+            quote_spanned! {self.span=> {
                 let #ty_of = crate::thrust_models::__type_of(&#name);
                 let _: ::core::marker::PhantomData<#ty> = #ty_of;
             }}
         });
-        quote!(#(#checks)*)
+        quote_spanned!(self.span=> #(#checks)*)
     }
 
     /// The call of the copy `callee`: the variables by value, a `&mut` one reborrowed, and the
@@ -413,8 +418,8 @@ impl BlockContract {
         let arguments = self.params.iter().map(|param| {
             let name = &param.pat.ident;
             match param.is_mut_ref() {
-                true => quote!(&mut *#name),
-                false => quote!(#name),
+                true => quote_spanned!(self.span=> &mut *#name),
+                false => quote_spanned!(self.span=> #name),
             }
         });
         let in_out: Vec<&syn::Ident> = self
@@ -424,13 +429,13 @@ impl BlockContract {
             .map(|param| &param.pat.ident)
             .collect();
         if in_out.is_empty() {
-            return quote!(#callee(#(#arguments),*));
+            return quote_spanned!(self.span=> #callee(#(#arguments),*));
         }
         let finals: Vec<syn::Ident> = (0..in_out.len())
-            .map(|i| generated_ident(&format!("__block_contract_final_{i}")))
+            .map(|i| generated_ident(&format!("__block_contract_final_{i}"), self.span))
             .collect();
-        let result = generated_ident("__block_contract_result");
-        quote! {
+        let result = generated_ident("__block_contract_result", self.span);
+        quote_spanned! {self.span=>
             let (#result, #(#finals),*) = #callee(#(#arguments),*);
             #(#in_out = #finals;)*
             #result
@@ -585,8 +590,8 @@ impl BlockContract {
             ..
         } = self;
         let result_ty = match output {
-            syn::ReturnType::Default => quote!(()),
-            syn::ReturnType::Type(_, ty) => quote!(#ty),
+            syn::ReturnType::Default => quote_spanned!(self.span=> ()),
+            syn::ReturnType::Type(_, ty) => quote_spanned!(self.span=> #ty),
         };
         let in_out: Vec<&Param> = params
             .iter()
@@ -619,8 +624,8 @@ impl BlockContract {
             .iter()
             .map(|tokens| rename_in_out(tokens.clone(), &projections))
             .collect();
-        let block_result = generated_ident("__block_result");
-        let body = quote!({
+        let block_result = generated_ident("__block_result", self.span);
+        let body = quote_spanned!(self.span=> {
             let #block_result: #result_ty = #body;
             (#block_result, #(#names),*)
         });
@@ -707,9 +712,11 @@ fn replace_idents(tokens: TokenStream, names: &[String], to: &TokenStream) -> To
 }
 
 /// A name of the expansion's own, which the tokens of the call (the body, the clauses) cannot
-/// name or shadow: it resolves where the macro is defined, as a `macro_rules!` local does.
-fn generated_ident(name: &str) -> syn::Ident {
-    syn::Ident::new(name, proc_macro2::Span::mixed_site())
+/// name or shadow: it resolves where the macro is defined, as a `macro_rules!` local does. It is
+/// located at `location` (the block), so that a rustc error that names it is reported there, not
+/// at the attribute macro that expands the call.
+fn generated_ident(name: &str, location: proc_macro2::Span) -> syn::Ident {
+    syn::Ident::new(name, proc_macro2::Span::mixed_site().located_at(location))
 }
 
 /// Gives `@in_place` to each call of a macro named `block_contract` that it reads, with its path
