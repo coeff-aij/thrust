@@ -3,8 +3,8 @@
 //! The walk enters formulas, atoms' guards and arguments, terms and the sorts they carry. It does
 //! not enter an atom's predicate: a predicate holds no term, and the sorts it holds (the datatype
 //! arguments of a matcher, the sorts of a forall predicate) are `Datatype` and `Forall` sorts,
-//! which a type-parameter substitution leaves (`Sort::Param` is only the parameter of a datatype
-//! definition and is never built in a constraint) and which no term rewrite reads. A walk that
+//! which a type-parameter substitution leaves (`Sort::Param` is never constructed: a type
+//! parameter's sort is `Sort::Forall`) and which no term rewrite reads. A walk that
 //! changes a predicate overrides `visit_atom` and handles `atom.pred` itself, as `Unbox` does.
 
 use super::{Atom, Body, Clause, Formula, Sort, Term, TermVarIdx};
@@ -141,13 +141,18 @@ mod tests {
         }
     }
 
-    /// The sorts of an atom's predicate are not visited, only those of its arguments.
+    /// The sorts of an atom's predicate are not visited, only those of its arguments: the
+    /// argument that carries a sort is reached (the control), the predicate's is not.
     #[test]
-    fn walk_atom_leaves_the_predicate_alone() {
+    fn walk_atom_visits_argument_sorts_and_leaves_the_predicate_alone() {
         let matcher = MatcherPred::new(DatatypeSymbol::new("d".into()), vec![Sort::int()]);
         let mut atom: Atom<TermVarIdx> = Atom::new(Pred::Matcher(matcher), vec![Term::Null]);
         let mut count = CountSorts(0);
         VisitMut::<TermVarIdx>::visit_atom(&mut count, &mut atom);
         assert_eq!(count.0, 0);
+
+        atom.args = vec![Term::SeqEmpty(Sort::int())];
+        VisitMut::<TermVarIdx>::visit_atom(&mut count, &mut atom);
+        assert_eq!(count.0, 1);
     }
 }
