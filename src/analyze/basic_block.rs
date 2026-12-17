@@ -2558,11 +2558,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     }
                     None => {
                         if self.ctx.trait_contract_promised(def_id) {
-                            self.ctx.report_missed_trait_contract(
-                                self.call_span(def_id),
-                                def_id,
-                                "a call reaches",
-                            );
+                            self.ctx
+                                .report_missed_trait_contract(self.call_span(def_id), def_id);
                         }
                         tracing::debug!(?def_id, ?args, "using abstract trait method type");
                         self.abstract_callable_ty(def_id, args)
@@ -2791,7 +2788,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> rty::Type<rty::Closed> {
         self.ctx
-            .unspecified_trait_method_ty(&self.type_builder, def_id, args, true)
+            .unspecified_trait_method_ty_assumed_total(&self.type_builder, def_id, args)
             .into()
     }
 

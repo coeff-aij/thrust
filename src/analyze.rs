@@ -2924,48 +2924,51 @@ impl<'tcx> Analyzer<'tcx> {
         self.defs.contains_key(&def_id)
     }
 
-    /// Whether a lookup of the trait method `def_id`'s contract at type parameters that finds
-    /// nothing is a defect: the method has a contract that is written or a std.rs spec, and so a
-    /// type of its own. A method of another crate without a spec counts as written but has no
-    /// type, and is unspecified there.
+    /// Whether the trait method `def_id` has a contract that holds at every type: written on the
+    /// method, or an extern spec generic over `Self`. A lookup of it at type parameters always
+    /// finds it, so a miss is a defect of Thrust. A method specified only at some type arguments
+    /// (a `std.rs` spec of `Iterator::sum` at `usize`) has no such contract: at a type parameter
+    /// it is unspecified, as a method without a contract is.
     pub fn trait_contract_promised(&self, def_id: DefId) -> bool {
-        self.trait_method_contract_written(def_id) && self.has_def_ty(def_id)
+        self.trait_method_contract_written(def_id)
+            && matches!(self.defs.get(&def_id), Some(DefTy::Generic(_)))
     }
 
-    /// Reports that the contract of `def_id` at type parameters was not found, though
-    /// [`Self::trait_contract_promised`] holds. Taking the unspecified type instead would leave
-    /// the method unconstrained and hide the missing contract.
-    pub fn report_missed_trait_contract(
-        &self,
-        span: rustc_span::Span,
-        def_id: DefId,
-        use_site: &str,
-    ) -> ! {
+    /// Reports a lookup that missed the contract of `def_id` at type parameters though
+    /// [`Self::trait_contract_promised`] holds.
+    pub fn report_missed_trait_contract(&self, span: rustc_span::Span, def_id: DefId) -> ! {
         self.tcx.dcx().span_fatal(
             span,
             format!(
-                "{use_site} the trait method `{}` at its type parameters, whose contract was not \
-                 found",
+                "internal error: the contract of the trait method `{}` at its type parameters \
+                 was not found",
                 self.tcx.def_path_str(def_id)
             ),
         )
     }
 
     /// The type of the trait method `def_id` at type parameters when it has no contract there:
-    /// every argument is accepted and the result is free. A call and a `pre!` take the method to
-    /// accept any arguments, which `assumes_total` records for the caller
-    /// ([`Self::record_assumed_total_method`]); a `post!` does not read the precondition.
+    /// every argument is accepted and the result is free. A `post!` takes this type as it is.
     pub fn unspecified_trait_method_ty(
         &self,
         type_builder: &TypeBuilder<'tcx>,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
-        assumes_total: bool,
     ) -> rty::FunctionType {
-        if assumes_total {
-            self.record_assumed_total_method(type_builder.owner_fn_id(), def_id, generic_args);
-        }
         type_builder.build_unspecified_method_type(def_id, generic_args)
+    }
+
+    /// [`Self::unspecified_trait_method_ty`] for a call or a `pre!`, which take the method to
+    /// accept any arguments: that is recorded for the caller
+    /// ([`Self::record_assumed_total_method`]) and checked at each instance.
+    pub fn unspecified_trait_method_ty_assumed_total(
+        &self,
+        type_builder: &TypeBuilder<'tcx>,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> rty::FunctionType {
+        self.record_assumed_total_method(type_builder.owner_fn_id(), def_id, generic_args);
+        self.unspecified_trait_method_ty(type_builder, def_id, generic_args)
     }
 
     /// Whether `local_def_id` is a predicate or logic function with a Rust body.
