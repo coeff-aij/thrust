@@ -1542,7 +1542,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                             e: <&F as Model>::Ty,
                             i: <Iter<'_, F> as Model>::Ty
                         |
-                            <Iter<'_, F> as crate::IteratorSpec>::produces(*field_iter_ref, s.push(e), i)
+                            <Iter<'_, F> as crate::IteratorSpec>::produces(
+                                *field_iter_ref,
+                                s.push(e),
+                                i
+                            )
                             ==> exists(|j: USize|
                                 0 <= j && j < (*fields).len() && e == (&(*fields)[j])))
                         && forall(|e: <&F as Model>::Ty|
@@ -1556,7 +1560,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         <Iter<'_, F> as crate::IteratorSpec>::inv(*field_iter_ref)
                         && Map::<Iter<'_, F>, P>::reinitialize()
                         && Map::<Iter<'_, F>, P>::preservation_inv(*field_iter_ref, niche_available)
-                        && Map::<Iter<'_, F>, P>::next_precondition(*field_iter_ref, niche_available)
+                        && Map::<Iter<'_, F>, P>::next_precondition(
+                            *field_iter_ref,
+                            niche_available
+                        )
                     ),
                     {
                         Self::fields_ok_of_layout_pre::<FieldIdx, VariantIdx, F>(self, fields, kind, dl);
