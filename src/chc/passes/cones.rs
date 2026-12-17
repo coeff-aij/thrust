@@ -60,40 +60,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 
-/// `THRUST_SPLIT_GOALS=1`: the parts are the cones of the goals rather than the classes of clauses
-/// that share an unknown, and a goal that is a conjunction is one goal per conjunct (see
-/// [`ClauseBuilder::head`]).
-pub fn split_goals() -> bool {
-    std::env::var("THRUST_SPLIT_GOALS").is_ok_and(|value| value.trim() == "1")
-}
-
-thread_local! {
-    static SPLIT_CONJUNCTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Restores, when dropped, whether the body analyzed before it split its goals' conjunctions.
-pub struct SplitConjunctsGuard(bool);
-
-/// Whether the goals of the body about to be analyzed are split per conjunct, as with
-/// `THRUST_SPLIT_GOALS=1`: those of a function marked `#[thrust::split_goals]` are, and those of
-/// a body analyzed while it is (a callee at an instance) are not unless it is marked too. Holds
-/// until the guard is dropped.
-pub fn split_conjuncts_in_body(split: bool) -> SplitConjunctsGuard {
-    SplitConjunctsGuard(SPLIT_CONJUNCTS.replace(split))
-}
-
-impl Drop for SplitConjunctsGuard {
-    fn drop(&mut self) {
-        SPLIT_CONJUNCTS.set(self.0);
-    }
-}
-
-/// Whether a goal made now that is a conjunction is one goal per conjunct (see
-/// [`ClauseBuilder::head`]).
-pub fn goals_by_conjunct() -> bool {
-    split_goals() || SPLIT_CONJUNCTS.get()
-}
-
 /// Why a system is not split into the cones of its goals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotHorn {
@@ -742,8 +708,11 @@ mod tests {
             .push_clause(clause(Atom::bottom(), vec![atom(p)], Formula::top()))
             .unwrap();
         assert_eq!(system.goal_cones().unwrap(), vec![vec![c0], vec![c0, c1]]);
-        let part = system.part(&[c0, c1]);
-        assert_eq!(super::super::prune::emitted_clauses(&part), vec![c0, c1]);
+        let part = system.part(&[c0, c1], &Options::default());
+        assert_eq!(
+            super::super::prune::emitted_clauses(&part, false),
+            vec![c0, c1]
+        );
         let q = ForallPred::new("q".into(), String::new(), vec![], vec![]);
         system.add_law(q, Formula::Atom(guarded()));
         assert_eq!(system.goal_cones(), Err(NotHorn::InLaw));

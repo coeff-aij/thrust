@@ -28,7 +28,7 @@
 //! every instance the crate uses ([`check_law_uses`]). A solution is a written body per instance,
 //! which types the program instance by instance.
 
-mod dependency;
+pub(super) mod dependency;
 
 use std::collections::{HashMap, HashSet};
 

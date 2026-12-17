@@ -107,6 +107,7 @@ impl Callbacks for CompilerCalls {
 
         config.override_queries = Some(|_sess, providers| {
             providers.mir_borrowck = thrust::mir_borrowck_skip_formula_fn;
+            providers.mir_built = thrust::mir_built_erase_formula_closure;
         });
 
         // The dep-info is written before the analysis, as clippy-driver records `CLIPPY_ARGS`.

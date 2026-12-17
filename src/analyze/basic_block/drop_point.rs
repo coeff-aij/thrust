@@ -138,7 +138,8 @@ fn moved_out_parts<'tcx>(
             .any(super::is_slice_pattern_elem);
         let moved = (!ty.is_ref() || is_sequence_part)
             && uninit.contains(mpi)
-            && analyze::may_hold_mut_ref(moves.tcx, moves.typing_env, ty);
+            && (analyze::may_hold_mut_ref(moves.tcx, moves.typing_env, ty)
+                || (moves.holds_param_resolved_at_drops)(ty));
         if !moved {
             pending.extend(path.children(&move_data.move_paths).map(|(child, _)| child));
             continue;
@@ -170,6 +171,10 @@ pub struct MoveState<'a, 'mir, 'tcx> {
     pub typing_env: mir_ty::TypingEnv<'tcx>,
     pub move_data: &'a MoveData<'tcx>,
     pub uninit: &'a mut ResultsCursor<'mir, 'tcx, MaybeUninitializedPlaces<'mir, 'tcx>>,
+    /// Whether a value of the type holds a value of a type parameter that is resolved by an opaque
+    /// predicate where it is dropped (`Analyzer::params_resolved_at_drops`), so that a part of it
+    /// moved out must not be resolved.
+    pub holds_param_resolved_at_drops: &'a dyn Fn(mir_ty::Ty<'tcx>) -> bool,
 }
 
 fn def_local<'tcx>(data: &mir::BasicBlockData<'tcx>, statement_index: usize) -> Option<Local> {

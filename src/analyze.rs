@@ -98,6 +98,63 @@ fn fn_operand<'tcx>(
     }))
 }
 
+/// The statements of a body that may carry a contract marker: those of its block, and those of
+/// the labelled block its block ends with, where the clauses of a `closure!` contract that
+/// leaves the closure's types to inference sit (`thrust-macros/src/closure.rs`,
+/// `append_dead_clauses`).
+pub fn contract_stmts<'tcx>(
+    body: &'tcx rustc_hir::Expr<'tcx>,
+) -> impl Iterator<Item = &'tcx rustc_hir::Stmt<'tcx>> {
+    let rustc_hir::ExprKind::Block(block, _) = body.kind else {
+        return [].iter().chain([].iter());
+    };
+    let labelled = match block.expr.map(|tail| tail.kind) {
+        Some(rustc_hir::ExprKind::Block(inner, Some(_))) => inner.stmts,
+        _ => &[],
+    };
+    block.stmts.iter().chain(labelled.iter())
+}
+
+/// The clause closure of a `closure!` contract that leaves the closure's types to inference:
+/// the last argument of the helper call the marked statement is
+/// (`thrust-macros/src/closure.rs`, `inferred_clauses`).
+pub fn inferred_clause_closure<'tcx>(
+    expr: &'tcx rustc_hir::Expr<'tcx>,
+) -> Option<&'tcx rustc_hir::Expr<'tcx>> {
+    let rustc_hir::ExprKind::Call(_, [.., clause]) = expr.kind else {
+        return None;
+    };
+    matches!(clause.kind, rustc_hir::ExprKind::Closure(_)).then_some(clause)
+}
+
+/// The MIR of `local_def_id`, with the body of a formula closure (the clause of a `closure!`
+/// contract that leaves the closure's types to inference) replaced by `unreachable`. Such a
+/// closure is read from its HIR ([`annot_fn`]) and never runs, but rustc borrow checks it together
+/// with the function it is written in, where a formula function's own borrow check is skipped
+/// ([`mir_borrowck_skip_formula_fn`]). Creusot empties its specification closures the same way
+/// (`creusot/src/cleanup_spec_closures.rs`).
+pub fn mir_built_erase_formula_closure(
+    tcx: rustc_middle::ty::TyCtxt<'_>,
+    local_def_id: LocalDefId,
+) -> &rustc_data_structures::steal::Steal<mir::Body<'_>> {
+    let built = (rustc_interface::DEFAULT_QUERY_PROVIDERS.queries.mir_built)(tcx, local_def_id);
+    let def_id = local_def_id.to_def_id();
+    if !tcx.is_closure_like(def_id)
+        || !analyze::annot::has_thrust_attr(tcx, def_id, &analyze::annot::formula_fn_path())
+    {
+        return built;
+    }
+    let mut body = built.steal();
+    let unreachable = mir::Terminator {
+        source_info: mir::SourceInfo::outermost(body.span),
+        kind: mir::TerminatorKind::Unreachable,
+    };
+    let mut blocks = rustc_index::IndexVec::new();
+    blocks.push(mir::BasicBlockData::new(Some(unreachable), false));
+    *body.basic_blocks_mut() = blocks;
+    tcx.alloc_steal_mir(body)
+}
+
 pub fn mir_borrowck_skip_formula_fn(
     tcx: rustc_middle::ty::TyCtxt<'_>,
     local_def_id: rustc_span::def_id::LocalDefId,
@@ -716,9 +773,14 @@ pub struct Analyzer<'tcx> {
     /// The generic defs of a crate with an `Invariant` impl that are verified once over their
     /// type parameters for their written contract and analyzed at each instance as well.
     per_instance_too: HashSet<DefId>,
-    /// The types of the functions each basic block calls, recorded only when
-    /// [`candidate_atoms_enabled`], whose contracts give a loop head candidate atoms.
+    /// The options of the passes the system goes through, read once when the analysis starts.
+    pass_options: chc::passes::Options,
+    /// The types of the functions each basic block calls, recorded only when the passes want
+    /// the loop heads ([`chc::passes::Options::wants_loop_heads`]), whose contracts are handed
+    /// over with a loop head.
     called_fn_tys: HashMap<(AnalysisKey<'tcx>, BasicBlock), Vec<rty::FunctionType>>,
+    /// The loop heads handed to the passes ([`chc::passes::LoopHead`]).
+    loop_heads: Vec<chc::passes::LoopHead>,
     /// The local methods of trait impls that carry a contract of their own, given by an
     /// extern-spec wrapper; see [`Analyzer::has_own_impl_contract`].
     impl_methods_with_own_contract: rustc_data_structures::fx::FxIndexSet<DefId>,
@@ -947,12 +1009,6 @@ pub struct ContractAnnotations {
     pub params: BTreeMap<rty::FunctionParamIdx, Vec<rustc_span::Span>>,
 }
 
-/// Whether loop heads get candidate atoms (`THRUST_CANDIDATE_ATOMS`, see
-/// [`chc::CandidateAtomsMode`]).
-pub fn candidate_atoms_enabled() -> bool {
-    chc::CandidateAtomsMode::from_env() != chc::CandidateAtomsMode::Off
-}
-
 impl<'tcx> crate::refine::TemplateRegistry for Analyzer<'tcx> {
     fn register_template<V: chc::Var>(&mut self, tmpl: rty::Template<V>) -> rty::RefinedType<V> {
         tmpl.into_refined_type(|pred_sig, args| {
@@ -971,22 +1027,6 @@ impl<'tcx> crate::refine::TemplateRegistry for Analyzer<'tcx> {
 pub fn splits_goals(tcx: mir_ty::TyCtxt<'_>, def: LocalDefId) -> bool {
     let root = tcx.typeck_root_def_id(def.to_def_id());
     analyze::annot::has_thrust_attr(tcx, root, &annot::split_goals_path())
-}
-
-/// `THRUST_SPLIT`: the number of parts of the system solved at a time, when the parts are solved
-/// on their own; `None` when unset, empty or `0`, and an error for anything but a number.
-fn split_jobs() -> Result<Option<usize>, String> {
-    let Ok(value) = std::env::var("THRUST_SPLIT") else {
-        return Ok(None);
-    };
-    match value.trim() {
-        "" => Ok(None),
-        jobs => match jobs.parse::<usize>() {
-            Ok(0) => Ok(None),
-            Ok(n) => Ok(Some(n)),
-            Err(_) => Err(format!("`THRUST_SPLIT`: `{jobs}` is no number of parts")),
-        },
-    }
 }
 
 /// Where the analysis makes a template, and so its predicate variables: a function's contract,
@@ -1036,6 +1076,8 @@ impl<'tcx> Analyzer<'tcx> {
 
 impl<'tcx> Analyzer<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>) -> Self {
+        let pass_options = chc::passes::Options::from_env();
+        chc::split_every_goal(pass_options.split_goals);
         let defs = Default::default();
         let formula_fns = Default::default();
         let system = Default::default();
@@ -1078,7 +1120,9 @@ impl<'tcx> Analyzer<'tcx> {
             fn_mut_instances_in_analysis: Default::default(),
             contract_written: Default::default(),
             per_instance_too: Default::default(),
+            pass_options,
             called_fn_tys: Default::default(),
+            loop_heads: Vec::new(),
             impl_methods_with_own_contract: Default::default(),
             derived_preds: Default::default(),
             inherited_laws_checked: Default::default(),
@@ -1119,12 +1163,8 @@ impl<'tcx> Analyzer<'tcx> {
             .unwrap_or(&[])
     }
 
-    pub fn pred_var_sig(&self, pred: chc::PredVarId) -> chc::PredSig {
-        self.system.borrow().pred_vars[pred].sig.clone()
-    }
-
-    pub fn push_candidate_atoms(&mut self, pred: chc::PredVarId, atoms: Vec<chc::Formula>) {
-        self.system.borrow_mut().push_candidate_atoms(pred, atoms);
+    pub fn push_loop_head(&mut self, head: chc::passes::LoopHead) {
+        self.loop_heads.push(head);
     }
 
     pub fn add_clause(&mut self, clause: chc::Clause) {
@@ -2524,9 +2564,13 @@ impl<'tcx> Analyzer<'tcx> {
         let analyze_body = may_analyze_body
             && (!is_generic
                 || self.per_instance_too.contains(&def_id)
-                || ((has_fn_mut_closure(generic_args) || fn_mut_bounded)
-                    && !self.reuse_fn_mut_generic(def_id, &expected, generic_args, caller_def_id))
-                || self.may_have_pred_var(&expected, generic_args, caller_def_id)
+                || self.needs_body_at_instance(
+                    def_id,
+                    &expected,
+                    generic_args,
+                    caller_def_id,
+                    fn_mut_bounded,
+                )
                 || narrower_spec);
         if is_generic && !analyze_body {
             self.reused_generic_instances
@@ -2639,6 +2683,25 @@ impl<'tcx> Analyzer<'tcx> {
         self.concrete_instances.borrow().contains(&local_def_id)
     }
 
+    /// Whether the instance of the generic `def_id` at `generic_args` is analyzed at its own
+    /// type arguments rather than using `expected`, its contract as instantiated. An instance at
+    /// an `FnMut` closure, or of an `FnMut`-bounded def, is not when it reuses the generic
+    /// analysis ([`Analyzer::reuse_fn_mut_generic`]), which allows unknowns of the closures'
+    /// inferred contracts; any other instance is when its contract may name an unknown.
+    fn needs_body_at_instance(
+        &mut self,
+        def_id: DefId,
+        expected: &rty::RefinedType,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        fn_mut_bounded: bool,
+    ) -> bool {
+        if has_fn_mut_closure(generic_args) || fn_mut_bounded {
+            return !self.reuse_fn_mut_generic(def_id, expected, generic_args, caller_def_id);
+        }
+        self.may_have_pred_var(expected, generic_args, caller_def_id)
+    }
+
     /// Whether a refinement in `rty`, a contract at `generic_args` made from `caller_def_id`,
     /// may name a predicate variable: directly, through the definition of a user-defined
     /// predicate it calls, or through a predicate instance not defined yet. Such an instance's
@@ -2650,7 +2713,19 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
     ) -> bool {
-        let reach = self.pred_var_reach(rty);
+        self.may_have_pred_var_except(rty, generic_args, caller_def_id, &HashSet::new())
+    }
+
+    /// [`Analyzer::may_have_pred_var`], with the predicate variables in `defined_elsewhere` not
+    /// counted.
+    fn may_have_pred_var_except(
+        &self,
+        rty: &rty::RefinedType,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+        defined_elsewhere: &HashSet<chc::PredVarId>,
+    ) -> bool {
+        let reach = self.pred_var_reach_except(rty, defined_elsewhere);
         if reach.found {
             return true;
         }
@@ -2671,20 +2746,38 @@ impl<'tcx> Analyzer<'tcx> {
                 ) else {
                     return true;
                 };
-                let reach =
-                    self.pred_var_reach(&rty::RefinedType::<rty::Closed>::unrefined(fn_ty.into()));
+                let reach = self.pred_var_reach_except(
+                    &rty::RefinedType::<rty::Closed>::unrefined(fn_ty.into()),
+                    defined_elsewhere,
+                );
                 reach.found || reach.undefined
             })
         })
     }
 
     fn pred_var_reach<FV>(&self, rty: &rty::RefinedType<FV>) -> chc::PredVarReach {
+        self.pred_var_reach_except(rty, &HashSet::new())
+    }
+
+    /// [`Analyzer::pred_var_reach`], with the predicate variables in `defined_elsewhere` not
+    /// counted.
+    fn pred_var_reach_except<FV>(
+        &self,
+        rty: &rty::RefinedType<FV>,
+        defined_elsewhere: &HashSet<chc::PredVarId>,
+    ) -> chc::PredVarReach {
         let system = self.system.borrow();
         let mut reach = chc::PredVarReach::default();
         rty.any_pred(&mut |pred| {
             match pred {
-                chc::Pred::Var(id) if !system.is_self_defined(*id) => reach.found = true,
-                chc::Pred::UserDefined(p) => reach.join(system.pred_var_reach_of(p)),
+                chc::Pred::Var(id)
+                    if !system.is_self_defined(*id) && !defined_elsewhere.contains(id) =>
+                {
+                    reach.found = true
+                }
+                chc::Pred::UserDefined(p) => {
+                    reach.join(system.pred_var_reach_of_except(p, defined_elsewhere))
+                }
                 _ => {}
             }
             reach.found
@@ -2913,6 +3006,9 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     pub fn solve(&mut self) {
+        let options = self.pass_options.clone();
+        let loop_heads = std::mem::take(&mut self.loop_heads);
+        chc::passes::add_candidate_atoms(&mut self.system.borrow_mut(), loop_heads, &options);
         let mut reverse = HashMap::new();
         for (tp, &idx) in self.type_params.borrow().iter() {
             if let TypeParam::GenericType { local_idx, .. } = tp {
@@ -2923,7 +3019,7 @@ impl<'tcx> Analyzer<'tcx> {
         self.mark_opaque_predicates();
         self.check_split_goals_attributes();
         let config = crate::report::Config::from_env(self.tcx);
-        match split_jobs() {
+        match options.split_jobs {
             Ok(None) => {}
             Ok(Some(jobs)) => {
                 self.solve_parts(jobs, config.as_ref());
@@ -2938,7 +3034,7 @@ impl<'tcx> Analyzer<'tcx> {
             .as_ref()
             .map(crate::report::Config::requests)
             .unwrap_or_default();
-        let answer = self.system.borrow().solve_with(requests);
+        let answer = self.system.borrow().solve_with(requests, &options);
         let refuted = match &config {
             Some(config) => {
                 let system = self.system.borrow();
@@ -3331,7 +3427,7 @@ impl<'tcx> Analyzer<'tcx> {
                 clauses.iter().map(locate).collect()
             }
         };
-        let parts = system.solve_parts(jobs, clauses, &goals);
+        let parts = system.solve_parts(jobs, clauses, &goals, &self.pass_options);
         let summaries: Vec<crate::report::Part> = parts
             .iter()
             .zip(goals)
@@ -3354,8 +3450,11 @@ impl<'tcx> Analyzer<'tcx> {
             // Without a refutation, the error is at the code of the part: its first function,
             // the others labelled.
             let code = summary.functions.first().map(|f| f.head);
-            let mut diag =
-                self.verification_error(&system.part(&part.clauses), err, refuted.or(code));
+            let mut diag = self.verification_error(
+                &system.part(&part.clauses, &self.pass_options),
+                err,
+                refuted.or(code),
+            );
             if refuted.is_none() {
                 for f in summary.functions.iter().skip(1) {
                     diag.span_label(f.head, format!("`{}` is in this part too", f.r#fn));
@@ -3367,43 +3466,23 @@ impl<'tcx> Analyzer<'tcx> {
         crate::report::emit_part_notes(self.tcx, &summaries, kind);
     }
 
-    /// The parts of `system` to solve on their own: with `THRUST_SPLIT_GOALS=1`, the cone of each
-    /// goal when every clause is a definite Horn clause; otherwise the classes of clauses that
-    /// share an unknown, with each goal of a function marked `#[thrust::split_goals]` set apart
-    /// in its cone (see [`chc::System::goals_apart`]). When the clauses are not definite, a note
-    /// says why and the parts are the classes.
+    /// The parts of `system` to solve on their own ([`chc::passes::split`]), each goal of a
+    /// function marked `#[thrust::split_goals]` set apart. When the cones asked for are not taken,
+    /// a note says why.
     fn parts_to_solve(
         &self,
         system: &chc::System,
     ) -> (Vec<Vec<chc::ClauseId>>, crate::report::Parts) {
-        use crate::report::Parts;
         let marked = |id: chc::ClauseId| {
             crate::report::Provenance::of(&system.clauses[id].debug_info)
                 .def
                 .is_some_and(|def| splits_goals(self.tcx, def))
         };
-        let (parts, kind, asked_by) = if chc::split_goals() {
-            (
-                system.goal_cones(),
-                Parts::GoalCones,
-                "`THRUST_SPLIT_GOALS`",
-            )
-        } else if system.clauses.indices().any(marked) {
-            (
-                system.goals_apart(marked),
-                Parts::GoalsApart,
-                "`#[thrust::split_goals]`",
-            )
-        } else {
-            return (system.components(), Parts::Classes);
-        };
-        match parts {
-            Ok(parts) => (parts, kind),
-            Err(why) => {
-                crate::report::emit_not_horn_note(self.tcx, system, why, asked_by);
-                (system.components(), Parts::Classes)
-            }
+        let split = chc::passes::split(system, &self.pass_options, marked);
+        if let Some((why, asked_by)) = split.not_horn {
+            crate::report::emit_not_horn_note(self.tcx, system, why, asked_by);
         }
+        (split.parts, split.kind)
     }
 
     /// Reports the parts refuted, as without `THRUST_SPLIT`: each is solved once more on its own,
@@ -3413,7 +3492,7 @@ impl<'tcx> Analyzer<'tcx> {
         config: &crate::report::Config,
         jobs: usize,
         system: &chc::System,
-        parts: &[chc::Part],
+        parts: &[chc::passes::Part],
         summaries: &[crate::report::Part],
     ) -> Vec<crate::report::Refuted> {
         // Each part refuted is solved once more on its own, for its refutation, and each part
@@ -3423,7 +3502,7 @@ impl<'tcx> Analyzer<'tcx> {
         let requests = config.requests();
         let solver = chc::Config::from_env();
         let evidence = solver.answers(requests);
-        let shown = |part: &chc::Part| {
+        let shown = |part: &chc::passes::Part| {
             let defs = system
                 .pred_vars_of(&part.clauses)
                 .into_iter()
@@ -3447,14 +3526,15 @@ impl<'tcx> Analyzer<'tcx> {
             })
             .collect();
         // A refuted part of a solver that gives no refutation is refuted by `z3` when it reads it.
-        let mut answers = chc::in_parallel(jobs, asked.len(), |i| {
-            let part = system.part(&asked[i].clauses);
+        let options = &self.pass_options;
+        let mut answers = chc::passes::in_parallel(jobs, asked.len(), |i| {
+            let part = system.part(&asked[i].clauses, options);
             if evidence {
-                return part.solve_part_with(&solver, requests);
+                return part.solve_part_with(&solver, requests, options);
             }
             let mut answer = chc::Answer::of(Err(chc::CheckSatError::Unsat));
             if solver.asks_z3_to_refute(requests) {
-                part.refute_by_z3(&mut answer);
+                part.refute_by_z3(&mut answer, options);
             }
             answer
         });
@@ -3515,6 +3595,7 @@ impl<'tcx> Analyzer<'tcx> {
             body_checks: &body_checks,
             called_fns: &called_fns,
             parts,
+            pass_options: &self.pass_options,
         };
         crate::report::emit(self.tcx, config, &input)
     }
@@ -3600,10 +3681,7 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let body = self.tcx.hir_maybe_body_owned_by(local_def_id)?;
 
-        let rustc_hir::ExprKind::Block(block, _) = body.value.kind else {
-            return None;
-        };
-        for stmt in block.stmts {
+        for stmt in contract_stmts(body.value) {
             if self
                 .tcx
                 .hir_attrs(stmt.hir_id)
@@ -3619,6 +3697,14 @@ impl<'tcx> Analyzer<'tcx> {
                 );
                 continue;
             };
+            let typeck = self.tcx.typeck(local_def_id);
+            if let Some(clause) = inferred_clause_closure(expr) {
+                let mir_ty::TyKind::Closure(def_id, args) = *typeck.node_type(clause.hir_id).kind()
+                else {
+                    unreachable!("a closure expression has a closure type");
+                };
+                return Some((def_id, args));
+            }
             let rustc_hir::ExprKind::Path(qpath) = expr.kind else {
                 self.tcx.dcx().span_err(
                     expr.span,
@@ -3626,7 +3712,6 @@ impl<'tcx> Analyzer<'tcx> {
                 );
                 continue;
             };
-            let typeck = self.tcx.typeck(local_def_id);
             let rustc_hir::def::Res::Def(_, def_id) = typeck.qpath_res(&qpath, expr.hir_id) else {
                 self.tcx.dcx().span_err(
                     expr.span,
@@ -3714,6 +3799,19 @@ impl<'tcx> Analyzer<'tcx> {
         let mut analyzer = self.local_def_analyzer(spec);
         analyzer.owner_fn_id(caller_def_id).generic_args(args);
         analyzer.ensures_final_invariant(idx)
+    }
+
+    /// The type invariants the contract of the non-generic `local_def_id` requires of its
+    /// parameters ([`local_def::Analyzer::required_type_invariants`]).
+    pub fn required_type_invariants(
+        &mut self,
+        local_def_id: LocalDefId,
+    ) -> Vec<(
+        rty::FunctionParamIdx,
+        rty::Refinement<rty::FunctionParamIdx>,
+    )> {
+        self.local_def_analyzer(local_def_id)
+            .required_type_invariants()
     }
 
     /// The defs whose expected types give the contract of `def_id`: itself, or the extern specs

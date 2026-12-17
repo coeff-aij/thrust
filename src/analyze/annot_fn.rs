@@ -448,8 +448,28 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
         };
+        translator.reject_clause_captures();
         translator.build_env_from_params();
         translator
+    }
+
+    /// Rejects a clause closure ([`Self::signature`]) that captures a variable: the clause
+    /// named a variable of the closure's scope that `captures(..)` does not restate, so the
+    /// clause would read it where the closure is defined rather than as the closure holds it.
+    fn reject_clause_captures(&self) {
+        if !self.tcx.is_closure_like(self.local_def_id.to_def_id()) {
+            return;
+        }
+        if let Some(capture) = self.tcx.closure_captures(self.local_def_id).first() {
+            let name = capture.var_ident;
+            self.tcx.dcx().span_fatal(
+                capture.get_path_span(self.tcx),
+                format!(
+                    "the closure's contract names `{name}`, which the closure captures: restate \
+                     it with its type in `captures({name}: ..)`"
+                ),
+            );
+        }
     }
 
     /// Makes this the translation of the `requires` or `ensures` of `contract_of`, whose formula
@@ -1014,6 +1034,40 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .unwrap_or(instantiated)
     }
 
+    /// The signature of the formula: a formula function's, or that of the clause closure of a
+    /// `closure!` contract that leaves the closure's types to inference, its arguments untupled
+    /// as Creusot reads a closure's (`creusot/src/translation/specification.rs`,
+    /// `inputs_and_output`). A closure's types are over the generics of its typeck root, which
+    /// its own arguments start with.
+    fn signature(&self) -> mir_ty::EarlyBinder<'tcx, mir_ty::PolyFnSig<'tcx>> {
+        let def_id = self.local_def_id.to_def_id();
+        if !self.tcx.is_closure_like(def_id) {
+            return self.tcx.fn_sig(def_id);
+        }
+        let closure_ty = self.tcx.type_of(def_id).instantiate_identity();
+        let mir_ty::TyKind::Closure(_, closure_args) = closure_ty.kind() else {
+            panic!("a formula closure has a closure type: {closure_ty:?}");
+        };
+        let sig = self
+            .tcx
+            .signature_unclosure(closure_args.as_closure().sig(), rustc_hir::Safety::Safe);
+        mir_ty::EarlyBinder::bind(sig)
+    }
+
+    /// The names of the formula's parameters: a clause closure's from its patterns, as
+    /// `fn_arg_idents` gives a function's.
+    fn param_idents(&self) -> Vec<Option<rustc_span::symbol::Ident>> {
+        let def_id = self.local_def_id.to_def_id();
+        if !self.tcx.is_closure_like(def_id) {
+            return self.tcx.fn_arg_idents(def_id).to_vec();
+        }
+        self.body
+            .params
+            .iter()
+            .map(|param| param.pat.simple_ident())
+            .collect()
+    }
+
     /// The translation, with the `pre!` receivers it recorded, its quantifier bodies' included.
     pub fn into_formula_fn(self) -> FormulaFn<'tcx> {
         let (body, witnessed, exists) = if self.is_logic(self.local_def_id.to_def_id()) {
@@ -1029,7 +1083,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 self.exists_call_parts(self.body.value),
             )
         };
-        let fn_sig = self.tcx.fn_sig(self.local_def_id.to_def_id());
+        let fn_sig = self.signature();
         let binder = if self.generic_args.is_empty() {
             fn_sig.skip_binder()
         } else {
@@ -1037,12 +1091,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         };
         let ret = binder.skip_binder().output();
         let params = binder.skip_binder().inputs().to_vec();
-        let param_idents = self
-            .tcx
-            .fn_arg_idents(self.local_def_id.to_def_id())
-            .iter()
-            .copied()
-            .collect();
+        let param_idents = IndexVec::from_raw(self.param_idents());
         FormulaFn {
             params: IndexVec::from_raw(params),
             param_idents,
@@ -2148,14 +2197,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let sig = self.closure_sig(receiver_ty);
         let logical_args = self.spec_args("post!", args, &sig);
         let (receiver_term, final_state) = self.closure_receiver_term(receiver, &fn_ty, "post!");
-        if final_state.is_some() {
-            if let Some((closure_ty, _)) = self.receiver_closure_behind_refs(receiver_ty) {
-                if let mir_ty::TyKind::Param(param) = closure_ty.kind() {
-                    self.analyzer
-                        .record_once_post_param(self.type_builder.param_def_id(param));
-                }
-            }
-        }
         let param_args: Vec<_> = std::iter::once(receiver_term).chain(logical_args).collect();
         let result = self.post_result(result, &sig);
         let mut fresh = || {
@@ -2169,22 +2210,37 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         };
         let post = match final_state.clone() {
             Some((final_, sort)) => {
-                let relation = self.concrete_closure_final_relation(
-                    receiver_ty,
-                    self.to_term(receiver),
-                    chc::Term::UserQuantifiedVar(sort.clone(), final_),
-                );
+                let final_term = chc::Term::UserQuantifiedVar(sort.clone(), final_);
+                if let Some(param) = self.receiver_closure_param(receiver_ty) {
+                    self.analyzer
+                        .record_once_post_param(self.type_builder.param_def_id(&param));
+                }
+                let relation = match self.param_resolution(receiver_ty, final_term.clone()) {
+                    Some(resolution) => Some(resolution),
+                    None => self.concrete_closure_final_relation(
+                        receiver_ty,
+                        self.to_term(receiver),
+                        final_term,
+                    ),
+                };
                 fn_ty.once_postcondition_formula(
                     &param_args,
                     result,
                     Some((final_, sort)),
                     relation,
+                    self.drop_resolves_closure_state(receiver_ty),
                     &mut parts,
                 )
             }
             None => {
-                let post =
-                    fn_ty.once_postcondition_formula(&param_args, result, None, None, &mut parts);
+                let post = fn_ty.once_postcondition_formula(
+                    &param_args,
+                    result,
+                    None,
+                    None,
+                    true,
+                    &mut parts,
+                );
                 match self.explicit_final_state_relation(receiver, receiver_ty) {
                     Some(relation) => post.and(relation),
                     None => post,
@@ -2192,6 +2248,42 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
         };
         FormulaOrTerm::Formula(post)
+    }
+
+    /// The closure type parameter a receiver of type `receiver_ty` calls, if it calls one.
+    fn receiver_closure_param(&self, receiver_ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::ParamTy> {
+        let (closure_ty, _) = self.receiver_closure_behind_refs(receiver_ty)?;
+        match closure_ty.kind() {
+            mir_ty::TyKind::Param(param) => Some(*param),
+            _ => None,
+        }
+    }
+
+    /// The resolution of the final state `state` of a call through `post!` of a closure type
+    /// parameter held as a value ([`TypeBuilder::closure_resolve_pred`]), which the generic body
+    /// establishes where it drops the state; at a concrete closure the state's type resolves it.
+    fn param_resolution(
+        &self,
+        receiver_ty: mir_ty::Ty<'tcx>,
+        state: chc::Term<rty::FunctionParamIdx>,
+    ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
+        let param = self.receiver_closure_param(receiver_ty)?;
+        let pred = self.type_builder.closure_resolve_pred(param);
+        Some(chc::Atom::new(pred.into(), vec![state]).into())
+    }
+
+    /// Whether dropping the state of the closure a receiver of type `receiver_ty` calls resolves
+    /// it structurally, which `post!` of a state held as a value assumes of the final state: not
+    /// when the drop runs a destructor of the crate (README, destructors). A closure type
+    /// parameter has no destructor of its own; at an instance, `post!` is translated again at
+    /// the closure the parameter stands for.
+    fn drop_resolves_closure_state(&self, receiver_ty: mir_ty::Ty<'tcx>) -> bool {
+        let closure_ty = self
+            .receiver_closure_behind_refs(receiver_ty)
+            .map_or(receiver_ty, |(closure_ty, _)| closure_ty);
+        let typing_env =
+            mir_ty::TypingEnv::post_analysis(self.tcx, self.type_builder.owner_fn_id());
+        !analyze::drop_runs_local_destructor(self.tcx, typing_env, closure_ty)
     }
 
     /// The relation `post!(Mut::new(from, to)(..))` at a concrete closure states between its

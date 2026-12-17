@@ -35,7 +35,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use super::sexp::{self, Lexeme, Sexp};
+use crate::chc::sexp::{self, Lexeme, Sexp};
 
 /// `query`, the printed query of a part, with the declarations nothing in it needs left out and
 /// its names numbered within it (see the module documentation).

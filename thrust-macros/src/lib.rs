@@ -12,12 +12,14 @@ mod for_loop;
 mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
+mod formula_free_names;
 mod ghost;
 mod invariant;
 mod lemma;
 mod loop_label;
 mod pre_post;
 mod rty;
+mod scope_binders;
 mod spec;
 
 use fn_outer_item::FnOuterItem;
