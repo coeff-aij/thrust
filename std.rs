@@ -1154,18 +1154,16 @@ mod thrust_models {
     #[inline(never)]
     pub fn __assume_marker<F>(_f: F) {}
 
-    /// `false` when the program runs; Thrust takes it as `true` by its contract. A
-    /// `block_contract!` block expands to `if verifying() { call of the function the block is
-    /// verified as } else { the block }`, so the block runs in place and Thrust reads the call.
-    /// The driver turns MIR inlining off, and the call of a function that is not `const` is not
-    /// folded, so the branch stays in the MIR Thrust reads.
+    /// The branch of a `block_contract!` block: `false` when the program runs, so the block runs
+    /// in place. It has no contract: Thrust reads a call of it that a `thrust_macros` expansion
+    /// wrote as the branch that calls the function the block is copied into, and rejects any
+    /// other use of it (`analyze::block_contract`). The driver turns MIR inlining off and the call
+    /// of a function that is not `const` is not folded, so the call stays in the MIR Thrust reads.
     #[doc(hidden)]
-    #[thrust::def::block_contract_verifying]
-    #[thrust::trusted]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result)]
+    #[thrust::def::block_contract_branch]
+    #[thrust::def::model_operation]
     #[inline(never)]
-    pub fn verifying() -> bool {
+    pub fn __block_contract_branch() -> bool {
         false
     }
 

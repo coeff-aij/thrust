@@ -453,6 +453,50 @@ fn receiver_type(receiver: &syn::Receiver) -> syn::Type {
     }
 }
 
+/// `tokens` with the replacements `replace` makes, in every group too: at each position it is
+/// given the tokens of the group and the index, and returns the tokens that replace the tokens
+/// from there with how many it replaces, or `None` to keep the token (a group is then walked).
+/// A replacement is not walked again.
+fn map_tokens(
+    tokens: TokenStream2,
+    replace: &mut impl FnMut(&[TokenTree2], usize) -> Option<(TokenStream2, usize)>,
+) -> TokenStream2 {
+    let tokens: Vec<TokenTree2> = tokens.into_iter().collect();
+    let mut mapped = TokenStream2::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some((replacement, replaced)) = replace(&tokens, i) {
+            mapped.extend(replacement);
+            i += replaced.max(1);
+            continue;
+        }
+        match &tokens[i] {
+            TokenTree2::Group(group) => {
+                let mut inner =
+                    proc_macro2::Group::new(group.delimiter(), map_tokens(group.stream(), replace));
+                inner.set_span(group.span());
+                mapped.extend([TokenTree2::Group(inner)]);
+            }
+            token => mapped.extend([token.clone()]),
+        }
+        i += 1;
+    }
+    mapped
+}
+
+/// Whether the token at `i` of `tokens` is a punctuation `c`.
+fn is_punct_at(tokens: &[TokenTree2], i: Option<usize>, c: char) -> bool {
+    matches!(i.and_then(|i| tokens.get(i)), Some(TokenTree2::Punct(p)) if p.as_char() == c)
+}
+
+/// Whether the token at `i` of `tokens` follows a `.` or a `::`: a field, a method or a segment
+/// after the first of a path.
+fn after_access(tokens: &[TokenTree2], i: usize) -> bool {
+    let before = |back: usize| i.checked_sub(back);
+    is_punct_at(tokens, before(1), '.')
+        || (is_punct_at(tokens, before(1), ':') && is_punct_at(tokens, before(2), ':'))
+}
+
 fn tokens_contain_ident<T>(tokens: &TokenStream2, target: T) -> bool
 where
     T: AsRef<str>,

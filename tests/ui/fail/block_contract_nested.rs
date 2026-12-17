@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-// A block inside another: the inner one is copied into a function nested in the outer one's copy
-// and in place alike. The outer `ensures` is all the caller knows: `y == x + 3` does not hold.
+// A block inside another: the inner one is copied into a function nested in the outer one's copy;
+// in the outer block run in place it runs as written, without a copy. The outer `ensures` is all the caller knows: `y == x + 3` does not hold.
 use thrust_macros::block_contract;
 #[thrust::trusted]
 #[thrust::callable]

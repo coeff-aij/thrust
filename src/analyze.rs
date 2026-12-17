@@ -174,6 +174,7 @@ pub fn mir_borrowck_skip_formula_fn(
 
     analyze::block_contract::check_blocks_stay_in_host(tcx, local_def_id);
     analyze::block_contract::check_closure_parameters(tcx, local_def_id);
+    analyze::block_contract::check_mut_ref_parameters(tcx, local_def_id);
     (rustc_interface::DEFAULT_QUERY_PROVIDERS
         .queries
         .mir_borrowck)(tcx, local_def_id)

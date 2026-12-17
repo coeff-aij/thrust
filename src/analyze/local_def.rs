@@ -2650,11 +2650,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             mir::START_BLOCK,
             entry,
         );
-        let reachable = self.reachable_blocks();
         // Reverse postorder guarantees each block that inherits its precondition
         // is visited after the predecessor that lazily materialized its type.
         for (bb, data) in mir::traversal::reverse_postorder(&self.body) {
-            if data.is_cleanup || !reachable.contains(&bb) {
+            if data.is_cleanup {
                 continue;
             }
             let rty = self
@@ -2669,106 +2668,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .window_reads(self.window_reads.clone())
                 .run(&rty, expected_fn_ty);
         }
-    }
-
-    /// The blocks the body can reach when a switch on the `bool` result of a call takes only the
-    /// arm the callee's contract allows: a callee whose `ensures` fixes its result to one value
-    /// (`ensures(result)`), returning to a block that only switches on that result. Thrust does
-    /// not analyze the blocks it cannot reach, so the code under a branch a contract rules out
-    /// gives no constraint, as code under `if false` gives none after rustc's MIR simplification.
-    /// The contract is checked on the callee's body, or trusted.
-    fn reachable_blocks(&self) -> HashSet<BasicBlock> {
-        let mut ruled_out = HashSet::new();
-        for data in self.body.basic_blocks.iter() {
-            let mir::TerminatorKind::Call {
-                func,
-                destination,
-                target: Some(target),
-                ..
-            } = &data.terminator().kind
-            else {
-                continue;
-            };
-            let Some(result) = func
-                .const_fn_def()
-                .and_then(|(callee, _)| self.fixed_bool_result(callee))
-            else {
-                continue;
-            };
-            let Some(switch) = self.switch_on(*target, destination.local) else {
-                continue;
-            };
-            let taken = switch.target_for_value(u128::from(result));
-            ruled_out.extend(
-                switch
-                    .all_targets()
-                    .iter()
-                    .filter(|arm| **arm != taken)
-                    .map(|arm| (*target, *arm)),
-            );
-        }
-        let mut reachable = HashSet::new();
-        let mut pending = vec![mir::START_BLOCK];
-        while let Some(bb) = pending.pop() {
-            if !reachable.insert(bb) {
-                continue;
-            }
-            let successors = self.body.basic_blocks[bb].terminator().successors();
-            pending.extend(successors.filter(|succ| !ruled_out.contains(&(bb, *succ))));
-        }
-        reachable
-    }
-
-    /// The targets of `bb`'s switch on `local`, when `bb` is reached only from the call that
-    /// writes `local` (its one predecessor) and does nothing else to `local` before switching.
-    fn switch_on(&self, bb: BasicBlock, local: Local) -> Option<&mir::SwitchTargets> {
-        if self.body.basic_blocks.predecessors()[bb].len() != 1 {
-            return None;
-        }
-        let data = &self.body.basic_blocks[bb];
-        let writes_local = data.statements.iter().any(|statement| {
-            !matches!(
-                statement.kind,
-                mir::StatementKind::StorageLive(_)
-                    | mir::StatementKind::StorageDead(_)
-                    | mir::StatementKind::Nop
-            ) && statement_mentions(statement, local)
-        });
-        let mir::TerminatorKind::SwitchInt { discr, targets } = &data.terminator().kind else {
-            return None;
-        };
-        let on_local = discr.place().and_then(|place| place.as_local()) == Some(local);
-        (on_local && !writes_local).then_some(targets)
-    }
-
-    /// The value `callee`'s contract fixes its `bool` result to: an equation of the result with
-    /// `true` or `false` at the top level of its `ensures`.
-    fn fixed_bool_result(&self, callee: DefId) -> Option<bool> {
-        let fn_ty = self.ctx.concrete_def_ty(callee)?.ty.as_function()?;
-        if !matches!(fn_ty.ret.ty, rty::Type::Bool) {
-            return None;
-        }
-        let body = &fn_ty.ret.refinement.body;
-        let value = chc::Term::var(rty::RefinedTypeVar::Value);
-        let fixed = |atom: &chc::Atom<rty::RefinedTypeVar<rty::FunctionParamIdx>>| {
-            if atom.guard.is_some() || atom.pred != chc::Pred::Known(chc::KnownPred::EQUAL) {
-                return None;
-            }
-            match atom.args.as_slice() {
-                [v, chc::Term::Bool(b)] | [chc::Term::Bool(b), v] if *v == value => Some(*b),
-                _ => None,
-            }
-        };
-        let conjuncts = match &body.formula {
-            chc::Formula::And(conjuncts) => conjuncts.iter().collect(),
-            formula => vec![formula],
-        };
-        body.atoms.iter().find_map(fixed).or_else(|| {
-            conjuncts.into_iter().find_map(|formula| match formula {
-                chc::Formula::Atom(atom) => fixed(atom),
-                _ => None,
-            })
-        })
     }
 
     fn elaborate_mut_params(&self, fn_ty: &mut rty::FunctionType) {
@@ -3123,6 +3022,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);
         self.normalize_switch_int_discriminant_order();
+        analyze::block_contract::take_copy_branches(self.ctx, &mut self.body);
         let move_data = self.move_data();
         self.reassign_local_mutabilities(&move_data);
         self.refine_basic_blocks(&move_data);
@@ -3646,23 +3546,3 @@ type FnItems<'tcx> = (
     Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>,
     Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>,
 );
-
-/// Whether `statement` reads or writes `local`.
-fn statement_mentions(statement: &mir::Statement<'_>, local: Local) -> bool {
-    use rustc_middle::mir::visit::{PlaceContext, Visitor};
-    struct Finder {
-        local: Local,
-        found: bool,
-    }
-    impl<'tcx> Visitor<'tcx> for Finder {
-        fn visit_local(&mut self, local: Local, _: PlaceContext, _: mir::Location) {
-            self.found |= local == self.local;
-        }
-    }
-    let mut finder = Finder {
-        local,
-        found: false,
-    };
-    finder.visit_statement(statement, mir::Location::START);
-    finder.found
-}

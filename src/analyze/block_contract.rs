@@ -1,129 +1,272 @@
 //! The block of `block_contract!`, which runs in place and is verified as a call of the function
 //! it is copied into.
 //!
-//! The macro expands the block to `if verifying() { call of the copy } else { the block }`:
-//! `verifying()` returns `false` when the program runs and has the trusted contract
-//! `ensures(result)`, so the block runs in place and the analysis reads the call, as any call of
-//! a function with a contract, and not the block, which that contract rules out
-//! (`local_def::Analyzer::reachable_blocks`). The copy is the block's text in a function nested at the block,
-//! so a name in it means what it means in place, and a use of a variable of the host that is not
-//! a parameter is rustc's error E0434.
+//! The macro expands the block to
+//! `let b = __block_contract_branch(); if b { call of the copy } else { the block; let _ = b; }`.
+//! The marker returns `false` when the program runs, so the block runs in place. It has no
+//! contract: its meaning is a rule of the analysis, as a specification closure's is in Prusti.
+//! The analysis reads a call of it that a `thrust_macros` expansion wrote, with the switch on its
+//! result, as a jump to the branch that calls the copy ([`take_copy_branches`]), so it reads the
+//! call, as any call of a function with a contract, and never the block in place. Any other use of
+//! the marker is an error. The copy is the block's text in a function nested at the block, so a
+//! name in it means what it means in place, and a use of a variable of the host that is not a
+//! parameter is rustc's error E0434.
 //!
-//! One difference is left for this module: a `return` (also from a `?`) in the block leaves the
+//! Two differences are left for this module. A `return` (also from a `?`) in the block leaves the
 //! host in place but only the copy in the call, so the host's code after the block would be read
-//! for a path that does not reach it. A `break` or `continue` out of the block names a loop the
-//! copy does not have and does not compile there.
+//! for a path that does not reach it ([`check_blocks_stay_in_host`]). A `&mut` parameter is passed
+//! reborrowed, so a new reference the body gives it would stay in the copy
+//! ([`check_mut_ref_parameters`]). A `break` or `continue` out of the block names a loop the copy
+//! does not have and does not compile there.
 
 use std::collections::HashSet;
 
-use rustc_middle::mir::visit::{PlaceContext, Visitor};
+use rustc_middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
 use rustc_middle::mir::{
-    BasicBlock, BasicBlockData, Body, Local, Location, TerminatorKind, VarDebugInfoContents,
+    self, BasicBlock, BasicBlockData, Body, Local, Location, Place, TerminatorKind,
 };
 use rustc_middle::ty::TyCtxt;
+use rustc_span::def_id::DefId;
 
 use crate::analyze;
-use crate::analyze::selection;
-
-/// The prefix of the name of the local that holds the value of the block run in place, which the
-/// macro ends with the number of the block's copy (`__block_contract_<n>`).
-const RESULT_PREFIX: &str = "__block_contract_result_";
-
-/// The prefix of the names of the functions blocks are copied into (the macro's `fresh_name`).
-const COPY_PREFIX: &str = "__block_contract_";
 
 /// What to write instead of an exit that leaves the block.
 const LEAVE_HINT: &str =
     ". To exit the function, return a `Result` as the block's value and apply \
      `?` after the block";
 
-/// Reports each `block_contract!` block of the body of `def_id` that can return from the host.
-/// The body is read as borrowck reads it (`mir_promoted`).
-pub fn check_blocks_stay_in_host(tcx: TyCtxt<'_>, def_id: rustc_hir::def_id::LocalDefId) {
-    let Some(verifying) = verifying_def_id(tcx) else {
+/// Whether `span` was written by an expansion of a `thrust_macros` macro, not by the code its
+/// call was given: a token a macro passes through keeps the syntax context it was written in.
+fn written_by_thrust_macros(tcx: TyCtxt<'_>, span: rustc_span::Span) -> bool {
+    span.ctxt()
+        .outer_expn_data()
+        .macro_def_id
+        .is_some_and(|def_id| tcx.crate_name(def_id.krate).as_str() == "thrust_macros")
+}
+
+/// Whether `def_id` is the marker `thrust_models::__block_contract_branch`.
+fn is_branch_marker(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    def_id.is_local()
+        && analyze::annot::has_thrust_attr(
+            tcx,
+            def_id,
+            &analyze::annot::block_contract_branch_path(),
+        )
+}
+
+/// A block's branch: the call of the marker at `marker`, which returns its result to `result` and
+/// continues at `switch`, which switches on it to `copy_call`, the branch that calls the copy, and
+/// `in_place`, the branch that runs the block in place.
+struct Branch {
+    marker: BasicBlock,
+    result: Local,
+    switch: BasicBlock,
+    copy_call: BasicBlock,
+    in_place: BasicBlock,
+    span: rustc_span::Span,
+}
+
+/// The branch of the block whose marker call ends `bb`, if `bb` ends in a call of the marker that
+/// a `thrust_macros` expansion wrote and its result is switched on right after the call.
+fn branch_at(tcx: TyCtxt<'_>, body: &Body<'_>, bb: BasicBlock) -> Option<Branch> {
+    let terminator = body.basic_blocks[bb].terminator();
+    let TerminatorKind::Call {
+        func,
+        destination,
+        target: Some(switch),
+        ..
+    } = &terminator.kind
+    else {
+        return None;
+    };
+    let (callee, _) = func.const_fn_def()?;
+    let span = terminator.source_info.span;
+    if !is_branch_marker(tcx, callee) || !written_by_thrust_macros(tcx, span) {
+        return None;
+    }
+    let result = destination.as_local()?;
+    let data = &body.basic_blocks[*switch];
+    let TerminatorKind::SwitchInt { discr, targets } = &data.terminator().kind else {
+        return None;
+    };
+    // `if b` switches on `b` or on a copy of it in a temporary
+    let discr = discr.place()?.as_local()?;
+    let switches_on_result = discr == result
+        || data.statements.iter().any(|statement| {
+            matches!(
+                &statement.kind,
+                mir::StatementKind::Assign(assign)
+                    if assign.0.as_local() == Some(discr)
+                        && matches!(
+                            &assign.1,
+                            mir::Rvalue::Use(mir::Operand::Copy(place) | mir::Operand::Move(place))
+                                if place.as_local() == Some(result)
+                        )
+            )
+        });
+    let only_from_marker = body.basic_blocks.predecessors()[*switch].as_slice() == [bb];
+    (switches_on_result && only_from_marker).then(|| Branch {
+        marker: bb,
+        result,
+        switch: *switch,
+        copy_call: targets.target_for_value(1),
+        in_place: targets.target_for_value(0),
+        span,
+    })
+}
+
+/// Reads each `block_contract!` block of `body` as the call of its copy: the marker call becomes
+/// `b = true` and the switch on `b` a jump to the branch that calls the copy, so the block run in
+/// place is not reachable, is emptied ([`clear_unreachable`]) and gives no constraint. Reports
+/// any other use of the marker: a call or a function pointer of it that the user wrote would make
+/// Thrust skip code that runs.
+pub fn take_copy_branches<'tcx>(ctx: &analyze::Analyzer<'tcx>, body: &mut Body<'tcx>) {
+    let tcx = ctx.tcx;
+    let Some(marker) = ctx.def_ids().block_contract_branch() else {
         return;
     };
-    let (promoted, _) = tcx.mir_promoted(def_id);
-    let body = promoted.borrow();
-    for bb in body.basic_blocks.indices() {
-        let Some((in_place, call, span)) = branches_at(&body, bb, verifying) else {
-            continue;
+    let branches: Vec<Branch> = body
+        .basic_blocks
+        .indices()
+        .filter_map(|bb| branch_at(tcx, body, bb))
+        .collect();
+    let taken: HashSet<BasicBlock> = branches.iter().map(|branch| branch.marker).collect();
+    report_other_uses(tcx, body, marker, &taken);
+    if branches.is_empty() {
+        return;
+    }
+    let true_ = mir::Operand::Constant(Box::new(mir::ConstOperand {
+        span: rustc_span::DUMMY_SP,
+        user_ty: None,
+        const_: mir::Const::from_bool(tcx, true),
+    }));
+    let blocks = body.basic_blocks.as_mut();
+    for branch in branches {
+        let marker = &mut blocks[branch.marker];
+        let source_info = marker.terminator().source_info;
+        marker.statements.push(mir::Statement::new(
+            source_info,
+            mir::StatementKind::Assign(Box::new((
+                Place::from(branch.result),
+                mir::Rvalue::Use(true_.clone()),
+            ))),
+        ));
+        marker.terminator_mut().kind = TerminatorKind::Goto {
+            target: branch.switch,
         };
-        // a `verifying()` the macro did not write is not a block's
-        let Some(number) = copy_number(tcx, &body, call) else {
-            continue;
+        blocks[branch.switch].terminator_mut().kind = TerminatorKind::Goto {
+            target: branch.copy_call,
         };
-        let Some(result) = local_named(&body, &format!("{RESULT_PREFIX}{number}")) else {
-            continue;
-        };
-        if leaves_before_result(&body, bb, in_place, call, result) {
-            tcx.dcx().span_err(
-                span,
-                format!(
-                    "a path of a `block_contract!` block returns from the function the block is \
-                     written in{LEAVE_HINT}"
-                ),
+    }
+    clear_unreachable(body);
+}
+
+/// Empties each block of `body` that is no longer reachable, the blocks run in place, so that
+/// the analyses that walk every block (the loops, the markers) do not see them: an empty block
+/// ends in `Unreachable`. The blocks keep their indices.
+fn clear_unreachable(body: &mut Body<'_>) {
+    let reachable = mir::traversal::reachable_as_bitset(body);
+    for (bb, data) in body.basic_blocks.as_mut().iter_enumerated_mut() {
+        if !reachable.contains(bb) {
+            data.statements.clear();
+            data.terminator_mut().kind = TerminatorKind::Unreachable;
+        }
+    }
+}
+
+/// Reports each use of the marker in `body` other than the calls that end the blocks `taken`.
+fn report_other_uses<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    marker: DefId,
+    taken: &HashSet<BasicBlock>,
+) {
+    struct Uses<'a> {
+        marker: DefId,
+        taken: &'a HashSet<BasicBlock>,
+        terminator_index: Vec<usize>,
+        found: Vec<rustc_span::Span>,
+    }
+    impl<'tcx> Visitor<'tcx> for Uses<'_> {
+        fn visit_const_operand(&mut self, constant: &mir::ConstOperand<'tcx>, location: Location) {
+            let is_marker = matches!(
+                constant.const_.ty().kind(),
+                rustc_middle::ty::TyKind::FnDef(def_id, _) if *def_id == self.marker
             );
+            let at_taken_call = self.taken.contains(&location.block)
+                && location.statement_index == self.terminator_index[location.block.index()];
+            if is_marker && !at_taken_call {
+                self.found.push(constant.span);
+            }
+        }
+    }
+    let mut uses = Uses {
+        marker,
+        taken,
+        terminator_index: body
+            .basic_blocks
+            .iter()
+            .map(|data| data.statements.len())
+            .collect(),
+        found: Vec::new(),
+    };
+    uses.visit_body(body);
+    if uses.found.is_empty() {
+        return;
+    }
+    for span in uses.found {
+        tcx.dcx().span_err(
+            span,
+            "`__block_contract_branch` is the branch of a `block_contract!` block, which Thrust \
+             reads as true; only the expansion of `block_contract!` may use it",
+        );
+    }
+    // the analysis would read the marker as a function it cannot type
+    tcx.dcx().abort_if_errors();
+}
+
+/// Reports each `block_contract!` block that can return from the function it is written in, in
+/// the body of `root` and of the closures in it, which borrowck reads with it: the body is read as
+/// borrowck reads it (`mir_promoted`), which keeps the `let _ = b;` that ends the block in place.
+pub fn check_blocks_stay_in_host(tcx: TyCtxt<'_>, root: rustc_hir::def_id::LocalDefId) {
+    if tcx.is_typeck_child(root.to_def_id()) {
+        return;
+    }
+    for def_id in tcx.nested_bodies_within(root).iter().chain([root]) {
+        let (promoted, _) = tcx.mir_promoted(def_id);
+        let body = promoted.borrow();
+        for bb in body.basic_blocks.indices() {
+            let Some(branch) = branch_at(tcx, &body, bb) else {
+                continue;
+            };
+            if leaves_before_end(&body, &branch) {
+                tcx.dcx().span_err(
+                    branch.span,
+                    format!(
+                        "a path of a `block_contract!` block returns from the function the block \
+                         is written in{LEAVE_HINT}"
+                    ),
+                );
+            }
         }
     }
 }
 
-/// The number `n` of the copy `__block_contract_<n>` the branch from `call` calls. The branch
-/// checks the parameters' types and calls the copy; the walk stops at the call, so it does not
-/// reach the call of another block.
-fn copy_number(tcx: TyCtxt<'_>, body: &Body<'_>, call: BasicBlock) -> Option<String> {
+/// Whether the branch that runs the block in place leaves it before its end, the `let _ = b;`
+/// that mentions the marker's result: it reaches a return of the host, the code the branch that
+/// calls the copy reaches (the code after the block), or the marker call again. That is a `return`
+/// or `?` in the block. The code after the block is what the call reaches without passing the
+/// marker, so that a block in a loop does not count itself. Unwinding paths are not exits.
+fn leaves_before_end(body: &Body<'_>, branch: &Branch) -> bool {
+    let after_call = reachable_avoiding(body, branch.copy_call, branch.marker);
     let mut seen = HashSet::new();
-    let mut stack = vec![call];
-    while let Some(bb) = stack.pop() {
-        if !seen.insert(bb) || body.basic_blocks[bb].is_cleanup {
-            continue;
-        }
-        let terminator = body.basic_blocks[bb].terminator();
-        let callee = match &terminator.kind {
-            TerminatorKind::Call { func, .. } => func.const_fn_def().map(|(def_id, _)| def_id),
-            _ => None,
-        };
-        if let Some(copy) = callee.filter(|def_id| selection::is_extracted_block(tcx, *def_id)) {
-            let name = tcx.item_name(copy);
-            return name.as_str().strip_prefix(COPY_PREFIX).map(str::to_owned);
-        }
-        stack.extend(terminator.successors());
-    }
-    None
-}
-
-/// The local the debug info names `name`.
-fn local_named(body: &Body<'_>, name: &str) -> Option<Local> {
-    body.var_debug_info
-        .iter()
-        .filter(|vdi| vdi.name.as_str() == name)
-        .find_map(|vdi| match vdi.value {
-            VarDebugInfoContents::Place(place) => place.as_local(),
-            VarDebugInfoContents::Const(_) => None,
-        })
-}
-
-/// Whether the branch from `in_place` leaves the block other than through `result`, the local of
-/// its value: it reaches a return of the host, the code the branch from `call` reaches (the code
-/// after the block), or the block `verifying` that branches again. That is a `return` or `?` in
-/// the block. The code after the call is the code it reaches without passing `verifying`, so that
-/// a block in a loop does not count itself. Unwinding paths are not exits.
-fn leaves_before_result(
-    body: &Body<'_>,
-    verifying: BasicBlock,
-    in_place: BasicBlock,
-    call: BasicBlock,
-    result: Local,
-) -> bool {
-    let after_call = reachable_avoiding(body, call, verifying);
-    let mut seen = HashSet::new();
-    let mut stack = vec![in_place];
+    let mut stack = vec![branch.in_place];
     while let Some(bb) = stack.pop() {
         if !seen.insert(bb) {
             continue;
         }
         let data = &body.basic_blocks[bb];
-        if uses(data, result) {
+        if uses(data, branch.result) {
             continue;
         }
         if matches!(data.terminator().kind, TerminatorKind::Return) {
@@ -134,7 +277,7 @@ fn leaves_before_result(
             if body.basic_blocks[succ].is_cleanup {
                 continue;
             }
-            if succ == verifying || after_call.contains(&succ) {
+            if succ == branch.marker || after_call.contains(&succ) {
                 return true;
             }
             stack.push(succ);
@@ -143,7 +286,7 @@ fn leaves_before_result(
     false
 }
 
-/// Whether a statement of `data` reads or writes `local` (its storage markers do not count: a
+/// Whether a statement of `data` reads or mentions `local` (its storage markers do not count: a
 /// `return` from inside the block ends the local's storage too).
 fn uses(data: &BasicBlockData<'_>, local: Local) -> bool {
     struct Finder {
@@ -172,52 +315,6 @@ fn uses(data: &BasicBlockData<'_>, local: Local) -> bool {
     finder.found
 }
 
-/// `thrust_models::verifying`, the function the expansion of a block branches on.
-fn verifying_def_id(tcx: TyCtxt<'_>) -> Option<rustc_span::def_id::DefId> {
-    tcx.hir_crate_items(())
-        .definitions()
-        .map(|def_id| def_id.to_def_id())
-        .find(|def_id| {
-            analyze::annot::has_thrust_attr(
-                tcx,
-                *def_id,
-                &analyze::annot::block_contract_verifying_path(),
-            )
-        })
-}
-
-/// For a block `bb` that calls `verifying`: the first block of the branch that runs the block in
-/// place, the first of the branch that calls its copy, and the call's span.
-fn branches_at(
-    body: &Body<'_>,
-    bb: BasicBlock,
-    verifying: rustc_span::def_id::DefId,
-) -> Option<(BasicBlock, BasicBlock, rustc_span::Span)> {
-    let TerminatorKind::Call {
-        func,
-        destination,
-        target: Some(target),
-        fn_span,
-        ..
-    } = &body.basic_blocks[bb].terminator().kind
-    else {
-        return None;
-    };
-    if func.const_fn_def().map(|(def_id, _)| def_id) != Some(verifying) {
-        return None;
-    }
-    let TerminatorKind::SwitchInt { discr, targets } =
-        &body.basic_blocks[*target].terminator().kind
-    else {
-        return None;
-    };
-    if discr.place() != Some(*destination) {
-        return None;
-    }
-    // `if c { then } else { otherwise }` switches on `c`, `0` to the else branch
-    Some((targets.target_for_value(0), targets.otherwise(), *fn_span))
-}
-
 /// The blocks `from` reaches without passing `avoid`.
 fn reachable_avoiding(body: &Body<'_>, from: BasicBlock, avoid: BasicBlock) -> HashSet<BasicBlock> {
     let mut seen = HashSet::new();
@@ -228,6 +325,90 @@ fn reachable_avoiding(body: &Body<'_>, from: BasicBlock, avoid: BasicBlock) -> H
         }
     }
     seen
+}
+
+/// Reports each `&mut` parameter written `&mut` of the function `def_id` a block is copied into
+/// that the body assigns or borrows mutably as a whole (`p = q`, `&mut p`, `mem::swap(&mut p, ..)`,
+/// a closure that assigns `p`). The call passes the variable reborrowed (`&mut *p`) and does not
+/// return the parameter, so a new reference the body gives it would stay in the copy, while in
+/// place it is the host's variable after the block.
+pub fn check_mut_ref_parameters(tcx: TyCtxt<'_>, def_id: rustc_hir::def_id::LocalDefId) {
+    if !analyze::annot::has_thrust_attr(
+        tcx,
+        def_id.to_def_id(),
+        &analyze::annot::extracted_block_path(),
+    ) {
+        return;
+    }
+    let Some(decl) = tcx.hir_node_by_def_id(def_id).fn_decl() else {
+        return;
+    };
+    let (promoted, _) = tcx.mir_promoted(def_id);
+    let body = promoted.borrow();
+    // the parameters the macro passes reborrowed: those written `&mut T`
+    let reborrowed: Vec<Local> = body
+        .args_iter()
+        .zip(decl.inputs)
+        .filter(|(_, ty)| {
+            matches!(
+                ty.kind,
+                rustc_hir::TyKind::Ref(
+                    _,
+                    rustc_hir::MutTy {
+                        mutbl: rustc_hir::Mutability::Mut,
+                        ..
+                    }
+                )
+            )
+        })
+        .map(|(local, _)| local)
+        .collect();
+    if reborrowed.is_empty() {
+        return;
+    }
+    struct Rebinds<'a> {
+        params: &'a [Local],
+        found: Vec<(Local, Location)>,
+    }
+    impl<'tcx> Visitor<'tcx> for Rebinds<'_> {
+        fn visit_place(&mut self, place: &Place<'tcx>, context: PlaceContext, location: Location) {
+            let rebinds = place.projection.is_empty()
+                && self.params.contains(&place.local)
+                && context.is_mutating_use()
+                && !matches!(
+                    context,
+                    PlaceContext::MutatingUse(MutatingUseContext::Retag)
+                );
+            if rebinds {
+                self.found.push((place.local, location));
+            }
+        }
+    }
+    let mut rebinds = Rebinds {
+        params: &reborrowed,
+        found: Vec::new(),
+    };
+    rebinds.visit_body(&body);
+    for (local, location) in rebinds.found {
+        let name = body
+            .var_debug_info
+            .iter()
+            .find(|vdi| {
+                matches!(vdi.value, mir::VarDebugInfoContents::Place(place)
+                    if place.as_local() == Some(local))
+            })
+            .map(|vdi| vdi.name.to_string())
+            .unwrap_or_default();
+        tcx.dcx().span_err(
+            body.source_info(location).span,
+            format!(
+                "the `&mut` parameter `{name}` of a `block_contract!` block is given a new \
+                 reference: the block is called with the variable reborrowed, so the new \
+                 reference would not be the variable after the block, as it is in place; write \
+                 through it, or return the new reference as the block's value"
+            ),
+        );
+    }
 }
 
 /// Reports each call, in the function `def_id` a block is copied into, of a trait method other

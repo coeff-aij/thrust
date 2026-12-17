@@ -126,8 +126,8 @@ thrust_paths! {
     for_loop_produced_push_path = "for_loop_produced_push";
     assert_marker_path = "assert_marker";
     assume_marker_path = "assume_marker";
-    /// `#[thrust::def::block_contract_verifying]` on `thrust_models::verifying`.
-    block_contract_verifying_path = "block_contract_verifying";
+    /// `#[thrust::def::block_contract_branch]` on `thrust_models::__block_contract_branch`.
+    block_contract_branch_path = "block_contract_branch";
     choose_marker_path = "choose_marker";
     witness_path = "witness";
     ghost_marker_path = "ghost_marker";

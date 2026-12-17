@@ -244,37 +244,14 @@ impl VisitMut for LocalTypeRenamer<'_> {
 /// `tokens` with each identifier `from` that starts a path renamed to `to`, as
 /// [`LocalTypeRenamer`] renames: one after `::` or `.` is another item's segment or a field.
 fn rename_ident(tokens: TokenStream2, from: &syn::Ident, to: &syn::Ident) -> TokenStream2 {
-    let mut renamed = Vec::new();
-    let mut after_separator = false;
-    let mut after_joint_colon = false;
-    for tt in tokens {
-        let (separator, joint_colon) = match &tt {
-            proc_macro2::TokenTree::Punct(p) if p.as_char() == '.' => (true, false),
-            proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => (
-                after_joint_colon,
-                p.spacing() == proc_macro2::Spacing::Joint,
-            ),
-            _ => (false, false),
-        };
-        let tt = match tt {
-            proc_macro2::TokenTree::Ident(ident) if ident == *from && !after_separator => {
-                proc_macro2::TokenTree::Ident(to.clone())
-            }
-            proc_macro2::TokenTree::Group(group) => {
-                let mut inner = proc_macro2::Group::new(
-                    group.delimiter(),
-                    rename_ident(group.stream(), from, to),
-                );
-                inner.set_span(group.span());
-                proc_macro2::TokenTree::Group(inner)
-            }
-            tt => tt,
-        };
-        after_separator = separator;
-        after_joint_colon = joint_colon;
-        renamed.push(tt);
-    }
-    renamed.into_iter().collect()
+    crate::map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
+        proc_macro2::TokenTree::Ident(ident)
+            if ident == from && !crate::after_access(tokens, i) =>
+        {
+            Some((to.to_token_stream(), 1))
+        }
+        _ => None,
+    })
 }
 
 /// Replaces each `_` of a type with a fresh type parameter left to a local.

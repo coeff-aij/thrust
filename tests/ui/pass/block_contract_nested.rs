@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// A block inside another: the inner one is copied into a function nested in the outer one's copy
-// and in place alike.
+// A block inside another: the inner one is copied into a function nested in the outer one's copy;
+// in the outer block run in place it runs as written, without a copy.
 use thrust_macros::block_contract;
 #[thrust::trusted]
 #[thrust::callable]
