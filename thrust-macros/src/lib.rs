@@ -3,6 +3,7 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 
 mod apit;
 mod block_contract;
+mod clause_attr_names;
 mod closure;
 mod closure_clauses;
 mod context;
