@@ -1,6 +1,7 @@
 //! Analyze a local definition.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rustc_index::bit_set::DenseBitSet;
 use rustc_middle::mir::{self, BasicBlock, Body, Local};
@@ -149,6 +150,8 @@ pub struct Analyzer<'tcx, 'ctx> {
     /// The variables formulas name in the windows of two-phase borrows, found before the body is
     /// rewritten.
     window_reads: analyze::two_phase_borrow::WindowReads<'tcx>,
+    /// The loops that keep the facts of their entry, by head.
+    loop_frames: Rc<HashMap<BasicBlock, analyze::loop_entry_facts::LoopFrame>>,
     type_builder: TypeBuilder<'tcx>,
 }
 
@@ -2444,6 +2447,22 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     fn refine_basic_blocks(&mut self, move_data: &MoveData<'tcx>) {
         let loop_invariants = self.collect_loop_invariant_annotations();
+        let written_heads = loop_invariants
+            .iter()
+            .filter(|(_, invariants)| {
+                invariants.iter().any(|invariant| {
+                    !invariant.from_enclosing_loop
+                        && invariant.kind
+                            == WrittenPreconditionKind::LoopInvariant(InvariantMarker::Full)
+                })
+            })
+            .map(|(&head, _)| head)
+            .collect();
+        self.loop_frames = Rc::new(analyze::loop_entry_facts::loop_frames(
+            self.tcx,
+            &self.body,
+            &written_heads,
+        ));
         for (header, invariants) in &loop_invariants {
             let formulas = invariants
                 .iter()
@@ -2617,7 +2636,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    fn analyze_basic_blocks(&mut self, expected_fn_ty: &rty::RefinedType) {
+    fn analyze_basic_blocks(
+        &mut self,
+        expected_fn_ty: &rty::RefinedType,
+        contract: &rty::RefinedType,
+    ) {
         let expected_fn_ty = expected_fn_ty.ty.as_function().unwrap();
         let mut entry = self
             .ctx
@@ -2650,6 +2673,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             mir::START_BLOCK,
             entry,
         );
+        let entry_definition = if self.loop_frames.is_empty() {
+            Rc::default()
+        } else {
+            Rc::new(self.entry_clauses(contract))
+        };
         // Reverse postorder guarantees each block that inherits its precondition
         // is visited after the predecessor that lazily materialized its type.
         for (bb, data) in mir::traversal::reverse_postorder(&self.body) {
@@ -2666,6 +2694,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .body(self.body.clone())
                 .drop_points(drop_points)
                 .window_reads(self.window_reads.clone())
+                .loop_frames(Rc::clone(&self.loop_frames))
+                .entry_definition(Rc::clone(&entry_definition))
                 .run(&rty, expected_fn_ty);
         }
     }
@@ -2768,6 +2798,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     fn assert_entry(&mut self, expected: &rty::RefinedType) {
+        let clauses = self.entry_clauses(expected);
+        self.ctx.extend_clauses(clauses);
+    }
+
+    /// The clauses relating the contract `expected` to the entry block's precondition.
+    fn entry_clauses(&self, expected: &rty::RefinedType) -> Vec<chc::Clause> {
         let mut entry_ty = self
             .ctx
             .basic_block_ty_with_precondition(self.analysis_key(), mir::START_BLOCK)
@@ -2781,12 +2817,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let entry_ty = self.drop_bb_zst_params(&entry_ty);
 
         tracing::debug!(expected = %expected.display(), entry = %entry_ty.display(), "assert_entry after");
-        let clauses = rty::relate_sub_param_types(
+        rty::relate_sub_param_types(
             &entry_ty.params,
             &expected.params,
             Some(&self.ctx.enum_defs),
-        );
-        self.ctx.extend_clauses(clauses);
+        )
     }
 }
 
@@ -2819,6 +2854,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             generic_args,
             drop_points,
             window_reads: Default::default(),
+            loop_frames: Default::default(),
             type_builder,
         }
     }
@@ -2840,6 +2876,30 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.owner_fn_id = owner_fn_id;
         self.type_builder = self.ctx.type_builder(self.ctx.def_ids(), owner_fn_id);
         self
+    }
+
+    /// Reads an extern spec at the parameters of the function it specifies: each of its own
+    /// parameters becomes the target's parameter its tail call passes it as
+    /// ([`analyze::extern_spec::bind_spec_args`] at the target's identity arguments), so that its
+    /// contract is stated over the target's generics, against which its owner `owner_fn_id` reads
+    /// a parameter's index, rather than by position (a lifetime of the target's impl is no
+    /// generic of a free-function spec when only its parameter types name it). A def that is no
+    /// extern spec, or a spec whose tail call fixes some of the target's parameters, is left at
+    /// its own arguments.
+    pub fn read_at_target_params(&mut self) -> &mut Self {
+        let Some(target_args) = self.owner_fn_id_args else {
+            return self;
+        };
+        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, self.owner_fn_id);
+        let Some(args) = analyze::extern_spec::bind_spec_args(
+            self.tcx,
+            self.local_def_id,
+            target_args,
+            identity,
+        ) else {
+            return self;
+        };
+        self.generic_args(args)
     }
 
     pub fn generic_args(&mut self, generic_args: mir_ty::GenericArgsRef<'tcx>) -> &mut Self {
@@ -3027,7 +3087,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.reassign_local_mutabilities(&move_data);
         self.refine_basic_blocks(&move_data);
         let checked = self.contract_checked_by_body(expected);
-        self.analyze_basic_blocks(&checked);
+        self.analyze_basic_blocks(&checked, expected);
         self.assert_entry(expected);
         if self.ctx.pass_options.wants_loop_heads() {
             self.hand_over_loop_heads(expected);

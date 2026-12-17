@@ -108,10 +108,11 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     /// `generic_args`, used by `caller_def_id` without a body analyzed there (std code, a trusted
     /// function, a derived method), promises a type's invariant: of its result, or of a `&mut`
     /// parameter's final value. The contract was established over type parameters, where it has
-    /// no such conjunct.
+    /// no such conjunct. `call_args` are the call's arguments of `def_id`, which the error names.
     pub fn stop_promised_invariant(
         &mut self,
         def_id: DefId,
+        call_args: mir_ty::GenericArgsRef<'tcx>,
         local_def_id: rustc_span::def_id::LocalDefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
@@ -141,7 +142,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             "`{}`, which Thrust does not analyze, would promise the invariant of `{ty}` in `{}`; \
              its contract was written over type parameters, which have none: use it at types \
              without one, or through a function of the crate whose contract states what it keeps",
-            self.tcx.def_path_str_with_args(def_id, generic_args),
+            self.tcx.def_path_str_with_args(def_id, call_args),
             self.tcx.def_path_str(caller_def_id),
         ))
     }

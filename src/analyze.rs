@@ -39,6 +39,7 @@ mod ghost_const;
 mod invariant_args;
 mod lemma;
 mod local_def;
+mod loop_entry_facts;
 mod model_eq;
 mod pred_inst;
 mod reconstruct_slice_indexing;
@@ -453,6 +454,28 @@ struct GenericDefTy<'tcx> {
     local_def_id: LocalDefId,
     cache: Rc<RefCell<HashMap<InstantiationKey<'tcx>, rty::RefinedType>>>,
     rty: Option<rty::RefinedType>,
+    // The target's generic arguments at the spec's own tail call, as in `DeferredDefTy` (`None`
+    // when this def is registered under its own def_id).
+    target_args: Option<mir_ty::GenericArgsRef<'tcx>>,
+}
+
+impl<'tcx> GenericDefTy<'tcx> {
+    /// The arguments its spec is read at for a call of the target at `call_args`: the spec's own
+    /// parameters bound by its tail call, so that a parameter is found by the target parameter
+    /// it is passed as, not by its position (a lifetime of the target's impl is no generic of a
+    /// free-function spec when only its parameter types name it). A def registered under its
+    /// own def_id, or a spec its tail call does not bind, is read at `call_args`.
+    fn spec_args(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        call_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> mir_ty::GenericArgsRef<'tcx> {
+        self.target_args
+            .and_then(|target_args| {
+                extern_spec::bind_spec_args(tcx, self.local_def_id, target_args, call_args)
+            })
+            .unwrap_or(call_args)
+    }
 }
 
 // TODO: key this on the callee and its arguments alone, once analyzing a body no longer
@@ -479,6 +502,26 @@ struct InstantiationKey<'tcx> {
 /// Identifies one instance of a predicate with a Rust body: the predicate, its generic
 /// arguments, and the calling function when those arguments mention its type parameters.
 type PredicateInstanceKey<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>, Option<DefId>);
+
+/// Whether the generic arguments `new` of a definition grow from its arguments `old`: they differ,
+/// and each type in `new` contains the type at the same position in `old`, while every other
+/// argument is the same.
+fn generic_args_grow_from<'tcx>(
+    new: mir_ty::GenericArgsRef<'tcx>,
+    old: mir_ty::GenericArgsRef<'tcx>,
+) -> bool {
+    new != old
+        && new.len() == old.len()
+        && new
+            .iter()
+            .zip(old.iter())
+            .all(|(new_arg, old_arg)| match new_arg.kind() {
+                mir_ty::GenericArgKind::Type(new_ty) => new_ty.walk().any(|arg| arg == old_arg),
+                mir_ty::GenericArgKind::Lifetime(_) | mir_ty::GenericArgKind::Const(_) => {
+                    new_arg == old_arg
+                }
+            })
+}
 
 /// The arguments `def_id`'s body is instantiated at, given those Thrust analyzes it at. Thrust
 /// analyzes a closure at its parent's arguments, but its body may also name the parameters rustc
@@ -612,6 +655,12 @@ struct BasicBlockDef {
     ty: BasicBlockType,
     has_precondition: bool,
     has_param_types: bool,
+    /// The facts of the precondition each loop, by head, keeps from its entry and assumes in its
+    /// blocks: the edges from inside that loop do not check them.
+    assumed_entry_facts: Vec<(
+        BasicBlock,
+        Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
+    )>,
 }
 
 /// The definitions of the enums the crate's types name: those whose datatypes the query declares
@@ -1719,6 +1768,7 @@ impl<'tcx> Analyzer<'tcx> {
         &mut self,
         target_def_id: DefId,
         local_def_id: LocalDefId,
+        target_args: Option<mir_ty::GenericArgsRef<'tcx>>,
         rty: Option<rty::RefinedType>,
     ) {
         tracing::info!(?target_def_id, ?local_def_id, ?rty, "register_generic_def");
@@ -1729,6 +1779,7 @@ impl<'tcx> Analyzer<'tcx> {
                 rty,
                 local_def_id,
                 cache: Rc::new(RefCell::new(HashMap::new())),
+                target_args,
             }),
         );
     }
@@ -1901,6 +1952,7 @@ impl<'tcx> Analyzer<'tcx> {
             }
             return pred.clone();
         }
+        self.refuse_growing_instance(def_id, generic_args);
         let pred = chc::UserDefinedPred::new(format!(
             "{}_{}",
             refine::user_defined_pred(self.tcx, def_id),
@@ -1990,6 +2042,68 @@ impl<'tcx> Analyzer<'tcx> {
         }
         self.defining_predicates.borrow_mut().pop();
         pred
+    }
+
+    /// Refuses to define `def_id` at `generic_args` when the definition is being defined already at
+    /// type arguments that these grow from: a predicate or logic function that calls itself at
+    /// larger type arguments (`n<T>` calling `n::<Option<T>>`, an impl for `W<T>` calling
+    /// `<W<W<T>> as Tr>::a`) would otherwise be defined at ever new instances. Thrust defines one
+    /// instance per type arguments, so this polymorphic recursion is refused, as Creusot refuses a
+    /// recursive call whose type arguments are not its own, and the message names the chain of
+    /// instances, as rustc's "reached the recursion limit while instantiating" does. The growth
+    /// shows at the second instance, since the type arguments of a recursive call that grows
+    /// contain the caller's. Recursion at smaller type arguments (an impl for `Take<I>` calling
+    /// `I`'s, with `I` a `Take<J>`) and other instances of the same definition are not growth.
+    ///
+    /// Two kinds of terminating recursion are refused as well. Growth that trait dispatch ends
+    /// after a few steps (an impl for `Option<T>` calling `T`'s, whose impl for `i64` calls the
+    /// one for `Option<Option<i64>>`) is refused at its second instance. A call at an associated
+    /// type of the definition's own type argument (`p<T>` calling `p::<T::Out>`) reaches the
+    /// definition at the projection, which is not normalized and so contains the earlier
+    /// argument; the message says so rather than claiming growth.
+    fn refuse_growing_instance(&self, def_id: DefId, generic_args: mir_ty::GenericArgsRef<'tcx>) {
+        let defining = self.defining_predicates.borrow();
+        let Some(start) = defining
+            .iter()
+            .position(|(id, args, _)| *id == def_id && generic_args_grow_from(generic_args, args))
+        else {
+            return;
+        };
+        let earlier_args = defining[start].1;
+        let projections: Vec<_> = generic_args
+            .types()
+            .zip(earlier_args.types())
+            .filter(|(ty, earlier_ty)| {
+                ty != earlier_ty && matches!(ty.kind(), mir_ty::TyKind::Alias(..))
+            })
+            .collect();
+        let chain: Vec<String> = defining[start..]
+            .iter()
+            .map(|(id, args, _)| self.tcx.def_path_str_with_args(*id, args))
+            .chain(std::iter::once(
+                self.tcx.def_path_str_with_args(def_id, generic_args),
+            ))
+            .map(|instance| format!("`{instance}`"))
+            .collect();
+        let message = if projections.is_empty() {
+            "a predicate or logic function calls itself at growing type arguments, which is not supported"
+        } else {
+            "a predicate or logic function calls itself at an associated type of its own type arguments, which is not supported"
+        };
+        let mut diag = self
+            .tcx
+            .dcx()
+            .struct_span_fatal(self.tcx.def_span(def_id), message)
+            .with_note(format!(
+                "each instance is defined separately: {}",
+                chain.join(" calls ")
+            ));
+        for (projection, earlier_ty) in projections {
+            diag = diag.with_note(format!(
+                "the type argument `{projection}` is not normalized, so it is taken to contain `{earlier_ty}` and to grow"
+            ));
+        }
+        diag.emit()
     }
 
     /// The facts of `ret`, the result type of the logic function `pred`, stated of its value at its
@@ -2456,7 +2570,9 @@ impl<'tcx> Analyzer<'tcx> {
         let call_args = generic_args;
 
         let is_generic = matches!(self.defs.get(&def_id)?, DefTy::Generic(_));
-        let (local_def_id, instantiated_ty_cache, deferred_ty_mode, generic_args) =
+        // `generic_args` keys the instance; `spec_args` are the arguments the def carrying the
+        // contract is read at (a generic def's extern spec binds the call's by its tail call).
+        let (local_def_id, instantiated_ty_cache, deferred_ty_mode, generic_args, spec_args) =
             match self.defs.get(&def_id)? {
                 DefTy::Concrete(rty, _) => {
                     let mut def_ty = rty.clone();
@@ -2488,6 +2604,7 @@ impl<'tcx> Analyzer<'tcx> {
                         def_id != caller_def_id && generic.local_def_id.to_def_id() == def_id
                     }),
                     generic_args,
+                    generic.spec_args(self.tcx, generic_args),
                 ),
                 DefTy::Deferred(specs) => {
                     let (spec, generic_args) = specs.iter().find_map(|spec| {
@@ -2501,6 +2618,7 @@ impl<'tcx> Analyzer<'tcx> {
                         Rc::clone(&spec.cache),
                         Some(spec.mode),
                         generic_args,
+                        generic_args,
                     )
                 }
             };
@@ -2513,7 +2631,7 @@ impl<'tcx> Analyzer<'tcx> {
         let body_unanalyzed = !deferred_ty_mode.is_some_and(|mode| mode.should_analyze())
             || (is_generic && !self.per_instance_too.contains(&def_id));
         if def_use.runs_body(self.tcx, def_id) && body_unanalyzed {
-            self.stop_promised_invariant(def_id, local_def_id, generic_args, caller_def_id);
+            self.stop_promised_invariant(def_id, call_args, local_def_id, spec_args, caller_def_id);
         }
         if let Some(rty) = instantiated_ty_cache.borrow().get(&key) {
             return Some(rty.clone());
@@ -2521,9 +2639,7 @@ impl<'tcx> Analyzer<'tcx> {
 
         let expected = {
             let mut analyzer = self.local_def_analyzer(local_def_id);
-            analyzer
-                .owner_fn_id(caller_def_id)
-                .generic_args(generic_args);
+            analyzer.owner_fn_id(caller_def_id).generic_args(spec_args);
             analyzer.expected_ty()
         };
         instantiated_ty_cache
@@ -2818,6 +2934,7 @@ impl<'tcx> Analyzer<'tcx> {
                 ty: rty,
                 has_precondition: true,
                 has_param_types: bb == rustc_middle::mir::START_BLOCK,
+                assumed_entry_facts: Vec::new(),
             },
         );
     }
@@ -2835,6 +2952,7 @@ impl<'tcx> Analyzer<'tcx> {
                 ty: rty,
                 has_precondition: false,
                 has_param_types: false,
+                assumed_entry_facts: Vec::new(),
             },
         );
     }
@@ -2882,6 +3000,84 @@ impl<'tcx> Analyzer<'tcx> {
             def.ty.set_param_type(idx, ty);
         }
         def.has_param_types = true;
+    }
+
+    /// Adds `facts` to the precondition of `bb` ([`BasicBlockType::conjoin_precondition_facts`]) as
+    /// facts the loop headed by `head` assumes: the edge into `head` from outside its loop
+    /// checks them, the edges inside it do not ([`Self::basic_block_ty_on_edge`]).
+    pub fn assume_basic_block_precondition_facts(
+        &mut self,
+        key: AnalysisKey<'tcx>,
+        bb: BasicBlock,
+        head: BasicBlock,
+        facts: Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
+    ) {
+        let def = self
+            .basic_blocks
+            .get_mut(&key)
+            .unwrap()
+            .get_mut(&bb)
+            .unwrap();
+        assert!(
+            def.has_precondition,
+            "basic block does not have precondition"
+        );
+        let conjoined = def.ty.conjoin_precondition_facts(facts);
+        def.assumed_entry_facts.push((head, conjoined));
+    }
+
+    /// The type of `bb` that an edge checks, without the facts of each loop that assumes them
+    /// whose blocks `inside` accepts the edge's source for.
+    pub fn basic_block_ty_on_edge(
+        &self,
+        key: AnalysisKey<'tcx>,
+        bb: BasicBlock,
+        inside: impl Fn(BasicBlock) -> bool,
+    ) -> BasicBlockType {
+        let def = &self.basic_blocks[&key][&bb];
+        let assumed: Vec<_> = def
+            .assumed_entry_facts
+            .iter()
+            .filter(|(head, _)| inside(*head))
+            .flat_map(|(_, facts)| facts.iter().cloned())
+            .collect();
+        if assumed.is_empty() {
+            return def.ty.clone();
+        }
+        def.ty.without_precondition_facts(&assumed)
+    }
+
+    /// The clauses so far whose head applies one of `preds`.
+    pub fn clauses_defining(&self, preds: &HashSet<chc::PredVarId>) -> Vec<chc::Clause> {
+        self.system
+            .borrow()
+            .clauses
+            .iter()
+            .filter(|clause| matches!(clause.head.pred, chc::Pred::Var(p) if preds.contains(&p)))
+            .cloned()
+            .collect()
+    }
+
+    /// The predicate variables of the templates of `blocks`, those of `key` with a precondition of
+    /// their own.
+    pub fn basic_block_template_preds(
+        &self,
+        key: AnalysisKey<'tcx>,
+        blocks: &HashSet<BasicBlock>,
+    ) -> HashSet<chc::PredVarId> {
+        let Some(defs) = self.basic_blocks.get(&key) else {
+            return HashSet::new();
+        };
+        defs.iter()
+            .filter(|(bb, def)| def.has_precondition && blocks.contains(bb))
+            .map(|(_, def)| def)
+            .flat_map(|def| def.ty.as_ref().params.iter())
+            .flat_map(|param| param.refinement.body.atoms.iter())
+            .filter_map(|atom| match atom.pred {
+                chc::Pred::Var(pred) => Some(pred),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn basic_block_ty_with_precondition(
@@ -3728,7 +3924,10 @@ impl<'tcx> Analyzer<'tcx> {
         idx: usize,
     ) -> bool {
         let spec = match self.defs.get(&def_id) {
-            Some(DefTy::Generic(generic)) => Some((generic.local_def_id, generic_args)),
+            Some(DefTy::Generic(generic)) => Some((
+                generic.local_def_id,
+                generic.spec_args(self.tcx, generic_args),
+            )),
             Some(DefTy::Deferred(specs)) => specs.iter().find_map(|spec| {
                 Some((
                     spec.local_def_id,
