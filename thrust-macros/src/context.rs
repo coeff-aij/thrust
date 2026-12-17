@@ -129,7 +129,7 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
     let Some((trait_path, _)) = &item_impl.trait_ else {
         return Ok(TokenStream2::new());
     };
-    let trait_path = trait_path.clone();
+    let written_trait_path = trait_path.clone();
     let mut self_ty = (*item_impl.self_ty).clone();
     // `Self::Assoc` has no meaning in a free function, so the wrapper signatures spell out what
     // this impl declares the projection to be.
@@ -144,11 +144,23 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
         })
         .collect();
 
-    let free_generics = free_function_generics(&item_impl.generics, &self_ty);
-    ElidedToSelfLifetime {
-        lifetime: &impl_lifetime(),
+    let named_self_ty = name_elided_lifetimes(&self_ty);
+    let free_generics = free_function_generics(&item_impl.generics, named_self_ty.is_some());
+    if let Some(named) = named_self_ty {
+        self_ty = named;
     }
-    .visit_type_mut(&mut self_ty);
+    // The trait path may name `Self` (`impl Add<Self> for Foo`), which is unbound in a free
+    // function: it is read as the self type like the rest of the signature.
+    let mut trait_path = written_trait_path.clone();
+    ParamAsSelf {
+        host: &BlanketHost {
+            generics: &free_generics,
+            self_ty: &self_ty,
+            trait_path: &written_trait_path,
+            assoc_types: &assoc_types,
+        },
+    }
+    .visit_path_mut(&mut trait_path);
     let mut wrappers = Vec::new();
     for item in &mut item_impl.items {
         let syn::ImplItem::Fn(method) = item else {
@@ -182,12 +194,11 @@ fn extern_spec_impl(item_impl: &mut syn::ItemImpl) -> syn::Result<TokenStream2> 
     Ok(quote!(#(#wrappers)*))
 }
 
-/// The impl's generics for the free functions, with the elided lifetimes of the self type
-/// (`impl Tr for &T`) named and declared, so that every place the free function writes the self
-/// type means the same one.
-fn free_function_generics(generics: &syn::Generics, self_ty: &syn::Type) -> syn::Generics {
+/// The impl's generics for the free functions, with the lifetime `'_thrust_impl` declared when
+/// the self type has elided lifetimes (see [`name_elided_lifetimes`]).
+fn free_function_generics(generics: &syn::Generics, names_impl_lifetime: bool) -> syn::Generics {
     let mut generics = generics.clone();
-    if has_elided_lifetime(self_ty) {
+    if names_impl_lifetime {
         generics.params.insert(
             0,
             syn::GenericParam::Lifetime(syn::LifetimeParam::new(impl_lifetime())),
@@ -200,16 +211,19 @@ fn impl_lifetime() -> syn::Lifetime {
     syn::Lifetime::new("'_thrust_impl", proc_macro2::Span::mixed_site())
 }
 
-fn has_elided_lifetime(ty: &syn::Type) -> bool {
+/// The self type `ty` with its elided lifetimes (`impl Tr for &T`) named `'_thrust_impl`, so
+/// that every place the free function writes the self type means the same one; `None` when it
+/// has none.
+fn name_elided_lifetimes(ty: &syn::Type) -> Option<syn::Type> {
     let mut named = ty.clone();
     ElidedToSelfLifetime {
         lifetime: &impl_lifetime(),
     }
     .visit_type_mut(&mut named);
-    named != *ty
+    (named != *ty).then_some(named)
 }
 
-/// What a blanket impl gives the free functions that stand for its methods.
+/// What an impl gives the free functions that stand for its methods.
 struct BlanketHost<'a> {
     generics: &'a syn::Generics,
     /// The impl's self type, which `Self` stands for in the free functions.
@@ -218,14 +232,13 @@ struct BlanketHost<'a> {
     assoc_types: &'a [(syn::Ident, syn::Type)],
 }
 
-/// The extern-spec wrapper of one specified method of a blanket impl, as a free function: the
+/// The extern-spec wrapper of one specified method of a trait impl, as a free function: the
 /// impl's generics followed by the method's, the receiver as a parameter named `self_` (which is
-/// what the specification macros lower `self` to), and `Self` read as the impl's type parameter.
-/// Without a nominal self type the wrapper has no impl to live in; a free function is what
-/// the specification macros take for any function, and it tail-calls the method as the wrapper
-/// of an inherent impl does. The name carries the whole trait path (see
-/// [`blanket_wrapper_name`]), so blanket impls of different traits, or of one trait at different
-/// arguments, that share a method name do not clash.
+/// what the specification macros lower `self` to), and `Self` read as the impl's self type.
+/// A free function is what the specification macros take for any function, whatever the self
+/// type, and it tail-calls the method. The name carries the self type and the whole trait path
+/// (see [`blanket_wrapper_name`]), so impls of different traits, of one trait at different
+/// arguments or for different self types, that share a method name do not clash.
 fn blanket_extern_spec_fn(
     method: &syn::ImplItemFn,
     specs: &[syn::Attribute],
@@ -244,20 +257,21 @@ fn blanket_extern_spec_fn(
     ParamAsSelf { host }.visit_signature_mut(&mut sig);
     let specs = read_specs_at_self_ty(specs, host.self_ty);
 
-    let param = host.self_ty;
+    let self_ty = host.self_ty;
     let trait_path = host.trait_path;
     Ok(quote! {
         #[thrust::extern_spec_fn]
-        #[allow(dead_code)]
+        #[allow(dead_code, non_snake_case)]
         #(#specs)*
         #sig {
-            <#param as #trait_path>::#name #turbofish(#(#args),*)
+            <#self_ty as #trait_path>::#name #turbofish(#(#args),*)
         }
     })
 }
 
-/// The name of a blanket impl's wrapper: the trait's last segment and a hash of the whole path
-/// tokens, which tell `a::Tr` from `b::Tr` and `Tr<i32>` from `Tr<u32>`, then the method's name.
+/// The name of an impl's wrapper: the trait's last segment and a hash of the self type and the
+/// whole trait path tokens, which tell `a::Tr` from `b::Tr`, `Tr<i32>` from `Tr<u32>` and `u8`
+/// from `u16`, then the method's name.
 fn blanket_wrapper_name(
     self_ty: &syn::Type,
     trait_path: &syn::Path,
@@ -417,8 +431,10 @@ fn reread_self_in_tokens(tokens: TokenStream2, self_ty: &syn::Type) -> TokenStre
     out.into_iter().collect()
 }
 
-/// Gives the elided lifetimes of a return type the lifetime of the receiver, as elision does in
-/// a method.
+/// Gives the elided lifetimes of a type a given lifetime: those of a return type the lifetime
+/// of the receiver, as elision does in a method, and those of an impl's self type one of the
+/// impl's. A function pointer, a `Fn(..)` sugar and a `for<'a>` bound each have a binder of
+/// their own, which owns the lifetimes elided inside it, so they are left as they are.
 struct ElidedToSelfLifetime<'a> {
     lifetime: &'a syn::Lifetime,
 }
@@ -434,6 +450,20 @@ impl VisitMut for ElidedToSelfLifetime<'_> {
     fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
         if lifetime.ident == "_" {
             *lifetime = self.lifetime.clone();
+        }
+    }
+
+    fn visit_type_fn_ptr_mut(&mut self, _: &mut syn::TypeFnPtr) {}
+
+    fn visit_parenthesized_generic_arguments_mut(
+        &mut self,
+        _: &mut syn::ParenthesizedGenericArguments,
+    ) {
+    }
+
+    fn visit_trait_bound_mut(&mut self, bound: &mut syn::TraitBound) {
+        if bound.lifetimes.is_none() {
+            syn::visit_mut::visit_trait_bound_mut(self, bound);
         }
     }
 }
