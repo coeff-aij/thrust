@@ -162,7 +162,10 @@ impl SpecStyle {
                     for (site, _) in &sites[1..] {
                         diag.span_note(*site, "also written here");
                     }
-                    diag.help("name it with a `#[thrust_macros::predicate]` or `logic` function");
+                    diag.help(
+                        "name it with a `#[thrust_macros::predicate(inline)]`, which leaves the \
+                         query as it is, or with a `predicate` or `logic` function",
+                    );
                 });
             reported.extend(sites.iter().map(|(site, _)| *site));
         }
