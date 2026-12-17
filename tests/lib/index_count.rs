@@ -1,6 +1,6 @@
 //! Counting over a sequence of indices (`IndexSeq`): how many entries of the first `k` hold the
 //! index `x`, an index below `b` or at least `b`, the lemmas that relate these counts by
-//! induction, `permutation_split` (of `n` distinct indices at least `n - b` are at least `b`)
+//! induction, `permutation_split` (of `n` distinct indices at least `n - b` are at least `b`),
 //! the pigeonhole principle `every_index_occurs` (`n` distinct indices below `n` hold every
 //! index below `n`, each once by `occurs_once`) and `inverse_permutation` (the inverse of such a
 //! permutation is one).
@@ -224,7 +224,6 @@ pub fn every_index_occurs<S: IndexSeq>(s: Ghost<S>, n: usize, m: usize) {
         index_occurs(s, n, m - 1);
     }
 }
-
 
 /// The inverse of a permutation is one: when `s` holds `n` distinct indices below `n` and `t` holds
 /// `j` at the index `s` holds at `j`, for every `j < n`, `t` holds `n` distinct indices below `n`,

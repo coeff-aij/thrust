@@ -14,8 +14,10 @@ use thrust_models::{forall, Ghost, Model};
 // `layout()`'s split of univariant's memory order at `b_start`, over a generic `FieldIdx`: the
 // order is a permutation of `0..n` (`arbitrary_of`, stated by `index_is`), the loop is rustc's,
 // and the counting lemmas of thrust/lemmas.rs give that the second part has at least
-// `n - b_start` entries, each below `n - b_start`, which `invert_bijective_mapping` and the
-// variants need. `Idx` is the case study's, with `index_logic` and its law.
+// `n - b_start` entries, each below `n - b_start`, which the variants need.
+// `invert_bijective_mapping` also needs them distinct, which the case study's loop invariant in
+// `split_prefix_fields` adds and this probe does not state. `Idx` is the case study's, with
+// `index_logic` and its law.
 trait Idx: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,

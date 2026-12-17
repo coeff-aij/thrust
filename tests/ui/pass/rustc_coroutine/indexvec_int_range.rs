@@ -8,7 +8,8 @@
 // of each integer type carries its width: the module tree type-checks with the option, which
 // bounds unsigned values above. A check of the option, not a run of the case study: `index.rs`
 // verifies these modules; with the option `sum` has no specification, which `count_ones` of
-// bit_set.rs and `IndexSlice::invert_bijective_mapping` call, so the stage is selected without them.
+// bit_set.rs and `IndexSlice::invert_bijective_mapping` call, so the stage is selected without
+// them.
 // `filled` is the caller the trusted `IndexVec` contracts are checked against (rewrites.md S5);
 // `IndexVec::at`, the helper the drivers read elements through, is selected so its body is checked
 // against its contract.

@@ -3050,9 +3050,11 @@ macro_rules! iterator_sum_spec {
             #[thrust::extern_spec_fn]
             #[thrust_macros::requires(I::inv(it))]
             #[thrust_macros::ensures(
-                thrust_models::exists(|prod: thrust_models::model::Seq<<$t as thrust_models::Model>::Ty>,
-                                       done: <I as thrust_models::Model>::Ty,
-                                       fin: <I as thrust_models::Model>::Ty|
+                thrust_models::exists(|
+                    prod: thrust_models::model::Seq<<$t as thrust_models::Model>::Ty>,
+                    done: <I as thrust_models::Model>::Ty,
+                    fin: <I as thrust_models::Model>::Ty
+                |
                     I::produces(it, prod, done)
                         && I::fold_completed(thrust_models::model::Mut::new(done, fin))
                         && result == seq_sum(prod, prod.len()))
@@ -3066,7 +3068,10 @@ macro_rules! iterator_sum_spec {
     };
 }
 
-iterator_sum_spec!(usize => _extern_spec_iterator_sum_usize, u128 => _extern_spec_iterator_sum_u128);
+iterator_sum_spec!(
+    usize => _extern_spec_iterator_sum_usize,
+    u128 => _extern_spec_iterator_sum_u128
+);
 
 // `Iterator::max_by_key`: core maps each item to its key and keeps the later of two items whose
 // keys are equal (core/src/iter/traits/iterator.rs, `max_by_key`, and `cmp::max_by`), so the

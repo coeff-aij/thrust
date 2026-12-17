@@ -201,26 +201,37 @@ impl<I: Idx + Model, J: Idx + Model> IndexSlice<I, J> {
     pub fn invert_bijective_mapping(&self) -> IndexVec<J, I> {
         // The sums are those of `permutation_sum`'s two sequences: the items the `Map` yields, the
         // indices of `self` in order, and those the range yields, `0..len`.
-        thrust_macros::use_lemma!(forall(|m: Ghost<Seq<USize>>, r: Ghost<Seq<USize>>| permutation_sum(
-            thrust_macros::ghost!(|self: &Self| -> IndexVec<I, J> { *self }),
-            self.len(),
-            m,
-            r,
-        )));
+        #[cfg(not(thrust_invert_assert_fail))]
+        thrust_macros::use_lemma!(forall(
+            |m: Ghost<Seq<USize>>, r: Ghost<Seq<USize>>| permutation_sum(
+                thrust_macros::ghost!(|self: &Self| -> IndexVec<I, J> { *self }),
+                self.len(),
+                m,
+                r,
+            )
+        ));
         // The closure is bound before the assertion so that its contract can name `J`, which an
         // annotation inside the arguments of `assert_eq!` cannot.
         let index_of = #[ensures(result == <J as Idx>::index_logic(*x))] |x: &J| -> u128 {
             x.index() as u128
         };
+        #[cfg(not(thrust_invert_assert_fail))]
         assert_eq!(
             self.iter().map(index_of).sum::<u128>(),
             (0..self.len() as u128).sum::<u128>(),
         );
+        // The fail twin (tests/ui/fail/rustc_coroutine/invert_assert.rs): one more in the range,
+        // false for a non-empty `self`.
+        #[cfg(thrust_invert_assert_fail)]
+        assert_eq!(
+            self.iter().map(index_of).sum::<u128>(),
+            (0..self.len() as u128 + 1).sum::<u128>(),
+        );
 
         let mut inverse = IndexVec::from_elem_n(Idx::new(0), self.len());
         for (i1, &i2) in self.iter_enumerated() {
-            // `self` is a permutation (the `requires`), and entry `index(self[p])` of the inverse is
-            // `p` for the positions `p` produced so far.
+            // `self` is a permutation (the `requires`), and entry `index(self[p])` of the inverse
+            // is `p` for the positions `p` produced so far.
             thrust_macros::invariant!(|
                 iter: IterEnumerated<'_, I, J>,
                 iter_old: Ghost<IterEnumerated<'_, I, J>>,
@@ -247,24 +258,39 @@ impl<I: Idx + Model, J: Idx + Model> IndexSlice<I, J> {
             inverse[i2] = i1;
         }
 
+        // The fail twin tests/ui/fail/rustc_coroutine/invert_after_loop.rs: false for a non-empty
+        // `self`, which reaches this point only through the loop.
+        #[cfg(thrust_invert_after_loop_fail)]
+        assert!(inverse.len() == 0);
+
         // The inverse of a permutation is one, and its indices sum as those of `self`.
         thrust_macros::use_lemma!(inverse_permutation(
             thrust_macros::ghost!(|self: &Self| -> IndexVec<I, J> { *self }),
             thrust_macros::ghost!(|inverse: IndexVec<J, I>| -> IndexVec<J, I> { inverse }),
             self.len(),
         ));
-        thrust_macros::use_lemma!(forall(|m: Ghost<Seq<USize>>, r: Ghost<Seq<USize>>| permutation_sum(
-            thrust_macros::ghost!(|inverse: IndexVec<J, I>| -> IndexVec<J, I> { inverse }),
-            inverse.len(),
-            m,
-            r,
-        )));
+        #[cfg(not(thrust_invert_assert_fail))]
+        thrust_macros::use_lemma!(forall(
+            |m: Ghost<Seq<USize>>, r: Ghost<Seq<USize>>| permutation_sum(
+                thrust_macros::ghost!(|inverse: IndexVec<J, I>| -> IndexVec<J, I> { inverse }),
+                inverse.len(),
+                m,
+                r,
+            )
+        ));
         let index_of = #[ensures(result == <I as Idx>::index_logic(*x))] |x: &I| -> u128 {
             x.index() as u128
         };
+        #[cfg(not(thrust_invert_assert_fail))]
         assert_eq!(
             inverse.iter().map(index_of).sum::<u128>(),
             (0..inverse.len() as u128).sum::<u128>(),
+        );
+        // The fail twin: one more than the range's sum, false for every length.
+        #[cfg(thrust_invert_assert_fail)]
+        assert_eq!(
+            inverse.iter().map(index_of).sum::<u128>(),
+            (0..inverse.len() as u128).sum::<u128>() + 1,
         );
 
         inverse

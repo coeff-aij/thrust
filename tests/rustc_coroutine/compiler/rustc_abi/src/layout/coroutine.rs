@@ -2401,7 +2401,8 @@ fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
             // there) and the `requires` (`FieldIdx` reaches n); the counting lemmas give the
             // second part n - (P + 1) = c entries, each below c and distinct (an entry plus P + 1
             // is an entry of the order not yet taken): `invert_bijective_mapping` needs them a
-            // permutation of `0..c`, and the variants need `promoted_memory_index` to have c entries.
+            // permutation of `0..c`, and the variants need `promoted_memory_index` to have c
+            // entries.
             let (in_memory_order_a, in_memory_order_b) = thrust_macros::block_contract!(
                 |in_memory_order: IndexVec<u32, FieldIdx>, b_start: FieldIdx, n: usize| -> (IndexVec<u32, FieldIdx>, IndexVec<u32, FieldIdx>)
                 requires(
@@ -2463,11 +2464,16 @@ fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
                                     && forall(|k: USize|
                                         0 <= k && k < in_memory_order_b.len() ==> <FieldIdx as Idx>::index_logic(in_memory_order_b[k])
                                                 < n - <FieldIdx as Idx>::index_logic(b_start))
-                                    && distinct::<IndexVec<u32, FieldIdx>>(in_memory_order_b, in_memory_order_b.len())
+                                    && distinct::<IndexVec<u32, FieldIdx>>(
+                                        in_memory_order_b,
+                                        in_memory_order_b.len(),
+                                    )
                                     && forall(|k: USize, q: USize|
-                                        0 <= k && k < in_memory_order_b.len() && produced.len() <= q && q < n
+                                        0 <= k && k < in_memory_order_b.len()
+                                        && produced.len() <= q && q < n
                                         ==> <FieldIdx as Idx>::index_logic(order[q])
-                                            != <FieldIdx as Idx>::index_logic(in_memory_order_b[k]) + <FieldIdx as Idx>::index_logic(b_start))
+                                            != <FieldIdx as Idx>::index_logic(in_memory_order_b[k])
+                                                + <FieldIdx as Idx>::index_logic(b_start))
                             }
                         );
                         if let Some(j) = i.index().checked_sub(b_start.index()) {
