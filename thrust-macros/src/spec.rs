@@ -27,12 +27,44 @@ pub fn expand_predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
                 .into()
         }
     };
+    if form == PredicateForm::Inline {
+        // On an error the predicate is still declared, as one without `inline`, so that its
+        // calls type-check and the error is the only one reported.
+        let func = match syn::parse::<FnItemWithSignature>(item.clone()) {
+            Ok(func) => func,
+            Err(e) => return e.to_compile_error().into(),
+        };
+        if let Some(message) = inline_predicate_error(&func) {
+            let err = syn::Error::new_spanned(&func.sig().ident, message).to_compile_error();
+            let predicate = TokenStream2::from(expand_spec_fn(
+                item,
+                SpecFnKind::Predicate,
+                PredicateForm::Defined,
+            ));
+            return quote! { #err #predicate }.into();
+        }
+    }
     expand_spec_fn(item, SpecFnKind::Predicate, form)
 }
 
 /// Like a predicate, but the return type is any model type: the function is callable in the
 /// term position of a specification.
-pub fn expand_logic(item: TokenStream) -> TokenStream {
+pub fn expand_logic(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = TokenStream2::from(attr);
+    if !attr.is_empty() {
+        let err = syn::Error::new_spanned(
+            attr,
+            "`logic` takes no argument; a formula expanded where it is called is a \
+             `#[thrust_macros::predicate(inline)]`",
+        )
+        .to_compile_error();
+        let logic = TokenStream2::from(expand_spec_fn(
+            item,
+            SpecFnKind::Logic,
+            PredicateForm::Defined,
+        ));
+        return quote! { #err #logic }.into();
+    }
     expand_spec_fn(item, SpecFnKind::Logic, PredicateForm::Defined)
 }
 
@@ -187,12 +219,6 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, form: PredicateForm) -> T
         )
         .to_compile_error();
         return quote! { #err #func }.into();
-    }
-    if form == PredicateForm::Inline {
-        if let Some(message) = inline_predicate_error(&func) {
-            let err = syn::Error::new_spanned(&func.sig().ident, message).to_compile_error();
-            return quote! { #err #func }.into();
-        }
     }
     let marker = match (&kind, form) {
         (SpecFnKind::Predicate, PredicateForm::Defined) => quote!(#[thrust::predicate]),

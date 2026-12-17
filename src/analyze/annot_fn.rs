@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -416,7 +416,14 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     /// The functions, at their generic arguments, whose formulas expand the inline predicate this
     /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
     inlined_into: Vec<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)>,
+    /// The inline predicates expanded so far in the formula this translator is part of, shared
+    /// with the translators of the expansions and of quantifier bodies.
+    inline_expansions: Rc<Cell<usize>>,
 }
+
+/// How many inline predicates one formula may expand: nested calls grow the expanded formula
+/// exponentially (a predicate calling another twice, ten deep, expands it 1024 times).
+const INLINE_EXPANSION_LIMIT: usize = 1000;
 
 impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     pub fn new(
@@ -451,6 +458,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
             inlined_into: Vec::new(),
+            inline_expansions: Rc::default(),
         };
         translator.reject_clause_captures();
         translator.build_env_from_params();
@@ -1367,6 +1375,29 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 "an inline predicate cannot call itself, also not through other inline predicates",
             );
         }
+        let expansions = self.inline_expansions.get() + 1;
+        if expansions > INLINE_EXPANSION_LIMIT {
+            let chain: Vec<String> = self
+                .inlined_into
+                .iter()
+                .map(|(outer, _)| *outer)
+                .chain([self.local_def_id, local])
+                .map(|f| format!("`{}`", self.tcx.def_path_str(f)))
+                .collect();
+            self.tcx
+                .dcx()
+                .struct_span_fatal(
+                    span,
+                    format!(
+                        "the formula expands inline predicates more than \
+                         {INLINE_EXPANSION_LIMIT} times"
+                    ),
+                )
+                .with_note(format!("expanding {}", chain.join(" -> ")))
+                .with_help("declare one of them without `inline`: the query defines it once")
+                .emit();
+        }
+        self.inline_expansions.set(expansions);
         let mut translator = AnnotFnTranslator::new(
             self.analyzer,
             local,
@@ -1375,6 +1406,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         )
         .with_def_id_cache(self.def_ids.clone());
         translator.pre_receivers = Rc::clone(&self.pre_receivers);
+        translator.inline_expansions = Rc::clone(&self.inline_expansions);
         translator.inlined_into = self.inlined_into.clone();
         translator
             .inlined_into
@@ -3561,12 +3593,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                                     pred.into()
                                 }
                                 Some(instance) => {
-                                    self.reject_call_through_inline_predicate(instance, hir.span);
                                     if let Some(formula) =
                                         self.inline_predicate_call(instance, args, hir.span)
                                     {
                                         return FormulaOrTerm::Formula(formula);
                                     }
+                                    self.reject_call_through_inline_predicate(instance, hir.span);
                                     // A call at other type arguments, such as an adapter's
                                     // predicate calling the same impl's at the adapted
                                     // iterator, defines another predicate.

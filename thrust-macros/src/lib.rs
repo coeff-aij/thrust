@@ -257,8 +257,8 @@ pub fn predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// expression of the specification language. It may call itself, at its own type arguments,
 /// when it carries a [`macro@variant`].
 #[proc_macro_attribute]
-pub fn logic(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    spec::expand_logic(item)
+pub fn logic(attr: TokenStream, item: TokenStream) -> TokenStream {
+    spec::expand_logic(attr, item)
 }
 
 /// The termination measure of a recursive `#[logic]` function or `#[lemma]`: an integer

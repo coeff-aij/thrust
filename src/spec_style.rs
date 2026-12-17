@@ -164,7 +164,7 @@ impl SpecStyle {
                     }
                     diag.help(
                         "name it with a `#[thrust_macros::predicate(inline)]`, which leaves the \
-                         query as it is, or with a `predicate` or `logic` function",
+                         formula's translation as it is, or with a `predicate` or `logic` function",
                     );
                 });
             reported.extend(sites.iter().map(|(site, _)| *site));

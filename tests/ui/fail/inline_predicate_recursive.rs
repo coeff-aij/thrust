@@ -10,7 +10,7 @@ fn even(x: i64) -> bool {
 
 #[predicate(inline)]
 fn odd(x: i64) -> bool {
-    x != 0 && even(x - 1) //~ ERROR: cannot call itself
+    x != 0 && even(x - 1) //~ ERROR: an inline predicate cannot call itself, also not through other inline predicates
 }
 
 #[ensures(even(x))]

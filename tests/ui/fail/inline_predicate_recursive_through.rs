@@ -6,7 +6,7 @@ use thrust_macros::{ensures, predicate};
 
 #[predicate(inline)]
 fn even(x: i64) -> bool {
-    x == 0 || odd(x - 1) //~ ERROR: cannot call itself through an inline predicate
+    x == 0 || odd(x - 1) //~ ERROR: a predicate or logic function cannot call itself through an inline predicate
 }
 
 #[predicate]
