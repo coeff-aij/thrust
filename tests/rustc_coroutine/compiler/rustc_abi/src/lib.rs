@@ -318,6 +318,20 @@ impl TargetDataLayout {
 )]
 fn round_up(x: u64, m: u64, q: u64) {}
 
+/// `align_up` on 64-bit words is the rounding of the integer sum: unless `x + m` wraps, with `m`
+/// the mask of `a`, `(x + m) & !m` is `align_up(x, a)`.
+#[lemma]
+#[thrust_macros::ensures(
+    ((m + 1
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(a.pow2) & BitVec::from_int(63))).to_int())
+        && x + m <= u64::MAX)
+    ==> (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        == align_up(BitVec::<64, false>::from_int(x), a)
+)]
+#[thrust::reveal(align_up)]
+fn align_up_of_sum(x: u64, m: u64, a: Align) {}
+
 /// `obj_size_bound` of a layout whose default pointer has 2, 4 or 8 bytes.
 #[logic]
 pub(crate) fn obj_bound(dl: TargetDataLayout) -> u64 {
@@ -461,6 +475,7 @@ impl Size {
     pub fn align_to(self, align: Align) -> Size {
         let mask = align.bytes() - 1;
         thrust_macros::use_lemma!(round_up(self.bytes(), mask, align.pow2 as u64));
+        thrust_macros::use_lemma!(align_up_of_sum(self.bytes(), mask, align));
         Size::from_bytes((self.bytes() + mask) & !mask)
     }
 
@@ -501,8 +516,10 @@ pub(crate) fn align_mask(a: Align) -> BitVec<64, false> {
 }
 
 /// The offset `Size::align_to` rounds `x` up to for the alignment `a`: `x` plus the alignment's
-/// mask, with the mask's bits cleared, on 64-bit words.
+/// mask, with the mask's bits cleared, on 64-bit words. Opaque, so that a goal that only carries
+/// an offset sees one symbol rather than the word arithmetic: `Size::align_to` reveals it.
 #[logic]
+#[thrust::opaque]
 pub(crate) fn align_up(x: BitVec<64, false>, a: Align) -> Int {
     ((x + align_mask(a)) & !align_mask(a)).to_int()
 }
