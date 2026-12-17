@@ -14,6 +14,7 @@ mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
 mod formula_free_names;
+mod formula_macro_names;
 mod ghost;
 mod invariant;
 mod lemma;
