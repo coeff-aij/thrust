@@ -18,6 +18,10 @@ usage: scripts/apply_spec_style_fixes.py [--list] [--source-dir DIR]... <thrust-
   status stops the script without editing in that round; edits of earlier rounds stay applied
   (each is a valid rewrite). After the last round one more compilation must exit 0 with no
   suggestion.
+- The driver inserts `#[thrust_macros::context]` into the source it compiles (`src/context_inject.rs`),
+  so the byte offsets of a diagnostic are those of the inserted text. The edits are placed by the
+  line and the column of the span, with the marked attribute taken out of the line the diagnostic
+  shows, which are those of the file.
 - `--list` writes nothing and prints the edits of the first round as `file:start-end replacement`.
 - `python3 -m unittest discover scripts` tests the filter and the parsing.
 """
@@ -30,6 +34,63 @@ import tempfile
 LINT_CODES = ["thrust::negated_implication", "thrust::noncanonical_bounds"]
 MAX_ROUNDS = 10
 ANSWER_SAT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "answer-sat.sh")
+
+
+INJECTED_ATTRIBUTE = "#[thrust_macros::context/*thrust-injected*/]"
+
+
+def injected_ranges(line):
+    """The (start, length) of each attribute the driver inserted in `line`, in characters.
+
+    It stands before the item with a space after it, or at the end of the line after a space.
+    """
+    body = line.rstrip("\r\n")
+    if body.endswith(" " + INJECTED_ATTRIBUTE):
+        return [(len(body) - len(INJECTED_ATTRIBUTE) - 1, len(INJECTED_ATTRIBUTE) + 1)]
+    ranges = []
+    at = body.find(INJECTED_ATTRIBUTE + " ")
+    while at != -1:
+        ranges.append((at, len(INJECTED_ATTRIBUTE) + 1))
+        at = body.find(INJECTED_ATTRIBUTE + " ", at + 1)
+    return ranges
+
+
+def original_column(shown_line, column):
+    """The 1-based column in the file of the 1-based `column` of the line the compiler saw."""
+    removed = sum(
+        min(length, max(0, column - 1 - start))
+        for start, length in injected_ranges(shown_line)
+    )
+    return column - removed
+
+
+def original_offset(lines, line, column):
+    """The byte offset in the file of the 1-based `line` and character `column`."""
+    before = sum(len(text.encode()) for text in lines[: line - 1])
+    return before + len(lines[line - 1][: column - 1].encode())
+
+
+def original_span(span, lines):
+    """The (start, end) byte offsets of `span` in the file; the span's own where it shows no line."""
+    shown = span.get("text")
+    if not shown or "line_start" not in span:
+        return span["byte_start"], span["byte_end"]
+    ends = [
+        (span["line_start"], span["column_start"], shown[0]["text"]),
+        (span["line_end"], span["column_end"], shown[-1]["text"]),
+    ]
+    start, end = (
+        original_offset(lines, line, original_column(text, column))
+        for line, column, text in ends
+    )
+    return start, end
+
+
+def file_lines(file):
+    """The lines of the file, each with its newline."""
+    with open(file, "rb") as source:
+        parts = source.read().decode().split("\n")
+    return [part + "\n" for part in parts[:-1]] + [parts[-1]]
 
 
 def inside(file, source_dirs):
@@ -52,12 +113,9 @@ def lint_edits(diagnostic, source_dirs):
                 continue
             if not inside(span["file_name"], source_dirs):
                 continue
-            yield (
-                os.path.realpath(span["file_name"]),
-                span["byte_start"],
-                span["byte_end"],
-                span["suggested_replacement"],
-            )
+            file = os.path.realpath(span["file_name"])
+            start, end = original_span(span, file_lines(file))
+            yield file, start, end, span["suggested_replacement"]
 
 
 def parse_diagnostics(stderr):
