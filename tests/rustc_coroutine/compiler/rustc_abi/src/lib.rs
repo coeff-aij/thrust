@@ -13,7 +13,7 @@ use std::ops::{Add, AddAssign, Deref};
 use std::range::RangeInclusive;
 
 use thrust_models::model::{BitVec, Int, Seq};
-use thrust_models::{exists, forall};
+use thrust_models::{exists, forall, Ghost};
 
 use crate::rustc_hashes::Hash64;
 use crate::rustc_index::{Idx, IndexVec};
@@ -61,6 +61,11 @@ impl ReprFlags {
     }
 
     #[thrust::callable]
+    #[thrust_macros::ensures(
+        result
+            == ((BitVec::<8, false>::from_int((*self).0) & BitVec::<8, false>::from_int(other.0))
+                != BitVec::<8, false>::from_int(0))
+    )]
     pub const fn intersects(&self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
@@ -129,7 +134,17 @@ impl ReprOptions {
         self.flags.intersects(ReprFlags::ABI_UNOPTIMIZABLE)
     }
 
+    /// `inhibit_struct_field_reordering`'s result: a flag of `FIELD_ORDER_UNOPTIMIZABLE`
+    /// (`IS_C | IS_SIMD | IS_LINEAR | IS_SCALABLE`, the bits 75) or an integer representation.
+    #[logic]
+    pub(crate) fn field_order_fixed(self) -> bool {
+        ((BitVec::<8, false>::from_int(self.flags.0) & BitVec::<8, false>::from_int(75))
+            != BitVec::<8, false>::from_int(0))
+        || self.int != None
+    }
+
     #[thrust::callable]
+    #[thrust_macros::ensures(result == Self::field_order_fixed(*self))]
     pub fn inhibit_struct_field_reordering(&self) -> bool {
         self.flags.intersects(ReprFlags::FIELD_ORDER_UNOPTIMIZABLE) || self.int.is_some()
     }
@@ -303,6 +318,20 @@ impl TargetDataLayout {
 )]
 fn round_up(x: u64, m: u64, q: u64) {}
 
+/// `align_up` on 64-bit words is the rounding of the integer sum: unless `x + m` wraps, with `m`
+/// the mask of `a`, `(x + m) & !m` is `align_up(x, a)`.
+#[lemma]
+#[thrust_macros::ensures(
+    ((m + 1
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(a.pow2) & BitVec::from_int(63))).to_int())
+        && x + m <= u64::MAX)
+    ==> ((BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        == align_up(BitVec::<64, false>::from_int(x), a))
+)]
+#[thrust::reveal(align_up)]
+fn align_up_of_sum(x: u64, m: u64, a: Align) {}
+
 /// `obj_size_bound` of a layout whose default pointer has 2, 4 or 8 bytes.
 #[logic]
 pub(crate) fn obj_bound(dl: TargetDataLayout) -> u64 {
@@ -436,9 +465,16 @@ impl Size {
                 << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int())
             && self.raw + b - 1 <= u64::MAX)
         ==> (self.raw <= result.raw && result.raw < self.raw + b)))]
+    #[thrust_macros::ensures(forall(|b: USize|
+        ((b
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(align.pow2) & BitVec::from_int(63))).to_int())
+            && self.raw + b - 1 <= u64::MAX)
+        ==> result.raw == align_up(BitVec::<64, false>::from_int(self.raw), align)))]
     pub fn align_to(self, align: Align) -> Size {
         let mask = align.bytes() - 1;
         thrust_macros::use_lemma!(round_up(self.bytes(), mask, align.pow2 as u64));
+        thrust_macros::use_lemma!(align_up_of_sum(self.bytes(), mask, align));
         Size::from_bytes((self.bytes() + mask) & !mask)
     }
 
@@ -470,6 +506,170 @@ impl Size {
         u128::MAX >> (128 - self.bits())
     }
 }
+
+/// The mask of the alignment `a`: its bytes, as `Align::bytes` gives them, less one.
+#[logic]
+pub(crate) fn align_mask(a: Align) -> BitVec<64, false> {
+    (BitVec::<64, false>::from_int(1) << (BitVec::from_int(a.pow2) & BitVec::from_int(63)))
+        - BitVec::<64, false>::from_int(1)
+}
+
+/// The offset `Size::align_to` rounds `x` up to for the alignment `a`: `x` plus the alignment's
+/// mask, with the mask's bits cleared, on 64-bit words. Opaque, so that a goal that only carries
+/// an offset sees one symbol rather than the word arithmetic: `Size::align_to` reveals it.
+#[logic]
+#[thrust::opaque]
+pub(crate) fn align_up(x: BitVec<64, false>, a: Align) -> Int {
+    ((x + align_mask(a)) & !align_mask(a)).to_int()
+}
+
+/// `x` is a multiple of the alignment `a`: the bits of `a`'s mask are clear in `x`'s word.
+#[predicate]
+pub(crate) fn aligned(x: Int, a: Align) -> bool {
+    (BitVec::<64, false>::from_int(x) & align_mask(a)) == BitVec::<64, false>::from_int(0)
+}
+
+// The lemmas below state their facts at given values, as implications, so that a proof calls them
+// unconditionally and the solver instantiates no quantifier. Each reaches `align_up`'s word
+// arithmetic through `align_up_of_mask`, with the mask as an integer `m` whose bits and `m + 1`'s
+// are disjoint (`align_mask_bits`): the solver answers them in that form, not with the shift.
+
+/// The mask of `a` is one less than `a`'s bytes: its bits and the next number's are disjoint.
+#[lemma]
+#[thrust_macros::ensures(
+    align_mask(a).to_int() + 1
+        == (BitVec::<64, false>::from_int(1)
+            << (BitVec::from_int(a.pow2) & BitVec::from_int(63))).to_int()
+)]
+#[thrust_macros::ensures(
+    (BitVec::<64, false>::from_int(align_mask(a).to_int())
+        & BitVec::<64, false>::from_int(align_mask(a).to_int() + 1))
+        == BitVec::<64, false>::from_int(0)
+)]
+#[thrust_macros::ensures(BitVec::<64, false>::from_int(align_mask(a).to_int()) == align_mask(a))]
+pub(crate) fn align_mask_bits(a: Ghost<Align>) {}
+
+/// A smaller alignment has a mask at most as large.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= b.pow2 && b.pow2 <= a.pow2 && a.pow2 < 64)
+    ==> align_mask(b).to_int() <= align_mask(a).to_int()
+)]
+pub(crate) fn align_mask_mono(a: Ghost<Align>, b: Ghost<Align>) {}
+
+/// `align_up` with the mask `m` of `a` written out on words, as `align_up_of_sum` states it.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x
+        && 0 <= m
+        && x + m <= u64::MAX
+        && (m + 1
+            == (BitVec::<64, false>::from_int(1)
+                << (BitVec::from_int(a.pow2) & BitVec::from_int(63))).to_int()))
+    ==> ((BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        == align_up(BitVec::<64, false>::from_int(x), a))
+)]
+#[thrust::reveal(align_up)]
+fn align_up_of_mask(x: Ghost<Int>, m: Ghost<Int>, a: Ghost<Align>) {}
+
+/// Rounding up with a mask `m` commutes with adding `s` whose bits of `m` are clear.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x
+        && 0 <= s
+        && 0 <= m
+        && x + s + m <= u64::MAX
+        && ((BitVec::<64, false>::from_int(s) & BitVec::<64, false>::from_int(m))
+            == BitVec::<64, false>::from_int(0))
+        && ((BitVec::<64, false>::from_int(m) & BitVec::<64, false>::from_int(m + 1))
+            == BitVec::<64, false>::from_int(0)))
+    ==> ((BitVec::<64, false>::from_int(x + s + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        == (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int() + s)
+)]
+fn masked_add(x: Ghost<Int>, s: Ghost<Int>, m: Ghost<Int>) {}
+
+/// Rounding up with a mask `m` gives a number with the bits of `m` clear, from `x` to `x + m`.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x && 0 <= m && x + m <= u64::MAX)
+    ==> (((BitVec::<64, false>::from_int(
+            (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+        )
+        & BitVec::<64, false>::from_int(m))
+        == BitVec::<64, false>::from_int(0))
+        && x
+            <= (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int(
+            
+            ) && (BitVec::<64, false>::from_int(x + m) & !BitVec::<64, false>::from_int(m)).to_int()
+            <= x + m)
+)]
+fn masked_aligned(x: Ghost<Int>, m: Ghost<Int>) {}
+
+/// Adding `s`, a multiple of `a`, commutes with rounding up to `a`, unless the sum plus `a`'s mask
+/// wraps.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x && 0 <= s && x + s + align_mask(a).to_int() <= u64::MAX && aligned(s, a))
+    ==> (align_up(BitVec::<64, false>::from_int(x + s), a)
+        == align_up(BitVec::<64, false>::from_int(x), a) + s)
+)]
+pub(crate) fn align_up_add(x: Ghost<Int>, s: Ghost<Int>, a: Ghost<Align>) {
+    let m = thrust_macros::ghost!(|a: Ghost<Align>| -> Int { align_mask(a).to_int() });
+    let xs = thrust_macros::ghost!(|x: Ghost<Int>, s: Ghost<Int>| -> Int { x + s });
+    align_mask_bits(a);
+    align_up_of_mask(x, m, a);
+    align_up_of_mask(xs, m, a);
+    masked_add(x, s, m);
+}
+
+/// Rounding up to `a` gives a multiple of `a` from `x` to `x` plus the mask, unless that wraps.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x && x + align_mask(a).to_int() <= u64::MAX)
+    ==> (aligned(align_up(BitVec::<64, false>::from_int(x), a), a)
+        && x <= align_up(BitVec::<64, false>::from_int(x), a) && align_up(
+            BitVec::<64, false>::from_int(x),
+            a
+        )
+            <= x + align_mask(a).to_int())
+)]
+pub(crate) fn aligned_of_align_up(x: Ghost<Int>, a: Ghost<Align>) {
+    let m = thrust_macros::ghost!(|a: Ghost<Align>| -> Int { align_mask(a).to_int() });
+    align_mask_bits(a);
+    align_up_of_mask(x, m, a);
+    masked_aligned(x, m);
+}
+
+/// A multiple of `a` is a multiple of every smaller alignment `b`.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x && x <= u64::MAX && 0 <= b.pow2 && b.pow2 <= a.pow2 && a.pow2 < 64 && aligned(x, a))
+    ==> aligned(x, b)
+)]
+pub(crate) fn aligned_weaken(x: Ghost<Int>, a: Ghost<Align>, b: Ghost<Align>) {}
+
+/// Rounding a multiple of `a` up to `a` leaves it.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x && x <= u64::MAX && aligned(x, a))
+    ==> align_up(BitVec::<64, false>::from_int(x), a) == x
+)]
+#[thrust::reveal(align_up)]
+pub(crate) fn align_up_of_aligned(x: Ghost<Int>, a: Ghost<Align>) {}
+
+/// Rounding up to a smaller alignment `b` first does not change the rounding up to `a`, unless
+/// `x` plus `a`'s mask wraps.
+#[lemma]
+#[thrust_macros::ensures(
+    (0 <= x
+        && x + align_mask(a).to_int() <= u64::MAX
+        && 0 <= b.pow2 && b.pow2 <= a.pow2
+        && a.pow2 < 64)
+    ==> (align_up(BitVec::<64, false>::from_int(align_up(BitVec::<64, false>::from_int(x), b)), a)
+        == align_up(BitVec::<64, false>::from_int(x), a))
+)]
+#[thrust::reveal(align_up)]
+pub(crate) fn align_up_twice(x: Ghost<Int>, a: Ghost<Align>, b: Ghost<Align>) {}
 
 impl Add for Size {
     type Output = Size;
@@ -540,6 +740,10 @@ impl AbiAlign {
 
     #[inline]
     #[thrust_macros::ensures(result.abi.pow2 <= self.abi.pow2 && result.abi.pow2 <= other.abi.pow2)]
+    #[thrust_macros::ensures(
+        (other.abi.pow2 < self.abi.pow2 && result.abi == other.abi)
+        || (self.abi.pow2 <= other.abi.pow2 && result.abi == self.abi)
+    )]
     pub fn min(self, other: AbiAlign) -> AbiAlign {
         AbiAlign {
             abi: self.abi.min(other.abi),

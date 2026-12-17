@@ -24,12 +24,15 @@ use thrust_models::model::{Array, BitVec, Int, Seq, UInt};
 use thrust_models::{exists, forall, Ghost};
 
 use crate::rustc_abi::{
-    AbiAlign, Align, AddressSpace, BackendRepr, FieldsShape, HasDataLayout, LayoutData, Niche,
+    align_mask, align_mask_mono, align_up, align_up_add, align_up_of_aligned, align_up_twice, aligned,
+    aligned_of_align_up, aligned_weaken, AbiAlign, Align, AddressSpace, BackendRepr, FieldsShape, HasDataLayout,
+    LayoutData, Niche,
     PointerSpec, Primitive, ReprOptions, Scalar, Size, StructKind, TargetDataLayout, Variants,
 };
 use crate::rustc_hashes::Hash64;
 use crate::rustc_index::{Idx, IndexSlice, IndexVec};
 use crate::case_study::USize;
+use crate::case_study::index_lib::IndexSeq;
 use crate::case_study::lemmas;
 use crate::case_study::{counts, selection_weights, weights};
 use crate::case_study::tracing::{debug, trace};
@@ -111,6 +114,606 @@ pub(crate) fn shl_is_pow2(q: u64) {
 pub trait Weighted: Copy + Model {
     #[logic]
     fn weight_of(x: Self) -> Int;
+
+    /// The size in bytes of the layout the field dereferences to.
+    #[logic]
+    fn size_of(x: Self) -> Int;
+
+    /// The ABI alignment of the layout the field dereferences to.
+    #[logic]
+    fn align_of(x: Self) -> Align;
+}
+
+/// The alignment `a` once `pack` lowers it, as `min` with the pack gives. A logic body reads no
+/// range fact of an `Option`'s payload, so the pack is taken where its `pow2` is that of a `u8`.
+#[logic]
+pub(crate) fn packed(a: Align, pack: Option<Align>) -> Align {
+    match pack {
+        Some(p) => if 0 <= p.pow2 && p.pow2 < a.pow2 { p } else { a },
+        None => a,
+    }
+}
+
+/// The greater of two alignments, as `Align::max` gives.
+#[logic]
+pub(crate) fn align_max(a: Align, b: Align) -> Align {
+    if a.pow2 < b.pow2 { b } else { a }
+}
+
+/// The sizes of the first `k` fields of `s`: entry `i` is `F::size_of(s[i])`.
+#[context]
+#[logic]
+#[thrust_macros::variant(k)]
+fn size_seq<F: Weighted>(s: Seq<<F as Model>::Ty>, k: USize) -> Seq<Int> {
+    if k <= 0 { Seq::empty() } else { size_seq::<F>(s, k - 1).push(F::size_of(s[k - 1])) }
+}
+
+/// The greatest of `a` and the alignments, lowered by `pack`, of the first `k` fields of `s`.
+#[context]
+#[logic]
+#[thrust_macros::variant(k)]
+fn align_max_first<F: Weighted>(s: Seq<<F as Model>::Ty>, k: USize, pack: Option<Align>, a: Align) -> Align {
+    if k <= 0 {
+        a
+    } else {
+        align_max(align_max_first::<F>(s, k - 1, pack, a), packed(F::align_of(s[k - 1]), pack))
+    }
+}
+
+/// The end of the first `k` fields of `s` placed in their order from `start`: each at the offset
+/// rounded up to its alignment (lowered by `pack`), the next after it.
+#[context]
+#[logic]
+#[thrust_macros::variant(k)]
+fn placed_first<F: Weighted>(
+    s: Seq<<F as Model>::Ty>,
+    k: USize,
+    start: BitVec<64, false>,
+    pack: Option<Align>,
+) -> Int {
+    if k <= 0 {
+        start.to_int()
+    } else {
+        align_up(
+            BitVec::<64, false>::from_int(placed_first::<F>(s, k - 1, start, pack)),
+            packed(F::align_of(s[k - 1]), pack)
+        )
+            + F::size_of(s[k - 1])
+    }
+}
+
+/// As `align_max_first`, over the fields at the indices the first `k` entries of `order` hold.
+/// Opaque, so that a goal that reads no alignments sees one symbol: `align_max_at_unfold` states
+/// its definition.
+#[context]
+#[logic]
+#[thrust::opaque]
+#[thrust_macros::variant(k)]
+fn align_max_at<F: Weighted, S: IndexSeq>(
+    s: Seq<<F as Model>::Ty>,
+    order: S,
+    k: USize,
+    pack: Option<Align>,
+    a: Align,
+) -> Align {
+    if k <= 0 {
+        a
+    } else {
+        align_max(
+            align_max_at::<F, S>(s, order, k - 1, pack, a),
+            packed(F::align_of(s[S::at(order, k - 1)]), pack)
+        )
+    }
+}
+
+/// As `placed_first`, placing the fields at the indices the first `k` entries of `order` hold.
+/// Opaque, so that a goal that reads no offsets sees one symbol: `placed_at_unfold` states its
+/// definition.
+#[context]
+#[logic]
+#[thrust::opaque]
+#[thrust_macros::variant(k)]
+fn placed_at<F: Weighted, S: IndexSeq>(
+    s: Seq<<F as Model>::Ty>,
+    order: S,
+    k: USize,
+    start: BitVec<64, false>,
+    pack: Option<Align>,
+) -> Int {
+    if k <= 0 {
+        start.to_int()
+    } else {
+        align_up(
+            BitVec::<64, false>::from_int(placed_at::<F, S>(s, order, k - 1, start, pack)),
+            packed(F::align_of(s[S::at(order, k - 1)]), pack)
+        )
+            + F::size_of(s[S::at(order, k - 1)])
+    }
+}
+
+/// `align_max_at`'s definition: `a` for no field, and one field further the greater of it and the
+/// alignment of the field at entry `k` of `order`.
+#[lemma]
+#[ensures(forall(|z: USize, a: Align|
+    (z == 0usize && a.pow2 >= 0) ==> align_max_at::<F, S>(s, order, z, pack, a) == a))]
+#[ensures(forall(|k: USize, a: Align|
+    (k >= 0 && a.pow2 >= 0)
+    ==> (align_max_at::<F, S>(s, order, k + 1, pack, a)
+        == align_max(
+            align_max_at::<F, S>(s, order, k, pack, a),
+            packed(F::align_of(s[S::at(order, k)]), pack)
+        ))))]
+#[thrust::reveal(align_max_at)]
+fn align_max_at_unfold<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    pack: Option<Align>,
+) {
+}
+
+/// `placed_at`'s definition: `start` for no field, and one field further the end of the field at
+/// entry `k` of `order` placed after the first `k`.
+#[lemma]
+#[ensures(forall(|z: USize, start: BitVec<64, false>|
+    z == 0usize ==> placed_at::<F, S>(s, order, z, start, pack) == start.to_int()))]
+#[ensures(forall(|k: USize, start: BitVec<64, false>|
+    k >= 0
+    ==> (placed_at::<F, S>(s, order, k + 1, start, pack)
+        == (align_up(
+                BitVec::<64, false>::from_int(placed_at::<F, S>(s, order, k, start, pack)),
+                packed(F::align_of(s[S::at(order, k)]), pack)
+            )
+            + F::size_of(s[S::at(order, k)])))))]
+#[thrust::reveal(placed_at)]
+fn placed_at_unfold<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    pack: Option<Align>,
+) {
+}
+
+/// `align_max_at` is at least `a` and each alignment it takes the greatest of.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[requires(a.pow2 >= 0)]
+#[ensures(
+    a.pow2 <= align_max_at::<F, S>(s, order, k, pack, a).pow2
+    && forall(|j: USize|
+        (0 <= j && j < k)
+        ==> (packed(F::align_of(s[S::at(order, j)]), pack).pow2
+            <= align_max_at::<F, S>(s, order, k, pack, a).pow2))
+)]
+#[thrust::reveal(align_max_at)]
+fn align_max_at_ub<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    k: usize,
+    pack: Option<Align>,
+    a: Ghost<Align>,
+) {
+    if k > 0 {
+        align_max_at_ub::<F, S>(s, order, k - 1, pack, a);
+    }
+}
+
+/// `align_max_at` is at most a bound that `a` and each alignment it takes are at most.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[requires(0 <= a.pow2 && a.pow2 <= b)]
+#[requires(forall(|j: USize|
+    (0 <= j && j < k) ==> packed(F::align_of(s[S::at(order, j)]), pack).pow2 <= b))]
+#[ensures(align_max_at::<F, S>(s, order, k, pack, a).pow2 <= b)]
+#[thrust::reveal(align_max_at)]
+fn align_max_at_lub<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    k: usize,
+    pack: Option<Align>,
+    a: Ghost<Align>,
+    b: Ghost<USize>,
+) {
+    if k > 0 {
+        align_max_at_lub::<F, S>(s, order, k - 1, pack, a, b);
+    }
+}
+
+/// `align_max_first` is at least `a` and each alignment it takes the greatest of.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[requires(a.pow2 >= 0)]
+#[ensures(
+    a.pow2 <= align_max_first::<F>(s, k, pack, a).pow2
+    && forall(|j: USize|
+        (0 <= j && j < k)
+        ==> packed(F::align_of(s[j]), pack).pow2 <= align_max_first::<F>(s, k, pack, a).pow2)
+)]
+fn align_max_first_ub<F: Weighted>(s: Ghost<Seq<<F as Model>::Ty>>, k: usize, pack: Option<Align>, a: Ghost<Align>) {
+    if k > 0 {
+        align_max_first_ub::<F>(s, k - 1, pack, a);
+    }
+}
+
+/// `align_max_first` is at most a bound that `a` and each alignment it takes are at most.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[requires(0 <= a.pow2 && a.pow2 <= b)]
+#[requires(forall(|j: USize| (0 <= j && j < k) ==> packed(F::align_of(s[j]), pack).pow2 <= b))]
+#[ensures(align_max_first::<F>(s, k, pack, a).pow2 <= b)]
+fn align_max_first_lub<F: Weighted>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    k: usize,
+    pack: Option<Align>,
+    a: Ghost<Align>,
+    b: Ghost<USize>,
+) {
+    if k > 0 {
+        align_max_first_lub::<F>(s, k - 1, pack, a, b);
+    }
+}
+
+/// Over `n` distinct indices below `n`, `align_max_at` is `align_max_first`: the greatest
+/// alignment does not depend on the order the fields are taken in.
+#[lemma]
+#[requires(a.pow2 >= 0)]
+#[requires(distinct::<S>(order, n))]
+#[requires(forall(|j: USize| 0 <= j && j < n ==> S::at(order, j) < n))]
+#[ensures(align_max_at::<F, S>(s, order, n, pack, a) == align_max_first::<F>(s, n, pack, a))]
+fn align_max_at_permutation<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    n: usize,
+    pack: Option<Align>,
+    a: Ghost<Align>,
+) {
+    lemmas::every_index_occurs(order, n, n);
+    align_max_at_ub::<F, S>(s, order, n, pack, a);
+    align_max_first_ub::<F>(s, n, pack, a);
+    let first = thrust_macros::ghost!(|
+        s: Ghost<Seq<<F as Model>::Ty>>,
+        n: usize,
+        pack: Option<Align>,
+        a: Ghost<Align>
+    | -> USize { align_max_first::<F>(s, n, pack, a).pow2 });
+    let at = thrust_macros::ghost!(|
+        s: Ghost<Seq<<F as Model>::Ty>>,
+        order: Ghost<S>,
+        n: usize,
+        pack: Option<Align>,
+        a: Ghost<Align>
+    | -> USize { align_max_at::<F, S>(s, order, n, pack, a).pow2 });
+    align_max_at_lub::<F, S>(s, order, n, pack, a, first);
+    align_max_first_lub::<F>(s, n, pack, a, at);
+}
+
+/// The sizes of the first `k` fields of `s` are `k` entries, entry `i` field `i`'s size.
+#[context]
+#[lemma]
+#[thrust_macros::variant(k)]
+#[ensures(forall(|s: Seq<<F as Model>::Ty>| size_seq::<F>(s, k).len() == k))]
+#[ensures(forall(|s: Seq<<F as Model>::Ty>, i: USize|
+    0 <= i && i < k && k <= s.len() ==> size_seq::<F>(s, k)[i] == F::size_of(s[i])))]
+pub(crate) fn size_seq_nth<F: Weighted>(k: usize) {
+    if k > 0 {
+        size_seq_nth::<F>(k - 1);
+    }
+}
+
+/// `g` gives each of the first `n` fields of `s` a group alignment, as rustc's
+/// `alignment_group_key` does: at least the field's alignment lowered by `pack`, below `2^64`, and
+/// dividing the field's size.
+#[predicate]
+fn grouped<F: Weighted>(s: Seq<<F as Model>::Ty>, n: USize, pack: Option<Align>, g: Seq<Align>) -> bool {
+    forall(|i: USize|
+        implies(
+            0 <= i && i < n,
+            0 <= packed(F::align_of(s[i]), pack).pow2 && packed(F::align_of(s[i]), pack).pow2
+                <= g[i].pow2
+            && g[i].pow2 < 64
+            && 0 <= F::size_of(s[i]) && F::size_of(s[i]) <= u64::MAX
+            && aligned(F::size_of(s[i]), g[i])
+        ))
+}
+
+/// One field placed with no padding: a multiple `w` of the previous field's group alignment `gp`
+/// is a multiple of the next field's alignment `af`, which rounding leaves, and adding the next
+/// field's size `s`, a multiple of its group alignment `gf <= gp`, gives a multiple of `gf`.
+#[lemma]
+#[requires(0 <= w && 0 <= s && w + s <= u64::MAX)]
+#[requires(0 <= af.pow2 && af.pow2 <= gf.pow2 && gf.pow2 <= gp.pow2 && gp.pow2 < 64)]
+#[requires(aligned(w, gp) && aligned(s, gf))]
+#[ensures(align_up(BitVec::<64, false>::from_int(w), af) == w && aligned(w + s, gf))]
+#[thrust::reveal(align_up)]
+fn no_padding_step(w: Ghost<Int>, s: Ghost<Int>, af: Ghost<Align>, gf: Ghost<Align>, gp: Ghost<Align>) {}
+
+/// One field placed after fields whose greatest alignment is `mk`, both at most the field's group
+/// alignment `gf`, which divides its size `s`: placing it at its alignment `af` after the earlier
+/// fields' end, `x` rounded up to `mk`, ends at `x + s` rounded up to the greater of `mk` and `af`.
+#[lemma]
+#[requires(0 <= x && 0 <= s && x + s + m <= u64::MAX)]
+#[requires(
+    0 <= mk.pow2 && mk.pow2 <= gf.pow2 && 0 <= af.pow2 && af.pow2 <= gf.pow2 && gf.pow2 < 64
+)]
+#[requires(align_mask(gf).to_int() <= m && aligned(s, gf))]
+#[ensures(
+    align_up(BitVec::<64, false>::from_int(align_up(BitVec::<64, false>::from_int(x), mk)), af) + s
+        == align_up(BitVec::<64, false>::from_int(x + s), align_max(mk, af))
+)]
+#[ensures(align_mask(align_max(mk, af)).to_int() <= m)]
+fn rounded_step(x: Ghost<Int>, s: Ghost<Int>, mk: Ghost<Align>, af: Ghost<Align>, gf: Ghost<Align>, m: Ghost<Int>) {
+    // `af <= mk`: the end `y` is a multiple of `mk`, so of `af`, which leaves it; otherwise the
+    // rounding up to `mk` is absorbed by the one up to `af`. Either way `s`, a multiple of the
+    // greater, is added after the rounding.
+    let y = thrust_macros::ghost!(|x: Ghost<Int>, mk: Ghost<Align>| -> Int {
+        align_up(BitVec::<64, false>::from_int(x), mk)
+    });
+    align_mask_mono(gf, mk);
+    align_mask_mono(gf, af);
+    aligned_of_align_up(x, mk);
+    aligned_weaken(y, mk, af);
+    align_up_of_aligned(y, af);
+    align_up_twice(x, af, mk);
+    aligned_weaken(s, gf, mk);
+    aligned_weaken(s, gf, af);
+    align_up_add(x, s, mk);
+    align_up_add(x, s, af);
+}
+
+/// Fields placed from 0 in an order whose group alignments do not rise get no padding: they end at
+/// the sum of their sizes, a multiple of the last one's group alignment (rustc sorts by
+/// descending `alignment_group_key` for `StructKind::AlwaysSized`).
+#[lemma]
+#[thrust_macros::variant(k)]
+#[requires(0 <= k && k <= n && n <= s.len())]
+#[requires(grouped::<F>(s, n, pack, g))]
+#[requires(forall(|j: USize| (0 <= j && j < n) ==> (0 <= S::at(order, j) && S::at(order, j) < n)))]
+#[requires(forall(|i: USize, j: USize|
+    (0 <= i && i < j && j < n) ==> g[S::at(order, j)].pow2 <= g[S::at(order, i)].pow2))]
+#[requires(weight_at::<S>(size_seq::<F>(s, n), order, k) <= u64::MAX)]
+#[ensures(
+    placed_at::<F, S>(s, order, k, BitVec::<64, false>::from_int(0), pack)
+        == weight_at::<S>(size_seq::<F>(s, n), order, k)
+)]
+#[ensures(k == 0 || aligned(weight_at::<S>(size_seq::<F>(s, n), order, k), g[S::at(order, k - 1)]))]
+fn placed_at_descending<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    n: usize,
+    k: usize,
+    pack: Option<Align>,
+    g: Ghost<Seq<Align>>,
+) {
+    placed_at_unfold::<F, S>(s, order, pack);
+    size_seq_nth::<F>(n);
+    if k > 0 {
+        placed_at_descending::<F, S>(s, order, n, k - 1, pack, g);
+        let w = thrust_macros::ghost!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            n: usize,
+            k: usize
+        | -> Int { weight_at::<S>(size_seq::<F>(s, n), order, k - 1) });
+        let size = thrust_macros::ghost!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize
+        | -> Int { F::size_of(s[S::at(order, k - 1)]) });
+        let af = thrust_macros::ghost!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize,
+            pack: Option<Align>
+        | -> Align { packed(F::align_of(s[S::at(order, k - 1)]), pack) });
+        let gf = thrust_macros::ghost!(|order: Ghost<S>, k: usize, g: Ghost<Seq<Align>>| -> Align {
+            g[S::at(order, k - 1)]
+        });
+        let gp = thrust_macros::ghost!(|order: Ghost<S>, k: usize, g: Ghost<Seq<Align>>| -> Align {
+            if k >= 2 { g[S::at(order, k - 2)] } else { g[S::at(order, k - 1)] }
+        });
+        thrust_macros::proof_assert!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            n: usize,
+            k: usize,
+            w: Ghost<Int>,
+            size: Ghost<Int>
+        |
+            weight_at::<S>(size_seq::<F>(s, n), order, k) == w + size && 0 <= size);
+        thrust_macros::proof_assert!(|w: Ghost<Int>, size: Ghost<Int>|
+            0 <= w && w + size <= u64::MAX);
+        thrust_macros::proof_assert!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize,
+            pack: Option<Align>,
+            w: Ghost<Int>
+        |
+            placed_at::<F, S>(s, order, k - 1, BitVec::<64, false>::from_int(0), pack) == w);
+        thrust_macros::proof_assert!(|af: Ghost<Align>, gf: Ghost<Align>, gp: Ghost<Align>|
+            0 <= af.pow2 && af.pow2 <= gf.pow2 && gf.pow2 <= gp.pow2 && gp.pow2 < 64);
+        thrust_macros::proof_assert!(|
+            w: Ghost<Int>,
+            size: Ghost<Int>,
+            gf: Ghost<Align>,
+            gp: Ghost<Align>
+        |
+            aligned(w, gp) && aligned(size, gf));
+        no_padding_step(w, size, af, gf, gp);
+        thrust_macros::proof_assert!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize,
+            pack: Option<Align>,
+            af: Ghost<Align>,
+            size: Ghost<Int>
+        |
+            placed_at::<F, S>(s, order, k, BitVec::<64, false>::from_int(0), pack)
+                == (align_up(
+                        BitVec::<64, false>::from_int(
+                            placed_at::<F, S>(
+                                s,
+                                order,
+                                k - 1,
+                                BitVec::<64, false>::from_int(0),
+                                pack
+                            )
+                        ),
+                        af
+                    )
+                    + size));
+    }
+}
+
+/// Fields placed from `start` in an order whose group alignments do not fall end at `start` plus
+/// the sum of their sizes rounded up to the greatest alignment placed so far, as each earlier
+/// alignment divides the later sizes (rustc sorts by ascending `alignment_group_key` for
+/// `StructKind::Prefixed`). `m` bounds the masks, so that no rounding wraps.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[requires(0 <= k && k <= n && n <= s.len())]
+#[requires(grouped::<F>(s, n, pack, g))]
+#[requires(forall(|j: USize| (0 <= j && j < n) ==> (0 <= S::at(order, j) && S::at(order, j) < n)))]
+#[requires(forall(|i: USize, j: USize|
+    (0 <= i && i < j && j < n) ==> g[S::at(order, i)].pow2 <= g[S::at(order, j)].pow2))]
+#[requires(0 <= a.pow2 && a.pow2 < 64 && aligned(start.to_int(), a))]
+#[requires(forall(|j: USize| (0 <= j && j < n) ==> a.pow2 <= g[S::at(order, j)].pow2))]
+#[requires(forall(|j: USize| (0 <= j && j < n) ==> align_mask(g[S::at(order, j)]).to_int() <= m))]
+#[requires(align_mask(a).to_int() <= m)]
+#[requires(start.to_int() + weight_at::<S>(size_seq::<F>(s, n), order, k) + m <= u64::MAX)]
+#[ensures(
+    placed_at::<F, S>(s, order, k, start, pack)
+        == align_up(
+            BitVec::<64, false>::from_int(
+                start.to_int() + weight_at::<S>(size_seq::<F>(s, n), order, k)
+            ),
+            align_max_at::<F, S>(s, order, k, pack, a)
+        )
+)]
+#[ensures(
+    0 <= align_max_at::<F, S>(s, order, k, pack, a).pow2 && align_max_at::<F, S>(
+        s,
+        order,
+        k,
+        pack,
+        a
+    ).pow2
+        < 64
+    && align_mask(align_max_at::<F, S>(s, order, k, pack, a)).to_int() <= m
+)]
+#[ensures(k == 0 || align_max_at::<F, S>(s, order, k, pack, a).pow2 <= g[S::at(order, k - 1)].pow2)]
+fn placed_at_ascending<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    n: usize,
+    k: usize,
+    pack: Option<Align>,
+    g: Ghost<Seq<Align>>,
+    a: Ghost<Align>,
+    start: Ghost<BitVec<64, false>>,
+    m: Ghost<Int>,
+) {
+    placed_at_unfold::<F, S>(s, order, pack);
+    align_max_at_unfold::<F, S>(s, order, pack);
+    size_seq_nth::<F>(n);
+    if k > 0 {
+        placed_at_ascending::<F, S>(s, order, n, k - 1, pack, g, a, start, m);
+        let x = thrust_macros::ghost!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            n: usize,
+            k: usize,
+            start: Ghost<BitVec<64, false>>
+        | -> Int { start.to_int() + weight_at::<S>(size_seq::<F>(s, n), order, k - 1) });
+        let size = thrust_macros::ghost!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize
+        | -> Int { F::size_of(s[S::at(order, k - 1)]) });
+        let mk = thrust_macros::ghost!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize,
+            pack: Option<Align>,
+            a: Ghost<Align>
+        | -> Align { align_max_at::<F, S>(s, order, k - 1, pack, a) });
+        let af = thrust_macros::ghost!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize,
+            pack: Option<Align>
+        | -> Align { packed(F::align_of(s[S::at(order, k - 1)]), pack) });
+        let gf = thrust_macros::ghost!(|order: Ghost<S>, k: usize, g: Ghost<Seq<Align>>| -> Align {
+            g[S::at(order, k - 1)]
+        });
+        thrust_macros::proof_assert!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            n: usize,
+            k: usize,
+            start: Ghost<BitVec<64, false>>,
+            x: Ghost<Int>,
+            size: Ghost<Int>
+        |
+            start.to_int() + weight_at::<S>(size_seq::<F>(s, n), order, k) == x + size
+            && 0 <= x
+            && 0 <= size);
+        thrust_macros::proof_assert!(|mk: Ghost<Align>, af: Ghost<Align>, gf: Ghost<Align>|
+            0 <= mk.pow2 && mk.pow2 <= gf.pow2
+            && 0 <= af.pow2 && af.pow2 <= gf.pow2
+            && gf.pow2 < 64);
+        thrust_macros::proof_assert!(|size: Ghost<Int>, gf: Ghost<Align>, m: Ghost<Int>|
+            align_mask(gf).to_int() <= m && aligned(size, gf));
+        rounded_step(x, size, mk, af, gf, m);
+        thrust_macros::proof_assert!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize,
+            pack: Option<Align>,
+            start: Ghost<BitVec<64, false>>,
+            af: Ghost<Align>,
+            size: Ghost<Int>
+        |
+            placed_at::<F, S>(s, order, k, start, pack)
+                == (align_up(
+                        BitVec::<64, false>::from_int(
+                            placed_at::<F, S>(s, order, k - 1, start, pack)
+                        ),
+                        af
+                    )
+                    + size));
+        thrust_macros::proof_assert!(|
+            s: Ghost<Seq<<F as Model>::Ty>>,
+            order: Ghost<S>,
+            k: usize,
+            pack: Option<Align>,
+            a: Ghost<Align>,
+            mk: Ghost<Align>,
+            af: Ghost<Align>
+        |
+            align_max_at::<F, S>(s, order, k, pack, a) == align_max(mk, af));
+    } else {
+        let start_int = thrust_macros::ghost!(|start: Ghost<BitVec<64, false>>| -> Int {
+            start.to_int()
+        });
+        align_up_of_aligned(start_int, a);
+    }
+}
+
+/// Over the identity order, `placed_at` is `placed_first`.
+#[lemma]
+#[thrust_macros::variant(k)]
+#[requires(forall(|j: USize| (0 <= j && j < k) ==> S::at(order, j) == j))]
+#[ensures(placed_at::<F, S>(s, order, k, start, pack) == placed_first::<F>(s, k, start, pack))]
+fn placed_at_identity<F: Weighted, S: IndexSeq>(
+    s: Ghost<Seq<<F as Model>::Ty>>,
+    order: Ghost<S>,
+    k: usize,
+    start: Ghost<BitVec<64, false>>,
+    pack: Option<Align>,
+) {
+    placed_at_unfold::<F, S>(s, order, pack);
+    if k > 0 {
+        placed_at_identity::<F, S>(s, order, k - 1, start, pack);
+    }
 }
 
 /// The weights of the first `k` fields of `s`: entry `i` is `F::weight_of(s[i])`.
@@ -809,8 +1412,28 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         && forall(|x: <F as Model>::Ty| F::weight_of(x) >= 0)
     }
 
+    /// `F::size_of` and `F::align_of` of a value are the size and alignment of the layout `F`'s
+    /// `deref` returns. Opaque and apart from `weight_graph`, as `weight_graph` is apart from
+    /// `deref_unique`, so that a proof that reads weights but no sizes does not carry these ties:
+    /// `field_size_align_is` reveals it.
+    #[predicate]
+    #[thrust::opaque]
+    pub(crate) fn size_align_graph<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >() -> bool {
+        forall(|x: <F as Model>::Ty, d: &&LayoutData<FieldIdx, VariantIdx>|
+            implies(
+                thrust_macros::post!(<F as Deref>::deref(&x), d),
+                F::size_of(x) == (**d).size.raw && F::align_of(x) == (**d).align.abi
+            ))
+    }
+
     /// `F`'s `deref` is a function (`deref_unique`) and `F::weight_of` is the weight of the layout
-    /// it returns (`weight_graph`). It is a requirement on `F` that the
+    /// it returns (`weight_graph`), and `F::size_of` and `F::align_of` are its size and alignment
+    /// (`size_align_graph`). It is a requirement on `F` that the
     /// verified functions state and no root discharges, as `deref_unique` is. A real field type
     /// satisfies it: rustc's `Layout` dereferences to the interned `&LayoutData`, `weight_of` of
     /// it is the weight of that referent, a function of the field's value as `deref` is, and a
@@ -825,6 +1448,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     >() -> bool {
         Self::deref_unique::<FieldIdx, VariantIdx, F>()
         && Self::weight_graph::<FieldIdx, VariantIdx, F>()
+        && Self::size_align_graph::<FieldIdx, VariantIdx, F>()
     }
 
     /// An invariant of the layouts rustc computes that `place_field` relies on: the size below the
@@ -1055,6 +1679,24 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         weight_seq_nth::<F>(n);
     }
 
+    /// `F::size_of` and `F::align_of` of the field `field` are its layout's size and alignment
+    /// (`size_align_graph`).
+    #[lemma]
+    #[requires(Self::size_align_graph::<FieldIdx, VariantIdx, F>())]
+    #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+        thrust_macros::post!(<F as Deref>::deref(field), d)
+        ==> (F::size_of(*field) == (**d).size.raw && F::align_of(*field) == (**d).align.abi)))]
+    #[thrust::reveal(LayoutCalculator::size_align_graph)]
+    fn field_size_align_is<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >(
+        field: &F,
+    ) {
+    }
+
     /// `fields_ok` for the data layout `dl` of `self`, from `layout_pre`: the conjuncts of
     /// `layout_pre` over the fields' layouts, stated at `dl`. A lemma of its own, so that its goal
     /// does not read the unknowns of a caller's code before the call.
@@ -1262,7 +1904,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         let alt_tail_space =
                             alt_layout.size.bytes() - alt_head_space - alt_niche_len;
 
-                        debug_assert_eq!(layout.size.bytes(), alt_layout.size.bytes());
+                        // Rewrite: rustc's `debug_assert_eq!` as `assert_eq!`, so that the
+                        // equality is checked with debug assertions off; it reads
+                        // `unbiased_size` of `univariant_biased_post`.
+                        assert_eq!(layout.size.bytes(), alt_layout.size.bytes());
 
                         let prefer_alt_layout =
                             alt_head_space > head_space && alt_head_space > tail_space;
@@ -1294,7 +1939,220 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         layout
     }
 
-    /// `univariant_biased`'s postcondition, the conjunction of its nine `ensures`, named so that
+    /// The offset the fields start at: 0, or after a prefix, its size rounded up to its alignment
+    /// lowered by `pack`.
+    #[logic]
+    fn fields_start(kind: StructKind, pack: Option<Align>) -> Int {
+        match kind {
+            StructKind::Prefixed(ps, pa) => align_up(BitVec::<64, false>::from_int(ps.raw), packed(pa, pack)),
+            _ => 0,
+        }
+    }
+
+    /// The alignment before the fields: the `i8` alignment with `pack`, the aggregate one without,
+    /// and the prefix's, lowered by `pack`.
+    #[logic]
+    fn start_align(kind: StructKind, pack: Option<Align>, dl: TargetDataLayout) -> Align {
+        match kind {
+            StructKind::Prefixed(_, pa) => align_max(
+                match pack {
+                    Some(_) => dl.i8_align,
+                    None => dl.aggregate_align,
+                },
+                packed(pa, pack)
+            ),
+            _ => match pack {
+                Some(_) => dl.i8_align,
+                None => dl.aggregate_align,
+            },
+        }
+    }
+
+    /// The struct's alignment: the greatest of the alignment before the fields, the fields'
+    /// (lowered by `pack`) and the `repr` alignment. Opaque, so that a goal that only carries
+    /// `unbiased_size` or `order_size_unbiased` sees one symbol rather than the recursive
+    /// `align_max_first`: `size_unbiased_of_placed` reveals it.
+    #[logic]
+    #[thrust::opaque]
+    fn struct_align<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >(
+        fields: &IndexSlice<FieldIdx, F>,
+        repr: &ReprOptions,
+        kind: StructKind,
+        dl: TargetDataLayout,
+    ) -> Align {
+        match (*repr).align {
+            Some(ra) => align_max(
+                align_max_first::<F>(
+                    *fields,
+                    (*fields).len(),
+                    (*repr).pack,
+                    Self::start_align(kind, (*repr).pack, dl)
+                ),
+                ra
+            ),
+            None => align_max_first::<F>(
+                *fields,
+                (*fields).len(),
+                (*repr).pack,
+                Self::start_align(kind, (*repr).pack, dl)
+            ),
+        }
+    }
+
+    /// The size `univariant_biased` gives a struct that is not `MaybeUnsized`, whichever its niche
+    /// bias: with the field order optimized (`field_order_fixed` false, more than one field), the
+    /// fields' sizes added from the fields' start, rounded up to the struct's alignment, as the
+    /// sort groups the fields by a pseudo-alignment that leaves no padding between them;
+    /// otherwise the end of the fields placed in their declared order, rounded up so.
+    #[logic]
+    #[thrust::opaque]
+    pub(crate) fn unbiased_size<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >(
+        fields: &IndexSlice<FieldIdx, F>,
+        repr: &ReprOptions,
+        kind: StructKind,
+        dl: TargetDataLayout,
+    ) -> Int {
+        if !ReprOptions::field_order_fixed(*repr) && (*fields).len() > 1 {
+            align_up(
+                BitVec::<64, false>::from_int(
+                    Self::fields_start(kind, (*repr).pack)
+                        + weight_first(size_seq::<F>(*fields, (*fields).len()), (*fields).len())
+                ),
+                Self::struct_align::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl)
+            )
+        } else {
+            align_up(
+                BitVec::<64, false>::from_int(
+                    placed_first::<F>(
+                        *fields,
+                        (*fields).len(),
+                        BitVec::<64, false>::from_int(Self::fields_start(kind, (*repr).pack)),
+                        (*repr).pack
+                    )
+                ),
+                Self::struct_align::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl)
+            )
+        }
+    }
+
+    /// The fields placed in `order` from `fields_start`, rounded up to `struct_align`, end at
+    /// `unbiased_size` when the struct is not `MaybeUnsized`: what the order `univariant_biased`
+    /// chooses gives `univariant_biased_place`. Opaque, so that the goals before the size see one
+    /// atom: `size_unbiased_of_placed` reveals it.
+    #[predicate]
+    #[thrust::opaque]
+    fn order_size_unbiased<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >(
+        fields: &IndexSlice<FieldIdx, F>,
+        repr: &ReprOptions,
+        kind: StructKind,
+        dl: TargetDataLayout,
+        order: IndexVec<u32, FieldIdx>,
+    ) -> bool {
+        matches!(kind, StructKind::MaybeUnsized)
+        || (align_up(
+                BitVec::<64, false>::from_int(
+                    placed_at::<F, IndexVec<u32, FieldIdx>>(
+                        *fields,
+                        order,
+                        (*fields).len(),
+                        BitVec::<64, false>::from_int(Self::fields_start(kind, (*repr).pack)),
+                        (*repr).pack
+                    )
+                ),
+                Self::struct_align::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl)
+            )
+            == Self::unbiased_size::<FieldIdx, VariantIdx, F>(fields, repr, kind, dl))
+    }
+
+    /// The size `univariant_biased_place` computes from the end and the
+    /// alignment `place_fields` leaves, with the `repr` alignment, is `unbiased_size` under
+    /// `order_size_unbiased`, as the alignment does not depend on the order
+    /// (`align_max_at_permutation`).
+    #[lemma]
+    #[requires(
+        n == (*fields).len() && Self::order_ok::<FieldIdx>(order, n, kind) && pack == (*repr).pack
+    )]
+    #[requires(
+        Self::order_size_unbiased::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl, order)
+    )]
+    #[requires(
+        offset0.raw == Self::fields_start(kind, (*repr).pack)
+        && align0 == Self::start_align(kind, (*repr).pack, *dl)
+    )]
+    #[requires(
+        end.raw
+            == placed_at::<F, IndexVec<u32, FieldIdx>>(
+                *fields,
+                order,
+                (*fields).len(),
+                BitVec::<64, false>::from_int(offset0.raw),
+                (*repr).pack
+            )
+    )]
+    #[requires(
+        placed_align
+            == align_max_at::<F, IndexVec<u32, FieldIdx>>(
+                *fields,
+                order,
+                (*fields).len(),
+                (*repr).pack,
+                align0
+            )
+    )]
+    #[requires(match (*repr).align {
+        Some(ra) => align == align_max(placed_align, ra),
+        None => align == placed_align,
+    })]
+    #[requires(size.raw == align_up(BitVec::<64, false>::from_int(end.raw), align))]
+    #[ensures(
+        matches!(kind, StructKind::MaybeUnsized)
+        || size.raw == Self::unbiased_size::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl)
+    )]
+    #[thrust::reveal(LayoutCalculator::order_size_unbiased, LayoutCalculator::struct_align)]
+    fn size_unbiased_of_placed<
+        'a,
+        FieldIdx: Idx + Model,
+        VariantIdx: Idx,
+        F: Deref<Target = &'a LayoutData<FieldIdx, VariantIdx>> + Copy + Weighted,
+    >(
+        fields: &IndexSlice<FieldIdx, F>,
+        repr: &ReprOptions,
+        kind: StructKind,
+        dl: &TargetDataLayout,
+        order: Ghost<IndexVec<u32, FieldIdx>>,
+        n: usize,
+        pack: Option<Align>,
+        offset0: Ghost<Size>,
+        align0: Ghost<Align>,
+        end: Size,
+        placed_align: Align,
+        align: Align,
+        size: Size,
+    ) {
+        let fields_g = thrust_macros::ghost!(|
+            fields: &IndexSlice<FieldIdx, F>
+        | -> Seq<<F as Model>::Ty> { *fields });
+        thrust_macros::use_lemma!(
+            align_max_at_permutation::<F, IndexVec<u32, FieldIdx>>(fields_g, order, n, pack, align0)
+        );
+    }
+
+    /// `univariant_biased`'s postcondition, the conjunction of its ten `ensures`, named so that
     /// it reaches `univariant_biased`'s return from `univariant_biased_place`'s as one atom.
     #[predicate]
     #[thrust::opaque]
@@ -1363,9 +2221,19 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     n.offset.raw + s.raw <= l.size.raw
                 )
             ))
+        && forall(|l: LayoutData<FieldIdx, VariantIdx>|
+            result != Ok(l)
+            || matches!(kind, StructKind::MaybeUnsized)
+            || (l.size.raw
+                == Self::unbiased_size::<FieldIdx, VariantIdx, F>(
+                    fields,
+                    repr,
+                    kind,
+                    Cx::dl(self)
+                )))
     }
 
-    /// `univariant_biased_post` from its nine conjuncts, for the returns of
+    /// `univariant_biased_post` from its ten conjuncts, for the returns of
     /// `univariant_biased_place`, where the solver does not fold the conjuncts it proves.
     #[lemma]
     #[requires(forall(|l: LayoutData<FieldIdx, VariantIdx>|
@@ -1406,6 +2274,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         ==> (Niche::wf_in(n, Cx::dl(*me))
             && (Primitive::size_in(n.value, Cx::dl(*me), s)
                 ==> n.offset.raw + s.raw <= l.size.raw))))]
+    #[requires(forall(|l: LayoutData<FieldIdx, VariantIdx>|
+        *res != Ok(l)
+        || matches!(kind, StructKind::MaybeUnsized)
+        || (l.size.raw
+            == Self::unbiased_size::<FieldIdx, VariantIdx, F>(fields, repr, kind, Cx::dl(*me)))))]
     #[ensures(
         Self::univariant_biased_post::<FieldIdx, VariantIdx, F>(
             *me,
@@ -1805,6 +2678,15 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     #[requires(Self::prefix_fits(repr, kind))]
     #[requires(Self::deref_functional::<FieldIdx, VariantIdx, F>())]
     #[requires(Self::order_ok::<FieldIdx>(in_memory_order, (*fields).len(), kind))]
+    #[requires(
+        Self::order_size_unbiased::<FieldIdx, VariantIdx, F>(
+            fields,
+            repr,
+            kind,
+            Cx::dl(*self),
+            in_memory_order
+        )
+    )]
     #[ensures(
         Self::univariant_biased_post::<FieldIdx, VariantIdx, F>(
             *self,
@@ -1888,6 +2770,16 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         // The offset and the alignment before the fields are placed.
         let offset0 = thrust_macros::ghost!(|offset: Size| -> Size { offset });
         let align0 = thrust_macros::ghost!(|align: Align| -> Align { align });
+        // They are `fields_start` and `start_align`, which `unbiased_size` reads.
+        thrust_macros::proof_assert!(|
+            offset0: Ghost<Size>,
+            align0: Ghost<Align>,
+            kind: StructKind,
+            pack: Option<Align>,
+            dl: &TargetDataLayout
+        |
+            offset0.raw == Self::fields_start(kind, pack)
+            && align0 == Self::start_align(kind, pack, *dl));
         // The start bound: the offset plus `2^` the alignment before the fields is at
         // most the prefix's part of `weighs` plus `2^` the aggregate and the `i8` alignments.
         thrust_macros::proof_assert!(|offset0: Ghost<Size>, align0: Ghost<Align>, dl: &TargetDataLayout, kind: StructKind|
@@ -1996,6 +2888,28 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         debug!("univariant min_size: {:?}", offset);
         let min_size = offset;
         let size = min_size.align_to(align);
+        // The memory order the size and the layout are built from.
+        let order_ghost = thrust_macros::ghost!(|
+            in_memory_order: IndexVec<u32, FieldIdx>
+        | -> IndexVec<u32, FieldIdx> { in_memory_order });
+        // The size is `unbiased_size`, the postcondition's tenth conjunct.
+        thrust_macros::use_lemma!(
+            Self::size_unbiased_of_placed::<FieldIdx, VariantIdx, F>(
+                fields,
+                repr,
+                kind,
+                dl,
+                order_ghost,
+                fields.len(),
+                pack,
+                offset0,
+                align0,
+                min_size,
+                unadjusted_abi_align,
+                align,
+                size
+            )
+        );
 
         // `align_to` keeps the size at or above the placed fields' end and below it plus `2^align`.
         thrust_macros::use_lemma!(aligned_within(min_size, align, size));
@@ -2062,9 +2976,6 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         let offsets_ghost = thrust_macros::ghost!(|
             offsets: IndexVec<FieldIdx, Size>
         | -> IndexVec<FieldIdx, Size> { offsets });
-        let order_ghost = thrust_macros::ghost!(|
-            in_memory_order: IndexVec<u32, FieldIdx>
-        | -> IndexVec<u32, FieldIdx> { in_memory_order });
         thrust_macros::use_lemma!(
             Self::arbitrary_of_of_order_ok::<FieldIdx>(
                 offsets_ghost,
@@ -2432,6 +3343,17 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             && q2 == (!align).pow2
             && qf == (**d).align.abi.pow2)
         ==> (!offset).raw + pow2(q2) < (*offset).raw + pow2(q) + pow2(qf) * 2 + (**d).size.raw))]
+    #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+        (result == Ok(()) && thrust_macros::post!(<F as Deref>::deref(field), d))
+        ==> ((!offset).raw
+            == (align_up(
+                    BitVec::<64, false>::from_int((*offset).raw),
+                    packed((**d).align.abi, pack)
+                )
+                + (**d).size.raw))))]
+    #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+        thrust_macros::post!(<F as Deref>::deref(field), d)
+        ==> !align == align_max(*align, packed((**d).align.abi, pack))))]
     #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>, qf: USize|
         (result == Err(LayoutCalculatorError::SizeOverflow)
             && thrust_macros::post!(<F as Deref>::deref(field), d)
@@ -2490,6 +3412,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         } else {
             field.align
         };
+        // The alignment the field is placed at is its layout's, `packed`.
+        thrust_macros::proof_assert!(|field: &F, field_align: AbiAlign, pack: Option<Align>|
+            forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+                thrust_macros::post!(<F as Deref>::deref(field), d)
+                ==> field_align.abi == packed((**d).align.abi, pack)));
         // `pack` only lowers the alignment, so its bytes stay within the field's.
         thrust_macros::use_lemma!(
             pow2_mono(field_align.abi.pow2 as u64, field.align.abi.pow2 as u64)
@@ -2503,7 +3430,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             |mut offset: &mut Size, mut align: &mut Align, field_align: AbiAlign| -> ()
             requires((*offset).raw <= 4611686018427387904u64),
             ensures(
-                (*offset).raw <= (!offset).raw && (!offset).raw
+                ((!offset).raw
+                    == align_up(BitVec::<64, false>::from_int((*offset).raw), field_align.abi))
+                && !align == align_max(*align, field_align.abi)
+                && (*offset).raw <= (!offset).raw && (!offset).raw
                     < (*offset).raw + 9223372036854775808u64
                 && forall(|q: USize, q2: USize, qa: USize|
                     q == (*align).pow2 && q2 == (!align).pow2 && qa == field_align.abi.pow2
@@ -2519,6 +3449,24 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 *align = (*align).max(field_align.abi);
             }
         );
+        // The offset and the alignment after the padding, at the field's layout,
+        // before the calls up to the `Ok` return.
+        thrust_macros::proof_assert!(|
+            offset: &mut Size,
+            align: &mut Align,
+            before: Size,
+            old!(align): &mut Align,
+            field: &F,
+            pack: Option<Align>
+        |
+            forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+                thrust_macros::post!(<F as Deref>::deref(field), d)
+                ==> (((*offset).raw
+                    == align_up(
+                        BitVec::<64, false>::from_int(before.raw),
+                        packed((**d).align.abi, pack)
+                    ))
+                    && *align == align_max(*old!(align), packed((**d).align.abi, pack)))));
         thrust_macros::use_lemma!(niche_ends_later(&*largest_niche, dl, before, *offset));
         *max_repr_align = (*max_repr_align).max(field.max_repr_align);
 
@@ -2542,10 +3490,46 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         );
 
         Self::offer_niche::<FieldIdx, VariantIdx, F>(largest_niche, largest_niche_available, field, *offset, niche_bias, dl);
+        // The same facts after the write of the offset and the niche choice.
+        thrust_macros::proof_assert!(|
+            offset: &mut Size,
+            align: &mut Align,
+            before: Size,
+            old!(align): &mut Align,
+            field: &F,
+            pack: Option<Align>
+        |
+            forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+                thrust_macros::post!(<F as Deref>::deref(field), d)
+                ==> (((*offset).raw
+                    == align_up(
+                        BitVec::<64, false>::from_int(before.raw),
+                        packed((**d).align.abi, pack)
+                    ))
+                    && *align == align_max(*old!(align), packed((**d).align.abi, pack)))));
 
         *offset = (*offset)
             .checked_add(field.size, dl)
             .ok_or(LayoutCalculatorError::SizeOverflow)?;
+        // The offset after the field and the alignment, at the field's layout,
+        // as the postconditions state them.
+        thrust_macros::proof_assert!(|
+            offset: &mut Size,
+            align: &mut Align,
+            old!(offset): &mut Size,
+            old!(align): &mut Align,
+            field: &F,
+            pack: Option<Align>
+        |
+            forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+                thrust_macros::post!(<F as Deref>::deref(field), d)
+                ==> (((*offset).raw
+                    == (align_up(
+                            BitVec::<64, false>::from_int((*old!(offset)).raw),
+                            packed((**d).align.abi, pack)
+                        )
+                        + (**d).size.raw))
+                    && *align == align_max(*old!(align), packed((**d).align.abi, pack)))));
         thrust_macros::proof_assert!(|
             largest_niche: &mut Option<Niche>,
             dl: &TargetDataLayout,
@@ -2590,6 +3574,24 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         result == Ok(u)
         ==> ((!offset).raw <= 4611686018427387904u64
             && niche_ends_by(!largest_niche, *dl, !offset))))]
+    #[ensures(forall(|u: Option<&<F as Model>::Ty>|
+        result == Ok(u)
+        ==> (((!offset).raw
+            == placed_at::<F, IndexVec<u32, FieldIdx>>(
+                *fields,
+                *in_memory_order,
+                (*fields).len(),
+                BitVec::<64, false>::from_int((*offset).raw),
+                pack
+            ))
+            && (!align
+                == align_max_at::<F, IndexVec<u32, FieldIdx>>(
+                    *fields,
+                    *in_memory_order,
+                    (*fields).len(),
+                    pack,
+                    *align
+                )))))]
     #[ensures(forall(|u: Option<&<F as Model>::Ty>, ts: Seq<Int>, q: USize, q0: USize|
         (result == Ok(u)
             && Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
@@ -2637,10 +3639,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
         largest_niche_available: &mut u128,
     ) -> Result<Option<&'b F>, LayoutCalculatorError<F>> {
         // The lemmas for the invariant at the loop's entry, in a block contract, so that the loop is
-        // reached without the joins of their `use_lemma!` branches.
+        // reached without the joins of their `use_lemma!` branches; `placed_at` and `align_max_at`
+        // of no field are the offset and the alignment.
         thrust_macros::block_contract!(
-            |fields: &IndexSlice<FieldIdx, F>, in_memory_order: &IndexVec<u32, FieldIdx>, kind: StructKind, dl: &TargetDataLayout,
-             offset: &mut Size| -> ()
+            |fields: &IndexSlice<FieldIdx, F>, in_memory_order: &IndexVec<u32, FieldIdx>, kind: StructKind, pack: Option<Align>,
+             dl: &TargetDataLayout, offset: &mut Size, align: &mut Align| -> ()
             requires(Self::order_ok::<FieldIdx>(*in_memory_order, (*fields).len(), kind)),
             ensures(
                 forall(|ts: Seq<Int>, k: USize|
@@ -2649,13 +3652,34 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                     ==> (weight_at::<IndexVec<u32, FieldIdx>>(ts, *in_memory_order, k)
                         <= weight_first(ts, (*fields).len())))
                 && niche_ends_by(None, *dl, *offset)
+                && forall(|z: USize|
+                    z == 0usize
+                    ==> ((placed_at::<F, IndexVec<u32, FieldIdx>>(
+                            *fields,
+                            *in_memory_order,
+                            z,
+                            BitVec::<64, false>::from_int((*offset).raw),
+                            pack
+                        )
+                        == (*offset).raw)
+                        && (align_max_at::<F, IndexVec<u32, FieldIdx>>(
+                                *fields,
+                                *in_memory_order,
+                                z,
+                                pack,
+                                *align
+                            )
+                            == *align)))
             ),
             {
                 let order = thrust_macros::ghost!(|in_memory_order: &IndexVec<u32, FieldIdx>| -> IndexVec<u32, FieldIdx> {
                     *in_memory_order
                 });
+                let fields_g = thrust_macros::ghost!(|fields: &IndexSlice<FieldIdx, F>| -> Seq<<F as Model>::Ty> { *fields });
                 thrust_macros::use_lemma!(Self::weight_at_le_of_order_ok::<FieldIdx>(order, fields.len(), kind));
                 thrust_macros::use_lemma!(no_niche_ends_by(dl, *offset));
+                thrust_macros::use_lemma!(placed_at_unfold::<F, IndexVec<u32, FieldIdx>>(fields_g, order, pack));
+                thrust_macros::use_lemma!(align_max_at_unfold::<F, IndexVec<u32, FieldIdx>>(fields_g, order, pack));
             }
         );
         // The fail twin of the place_fields root sets this cfg: the invariant lets the loop move
@@ -2687,6 +3711,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 largest_niche: &mut Option<Niche>,
                 largest_niche_available: &mut u128,
                 unsized_field: Option<&F>,
+                pack: Option<Align>,
                 old!(offsets): &mut IndexVec<FieldIdx, Size>,
                 old!(largest_niche): &mut Option<Niche>
             | {
@@ -2710,6 +3735,22 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         <= weight_first(ts, (*fields).len())))
                 && (*offsets).len() == (*fields).len()
                 && (*next_offset).raw <= 4611686018427387904u64
+                && ((*next_offset).raw
+                    == placed_at::<F, IndexVec<u32, FieldIdx>>(
+                        *fields,
+                        *in_memory_order.at_entry(),
+                        produced.len(),
+                        BitVec::<64, false>::from_int((*offset.at_entry()).raw),
+                        pack
+                    ))
+                && (*struct_align
+                    == align_max_at::<F, IndexVec<u32, FieldIdx>>(
+                        *fields,
+                        *in_memory_order.at_entry(),
+                        produced.len(),
+                        pack,
+                        *align.at_entry()
+                    ))
                 && niche_ends_by(*largest_niche, *dl, *next_offset)
                 && forall(|ts: Seq<Int>, q: USize, q0: USize|
                     !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
@@ -2808,10 +3849,12 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             // The lemmas `place_field`'s `requires` and the invariant's offset bound use, in a block
             // contract, so that the body reaches the call of `place_field` without the joins of their
             // `use_lemma!` branches: the field is `field_wf`, its index is below the offsets' length, the
-            // alignments' bytes are positive, the field's weight is its layout's, and the weights are
-            // non-negative.
+            // alignments' bytes are positive, the field's weight, size and alignment are its layout's,
+            // the weights are non-negative, and `placed_at` and `align_max_at` go one field further as
+            // `place_field` does.
             thrust_macros::block_contract!(
-                |fields: &IndexSlice<FieldIdx, F>, i: FieldIdx, field: &F, dl: &TargetDataLayout, struct_align: &mut Align| -> ()
+                |fields: &IndexSlice<FieldIdx, F>, in_memory_order: &IndexVec<u32, FieldIdx>, pack: Option<Align>, i: FieldIdx,
+                 field: &F, dl: &TargetDataLayout, struct_align: &mut Align| -> ()
                 requires(
                     Self::deref_functional::<FieldIdx, VariantIdx, F>()
                     && Self::fields_ok::<FieldIdx, VariantIdx, F>(fields, *dl)
@@ -2837,8 +3880,76 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         (Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
                             && 0 <= x && x < (*fields).len())
                         ==> ts[x] >= 0)
+                    && forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
+                        thrust_macros::post!(<F as Deref>::deref(field), d)
+                        ==> (F::size_of(*field) == (**d).size.raw
+                            && F::align_of(*field) == (**d).align.abi))
+                    && forall(|k: USize, start: BitVec<64, false>|
+                        k >= 0
+                        ==> (placed_at::<F, IndexVec<u32, FieldIdx>>(
+                                *fields,
+                                *in_memory_order,
+                                k + 1,
+                                start,
+                                pack
+                            )
+                            == (align_up(
+                                    BitVec::<64, false>::from_int(
+                                        placed_at::<F, IndexVec<u32, FieldIdx>>(
+                                            *fields,
+                                            *in_memory_order,
+                                            k,
+                                            start,
+                                            pack
+                                        )
+                                    ),
+                                    packed(
+                                        F::align_of(
+                                            (*fields)[<FieldIdx as Idx>::index_logic(
+                                                (*in_memory_order)[k]
+                                            )]
+                                        ),
+                                        pack
+                                    )
+                                )
+                                + F::size_of(
+                                    (*fields)[<FieldIdx as Idx>::index_logic((*in_memory_order)[k])]
+                                ))))
+                    && forall(|k: USize, a: Align|
+                        (k >= 0 && a.pow2 >= 0)
+                        ==> (align_max_at::<F, IndexVec<u32, FieldIdx>>(
+                                *fields,
+                                *in_memory_order,
+                                k + 1,
+                                pack,
+                                a
+                            )
+                            == align_max(
+                                align_max_at::<F, IndexVec<u32, FieldIdx>>(
+                                    *fields,
+                                    *in_memory_order,
+                                    k,
+                                    pack,
+                                    a
+                                ),
+                                packed(
+                                    F::align_of(
+                                        (*fields)[<FieldIdx as Idx>::index_logic(
+                                            (*in_memory_order)[k]
+                                        )]
+                                    ),
+                                    pack
+                                )
+                            )))
                 ),
                 {
+                    let fields_g = thrust_macros::ghost!(|fields: &IndexSlice<FieldIdx, F>| -> Seq<<F as Model>::Ty> { *fields });
+                    let order_g = thrust_macros::ghost!(|in_memory_order: &IndexVec<u32, FieldIdx>| -> IndexVec<u32, FieldIdx> {
+                        *in_memory_order
+                    });
+                    thrust_macros::use_lemma!(placed_at_unfold::<F, IndexVec<u32, FieldIdx>>(fields_g, order_g, pack));
+                    thrust_macros::use_lemma!(align_max_at_unfold::<F, IndexVec<u32, FieldIdx>>(fields_g, order_g, pack));
+                    thrust_macros::use_lemma!(Self::field_size_align_is::<FieldIdx, VariantIdx, F>(field));
                     thrust_macros::use_lemma!(Self::field_wf_of_fields_ok::<FieldIdx, VariantIdx, F>(
                         fields, i, field, field.largest_niche, dl, dl.address_space_info.len()));
                     thrust_macros::use_lemma!(pow2_pos((*struct_align).pow2 as u64));
