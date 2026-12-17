@@ -120,7 +120,29 @@ pub fn components(name: &str, value: Term) -> Vec<(String, Term)> {
             components(&format!("°{name}"), *last),
         ]
         .concat(),
-        value => vec![(name.to_owned(), value)],
+        value @ (Term::Null
+        | Term::ForallDefault(..)
+        | Term::Var(..)
+        | Term::Bool(..)
+        | Term::Int(..)
+        | Term::String(..)
+        | Term::Box(..)
+        | Term::BoxCurrent(..)
+        | Term::MutCurrent(..)
+        | Term::MutFinal(..)
+        | Term::App(..)
+        | Term::ArrayEmpty(..)
+        | Term::SeqEmpty(..)
+        | Term::Tuple(..)
+        | Term::TupleProj(..)
+        | Term::DatatypeCtor(..)
+        | Term::DatatypeDiscr(..)
+        | Term::DatatypeSelector(..)
+        | Term::UserDefinedFn(..)
+        | Term::ForallFn(..)
+        | Term::IntToBitVec { .. }
+        | Term::UserQuantifiedVar(..)
+        | Term::ArrayLambda(..)) => vec![(name.to_owned(), value)],
     }
 }
 
@@ -209,11 +231,55 @@ fn tidy_term<V>(t: chc::Term<V>) -> chc::Term<V> {
     match t {
         Term::MutCurrent(m) => match tidy_term(*m) {
             Term::Mut(c, _) => *c,
-            m => Term::MutCurrent(Box::new(m)),
+            m @ (Term::Null
+            | Term::ForallDefault(..)
+            | Term::Var(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..)) => Term::MutCurrent(Box::new(m)),
         },
         Term::MutFinal(m) => match tidy_term(*m) {
             Term::Mut(_, f) => *f,
-            m => Term::MutFinal(Box::new(m)),
+            m @ (Term::Null
+            | Term::ForallDefault(..)
+            | Term::Var(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..)) => Term::MutFinal(Box::new(m)),
         },
         Term::Mut(c, f) => Term::Mut(tidy(c), tidy(f)),
         Term::App(f, args) => {
@@ -235,9 +301,49 @@ fn tidy_term<V>(t: chc::Term<V>) -> chc::Term<V> {
         Term::Tuple(ts) => Term::Tuple(ts.into_iter().map(tidy_term).collect()),
         Term::TupleProj(t, i) => match tidy_term(*t) {
             Term::Tuple(mut ts) if i < ts.len() => ts.swap_remove(i),
-            t => Term::TupleProj(Box::new(t), i),
+            t @ (Term::Null
+            | Term::ForallDefault(..)
+            | Term::Var(..)
+            | Term::Bool(..)
+            | Term::Int(..)
+            | Term::String(..)
+            | Term::Box(..)
+            | Term::Mut(..)
+            | Term::BoxCurrent(..)
+            | Term::MutCurrent(..)
+            | Term::MutFinal(..)
+            | Term::App(..)
+            | Term::ArrayEmpty(..)
+            | Term::SeqEmpty(..)
+            | Term::Tuple(..)
+            | Term::TupleProj(..)
+            | Term::DatatypeCtor(..)
+            | Term::DatatypeDiscr(..)
+            | Term::DatatypeSelector(..)
+            | Term::UserDefinedFn(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. }
+            | Term::UserQuantifiedVar(..)
+            | Term::ArrayLambda(..)) => Term::TupleProj(Box::new(t), i),
         },
-        t => t,
+        t @ (Term::Null
+        | Term::ForallDefault(..)
+        | Term::Var(..)
+        | Term::Bool(..)
+        | Term::Int(..)
+        | Term::String(..)
+        | Term::Box(..)
+        | Term::BoxCurrent(..)
+        | Term::ArrayEmpty(..)
+        | Term::SeqEmpty(..)
+        | Term::DatatypeCtor(..)
+        | Term::DatatypeDiscr(..)
+        | Term::DatatypeSelector(..)
+        | Term::UserDefinedFn(..)
+        | Term::ForallFn(..)
+        | Term::IntToBitVec { .. }
+        | Term::UserQuantifiedVar(..)
+        | Term::ArrayLambda(..)) => t,
     }
 }
 
@@ -257,7 +363,29 @@ fn as_formula<V>(t: chc::Term<V>) -> Option<chc::Formula<V>> {
             let p = chc::KnownPred::named(f.name())?;
             Some(chc::Atom::new(p.into(), ts).into())
         }
-        _ => None,
+        Term::Null
+        | Term::ForallDefault(..)
+        | Term::Var(..)
+        | Term::Int(..)
+        | Term::String(..)
+        | Term::Box(..)
+        | Term::Mut(..)
+        | Term::BoxCurrent(..)
+        | Term::MutCurrent(..)
+        | Term::MutFinal(..)
+        | Term::App(..)
+        | Term::ArrayEmpty(..)
+        | Term::SeqEmpty(..)
+        | Term::Tuple(..)
+        | Term::TupleProj(..)
+        | Term::DatatypeCtor(..)
+        | Term::DatatypeDiscr(..)
+        | Term::DatatypeSelector(..)
+        | Term::UserDefinedFn(..)
+        | Term::ForallFn(..)
+        | Term::IntToBitVec { .. }
+        | Term::UserQuantifiedVar(..)
+        | Term::ArrayLambda(..) => None,
     }
 }
 
@@ -267,7 +395,30 @@ fn difference<V: Clone>(t: &chc::Term<V>) -> Option<(chc::Term<V>, chc::Term<V>)
         chc::Term::App(f, ts) if *f == chc::Function::SUB && ts.len() == 2 => {
             Some((ts[0].clone(), ts[1].clone()))
         }
-        _ => None,
+        chc::Term::Null
+        | chc::Term::ForallDefault(..)
+        | chc::Term::Var(..)
+        | chc::Term::Bool(..)
+        | chc::Term::Int(..)
+        | chc::Term::String(..)
+        | chc::Term::Box(..)
+        | chc::Term::Mut(..)
+        | chc::Term::BoxCurrent(..)
+        | chc::Term::MutCurrent(..)
+        | chc::Term::MutFinal(..)
+        | chc::Term::App(..)
+        | chc::Term::ArrayEmpty(..)
+        | chc::Term::SeqEmpty(..)
+        | chc::Term::Tuple(..)
+        | chc::Term::TupleProj(..)
+        | chc::Term::DatatypeCtor(..)
+        | chc::Term::DatatypeDiscr(..)
+        | chc::Term::DatatypeSelector(..)
+        | chc::Term::UserDefinedFn(..)
+        | chc::Term::ForallFn(..)
+        | chc::Term::IntToBitVec { .. }
+        | chc::Term::UserQuantifiedVar(..)
+        | chc::Term::ArrayLambda(..) => None,
     }
 }
 
@@ -313,7 +464,29 @@ fn plus<V>(y: chc::Term<V>, k: num_bigint::BigInt) -> chc::Term<V> {
                 Err(ts) => plus_at(Term::App(f, ts), k),
             }
         }
-        y => plus_at(y, k),
+        y @ (Term::Null
+        | Term::ForallDefault(..)
+        | Term::Var(..)
+        | Term::Bool(..)
+        | Term::String(..)
+        | Term::Box(..)
+        | Term::Mut(..)
+        | Term::BoxCurrent(..)
+        | Term::MutCurrent(..)
+        | Term::MutFinal(..)
+        | Term::App(..)
+        | Term::ArrayEmpty(..)
+        | Term::SeqEmpty(..)
+        | Term::Tuple(..)
+        | Term::TupleProj(..)
+        | Term::DatatypeCtor(..)
+        | Term::DatatypeDiscr(..)
+        | Term::DatatypeSelector(..)
+        | Term::UserDefinedFn(..)
+        | Term::ForallFn(..)
+        | Term::IntToBitVec { .. }
+        | Term::UserQuantifiedVar(..)
+        | Term::ArrayLambda(..)) => plus_at(y, k),
     }
 }
 

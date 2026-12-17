@@ -287,7 +287,14 @@ fn builtin_sort_datatype(s: chc::Sort) -> Option<chc::Datatype> {
                 }],
             }
         }
-        _ => return None,
+        chc::Sort::Int
+        | chc::Sort::BitVec { .. }
+        | chc::Sort::Bool
+        | chc::Sort::String
+        | chc::Sort::Array(..)
+        | chc::Sort::Seq(..)
+        | chc::Sort::Datatype(..)
+        | chc::Sort::Forall(..) => return None,
     };
     Some(d)
 }
@@ -613,7 +620,15 @@ impl FormatContext {
                     _ => DeclaredSymbol::Final,
                 }),
                 chc::Sort::Tuple(_) => (DeclaredSymbol::TupleCtor, DeclaredSymbol::Field),
-                _ => continue,
+                chc::Sort::Null
+                | chc::Sort::Int
+                | chc::Sort::BitVec { .. }
+                | chc::Sort::Bool
+                | chc::Sort::String
+                | chc::Sort::Array(..)
+                | chc::Sort::Seq(..)
+                | chc::Sort::Datatype(..)
+                | chc::Sort::Forall(..) => continue,
             };
             symbols.push((ctor.symbol.to_string(), ctor_meaning));
             for (i, selector) in ctor.selectors.iter().enumerate() {
@@ -730,7 +745,15 @@ impl FormatContext {
                 let s2 = self.fmt_sort(s2);
                 Box::new(format!("(Array {} {})", s1, s2))
             }
-            _ => {
+            chc::Sort::Null
+            | chc::Sort::Int
+            | chc::Sort::Bool
+            | chc::Sort::String
+            | chc::Sort::Box(..)
+            | chc::Sort::Mut(..)
+            | chc::Sort::Tuple(..)
+            | chc::Sort::Datatype(..)
+            | chc::Sort::Forall(..) => {
                 let sym = SortSymbol::new(sort).to_symbol();
                 Box::new(self.fmt_datatype_symbol(&sym))
             }

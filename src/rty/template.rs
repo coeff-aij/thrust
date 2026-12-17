@@ -42,7 +42,29 @@ where
             .zip(self.arg_descriptions)
             .map(|(arg, described)| match arg {
                 chc::Term::Var(v) => described.or_else(|| Some(chc::debug::ErasedVar::new(*v))),
-                _ => None,
+                chc::Term::Null
+                | chc::Term::ForallDefault(..)
+                | chc::Term::Bool(..)
+                | chc::Term::Int(..)
+                | chc::Term::String(..)
+                | chc::Term::Box(..)
+                | chc::Term::Mut(..)
+                | chc::Term::BoxCurrent(..)
+                | chc::Term::MutCurrent(..)
+                | chc::Term::MutFinal(..)
+                | chc::Term::App(..)
+                | chc::Term::ArrayEmpty(..)
+                | chc::Term::SeqEmpty(..)
+                | chc::Term::Tuple(..)
+                | chc::Term::TupleProj(..)
+                | chc::Term::DatatypeCtor(..)
+                | chc::Term::DatatypeDiscr(..)
+                | chc::Term::DatatypeSelector(..)
+                | chc::Term::UserDefinedFn(..)
+                | chc::Term::ForallFn(..)
+                | chc::Term::IntToBitVec { .. }
+                | chc::Term::UserQuantifiedVar(..)
+                | chc::Term::ArrayLambda(..) => None,
             })
             .collect();
         let pred_var = pred_var_generator(self.pred_sig, args);
