@@ -4,8 +4,9 @@
 //@rustc-env: THRUST_VERIFY_ONLY=case_study::lemmas,case_study::index_lib::index_count,case_study::index_lib::index_sum,split
 // The counting lemmas of thrust/lemmas.rs, which `layout()` (stage 7) and `univariant_biased` use
 // and the `layout.rs` root assumes, and the sums of `IndexSlice::invert_bijective_mapping`'s
-// assertions (tests/lib/index_sum.rs), which the `index.rs` root assumes. The code is the module tree under tests/rustc_coroutine/; this
-// file selects the lemmas and uses the permutation split as `layout()` does.
+// assertions (tests/lib/index_sum.rs), which the `index.rs` root assumes. The code is the module
+// tree under tests/rustc_coroutine/; this file selects the lemmas and uses the permutation split as
+// `layout()` does.
 #![feature(new_range_api)]
 
 use lemmas::{cnt_ge, distinct};
