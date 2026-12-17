@@ -4,6 +4,7 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 mod apit;
 mod block_contract;
 mod closure;
+mod closure_clauses;
 mod context;
 mod entry_value;
 mod fn_outer_item;
@@ -11,12 +12,14 @@ mod for_loop;
 mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
+mod formula_free_names;
 mod ghost;
 mod invariant;
 mod lemma;
 mod loop_label;
 mod pre_post;
 mod rty;
+mod scope_binders;
 mod spec;
 
 use fn_outer_item::FnOuterItem;
@@ -243,6 +246,8 @@ pub fn _assume_with_context(input: TokenStream) -> TokenStream {
 /// SMT-LIB2 string. In a trait, `#[thrust_macros::predicate(derived)]` without a body declares a
 /// predicate an impl may leave undefined: its meaning there is the least fixpoint of what the
 /// impl's own bodies conclude of it (the trait's laws and contracts), which the solver infers.
+/// `#[thrust_macros::predicate(inline)]` names a formula: each call in a specification stands for
+/// the body at the call's arguments, so the query is the one with the body written out.
 #[proc_macro_attribute]
 pub fn predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
     spec::expand_predicate(attr, item)
@@ -252,8 +257,8 @@ pub fn predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// expression of the specification language. It may call itself, at its own type arguments,
 /// when it carries a [`macro@variant`].
 #[proc_macro_attribute]
-pub fn logic(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    spec::expand_logic(item)
+pub fn logic(attr: TokenStream, item: TokenStream) -> TokenStream {
+    spec::expand_logic(attr, item)
 }
 
 /// The termination measure of a recursive `#[logic]` function or `#[lemma]`: an integer
@@ -309,16 +314,7 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     apit::expand_names(attr, item)
 }
 
-/// The name of an attribute this crate reads by name where it is written on an expression: a bare
-/// name, taken to be ours, or one under `thrust_macros::` (`::thrust_macros::` included).
-fn own_attribute_name(attr: &syn::Attribute) -> Option<&syn::Ident> {
-    let path = attr.path();
-    match path.segments.len() {
-        1 if path.leading_colon.is_none() => Some(&path.segments[0].ident),
-        2 if path.segments[0].ident == "thrust_macros" => Some(&path.segments[1].ident),
-        _ => None,
-    }
-}
+use closure_clauses::own_attribute_name;
 
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -457,6 +453,50 @@ fn receiver_type(receiver: &syn::Receiver) -> syn::Type {
         syn::ReceiverKind::Value => syn::parse_quote!(Self),
         _ => unimplemented!("unknown syn::ReceiverKind variant"),
     }
+}
+
+/// `tokens` with the replacements `replace` makes, in every group too: at each position it is
+/// given the tokens of the group and the index, and returns the tokens that replace the tokens
+/// from there with how many it replaces, or `None` to keep the token (a group is then walked).
+/// A replacement is not walked again.
+fn map_tokens(
+    tokens: TokenStream2,
+    replace: &mut impl FnMut(&[TokenTree2], usize) -> Option<(TokenStream2, usize)>,
+) -> TokenStream2 {
+    let tokens: Vec<TokenTree2> = tokens.into_iter().collect();
+    let mut mapped = TokenStream2::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some((replacement, replaced)) = replace(&tokens, i) {
+            mapped.extend(replacement);
+            i += replaced.max(1);
+            continue;
+        }
+        match &tokens[i] {
+            TokenTree2::Group(group) => {
+                let mut inner =
+                    proc_macro2::Group::new(group.delimiter(), map_tokens(group.stream(), replace));
+                inner.set_span(group.span());
+                mapped.extend([TokenTree2::Group(inner)]);
+            }
+            token => mapped.extend([token.clone()]),
+        }
+        i += 1;
+    }
+    mapped
+}
+
+/// Whether the token at `i` of `tokens` is a punctuation `c`.
+fn is_punct_at(tokens: &[TokenTree2], i: Option<usize>, c: char) -> bool {
+    matches!(i.and_then(|i| tokens.get(i)), Some(TokenTree2::Punct(p)) if p.as_char() == c)
+}
+
+/// Whether the token at `i` of `tokens` follows a `.` or a `::`: a field, a method or a segment
+/// after the first of a path.
+fn after_access(tokens: &[TokenTree2], i: usize) -> bool {
+    let before = |back: usize| i.checked_sub(back);
+    is_punct_at(tokens, before(1), '.')
+        || (is_punct_at(tokens, before(1), ':') && is_punct_at(tokens, before(2), ':'))
 }
 
 fn tokens_contain_ident<T>(tokens: &TokenStream2, target: T) -> bool

@@ -41,8 +41,8 @@ impl<I: Idx, T> IndexVec<I, T> {
     }
 }
 
-// A read through `Index` on `IndexSlice`, as rustc's code reads `variant_fields[v]`: the call
-// that checks `IndexSlice::index`'s body against its extern specification.
+// A read through `Index` on `IndexSlice`, as rustc's code reads `variant_fields[v]`, at a generic
+// `I`: `IndexSlice::index`'s extern specification, over every `R`, serves it at `R = I`.
 #[context]
 #[requires(<I as Idx>::index_logic(index) < (*slice).len())]
 #[ensures(*result == (*slice)[<I as Idx>::index_logic(index)])]

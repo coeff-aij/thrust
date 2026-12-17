@@ -258,7 +258,6 @@ impl Iterator for core::ops::Range<u32> {
 }
 
 #[context]
-#[thrust::callable]
 pub fn decuple_range() {
     let v: Vec<u32> = (0..10)
         .map_inv(thrust_macros::closure!(

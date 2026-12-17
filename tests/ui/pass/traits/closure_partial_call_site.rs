@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -Aunused_parens -A unused-variables -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
-use thrust_macros::{closure, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::{Model, model::Closure};
 // A partial closure reaching a call site through a generic trait impl.
 //
@@ -52,11 +52,7 @@ impl<F: Fn(i64) -> i64> S<F> {
 
 fn main() {
     let s = S {
-        func: closure!(
-            requires(x > 0),
-            ensures(result == x + 1),
-            |x: i64| -> i64 { x + 1 },
-        ),
+        func: (#[requires(x > 0)] #[ensures(result == x + 1)] |x: i64| -> i64 { x + 1 }),
     };
     let v = s.seed();
     let r = s.call(v);

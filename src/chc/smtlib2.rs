@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rustc_index::IndexVec;
 
-use crate::chc::{self, candidate_atoms::forall_preds_of, format_context::FormatContext};
+use crate::chc::{self, format_context::FormatContext};
 
 /// An integer constant. SMT-LIB2 has no negative numerals.
 struct IntConst<'a>(&'a num_bigint::BigInt);
@@ -523,7 +523,7 @@ pub(crate) enum Comments {
 
 impl Comments {
     /// The level the current log configuration asks for. What `tracing::enabled!` answers on the
-    /// worker threads of [`chc::in_parallel`] varies between runs, so the level is decided once,
+    /// worker threads of [`chc::passes::in_parallel`] varies between runs, so the level is decided once,
     /// on the main thread, by [`chc::Config::from_env`], and passed to
     /// [`System::with_comments`].
     pub(crate) fn from_log_level() -> Self {
@@ -1096,6 +1096,8 @@ pub struct System<'a> {
     ctx: FormatContext,
     inner: &'a chc::System,
     comments: Comments,
+    /// The clauses asserted, in order (see [`chc::passes::pruned_query`]).
+    emitted: Vec<chc::ClauseId>,
 }
 
 /// What each quantified variable `q$<n>` stands for: a binder of an annotation, with its source
@@ -1191,9 +1193,9 @@ impl<'a> std::fmt::Display for System<'a> {
         // The solver reads a `define-fun` against what precedes it, so the unknowns a
         // definition applies are declared ahead of the definitions.
         let dependencies = self.inner.compute_dependency();
-        let emitted = super::prune::emitted_clauses(self.inner);
+        let emitted = &self.emitted;
         let emitted_pred_vars =
-            super::prune::pred_vars_of(emitted.iter().map(|&id| &self.inner.clauses[id]));
+            chc::passes::pred_vars_of(emitted.iter().map(|&id| &self.inner.clauses[id]));
         let declared_early = self.inner.pred_vars_in_definitions();
         for &p in &declared_early {
             self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
@@ -1217,7 +1219,7 @@ impl<'a> std::fmt::Display for System<'a> {
                 self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
             }
         }
-        for id in emitted {
+        for &id in emitted {
             let clause = &self.inner.clauses[id];
             match comments {
                 Comments::None => {}
@@ -1347,12 +1349,18 @@ impl<'a> System<'a> {
         )
     }
 
-    pub fn new(inner: &'a chc::System, capabilities: chc::Capabilities) -> Self {
+    /// `inner` for a solver with `capabilities`, asserting the clauses `emitted`.
+    pub fn new(
+        inner: &'a chc::System,
+        capabilities: chc::Capabilities,
+        emitted: Vec<chc::ClauseId>,
+    ) -> Self {
         let ctx = FormatContext::from_system(inner, capabilities);
         Self {
             ctx,
             inner,
             comments: Comments::None,
+            emitted,
         }
     }
 
@@ -1360,4 +1368,25 @@ impl<'a> System<'a> {
         self.comments = comments;
         self
     }
+}
+
+/// The forall predicates `formula` names, directly or through a user-defined predicate.
+fn forall_preds_of<'a>(
+    formula: &'a chc::Formula,
+    user_defined: &'a [chc::UserDefinedPredDef],
+) -> Vec<&'a chc::ForallPred> {
+    let mut preds = Vec::new();
+    for atom in formula.iter_atoms() {
+        preds.extend(atom.args.iter().flat_map(chc::Term::forall_fns));
+        match &atom.pred {
+            chc::Pred::ForallPred(p) => preds.push(p),
+            chc::Pred::UserDefined(sym) => {
+                for def in user_defined.iter().filter(|d| &d.symbol == sym) {
+                    preds.extend(def.dependencies.iter());
+                }
+            }
+            _ => {}
+        }
+    }
+    preds
 }

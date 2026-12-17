@@ -4,7 +4,7 @@
 // `assume!(|f: _| ..)` names a closure local, whose type cannot be written. The assumed `pre!`
 // of `f` at 5 says `n < 5`, which `apply`'s precondition at 5 then follows.
 
-use thrust_macros::{assume, closure, ensures, requires};
+use thrust_macros::{assume, ensures, requires};
 #[thrust::trusted]
 #[requires(thrust_macros::pre!(g(x)))]
 #[ensures(thrust_macros::post!(g(x), result))]
@@ -14,12 +14,11 @@ fn apply<G: Fn(i64) -> i64>(g: G, x: i64) -> i64 {
 
 #[requires(true)]
 fn run(n: i64) -> i64 {
-    let f = closure!(
-        captures(n: i64),
-        requires(x > n),
-        ensures(result == x + n),
-        |x: i64| -> i64 { x + n },
-    );
+    let f =
+        #[thrust_macros::captures(n: i64)]
+        #[requires(x > n)]
+        #[ensures(result == x + n)]
+        |x: i64| -> i64 { x + n };
     assume!(|f: _| thrust_macros::pre!(f(5i64)));
     apply(f, 5)
 }

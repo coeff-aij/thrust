@@ -28,8 +28,9 @@
 //!   contract of `F`, and the instance a function item or closure runs from it is not an entry.
 //! - A method of a vtable that analyzed code makes is called by whoever holds the trait object,
 //!   so it is entered from the virtual call, which covers it only when the trait writes its
-//!   contract; a function that analyzed code reifies and Thrust does not analyze is walked with
-//!   nothing covered (`follow_coercions`).
+//!   contract; a method without one is an entry, trusted or not, whose own `requires` must hold
+//!   of every argument. A function that analyzed code reifies and Thrust does not analyze is
+//!   walked with nothing covered (`follow_coercions`).
 
 use std::collections::{HashSet, VecDeque};
 
@@ -386,7 +387,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     ///   packing checks the method against and code Thrust does not analyze is trusted to keep,
     ///   so the virtual call covers the method then, as a `requires` stating its `pre!` does.
     ///   A method without one is entered from code Thrust does not analyze, as Creusot and
-    ///   Prusti check a trait object's method only against the trait's contract.
+    ///   Prusti check a trait object's method only against the trait's contract; so is a
+    ///   trusted one, whose own `requires` must refine the omitted contract as well, as Creusot
+    ///   checks a `#[trusted]` impl method's refinement of its trait method.
     /// - A function it reifies into a function pointer that Thrust does not analyze is walked
     ///   with nothing covered: whoever holds the pointer may call it, so what a direct call
     ///   covers does not cover the calls its body makes. A reified analyzed function is called
@@ -414,6 +417,17 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                     covered,
                 };
                 self.follow_edge(walk, &virtual_call, entry.method);
+                // A crate method Thrust does not analyze (trusted, unreachable, or outside
+                // `THRUST_VERIFY_ONLY` with a written contract) is entered here as well: its
+                // own `requires` refines the omitted trait contract, as an analyzed method's
+                // does, and code Thrust does not analyze relies on nothing else.
+                let unanalyzed_crate_method = matches!(
+                    entry.method.def,
+                    mir_ty::InstanceKind::Item(def_id) if def_id.is_local()
+                ) && !(walk.item_analyzed)(entry.method);
+                if !entry.contract_written && unanalyzed_crate_method {
+                    walk.entries.items.push((entry.method, entry.virtual_call));
+                }
             }
         }
         for reified in self.reified_fns(instance) {
@@ -691,23 +705,27 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         })
     }
 
-    /// The clauses that make the precondition of `fn_ty` hold of every argument, the receiver's
-    /// value restricted to `receiver` when given.
+    /// The clauses that make the precondition of `fn_ty` hold of every argument of which
+    /// `assumed` holds: each refinement extends the parameter given with it, in the form `fn_ty`'s
+    /// parameters are refined.
     pub fn accepts_every_argument(
         fn_ty: &rty::FunctionType,
-        receiver: Option<rty::Refinement<rty::Closed>>,
+        assumed: &[(
+            rty::FunctionParamIdx,
+            rty::Refinement<rty::FunctionParamIdx>,
+        )],
     ) -> Vec<chc::Clause> {
         let expected = fn_ty
             .params
             .iter_enumerated()
             .map(|(idx, param)| {
-                let ty = param.ty.clone().strip_refinement();
-                match &receiver {
-                    Some(receiver) if idx.index() == 0 => {
-                        rty::RefinedType::new(ty.vacuous(), receiver.clone())
-                    }
-                    _ => rty::RefinedType::<rty::Closed>::unrefined(ty),
+                let mut expected = rty::RefinedType::<rty::FunctionParamIdx>::unrefined(
+                    param.ty.clone().strip_refinement().vacuous(),
+                );
+                for (_, refinement) in assumed.iter().filter(|(at, _)| *at == idx) {
+                    expected.extend_refinement(refinement.clone());
                 }
+                expected
             })
             .collect();
         analyze::basic_block::relate_param_sub_types(

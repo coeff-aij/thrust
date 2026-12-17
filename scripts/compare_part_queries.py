@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that each part query one Thrust binary writes is the one another writes with some
 declarations left out and its forall sorts and quantified variables renamed one-to-one: what
-`src/chc/standalone.rs` claims, checked by a reading of its own.
+`src/chc/passes/standalone.rs` claims, checked by a reading of its own.
 
 usage: scripts/compare_part_queries.py [--parse-with-z3] <before dir> <after dir>
 

@@ -11,7 +11,10 @@
 //! - it is a function whose body has a `for` loop opening with `invariant!` or
 //!   `partial_invariant!`, a `block_contract!` (in a generic function or a method, or with an
 //!   attribute written on the call), or a specification macro whose tokens name a
-//!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`.
+//!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`, or a
+//!   `closure!` in a function with such generics that leaves a type of its closure to inference,
+//!   whose clauses are typed in the function at types that may mention them (a closure with
+//!   clause attributes counts as a `closure!`).
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
 //! `Model` bounds to it.
@@ -38,6 +41,13 @@ const FORMULA_MACROS: &[&str] = &[
 ];
 const LOOP_INVARIANT_MACROS: &[&str] = &["invariant", "partial_invariant"];
 const HOISTED_MACROS: &[&str] = &["block_contract"];
+// `clause_of_attribute`: which attributes make a closure expression a `closure!`, shared with the
+// expander.
+include!("../thrust-macros/src/closure_clauses.rs");
+// Which variables a formula reads without a binder, shared with the expander.
+mod formula_free_names {
+    include!("../thrust-macros/src/formula_free_names.rs");
+}
 const SPEC_ATTRS: &[&str] = &[
     "requires",
     "ensures",
@@ -127,7 +137,9 @@ fn visit_item(item: &syn::Item, starts: &mut BTreeSet<(usize, usize)>) {
         }
         syn::Item::Fn(func) => {
             let generics = generic_names(&func.sig.generics, &[]);
-            if !has_context(&func.attrs) && needs_context(&func.attrs, &func.block, &generics) {
+            if !has_context(&func.attrs)
+                && needs_context(&func.attrs, &func.sig, &func.block, &generics)
+            {
                 starts.insert(start_of(&func.attrs, item));
             }
         }
@@ -173,7 +185,7 @@ fn any_method_needs_context<'a>(
         let generics = generic_names(&sig.generics, &[]);
         let names: Vec<String> = outer.iter().chain(&generics).cloned().collect();
         attrs.iter().any(is_spec_attr)
-            || body.is_some_and(|body| needs_context(attrs, body, &names))
+            || body.is_some_and(|body| needs_context(attrs, sig, body, &names))
     })
 }
 
@@ -213,13 +225,20 @@ fn generic_names(generics: &syn::Generics, extra: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Whether a function with these attributes and this body needs the attribute: the body asks for
-/// it (a loop invariant, a `block_contract!` in a generic or associated function, a formula naming a generic), or it holds a formula
-/// macro, which the attribute gives `Model` bounds, and its own specification names a generic and
-/// relies on them.
-fn needs_context(attrs: &[syn::Attribute], body: &syn::Block, generics: &[String]) -> bool {
+/// Whether a function with these attributes, this signature and this body needs the attribute:
+/// the body asks for it (a loop invariant, a `block_contract!` in a generic or associated
+/// function, a formula naming a generic, a formula that reads a variable of the function without
+/// a binder for it), or it holds a formula macro, which the attribute gives `Model` bounds, and
+/// its own specification names a generic and relies on them.
+fn needs_context(
+    attrs: &[syn::Attribute],
+    sig: &syn::Signature,
+    body: &syn::Block,
+    generics: &[String],
+) -> bool {
     let mut finder = Finder {
         generics,
+        declared: declared_names(sig, body),
         found: false,
         has_formula: false,
     };
@@ -231,8 +250,53 @@ fn needs_context(attrs: &[syn::Attribute], body: &syn::Block, generics: &[String
     finder.found || (finder.has_formula && spec_names_generic)
 }
 
+/// The names the parameters and the body of a function declare, anywhere in it.
+fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
+    struct Names(Vec<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_pat(&mut self, pat: &'ast syn::Pat) {
+            self.0.extend(formula_free_names::pattern_names(pat));
+        }
+        fn visit_receiver(&mut self, _: &'ast syn::Receiver) {
+            self.0.push("self".to_owned());
+        }
+    }
+    let mut names = Names(Vec::new());
+    for input in &sig.inputs {
+        names.visit_fn_arg(input);
+    }
+    names.visit_block(body);
+    names.0
+}
+
+/// Whether a formula macro with these tokens reads a variable that `declared` holds, or a
+/// parameter's entry value, without a binder for it, or has no binder list: the attribute fills
+/// the binders from scope.
+fn reads_scope(tokens: TokenStream, declared: &[String]) -> bool {
+    use formula_free_names::{binder_bars, formula_free_names, formula_tokens, written_binders};
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let Some(bars) = binder_bars(&tokens) else {
+        return true;
+    };
+    let Some(free) = formula_free_names(formula_tokens(&tokens, Some(bars))) else {
+        return false;
+    };
+    let written = written_binders(&tokens, bars);
+    let reads_var = free.vars.iter().any(|var| {
+        let name = var.to_string();
+        !written.contains(&name) && declared.contains(&name)
+    });
+    let reads_entry_value = free
+        .entry_values
+        .iter()
+        .any(|param| !written.contains(&format!("old!({param})")));
+    reads_var || reads_entry_value
+}
+
 struct Finder<'a> {
     generics: &'a [String],
+    /// The names the function declares ([`declared_names`]).
+    declared: Vec<String>,
     found: bool,
     has_formula: bool,
 }
@@ -253,6 +317,29 @@ impl Finder<'_> {
             TokenTree::Punct(_) | TokenTree::Literal(_) => false,
         })
     }
+
+    /// Whether a `closure!` call with these tokens, in a function with generics, leaves a type
+    /// of its closure to inference: its clauses are then typed in the function, at types that may
+    /// mention the generics, so the function needs the `Model` bounds the attribute adds. A call
+    /// that does not parse is left to the expander, which reports it.
+    fn inferred_closure_in_generic_host(&self, tokens: TokenStream) -> bool {
+        use syn::parse::Parser as _;
+        if self.generics.is_empty() {
+            return false;
+        }
+        let parse = |input: syn::parse::ParseStream| -> syn::Result<bool> {
+            let mut has_ensures = false;
+            while input.peek(syn::Ident) && input.peek2(syn::token::Paren) {
+                has_ensures |= input.parse::<syn::Ident>()? == "ensures";
+                input.parse::<proc_macro2::Group>()?;
+                input.parse::<Option<syn::Token![,]>>()?;
+            }
+            let closure: syn::ExprClosure = input.parse()?;
+            input.parse::<TokenStream>()?;
+            Ok(leaves_types_to_inference(&closure, has_ensures))
+        };
+        parse.parse2(tokens).unwrap_or(false)
+    }
 }
 
 impl<'ast> Visit<'ast> for Finder<'_> {
@@ -267,11 +354,37 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             }
         }
         self.has_formula |= formula;
+        if name == "closure" && self.inferred_closure_in_generic_host(mac.tokens.clone()) {
+            self.found = true;
+        }
         if (hoisted && !self.generics.is_empty())
             || (formula && self.names_generic(mac.tokens.clone()))
+            || (formula && name != "closure" && reads_scope(mac.tokens.clone(), &self.declared))
         {
             self.found = true;
         }
+    }
+
+    /// A closure with clause attributes is a `closure!` written another way, and needs the
+    /// context where the `closure!` would.
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        let has_clause = closure
+            .attrs
+            .iter()
+            .any(|attr| clause_of_attribute(attr).is_some());
+        if has_clause {
+            self.has_formula = true;
+            let has_ensures = closure
+                .attrs
+                .iter()
+                .any(|attr| clause_of_attribute(attr) == Some("ensures"));
+            if self.names_generic(closure.to_token_stream())
+                || (!self.generics.is_empty() && leaves_types_to_inference(closure, has_ensures))
+            {
+                self.found = true;
+            }
+        }
+        syn::visit::visit_expr_closure(self, closure);
     }
 
     fn visit_expr_macro(&mut self, expr: &'ast syn::ExprMacro) {
@@ -303,4 +416,91 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 /// `#[thrust_macros::context]` reads them.
 fn is_attributed_block_contract(attrs: &[syn::Attribute], mac: &syn::Macro) -> bool {
     !attrs.is_empty() && HOISTED_MACROS.contains(&Finder::macro_name(mac).as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inject;
+
+    fn gets_context(source: &str) -> bool {
+        inject(source).contains("#[thrust_macros::context]")
+    }
+
+    #[test]
+    fn closure_naming_a_type_parameter_of_its_function() {
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = #[ensures(true)] |x: D| x; }"
+        ));
+    }
+
+    #[test]
+    fn closure_naming_a_type_parameter_of_its_impl_or_self() {
+        assert!(gets_context(
+            "impl<D> S<D> { fn m(&self, d: D) { let f = #[ensures(true)] |x: D| x; } }"
+        ));
+        assert!(gets_context(
+            "impl S { fn m(&self) { let f = #[ensures(true)] |x: &Self| 0; } }"
+        ));
+    }
+
+    #[test]
+    fn closure_naming_a_const_parameter() {
+        assert!(gets_context(
+            "fn g<const N: usize>() { let f = #[ensures(result == N)] || -> usize { N }; }"
+        ));
+    }
+
+    #[test]
+    fn closure_naming_no_generic() {
+        assert!(!gets_context(
+            "fn g<D>(d: D) { let f = #[ensures(result > 0)] |x: i64| -> i64 { 1 }; }"
+        ));
+    }
+
+    #[test]
+    fn closure_leaving_a_type_to_inference_in_a_generic_host() {
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = #[ensures(result == x)] |x| x; }"
+        ));
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = thrust_macros::closure!(requires(true), |x| x); }"
+        ));
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = thrust_macros::closure!(ensures(true), |x: i64| 1); }"
+        ));
+        assert!(gets_context(
+            "impl<D> S<D> { fn m(&self) { let f = #[requires(true)] move |x| x; } }"
+        ));
+    }
+
+    #[test]
+    fn closure_leaving_a_type_to_inference_in_a_host_without_generics() {
+        assert!(!gets_context(
+            "fn g(d: i64) { let f = #[ensures(result == x)] |x| x; }"
+        ));
+        assert!(!gets_context(
+            "fn g(d: i64) { let f = thrust_macros::closure!(ensures(true), |x| x); }"
+        ));
+    }
+
+    #[test]
+    fn closure_with_its_types_written_in_a_generic_host() {
+        assert!(!gets_context(
+            "fn g<D>(d: D) { let f = thrust_macros::closure!(ensures(true), |x: i64| -> i64 { 1 }); }"
+        ));
+        assert!(!gets_context(
+            "fn g<D>(d: D) { let f = #[requires(true)] |x: i64| 1; }"
+        ));
+    }
+
+    #[test]
+    fn clause_attribute_paths_of_the_expander() {
+        let host = |attr: &str| format!("fn g<D>(d: D) {{ let f = {attr} |x: D| x; }}");
+        assert!(gets_context(&host("#[thrust_macros::ensures(true)]")));
+        assert!(gets_context(&host(
+            "#[::thrust_macros::closure_hist_inv(true)]"
+        )));
+        assert!(!gets_context(&host("#[other::ensures(true)]")));
+        assert!(!gets_context(&host("#[thrust::trusted]")));
+    }
 }

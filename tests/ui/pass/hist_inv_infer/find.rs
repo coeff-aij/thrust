@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
-use thrust_macros::{closure, context, ensures, law, predicate, requires};
+use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::implies;
 use thrust_models::FnParam;
 use thrust_models::{exists, forall};
@@ -171,11 +171,10 @@ where
 }
 
 fn main() {
-    let c = closure!(
-        requires(true),
-        ensures(result == (*x >= 5)),
-        |x: &isize| -> bool { *x >= 5 },
-    );
+    let c =
+        #[requires(true)]
+        #[ensures(result == (*x >= 5))]
+        |x: &isize| -> bool { *x >= 5 };
     let mut it = Range { start: 0, end: 10 };
     let r = find(&mut it, c);
     assert!(match r { Some(v) => v >= 5, None => true });

@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// A `#[thrust::trusted]` block in a generic function, hoisted next to it with its generics: the
+// A `#[thrust::trusted]` block in a generic function, copied with its generics: the
 // contract is assumed at the block, whose body gives no fact of its value, so
 // `result == n + 2`, the host's `ensures`, does not follow.
 use thrust_macros::{ensures, requires};

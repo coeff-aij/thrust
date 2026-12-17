@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A block in a method of a generic impl takes the receiver as a parameter named `self` (the
-// function the block is hoisted into takes it as its receiver) and names a predicate of the
+// function the block is copied into takes it renamed) and names a predicate of the
 // impl by `Self::`. The receiver keeps its model, `C`'s (the `Model` impl below), in the
 // method: a formula relates it to the receiver's field, of type `C`.
 use thrust_macros::{ensures, predicate, requires};
@@ -26,16 +26,14 @@ impl<C: Copy + Model<Ty: PartialEq>> Calc<C> {
     #[requires(0 <= n)]
     #[ensures(0 <= result)]
     fn step(&self, n: i64) -> i64 {
-        let (c, m) = thrust_macros::block_contract!(
-            |self: &Self, n: i64| -> (C, i64)
-            requires(Self::below(*self, n)),
-            ensures(Self::below(*self, result.1)),
-            {
+        let (c, m) =
+            #[requires(Self::below(*self, n))]
+            #[ensures(Self::below(*self, result.1))]
+            thrust_macros::block_contract!(|self: &Self, n: i64| -> (C, i64) {
                 let c = self.c;
                 let m = n;
                 (c, m)
-            }
-        );
+            });
         thrust_macros::proof_assert!(|self: &Calc<C>, c: C| either::<C>(*self, c));
         m
     }

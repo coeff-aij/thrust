@@ -162,11 +162,10 @@ fn monotone_chain<I: Iterator<Item = i64> + Model>(r: &Run<I>) {}
 )]
 #[ensures(result >= 0)]
 fn sum_pos_nonneg(r: &mut Run<Range>) -> i64 {
-    let f = thrust_macros::closure!(
-        requires(x > 0),
-        ensures(result >= a),
-        |a: i64, x: i64| -> i64 { a + x },
-    );
+    let f =
+        #[requires(x > 0)]
+        #[ensures(result >= a)]
+        |a: i64, x: i64| -> i64 { a + x };
     let res = fold(&mut *r, 0, f);
     monotone_chain(&*r);
     res

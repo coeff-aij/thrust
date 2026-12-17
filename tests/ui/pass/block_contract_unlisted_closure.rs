@@ -11,9 +11,9 @@ fn foo(a: i64) -> i64 {
 #[ensures(result == 11)]
 fn host() -> i64 {
     let k = 1i64;
-    thrust_macros::block_contract!(
-        |k: i64| -> i64 requires(true), ensures(result == 10 + k), { foo(k) }
-    )
+    #[thrust_macros::requires(true)]
+    #[ensures(result == 10 + k)]
+    thrust_macros::block_contract!(|k: i64| -> i64 { foo(k) })
 }
 
 fn main() {

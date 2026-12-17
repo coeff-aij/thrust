@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
-use thrust_macros::{closure, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // The fail twin of `pass/derived_pred/map_call`: the mapper needs `x > 1`, which the first item
 // of `1..5` does not meet. The derived `Range::produces` cannot excuse it, since any solution
@@ -138,11 +138,10 @@ impl Iterator for Range {
 // The call site the guard is for: the mapper is only defined for positive
 // arguments, and every item a `1..5` range can produce is positive.
 fn main() {
-    let f = closure!(
-        requires(x > 1),
-        ensures(result == x + 1),
-        |x: isize| -> isize { x + 1 },
-    );
+    let f =
+        #[requires(x > 1)]
+        #[ensures(result == x + 1)]
+        |x: isize| -> isize { x + 1 };
     let mut m = Map {
         iter: Range { start: 1, end: 5 },
         func: f,
