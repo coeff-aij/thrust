@@ -416,10 +416,15 @@ fn a_part_of_several_functions_spans_each() {
 
 /// A part declares only what its assertions use: the part of `bad`, which has no sequence, is
 /// refuted by `z3`, and the part of `count`, whose loop's sequence datatypes no assertion uses,
-/// declares none of them, so `z3` reads it too.
+/// declares none of them, so `z3` reads it too. `count` is left out of the selection: it is still
+/// analyzed, but not checked as an entry, which would make its loop's sequences used.
 #[test]
 fn a_part_without_sequences_declares_none() {
-    let output = run("sequence_and_not.rs", Some("2"));
+    let output = run_with(
+        "sequence_and_not.rs",
+        Some("2"),
+        &[("THRUST_VERIFY_ONLY", "bad")],
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("error: verification error: Unsat"),

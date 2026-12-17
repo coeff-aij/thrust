@@ -861,6 +861,44 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// precondition, D57) get none, and a type parameter, whose
     /// `Invariant` impl does not resolve, has none.
     fn conjoin_type_invariants(&mut self, sig: mir_ty::FnSig<'tcx>, fn_ty: &mut rty::FunctionType) {
+        let (requires, ensures) = self.type_invariant_conjuncts(sig);
+        for (idx, formula) in requires {
+            fn_ty.params[idx].extend_refinement(formula);
+        }
+        for formula in ensures {
+            fn_ty.ret.extend_refinement(formula);
+        }
+    }
+
+    /// The type invariants this def's contract requires of its parameters
+    /// ([`Self::conjoin_type_invariants`]), each with the parameter whose refinement it extends:
+    /// what a written `requires(true)` gives the body besides `true`.
+    pub fn required_type_invariants(
+        &self,
+    ) -> Vec<(
+        rty::FunctionParamIdx,
+        rty::Refinement<rty::FunctionParamIdx>,
+    )> {
+        let sig = self
+            .ctx
+            .fn_sig_with_body(self.local_def_id.to_def_id(), &self.body);
+        self.type_invariant_conjuncts(sig).0
+    }
+
+    /// The conjuncts [`Self::conjoin_type_invariants`] adds: those the parameters' refinements
+    /// require, each with the parameter it refines (the last one, which may name the others), and
+    /// those the result's ensures.
+    #[allow(clippy::type_complexity)]
+    fn type_invariant_conjuncts(
+        &self,
+        sig: mir_ty::FnSig<'tcx>,
+    ) -> (
+        Vec<(
+            rty::FunctionParamIdx,
+            rty::Refinement<rty::FunctionParamIdx>,
+        )>,
+        Vec<rty::Refinement<rty::FunctionParamIdx>>,
+    ) {
         let last = sig.inputs().len().wrapping_sub(1);
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
@@ -897,19 +935,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             };
             let atom = type_invariant_atom(&pred, term);
             if site.is_required() {
-                requires.push(atom);
+                requires.push((rty::FunctionParamIdx::from_usize(last), atom.into()));
             } else {
-                ensures.push(atom);
+                ensures.push(atom.into());
             }
         }
-        if let Some(last_idx) = fn_ty.params.last_index() {
-            for formula in requires {
-                fn_ty.params[last_idx].extend_refinement(formula.into());
-            }
-        }
-        for formula in ensures {
-            fn_ty.ret.extend_refinement(formula.into());
-        }
+        (requires, ensures)
     }
 
     /// Whether the contract this def gives at its generic arguments ensures the type invariant of
