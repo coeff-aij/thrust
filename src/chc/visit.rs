@@ -3,9 +3,7 @@
 //! The walk enters formulas, atoms' guards and arguments, terms and the sorts they carry. It does
 //! not enter an atom's predicate: a predicate holds no term, and the sorts it holds (the datatype
 //! arguments of a matcher, the sorts of a forall predicate) are `Datatype` and `Forall` sorts,
-//! which a type-parameter substitution leaves (`Sort::Param` is never constructed: a type
-//! parameter's sort is `Sort::Forall`) and which no term rewrite reads. A walk that
-//! changes a predicate overrides `visit_atom` and handles `atom.pred` itself, as `Unbox` does.
+//! which no term rewrite reads. A walk that changes a predicate overrides `visit_atom` and handles `atom.pred` itself, as `Unbox` does.
 
 use super::{Atom, Body, Clause, Formula, Sort, Term, TermVarIdx};
 

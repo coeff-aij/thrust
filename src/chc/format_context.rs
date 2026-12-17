@@ -142,7 +142,6 @@ impl<'a> std::fmt::Display for SortSymbol<'a> {
             chc::Sort::BitVec { width } => write!(f, "BitVec{}", width),
             chc::Sort::Bool => write!(f, "Bool"),
             chc::Sort::String => write!(f, "String"),
-            chc::Sort::Param(i) => write!(f, "T{}", i),
             chc::Sort::Box(s) => write!(f, "Box{}", SortSymbol::new(s).sorts()),
             chc::Sort::Mut(s) => write!(f, "Mut{}", SortSymbol::new(s).sorts()),
             chc::Sort::Seq(elem) => write!(f, "Seq{}", SortSymbol::new(elem).sorts()),

@@ -2168,7 +2168,7 @@ fn any_value<V: Clone>(
         }),
         Type::Function(_) => None,
         _ => match ty.to_sort() {
-            chc::Sort::Param(_) | chc::Sort::Datatype(_) => None,
+            chc::Sort::Datatype(_) => None,
             sort => Some(chc::Term::default_for(&sort)),
         },
     }
@@ -3307,14 +3307,6 @@ impl<FV> Refinement<FV> {
             refinement: self,
         }
     }
-
-    pub fn subst_ty_params_in_sorts<T>(&mut self, subst: &TypeParamSubst<T>) {
-        let mut visitor = SubstTypeParams(subst);
-        for sort in &mut self.existentials {
-            visitor.substitute(sort);
-        }
-        chc::walk_body(&mut visitor, &mut self.body);
-    }
 }
 
 /// A helper type to map logical variables in a refinement at once.
@@ -3699,7 +3691,6 @@ impl<FV> RefinedType<FV> {
     where
         FV: chc::Var,
     {
-        self.refinement.subst_ty_params_in_sorts(subst);
         match &mut self.ty {
             Type::Int(_)
             | Type::UInt(_)
@@ -3796,31 +3787,6 @@ impl<FV> RefinedType<FV> {
 impl RefinedType<Closed> {
     pub fn vacuous<FV>(self) -> RefinedType<FV> {
         self.map_var(|v| match v {})
-    }
-}
-
-/// Replaces the type parameters a substitution maps, in every sort of a constraint.
-struct SubstTypeParams<'a, T>(&'a TypeParamSubst<T>);
-
-impl<T> SubstTypeParams<'_, T> {
-    /// Replaces the parameters in `sort` and the sorts inside it.
-    fn substitute(&self, sort: &mut chc::Sort) {
-        if let chc::Sort::Param(idx) = sort {
-            let type_param_idx = TypeParamIdx::from_usize(*idx);
-            if let Some(rty) = self.0.get(type_param_idx) {
-                *sort = rty.ty.to_sort();
-            }
-            return;
-        }
-        for child in sort.children_mut() {
-            self.substitute(child);
-        }
-    }
-}
-
-impl<T, V> chc::VisitMut<V> for SubstTypeParams<'_, T> {
-    fn visit_sort(&mut self, sort: &mut chc::Sort) {
-        self.substitute(sort);
     }
 }
 

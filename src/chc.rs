@@ -25,7 +25,7 @@ pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilde
 pub use debug::DebugInfo;
 pub use passes::{simplify_projections, unbox_formula, unbox_sort};
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
-pub(crate) use visit::{map_formula_terms, walk_atom, walk_body, walk_clause, walk_term, VisitMut};
+pub(crate) use visit::{map_formula_terms, walk_atom, walk_clause, walk_term, VisitMut};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///
@@ -220,7 +220,6 @@ pub enum Sort {
     BitVec { width: u32 },
     Bool,
     String,
-    Param(usize),
     Box(Box<Sort>),
     Mut(Box<Sort>),
     Tuple(Vec<Sort>),
@@ -248,7 +247,6 @@ where
             Sort::BitVec { width } => allocator.text(format!("bv{width}")),
             Sort::Bool => allocator.text("bool"),
             Sort::String => allocator.text("string"),
-            Sort::Param(i) => allocator.text("T").append(allocator.as_string(i)),
             Sort::Box(s) => allocator
                 .text("box")
                 .append(allocator.line())
@@ -321,7 +319,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => Vec::new(),
             Sort::Box(s) | Sort::Mut(s) | Sort::Seq(s) => vec![&**s],
             Sort::Tuple(ss) => ss.iter().collect(),
@@ -338,7 +335,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => Vec::new(),
             Sort::Box(s) | Sort::Mut(s) | Sort::Seq(s) => vec![&mut **s],
             Sort::Tuple(ss) => ss.iter_mut().collect(),
@@ -355,7 +351,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => self,
             Sort::Box(s) => Sort::Box(Box::new(f(*s))),
             Sort::Mut(s) => Sort::Mut(Box::new(f(*s))),
@@ -381,7 +376,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Box(_)
             | Sort::Mut(_)
             | Sort::Seq(_)
@@ -438,10 +432,6 @@ impl Sort {
 
     pub fn bool() -> Self {
         Sort::Bool
-    }
-
-    pub fn param(i: usize) -> Self {
-        Sort::Param(i)
     }
 
     pub fn box_(sort: Sort) -> Self {
@@ -502,7 +492,6 @@ impl Sort {
         F: Fn(crate::chc::ForallSortIdx) -> Option<usize>,
     {
         match self {
-            Sort::Param(i) => *self = args[*i].clone(),
             Sort::Forall(idx) => {
                 if let Some(local_idx) = forall_sort_resolver(*idx) {
                     *self = args[local_idx].clone();
@@ -1422,8 +1411,8 @@ impl<V> Term<V> {
             Sort::Tuple(ts) => Term::Tuple(ts.iter().map(Self::default_for).collect()),
             Sort::Array(i, e) => Term::ArrayEmpty((**i).clone(), (**e).clone()),
             Sort::Seq(elem) => Term::SeqEmpty((**elem).clone()),
-            // TODO: defaults for Datatype and Param.
-            Sort::Datatype(_) | Sort::Param(_) => {
+            // TODO: defaults for Datatype.
+            Sort::Datatype(_) => {
                 unimplemented!("no default value for sort {sort:?}")
             }
         }
