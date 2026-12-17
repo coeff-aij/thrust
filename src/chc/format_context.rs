@@ -55,9 +55,49 @@ impl UnknownNames {
     }
 
     pub fn name(&self, p: chc::PredVarId) -> &str {
-        self.by_pred
-            .get(&p)
-            .unwrap_or_else(|| panic!("{p:?} is applied but not declared in the query"))
+        match self.by_pred.get(&p) {
+            Some(name) => name,
+            None => rustc_middle::bug!(
+                "the unknown {} is applied in the query but not declared there, as when only a \
+                 law applies it",
+                crate_name(p)
+            ),
+        }
+    }
+
+    /// `text`, written for a reader from the system (a comment of the query, made when the clause
+    /// was built, or `THRUST_PRETTY_OUTPUT`), with each unknown it names by its number in the
+    /// crate (`p<n>`) named as the query names it, or `p<n>@crate` when the query does not declare
+    /// it, so that a `p<k>` always means the query's unknown.
+    pub fn in_debug_text(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut word = String::new();
+        for c in text.chars().chain(std::iter::once('\n')) {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+                continue;
+            }
+            out.push_str(&self.word_in_debug_text(&word));
+            word.clear();
+            out.push(c);
+        }
+        out.pop();
+        out
+    }
+
+    fn word_in_debug_text(&self, word: &str) -> String {
+        let Some(index) = word
+            .strip_prefix('p')
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            return word.to_owned();
+        };
+        let p = chc::PredVarId::from_usize(index);
+        match self.by_pred.get(&p) {
+            Some(name) => name.clone(),
+            None => crate_name(p),
+        }
     }
 
     /// `answer`, a solver's answer to the query, with each unknown named as the system names it
@@ -73,6 +113,11 @@ impl UnknownNames {
             }
         }
     }
+}
+
+/// How a comment names an unknown by its number in the crate, apart from the query's own names.
+pub fn crate_name(p: chc::PredVarId) -> String {
+    format!("{p}@crate")
 }
 
 /// A context for formatting a CHC system.

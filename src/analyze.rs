@@ -771,6 +771,9 @@ pub struct Analyzer<'tcx> {
     lemma_variants: HashMap<DefId, (DefId, mir_ty::GenericArgsRef<'tcx>)>,
     /// Instances of predicates with a Rust body; see [`Analyzer::predicate_with_args`].
     predicate_instances: Rc<RefCell<HashMap<PredicateInstanceKey<'tcx>, chc::UserDefinedPred>>>,
+    /// How many instances of each predicate [`Analyzer::predicate_with_args`] has made, which
+    /// numbers the next one among that predicate's own.
+    predicate_instance_counts: Rc<RefCell<HashMap<DefId, usize>>>,
     /// The predicate instances whose bodies are being translated, innermost last.
     defining_predicates: Rc<RefCell<Vec<PredicateInstanceKey<'tcx>>>>,
     /// The instances of `#[thrust::opaque]` predicates and logic functions, each with its item;
@@ -1159,6 +1162,7 @@ impl<'tcx> Analyzer<'tcx> {
             formula_fns,
             lemma_variants: Default::default(),
             predicate_instances: Default::default(),
+            predicate_instance_counts: Default::default(),
             defining_predicates: Default::default(),
             opaque_predicates: Default::default(),
             body_stack: Default::default(),
@@ -1973,12 +1977,12 @@ impl<'tcx> Analyzer<'tcx> {
         self.refuse_growing_instance(def_id, generic_args);
         // Numbered among the predicate's own instances, so that the name does not change with
         // the instances of other predicates.
-        let earlier_instances = self
-            .predicate_instances
-            .borrow()
-            .keys()
-            .filter(|(instance_of, ..)| *instance_of == def_id)
-            .count();
+        let earlier_instances = {
+            let mut counts = self.predicate_instance_counts.borrow_mut();
+            let count = counts.entry(def_id).or_default();
+            *count += 1;
+            *count - 1
+        };
         let pred = chc::UserDefinedPred::new(format!(
             "{}_{}",
             refine::user_defined_pred(self.tcx, def_id),

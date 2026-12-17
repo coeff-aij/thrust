@@ -4831,7 +4831,12 @@ mod tests {
             printed.unknown_names().in_system_names(&answer),
             sexp::Sexp::List(vec![sexp::Sexp::Atom(p.to_string())])
         );
-        assert_ne!(p.to_string(), not_in_query.to_string());
+        assert_eq!(
+            printed
+                .unknown_names()
+                .in_debug_text(&format!("{p} x, {not_in_query}(y), xp1")),
+            "p0 x, p0@crate(y), xp1"
+        );
     }
 
     #[test]

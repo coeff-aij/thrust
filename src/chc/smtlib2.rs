@@ -12,7 +12,7 @@ use rustc_index::IndexVec;
 
 use crate::chc::{
     self,
-    format_context::{FormatContext, UnknownNames},
+    format_context::{self, FormatContext, UnknownNames},
 };
 
 /// An integer constant. SMT-LIB2 has no negative numerals.
@@ -556,10 +556,11 @@ fn write_origin_entry(
     f: &mut std::fmt::Formatter<'_>,
     indent: usize,
     entry: &chc::debug::origin::Entry,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
-    write_comment(f, indent, entry.text())?;
+    write_comment(f, indent, unknowns.in_debug_text(entry.text()))?;
     for mapping in entry.mappings() {
-        write_comment(f, indent + 2, mapping)?;
+        write_comment(f, indent + 2, unknowns.in_debug_text(&mapping.to_string()))?;
     }
     Ok(())
 }
@@ -568,6 +569,7 @@ fn write_debug_info(
     f: &mut std::fmt::Formatter<'_>,
     debug_info: &chc::debug::DebugInfo,
     comments: Comments,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
     match comments {
         Comments::None => Ok(()),
@@ -576,13 +578,14 @@ fn write_debug_info(
             if line.is_empty() {
                 return Ok(());
             }
-            writeln!(f, ";{line}")
+            writeln!(f, ";{}", unknowns.in_debug_text(&line))
         }
         Comments::Full => {
             if debug_info.is_empty() {
                 return Ok(());
             }
-            writeln!(f, "{}", debug_info.display("; "))
+            let text = debug_info.display("; ").to_string();
+            writeln!(f, "{}", unknowns.in_debug_text(&text))
         }
     }
 }
@@ -590,22 +593,24 @@ fn write_debug_info(
 fn write_clause_origin(
     f: &mut std::fmt::Formatter<'_>,
     origin: &chc::debug::origin::ClauseOrigin,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
     if !origin.environment.is_empty() {
         write_comment(f, 0, "Γ")?;
         for entry in &origin.environment {
-            write_origin_entry(f, 2, entry)?;
+            write_origin_entry(f, 2, entry, unknowns)?;
         }
     }
     if !origin.body.is_empty() {
         write_comment(f, 0, "body:")?;
         for entry in &origin.body {
-            write_origin_entry(f, 2, entry)?;
+            write_origin_entry(f, 2, entry, unknowns)?;
         }
     }
-    write_comment(f, 0, format_args!("head: {}", origin.head.text()))?;
+    let head = format!("head: {}", origin.head.text());
+    write_comment(f, 0, unknowns.in_debug_text(&head))?;
     for mapping in origin.head.mappings() {
-        write_comment(f, 2, mapping)?;
+        write_comment(f, 2, unknowns.in_debug_text(&mapping.to_string()))?;
     }
     Ok(())
 }
@@ -1139,7 +1144,12 @@ impl<'a> std::fmt::Display for System<'a> {
             if !used_forall_sorts.contains(&forall_sort_def.idx) {
                 continue;
             }
-            write_debug_info(f, &forall_sort_def.debug_info, comments)?;
+            write_debug_info(
+                f,
+                &forall_sort_def.debug_info,
+                comments,
+                self.ctx.unknowns(),
+            )?;
             writeln!(f, "(declare-forall-sort {})\n", forall_sort_def.idx)?;
         }
         let used_forall_defaults = self.inner.used_forall_default_sorts();
@@ -1226,11 +1236,14 @@ impl<'a> std::fmt::Display for System<'a> {
             let clause = &self.inner.clauses[id];
             match comments {
                 Comments::None => {}
-                Comments::Origin => writeln!(f, "; {:?}{}", id, clause.debug_info.origin_line())?,
+                Comments::Origin => {
+                    let line = clause.debug_info.origin_line().to_string();
+                    writeln!(f, "; {:?}{}", id, self.ctx.unknowns().in_debug_text(&line))?
+                }
                 Comments::Full => {
                     writeln!(f, "; {:?}", id)?;
-                    write_debug_info(f, &clause.debug_info, comments)?;
-                    write_clause_origin(f, &clause.origin)?;
+                    write_debug_info(f, &clause.debug_info, comments, self.ctx.unknowns())?;
+                    write_clause_origin(f, &clause.origin, self.ctx.unknowns())?;
                 }
             }
             writeln!(f, "(assert {})\n", Clause::new(&self.ctx, clause))?;
@@ -1269,7 +1282,11 @@ impl<'a> System<'a> {
         comments: Comments,
     ) -> std::fmt::Result {
         let def = &self.inner.pred_vars[p];
-        write_debug_info(f, &def.debug_info, comments)?;
+        let name = self.ctx.unknowns().name(p);
+        if comments >= Comments::Origin {
+            writeln!(f, "; {name} = {}", format_context::crate_name(p))?;
+        }
+        write_debug_info(f, &def.debug_info, comments, self.ctx.unknowns())?;
         // To a dependency-aware solver a plain `declare-fun` means "every forall pred
         // declared before it", so an unknown whose computed set is empty is declared
         // with the explicit, empty list. Any other solver keeps the plain form for it.
@@ -1287,7 +1304,7 @@ impl<'a> System<'a> {
         writeln!(
             f,
             "(declare-fun {} {} Bool)\n",
-            self.ctx.unknowns().name(p),
+            name,
             List::closed(def.sig.iter().map(|s| self.ctx.fmt_sort(s)))
         )
     }

@@ -267,15 +267,16 @@ impl System {
     pub fn solve_with(&self, requests: Requests, options: &Options) -> Answer {
         let config = Config::from_env();
         let system = self.clone().prepared(options);
+        let query = Query::of(system.query(&config, options));
         if let Some(file) = &options.pretty_output {
             let mut f = std::fs::File::create(file).unwrap();
             for (idx, c) in system.clauses.iter_enumerated() {
                 use crate::pretty::PrettyDisplayExt as _;
                 use std::io::Write as _;
-                writeln!(f, "{:?}: {}", idx, c.display()).unwrap();
+                let clause = query.unknowns.in_debug_text(&c.display().to_string());
+                writeln!(f, "{:?}: {}", idx, clause).unwrap();
             }
         }
-        let query = Query::of(system.query(&config, options));
         if let Err(err) = config.save_query("thrust_output.smt2", &[], &query.text) {
             return Answer::of(Err(err.into()));
         }
