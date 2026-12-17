@@ -82,7 +82,6 @@ pub fn unbox_sort(sort: Sort) -> Sort {
         | Sort::BitVec { .. }
         | Sort::Bool
         | Sort::String
-        | Sort::Param(_)
         | Sort::Mut(_)
         | Sort::Seq(_)
         | Sort::Tuple(_)
