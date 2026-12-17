@@ -890,6 +890,9 @@ fn unresolved_reference(mac: &syn::Macro) -> Option<crate::loop_label::Reference
 fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
     // TODO: identify the macro precisely
     let name = path.segments.last()?.ident.to_string();
+    if !crate::formula_macro_names::FORMULA_MACROS.contains(&name.as_str()) {
+        return None;
+    }
     let marker = crate::invariant::Marker::of_macro(&name)
         .or_else(|| crate::invariant::Marker::statement_of_macro(&name));
     if let Some(marker) = marker {
@@ -905,7 +908,8 @@ fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_spec_attr;
+    use super::{context_carrying_form, is_spec_attr};
+    use crate::formula_macro_names::FORMULA_MACROS;
 
     fn attr(text: &str) -> syn::Attribute {
         let file: syn::File = syn::parse_str(&format!("{text} fn f() {{}}")).unwrap();
@@ -913,6 +917,20 @@ mod tests {
             unreachable!()
         };
         item.attrs[0].clone()
+    }
+
+    /// The driver's loader (`src/context_inject.rs`) decides by `FORMULA_MACROS` whether a function
+    /// needs `context`, so it must name exactly the macros `context` rewrites.
+    #[test]
+    fn formula_macro_names_are_the_ones_context_rewrites() {
+        for name in FORMULA_MACROS {
+            let path: syn::Path = syn::parse_str(name).unwrap();
+            assert!(context_carrying_form(&path).is_some(), "{name}");
+        }
+        for name in ["use_lemma", "block_contract", "requires"] {
+            let path: syn::Path = syn::parse_str(name).unwrap();
+            assert!(context_carrying_form(&path).is_none(), "{name}");
+        }
     }
 
     #[test]

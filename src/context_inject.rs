@@ -29,16 +29,12 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-/// Macros whose formulas are rewritten against the host's generics by `context`.
-const FORMULA_MACROS: &[&str] = &[
-    "invariant",
-    "partial_invariant",
-    "proof_assert",
-    "assume",
-    "ghost",
-    "choose",
-    "closure",
-];
+// Which macros have their formulas rewritten against the host's generics, shared with the
+// expander.
+mod formula_macro_names {
+    include!("../thrust-macros/src/formula_macro_names.rs");
+}
+use formula_macro_names::FORMULA_MACROS;
 const LOOP_INVARIANT_MACROS: &[&str] = &["invariant", "partial_invariant"];
 const HOISTED_MACROS: &[&str] = &["block_contract"];
 // `clause_of_attribute`: which attributes make a closure expression a `closure!`, shared with the
@@ -205,6 +201,8 @@ fn start_of(attrs: &[syn::Attribute], item: &syn::Item) -> (usize, usize) {
     (start.line, start.column)
 }
 
+/// Matches by the last segment only, like [`is_spec_attr`]: an attribute named `context` is taken
+/// as Thrust's, and a missed injection or a doubled `context` is harmless.
 fn has_context(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path()
