@@ -112,7 +112,19 @@ fn insert_at(text: &str, starts: &BTreeSet<(usize, usize)>) -> String {
     lines.concat()
 }
 
-const ATTRIBUTE: &str = "#[thrust_macros::context] ";
+macro_rules! injected_mark {
+    () => {
+        "/*thrust-injected*/"
+    };
+}
+
+/// The text that marks an inserted attribute as the driver's, not the user's: the spec-style
+/// lints skip it, and `scripts/apply_spec_style_fixes.py` subtracts it from the columns of the
+/// diagnostics of its line.
+pub const INJECTED_MARK: &str = injected_mark!();
+
+/// The attribute inserted before an item, ending in a space.
+const ATTRIBUTE: &str = concat!("#[thrust_macros::context", injected_mark!(), "] ");
 
 /// Appends the attribute after the code of `line`, unless the line may hold a comment (or the end
 /// of a block comment); returns whether it did.
@@ -420,10 +432,15 @@ fn is_attributed_block_contract(attrs: &[syn::Attribute], mac: &syn::Macro) -> b
 
 #[cfg(test)]
 mod tests {
-    use super::inject;
+    use super::{inject, ATTRIBUTE, INJECTED_MARK};
 
     fn gets_context(source: &str) -> bool {
-        inject(source).contains("#[thrust_macros::context]")
+        inject(source).contains(ATTRIBUTE.trim_end())
+    }
+
+    #[test]
+    fn inserted_attribute_carries_the_mark() {
+        assert!(ATTRIBUTE.contains(INJECTED_MARK));
     }
 
     #[test]
