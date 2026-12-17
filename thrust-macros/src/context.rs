@@ -14,7 +14,8 @@
 //! (see [`mod@crate::loop_label`]).
 //! That also extends the function's where clause with the `Model` predicates for every
 //! in-scope type parameter (and for `Self` when used), since each injected marker call
-//! instantiates a `Model`-bounded formula function with the host's own generics.
+//! instantiates a `Model`-bounded formula function with the host's own generics; a method of a
+//! trait impl, which cannot add a bound its trait lacks, gets none.
 //!
 //! A `thrust_macros::block_contract!(...)` in the body is hoisted into a sibling function with the
 //! host's generics, where clause and place in its impl (see [`mod@crate::block_contract`]), with
@@ -287,14 +288,16 @@ impl VisitMut for SelfAssocResolver<'_> {
     }
 }
 
-/// Rewrites each spec macro in the body into its context-carrying counterpart and extends
-/// the where clause with the `Model` predicates those calls need. A body naming no spec
-/// macro — or a trait method that has no body at all — is left as it is.
+/// Rewrites each spec macro in the body into its context-carrying counterpart and, outside a
+/// trait impl, extends the where clause with the `Model` predicates those calls need. A body
+/// naming no spec macro — or a trait method that has no body at all — is left as it is.
 ///
-/// Outside a trait impl, the where clause also gets `<T as Model>::Ty: PartialEq` of each such
-/// `T`, which formulas no longer need (their `==` is `log_eq_args`): functions of
-/// `tests/rustc_coroutine` rely on it to call iterators whose impls still state that bound. A
-/// method of a trait impl cannot add a bound its trait lacks.
+/// The where clause also gets `<T as Model>::Ty: PartialEq` of each such `T`, which formulas no
+/// longer need (their `==` is `log_eq_args`): functions of `tests/rustc_coroutine` rely on it to
+/// call iterators whose impls still state that bound. A method of a trait impl cannot add a bound
+/// its trait lacks (rustc's E0276), so there a bound is either implied by the impl's own
+/// predicates already or an error: it gets none, and a formula that needs a `Model` bound the
+/// impl does not state fails at the formula, with rustc's E0277.
 fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
     let outer = match crate::extract_outer_context(func.attrs()) {
         Ok(outer) => outer,
@@ -355,10 +358,11 @@ fn expand_fn(mut func: FnItemWithSignature) -> TokenStream {
     // type, whose `Model` the impl's own predicates give: a `Self: Model` here would shadow the
     // `Model` impl, so that `<Self as Model>::Ty` no longer normalizes in the function and its
     // formulas read `Self` at a sort of its own.
-    let mut predicates = type_lowering.model_where_predicates();
     let in_trait_impl =
         matches!(&outer, Some(FnOuterItem::ItemImpl(item_impl)) if item_impl.trait_.is_some());
+    let mut predicates = Vec::new();
     if !in_trait_impl {
+        predicates = type_lowering.model_where_predicates();
         let model_eq = crate::formula_fn_type_lowering::model_partial_eq_predicates(&predicates);
         predicates.extend(model_eq);
     }

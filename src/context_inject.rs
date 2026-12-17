@@ -11,8 +11,10 @@
 //! - it is a function whose body has a `for` loop opening with `invariant!` or
 //!   `partial_invariant!`, a `block_contract!` (in a generic function or a method, or with an
 //!   attribute written on the call), or a specification macro whose tokens name a
-//!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self` (a closure
-//!   with clause attributes counts as a `closure!`).
+//!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`, or a
+//!   `closure!` in a function with such generics that leaves a type of its closure to inference,
+//!   whose clauses are typed in the function at types that may mention them (a closure with
+//!   clause attributes counts as a `closure!`).
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
 //! `Model` bounds to it.
@@ -315,6 +317,29 @@ impl Finder<'_> {
             TokenTree::Punct(_) | TokenTree::Literal(_) => false,
         })
     }
+
+    /// Whether a `closure!` call with these tokens, in a function with generics, leaves a type
+    /// of its closure to inference: its clauses are then typed in the function, at types that may
+    /// mention the generics, so the function needs the `Model` bounds the attribute adds. A call
+    /// that does not parse is left to the expander, which reports it.
+    fn inferred_closure_in_generic_host(&self, tokens: TokenStream) -> bool {
+        use syn::parse::Parser as _;
+        if self.generics.is_empty() {
+            return false;
+        }
+        let parse = |input: syn::parse::ParseStream| -> syn::Result<bool> {
+            let mut has_ensures = false;
+            while input.peek(syn::Ident) && input.peek2(syn::token::Paren) {
+                has_ensures |= input.parse::<syn::Ident>()? == "ensures";
+                input.parse::<proc_macro2::Group>()?;
+                input.parse::<Option<syn::Token![,]>>()?;
+            }
+            let closure: syn::ExprClosure = input.parse()?;
+            input.parse::<TokenStream>()?;
+            Ok(leaves_types_to_inference(&closure, has_ensures))
+        };
+        parse.parse2(tokens).unwrap_or(false)
+    }
 }
 
 impl<'ast> Visit<'ast> for Finder<'_> {
@@ -329,6 +354,9 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             }
         }
         self.has_formula |= formula;
+        if name == "closure" && self.inferred_closure_in_generic_host(mac.tokens.clone()) {
+            self.found = true;
+        }
         if (hoisted && !self.generics.is_empty())
             || (formula && self.names_generic(mac.tokens.clone()))
             || (formula && name != "closure" && reads_scope(mac.tokens.clone(), &self.declared))
@@ -346,7 +374,13 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             .any(|attr| clause_of_attribute(attr).is_some());
         if has_clause {
             self.has_formula = true;
-            if self.names_generic(closure.to_token_stream()) {
+            let has_ensures = closure
+                .attrs
+                .iter()
+                .any(|attr| clause_of_attribute(attr) == Some("ensures"));
+            if self.names_generic(closure.to_token_stream())
+                || (!self.generics.is_empty() && leaves_types_to_inference(closure, has_ensures))
+            {
                 self.found = true;
             }
         }
@@ -420,6 +454,42 @@ mod tests {
     fn closure_naming_no_generic() {
         assert!(!gets_context(
             "fn g<D>(d: D) { let f = #[ensures(result > 0)] |x: i64| -> i64 { 1 }; }"
+        ));
+    }
+
+    #[test]
+    fn closure_leaving_a_type_to_inference_in_a_generic_host() {
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = #[ensures(result == x)] |x| x; }"
+        ));
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = thrust_macros::closure!(requires(true), |x| x); }"
+        ));
+        assert!(gets_context(
+            "fn g<D>(d: D) { let f = thrust_macros::closure!(ensures(true), |x: i64| 1); }"
+        ));
+        assert!(gets_context(
+            "impl<D> S<D> { fn m(&self) { let f = #[requires(true)] move |x| x; } }"
+        ));
+    }
+
+    #[test]
+    fn closure_leaving_a_type_to_inference_in_a_host_without_generics() {
+        assert!(!gets_context(
+            "fn g(d: i64) { let f = #[ensures(result == x)] |x| x; }"
+        ));
+        assert!(!gets_context(
+            "fn g(d: i64) { let f = thrust_macros::closure!(ensures(true), |x| x); }"
+        ));
+    }
+
+    #[test]
+    fn closure_with_its_types_written_in_a_generic_host() {
+        assert!(!gets_context(
+            "fn g<D>(d: D) { let f = thrust_macros::closure!(ensures(true), |x: i64| -> i64 { 1 }); }"
+        ));
+        assert!(!gets_context(
+            "fn g<D>(d: D) { let f = #[requires(true)] |x: i64| 1; }"
         ));
     }
 

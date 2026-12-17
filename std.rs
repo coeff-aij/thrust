@@ -1234,6 +1234,54 @@ mod thrust_models {
         Ghost(std::marker::PhantomData)
     }
 
+    /// The helpers a closure contract that leaves the closure's types to inference passes its
+    /// clauses to (`thrust-macros/src/closure.rs`, `inferred_clauses`): `requiresN` and
+    /// `ensuresN` take a witness of each of the N argument types (`ensuresN` first of the result
+    /// type) and give the clause closure their models through its `Fn` bound. They are called in
+    /// dead code only, so they are never run or analyzed as calls.
+    #[doc(hidden)]
+    pub mod closure_contract {
+        use super::Model;
+        use std::marker::PhantomData;
+
+        #[thrust::ignored]
+        pub fn type_of<A>(_: &A) -> PhantomData<A> {
+            PhantomData
+        }
+
+        macro_rules! closure_contract_helpers {
+            ($requires:ident, $ensures:ident; $($A:ident),*) => {
+                #[thrust::ignored]
+                pub fn $requires<U, $($A: Model,)* F>($(_: PhantomData<$A>,)* _: F)
+                where
+                    F: Fn(U, $(<$A as Model>::Ty,)*) -> bool,
+                {
+                }
+
+                #[thrust::ignored]
+                pub fn $ensures<R: Model, U, $($A: Model,)* F>(
+                    _: PhantomData<R>,
+                    $(_: PhantomData<$A>,)*
+                    _: F,
+                )
+                where
+                    F: Fn(<R as Model>::Ty, U, $(<$A as Model>::Ty,)*) -> bool,
+                {
+                }
+            };
+        }
+
+        closure_contract_helpers!(requires0, ensures0;);
+        closure_contract_helpers!(requires1, ensures1; A0);
+        closure_contract_helpers!(requires2, ensures2; A0, A1);
+        closure_contract_helpers!(requires3, ensures3; A0, A1, A2);
+        closure_contract_helpers!(requires4, ensures4; A0, A1, A2, A3);
+        closure_contract_helpers!(requires5, ensures5; A0, A1, A2, A3, A4);
+        closure_contract_helpers!(requires6, ensures6; A0, A1, A2, A3, A4, A5);
+        closure_contract_helpers!(requires7, ensures7; A0, A1, A2, A3, A4, A5, A6);
+        closure_contract_helpers!(requires8, ensures8; A0, A1, A2, A3, A4, A5, A6, A7);
+    }
+
     // The ghost history `thrust_macros::context` gives a `for` loop whose body starts with no
     // invariant (`thrust-macros/src/for_loop.rs`): `iter_old`, the iterator before the loop, and
     // `produced`, the items `next` has returned so far. Creusot's `desugar_for` makes them only for
