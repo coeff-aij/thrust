@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use num_bigint::BigInt;
 use rustc_index::IndexVec;
 
-use crate::chc::{self, hoice::HoiceDatatypeRenamer};
+use crate::chc::{self, hoice::HoiceDatatypeRenamer, sexp::Sexp};
 
 /// What a symbol the query declares for a datatype stands for, to read the solver's answers.
 #[derive(Debug, Clone)]
@@ -32,6 +32,94 @@ pub enum DeclaredSymbol {
     Field(usize),
 }
 
+/// The names a query gives the unknowns it declares: `p<k>`, `k` the place of the unknown's
+/// declaration among them. A name depends on the query alone, not on the unknowns the rest of the
+/// crate made, as a crate's symbols are mangled from their own paths in rustc and the clones of a
+/// Why3 module are named within it in Creusot.
+#[derive(Debug, Clone, Default)]
+pub struct UnknownNames {
+    by_pred: HashMap<chc::PredVarId, String>,
+    by_name: HashMap<String, chc::PredVarId>,
+}
+
+impl UnknownNames {
+    /// The names of `preds`, the unknowns in the order the query declares them.
+    pub fn in_declaration_order(preds: impl IntoIterator<Item = chc::PredVarId>) -> Self {
+        let mut names = UnknownNames::default();
+        for p in preds {
+            let name = format!("p{}", names.by_pred.len());
+            names.by_name.insert(name.clone(), p);
+            names.by_pred.insert(p, name);
+        }
+        names
+    }
+
+    pub fn name(&self, p: chc::PredVarId) -> &str {
+        match self.by_pred.get(&p) {
+            Some(name) => name,
+            None => rustc_middle::bug!(
+                "the unknown {} is applied in the query but not declared there, as when only a \
+                 law applies it",
+                crate_name(p)
+            ),
+        }
+    }
+
+    /// `text`, written for a reader from the system (a comment of the query, made when the clause
+    /// was built, or `THRUST_PRETTY_OUTPUT`), with each unknown it names by its number in the
+    /// crate (`p<n>`) named as the query names it, or `p<n>@crate` when the query does not declare
+    /// it, so that a `p<k>` always means the query's unknown.
+    pub fn in_debug_text(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut word = String::new();
+        for c in text.chars().chain(std::iter::once('\n')) {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+                continue;
+            }
+            out.push_str(&self.word_in_debug_text(&word));
+            word.clear();
+            out.push(c);
+        }
+        out.pop();
+        out
+    }
+
+    fn word_in_debug_text(&self, word: &str) -> String {
+        let Some(index) = word
+            .strip_prefix('p')
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            return word.to_owned();
+        };
+        let p = chc::PredVarId::from_usize(index);
+        match self.by_pred.get(&p) {
+            Some(name) => name.clone(),
+            None => crate_name(p),
+        }
+    }
+
+    /// `answer`, a solver's answer to the query, with each unknown named as the system names it
+    /// ([`chc::PredVarId`]'s `Display`), which is how the answer is read.
+    pub fn in_system_names(&self, answer: &Sexp) -> Sexp {
+        match answer {
+            Sexp::Atom(a) => match self.by_name.get(a) {
+                Some(p) => Sexp::Atom(p.to_string()),
+                None => answer.clone(),
+            },
+            Sexp::List(items) => {
+                Sexp::List(items.iter().map(|s| self.in_system_names(s)).collect())
+            }
+        }
+    }
+}
+
+/// How a comment names an unknown by its number in the crate, apart from the query's own names.
+pub fn crate_name(p: chc::PredVarId) -> String {
+    format!("{p}@crate")
+}
+
 /// A context for formatting a CHC system.
 ///
 /// This subsumes a representational difference between [`chc::System`] and resulting SMT-LIB2.
@@ -50,6 +138,7 @@ pub struct FormatContext {
     builtin_sorts: HashMap<chc::DatatypeSymbol, chc::Sort>,
     /// Sizes of the consecutive groups in `datatypes`; see [`group_by_dependency`].
     datatype_group_sizes: Vec<usize>,
+    unknowns: UnknownNames,
 }
 
 // FIXME: this is obviously ineffective and should be replaced
@@ -575,7 +664,17 @@ impl FormatContext {
             datatypes,
             builtin_sorts,
             datatype_group_sizes,
+            unknowns: UnknownNames::default(),
         }
+    }
+
+    /// This context naming the unknowns as `unknowns` does.
+    pub fn with_unknowns(self, unknowns: UnknownNames) -> Self {
+        FormatContext { unknowns, ..self }
+    }
+
+    pub fn unknowns(&self) -> &UnknownNames {
+        &self.unknowns
     }
 
     /// Each symbol the query declares for a datatype, as the query writes it, with what it stands

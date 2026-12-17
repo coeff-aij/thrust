@@ -4806,6 +4806,40 @@ mod tests {
     }
 
     #[test]
+    fn names_the_unknowns_by_their_declarations_in_the_query() {
+        let mut system = System::default();
+        let not_in_query = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
+        let p = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
+        let applied = || Atom::new(Pred::Var(p), vec![Term::var(0usize.into())]);
+        for (head, body) in [(applied(), Body::top()), (Atom::bottom(), applied().into())] {
+            system.push_clause(Clause {
+                origin: test_origin(0usize.into(), &Sort::int()),
+                vars: [Sort::int()].into_iter().collect(),
+                head,
+                body,
+                debug_info: DebugInfo::default(),
+            });
+        }
+
+        let printed = passes::pruned_query(&system, PCSAT, &passes::Options::default());
+        let smt = printed.to_string();
+        assert!(smt.contains("(declare-dep-exists-fun p0 () (Int) Bool)"));
+        assert!(smt.contains("(p0 v0)"));
+        assert!(!smt.contains("p1"));
+        let answer = sexp::Sexp::List(vec![sexp::Sexp::Atom("p0".into())]);
+        assert_eq!(
+            printed.unknown_names().in_system_names(&answer),
+            sexp::Sexp::List(vec![sexp::Sexp::Atom(p.to_string())])
+        );
+        assert_eq!(
+            printed
+                .unknown_names()
+                .in_debug_text(&format!("{p} x, {not_in_query}(y), xp1")),
+            "p0 x, p0@crate(y), xp1"
+        );
+    }
+
+    #[test]
     fn declares_forall_default_once() {
         let mut system = System::default();
         let idx = system.new_forall_sort(DebugInfo::default());

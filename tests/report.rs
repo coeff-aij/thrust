@@ -559,7 +559,7 @@ fn solutions_and_arguments_read_apart() {
     assert!(!stderr.contains(" := "), "{stderr}");
     let solved = report("inferred_pass.rs", "solution,constraints");
     let stderr = String::from_utf8_lossy(&solved.stderr);
-    assert!(stderr.contains("double.pre(x) := "), "{stderr}");
+    assert!(stderr.contains("double.pre(x) := x = 2"), "{stderr}");
     // An argument of no template variable is left out where another argument shows its term.
     let call = report("take_max_same.rs", "constraints");
     let stderr = String::from_utf8_lossy(&call.stderr);

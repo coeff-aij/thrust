@@ -30,6 +30,7 @@
 //! The solver and the external preprocessor (`THRUST_SOLVER`, `THRUST_PREPROCESSOR`) are run on
 //! the query text by [`Config`], and the verdicts are kept by [`cache`].
 
+use super::format_context::UnknownNames;
 use super::*;
 
 mod candidate_atoms;
@@ -216,6 +217,22 @@ pub fn split(system: &System, options: &Options, apart: impl Fn(ClauseId) -> boo
     }
 }
 
+/// A query as its solver is given it, with the names it gives the system's unknowns, by which
+/// the solver's answer is read back.
+struct Query {
+    text: String,
+    unknowns: UnknownNames,
+}
+
+impl Query {
+    fn of(printed: smtlib2::System<'_>) -> Self {
+        Query {
+            unknowns: printed.unknown_names().clone(),
+            text: printed.to_string(),
+        }
+    }
+}
+
 /// The query of `system` for a solver with `capabilities`: the system printed with the clauses
 /// the pruning keeps ([`prune::emitted_clauses`]). Every query is printed through this.
 pub(crate) fn pruned_query<'a>(
@@ -250,16 +267,17 @@ impl System {
     pub fn solve_with(&self, requests: Requests, options: &Options) -> Answer {
         let config = Config::from_env();
         let system = self.clone().prepared(options);
+        let query = Query::of(system.query(&config, options));
         if let Some(file) = &options.pretty_output {
             let mut f = std::fs::File::create(file).unwrap();
             for (idx, c) in system.clauses.iter_enumerated() {
                 use crate::pretty::PrettyDisplayExt as _;
                 use std::io::Write as _;
-                writeln!(f, "{:?}: {}", idx, c.display()).unwrap();
+                let clause = query.unknowns.in_debug_text(&c.display().to_string());
+                writeln!(f, "{:?}: {}", idx, clause).unwrap();
             }
         }
-        let query = system.query(&config, options).to_string();
-        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query) {
+        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query.text) {
             return Answer::of(Err(err.into()));
         }
         self.answer(&config, query, requests, options)
@@ -281,27 +299,34 @@ impl System {
     /// The query `config`'s solver is given for a part ([`System::part`]) and for a refutation,
     /// which declares only what its clauses use and numbers its names within it
     /// ([`standalone::standalone_query`]).
-    fn part_query(self, config: &Config, options: &Options) -> String {
-        standalone::standalone_query(&self.prepared(options).query(config, options).to_string())
+    fn part_query(self, config: &Config, options: &Options) -> Query {
+        let printed = Query::of(self.prepared(options).query(config, options));
+        Query {
+            text: standalone::standalone_query(&printed.text),
+            ..printed
+        }
     }
 
     /// The answer to `query`, the system's, with the evidence `requests` names.
     fn answer(
         &self,
         config: &Config,
-        query: String,
+        query: Query,
         requests: Requests,
         options: &Options,
     ) -> Answer {
         // A verdict alone may be that of an earlier run (`THRUST_CACHE_DIR`); the cache keeps no
         // model or refutation.
         let mut answer = if config.answers(requests) {
-            config.check_sat_with(&query, requests)
+            config.check_sat_with(&query.text, requests)
         } else {
-            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query).result)
+            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query.text).result)
         };
+        answer.model = answer
+            .model
+            .map(|model| query.unknowns.in_system_names(&model));
         if requests.model {
-            answer.query = Some(query);
+            answer.query = Some(query.text);
         }
         // The refutation is asked of a second run on the system with its goals marked, so that
         // the verdict is the one the query alone gets.
@@ -323,8 +348,9 @@ impl System {
         let mut marked = self.clone();
         answer.clause_tags = marked.tag_clauses();
         answer.goal_markers = marked.mark_goals();
-        match config.refute(marked.part_query(config, options)) {
-            Ok(proof) => answer.proof = Some(proof),
+        let query = marked.part_query(config, options);
+        match config.refute(&query.text) {
+            Ok(proof) => answer.proof = Some(query.unknowns.in_system_names(&proof)),
             Err(refused) => answer.z3_refused = Some(refused),
         }
     }
@@ -355,7 +381,10 @@ impl System {
         let config = Config::from_env();
         let cache = cache::Cache::from_env();
         let solve = |i: usize| {
-            let query = self.part(&parts[i], options).part_query(&config, options);
+            let query = self
+                .part(&parts[i], options)
+                .part_query(&config, options)
+                .text;
             let file = format!("thrust_output_part{}.smt2", i + 1);
             let notes: Vec<String> = goals[i]
                 .iter()
