@@ -57,7 +57,7 @@ use syn::{
     FnArg,
 };
 
-use crate::closure_clauses::clause_of_attribute;
+use crate::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
 use crate::formula_fn_lifting::{self, EnclosingContext, LiftedFormulaFn};
 use crate::FormulaFnTypeLowering;
 
@@ -173,7 +173,7 @@ fn expand_closure(
     } = spec;
 
     let upvars = upvars_param(&captures)?;
-    if leaves_types_to_inference(&closure, &ensures) {
+    if leaves_types_to_inference(&closure, !ensures.is_empty()) {
         // The clauses go into the body as closures typed by inference (`inferred_clauses`);
         // `hist_inv` names only the typed captures and keeps its companion.
         if let Some(context) = context {
@@ -376,17 +376,6 @@ fn splice_prelude(closure: &mut syn::ExprClosure, prelude: Vec<TokenStream2>) {
         #(#prelude)*
         #(#body_stmts)*
     }));
-}
-
-/// Whether `closure` leaves a parameter type, or with `ensures` its return type, to inference,
-/// so that its clauses cannot be items of their own.
-fn leaves_types_to_inference(closure: &syn::ExprClosure, ensures: &[TokenStream2]) -> bool {
-    let untyped_param = closure
-        .inputs
-        .iter()
-        .any(|param| !matches!(param, syn::Pat::Type(_)));
-    let untyped_result = !ensures.is_empty() && matches!(closure.output, syn::ReturnType::Default);
-    untyped_param || untyped_result
 }
 
 /// The largest closure arity `thrust_models::closure_contract` has helpers for.
