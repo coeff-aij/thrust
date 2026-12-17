@@ -10,7 +10,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rustc_index::IndexVec;
 
-use crate::chc::{self, format_context::FormatContext};
+use crate::chc::{
+    self,
+    format_context::{FormatContext, UnknownNames},
+};
 
 /// An integer constant. SMT-LIB2 has no negative numerals.
 struct IntConst<'a>(&'a num_bigint::BigInt);
@@ -332,6 +335,7 @@ impl<'ctx, 'a> std::fmt::Display for Atom<'ctx, 'a> {
                     .unwrap();
                 format!("(_ is {})", self.ctx.datatype_ctor(&sort, ctor))
             }
+            chc::Pred::Var(p) => self.ctx.unknowns().name(*p).to_owned(),
             p => p.name().into_owned(),
         };
         if self.inner.args.is_empty() {
@@ -1060,7 +1064,7 @@ impl<'ctx, 'a> std::fmt::Display for DepExistsPredVarDef<'ctx, 'a> {
         writeln!(
             f,
             "(declare-dep-exists-fun {} {} {} Bool)",
-            self.id,
+            self.ctx.unknowns().name(*self.id),
             List::closed(
                 self.dependencies
                     .iter()
@@ -1098,6 +1102,11 @@ pub struct System<'a> {
     comments: Comments,
     /// The clauses asserted, in order (see [`chc::passes::pruned_query`]).
     emitted: Vec<chc::ClauseId>,
+    emitted_pred_vars: HashSet<chc::PredVarId>,
+    /// The unknowns declared ahead of the definitions, which apply them.
+    declared_early: Vec<chc::PredVarId>,
+    /// The other unknowns the clauses apply, declared after the definitions.
+    declared_late: Vec<chc::PredVarId>,
 }
 
 /// What each quantified variable `q$<n>` stands for: a binder of an annotation, with its source
@@ -1193,11 +1202,7 @@ impl<'a> std::fmt::Display for System<'a> {
         // The solver reads a `define-fun` against what precedes it, so the unknowns a
         // definition applies are declared ahead of the definitions.
         let dependencies = self.inner.compute_dependency();
-        let emitted = &self.emitted;
-        let emitted_pred_vars =
-            chc::passes::pred_vars_of(emitted.iter().map(|&id| &self.inner.clauses[id]));
-        let declared_early = self.inner.pred_vars_in_definitions();
-        for &p in &declared_early {
+        for &p in &self.declared_early {
             self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
         }
 
@@ -1214,12 +1219,10 @@ impl<'a> std::fmt::Display for System<'a> {
         }
 
         writeln!(f)?;
-        for p in self.inner.pred_vars.indices() {
-            if !declared_early.contains(&p) && emitted_pred_vars.contains(&p) {
-                self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
-            }
+        for &p in &self.declared_late {
+            self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
         }
-        for &id in emitted {
+        for &id in &self.emitted {
             let clause = &self.inner.clauses[id];
             match comments {
                 Comments::None => {}
@@ -1233,7 +1236,7 @@ impl<'a> std::fmt::Display for System<'a> {
             writeln!(f, "(assert {})\n", Clause::new(&self.ctx, clause))?;
         }
         for candidates in &self.inner.candidate_atoms {
-            if !emitted_pred_vars.contains(&candidates.pred) {
+            if !self.emitted_pred_vars.contains(&candidates.pred) {
                 continue;
             }
             self.fmt_candidate_atoms(f, candidates, &dependencies, comments)?;
@@ -1284,7 +1287,7 @@ impl<'a> System<'a> {
         writeln!(
             f,
             "(declare-fun {} {} Bool)\n",
-            p,
+            self.ctx.unknowns().name(p),
             List::closed(def.sig.iter().map(|s| self.ctx.fmt_sort(s)))
         )
     }
@@ -1337,13 +1340,13 @@ impl<'a> System<'a> {
             writeln!(
                 f,
                 "; candidate atoms of {}, from contracts",
-                candidates.pred
+                self.ctx.unknowns().name(candidates.pred)
             )?;
         }
         writeln!(
             f,
             "(set-info :candidates ({} {} {}))\n",
-            candidates.pred,
+            self.ctx.unknowns().name(candidates.pred),
             params,
             List::closed(atoms),
         )
@@ -1355,13 +1358,32 @@ impl<'a> System<'a> {
         capabilities: chc::Capabilities,
         emitted: Vec<chc::ClauseId>,
     ) -> Self {
-        let ctx = FormatContext::from_system(inner, capabilities);
+        let emitted_pred_vars =
+            chc::passes::pred_vars_of(emitted.iter().map(|&id| &inner.clauses[id]));
+        let declared_early = inner.pred_vars_in_definitions();
+        let declared_late: Vec<_> = inner
+            .pred_vars
+            .indices()
+            .filter(|p| !declared_early.contains(p) && emitted_pred_vars.contains(p))
+            .collect();
+        let unknowns = UnknownNames::in_declaration_order(
+            declared_early.iter().chain(&declared_late).copied(),
+        );
+        let ctx = FormatContext::from_system(inner, capabilities).with_unknowns(unknowns);
         Self {
             ctx,
             inner,
             comments: Comments::None,
             emitted,
+            emitted_pred_vars,
+            declared_early,
+            declared_late,
         }
+    }
+
+    /// The names the query gives the system's unknowns, by which a solver's answer names them.
+    pub fn unknown_names(&self) -> &UnknownNames {
+        self.ctx.unknowns()
     }
 
     pub(crate) fn with_comments(mut self, comments: Comments) -> Self {
