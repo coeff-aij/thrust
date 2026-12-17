@@ -2893,28 +2893,8 @@ impl<'tcx> Analyzer<'tcx> {
         def.has_param_types = true;
     }
 
-    /// Adds `facts` to the precondition of `bb` (see [`BasicBlockType::conjoin_precondition_facts`]).
-    pub fn conjoin_basic_block_precondition_facts(
-        &mut self,
-        key: AnalysisKey<'tcx>,
-        bb: BasicBlock,
-        facts: Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
-    ) {
-        let def = self
-            .basic_blocks
-            .get_mut(&key)
-            .unwrap()
-            .get_mut(&bb)
-            .unwrap();
-        assert!(
-            def.has_precondition,
-            "basic block does not have precondition"
-        );
-        def.ty.conjoin_precondition_facts(facts);
-    }
-
-    /// Adds `facts` to the precondition of `bb` as [`Self::conjoin_basic_block_precondition_facts`]
-    /// does, as facts the loop headed by `head` assumes: the edge into `head` from outside its loop
+    /// Adds `facts` to the precondition of `bb` ([`BasicBlockType::conjoin_precondition_facts`]) as
+    /// facts the loop headed by `head` assumes: the edge into `head` from outside its loop
     /// checks them, the edges inside it do not ([`Self::basic_block_ty_on_edge`]).
     pub fn assume_basic_block_precondition_facts(
         &mut self,

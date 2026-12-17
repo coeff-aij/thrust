@@ -202,7 +202,6 @@ impl BasicBlockType {
             .push_conj(mapped);
     }
 
-    /// Adds each of `facts` that is not a conjunct of the precondition already.
     /// Conjoins `facts` to the precondition, each fact not already a conjunct of it, and returns
     /// those it conjoined, as they now appear in the precondition.
     pub fn conjoin_precondition_facts(

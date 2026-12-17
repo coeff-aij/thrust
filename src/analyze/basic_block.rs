@@ -2085,9 +2085,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
-    /// Conjoins to the precondition of the blocks of the loop headed by `head` that have one,
-    /// the facts the state on this edge into `head` gives about the variables the loop does not
-    /// change (see [`analyze::loop_entry_facts`]).
+    /// Adds to the precondition of the blocks of the loop headed by `head` that have one, as facts
+    /// the loop assumes, what the state on this edge into `head` gives about the variables the
+    /// loop does not change (see [`analyze::loop_entry_facts`]).
     fn keep_entry_facts(
         &mut self,
         head: BasicBlock,
@@ -2095,6 +2095,35 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
     ) {
         let head_ty = self.ctx.basic_block_ty(self.analysis_key, head).clone();
+        let state = self.entry_edge_state(&head_ty, outer_fn_param_vars);
+        let state = self.with_single_definitions(state, frame);
+        let type_facts = analyze::loop_entry_facts::type_facts(&head_ty);
+        let kept = |idx| match head_ty.param_kind(idx) {
+            BasicBlockTypeParamKind::Local(local, _) => frame.unchanged.contains(&local),
+            BasicBlockTypeParamKind::OuterFnParam(_) => true,
+            BasicBlockTypeParamKind::Synthetic | BasicBlockTypeParamKind::Captured => false,
+        };
+        let facts = analyze::loop_entry_facts::kept_conjuncts(state, kept, &type_facts);
+        tracing::debug!(?head, facts = facts.len(), "facts kept from the loop entry");
+        for &block in &frame.blocks_with_precondition {
+            let block_ty = self.ctx.basic_block_ty(self.analysis_key, block);
+            let at_block = analyze::loop_entry_facts::facts_at_block(&facts, &head_ty, block_ty);
+            self.ctx.assume_basic_block_precondition_facts(
+                self.analysis_key,
+                block,
+                head,
+                at_block,
+            );
+        }
+    }
+
+    /// The state on this edge over the parameters of the block of type `head_ty`, as an
+    /// inherited precondition captures it.
+    fn entry_edge_state(
+        &self,
+        head_ty: &BasicBlockType,
+        outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
+    ) -> rty::Refinement<rty::FunctionParamIdx> {
         let mut capture = PrecondCapture::default();
         for (idx, param) in head_ty.as_ref().params.iter_enumerated() {
             if param.ty.to_sort().is_singleton() {
@@ -2112,9 +2141,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             capture.push(rty::RefinedTypeVar::Free(idx), pty);
         }
         capture.push_env_state(&self.env);
-        let (state, _) = capture.finish(&self.env);
-        // A loop head's template is also defined by the edges back to it, which the analysis has
-        // not reached yet.
+        capture.finish(&self.env).0
+    }
+
+    /// `state` with each predicate variable that one clause defines read through that clause
+    /// ([`analyze::loop_entry_facts::with_definitions`]), the function's entry block through
+    /// its definition. A loop head's template is also defined by the edges back to it, which the
+    /// analysis has not reached yet, so it is left as it is.
+    fn with_single_definitions(
+        &self,
+        state: rty::Refinement<rty::FunctionParamIdx>,
+        frame: &analyze::loop_entry_facts::LoopFrame,
+    ) -> rty::Refinement<rty::FunctionParamIdx> {
         let block_preds = self
             .ctx
             .basic_block_template_preds(self.analysis_key, &frame.loop_heads);
@@ -2129,30 +2167,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .collect();
         let mut definitions = self.ctx.clauses_defining(&preds);
         definitions.extend(self.entry_definition.iter().cloned());
-        let state = analyze::loop_entry_facts::with_definitions(state, &definitions);
-        let type_facts = analyze::loop_entry_facts::type_facts(&head_ty);
-        let kept = |idx| match head_ty.param_kind(idx) {
-            BasicBlockTypeParamKind::Local(local, _) => frame.unchanged.contains(&local),
-            BasicBlockTypeParamKind::OuterFnParam(_) => true,
-            BasicBlockTypeParamKind::Synthetic | BasicBlockTypeParamKind::Captured => false,
-        };
-        let facts = analyze::loop_entry_facts::kept_conjuncts(state, kept, &type_facts);
-        tracing::debug!(?head, facts = facts.len(), "facts kept from the loop entry");
-        for &block in &frame.blocks_with_precondition {
-            let block_ty = self.ctx.basic_block_ty(self.analysis_key, block);
-            let at_block = analyze::loop_entry_facts::facts_at_block(&facts, &head_ty, block_ty);
-            if frame.assumes_facts {
-                self.ctx.assume_basic_block_precondition_facts(
-                    self.analysis_key,
-                    block,
-                    head,
-                    at_block,
-                );
-            } else {
-                self.ctx
-                    .conjoin_basic_block_precondition_facts(self.analysis_key, block, at_block);
-            }
-        }
+        analyze::loop_entry_facts::with_definitions(state, &definitions)
     }
 
     fn basic_block_var_projections(

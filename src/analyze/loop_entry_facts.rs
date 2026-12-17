@@ -15,11 +15,11 @@
 //! of a local only at a statement on a place of it: a write, a mutable borrow, a move or a drop. A
 //! write through a mutable reference taken before the loop changes the reference; the local holds
 //! the value that reference leaves, which the loop does not change. A local whose type has
-//! interior mutability is not taken for unchanged. A function that takes or holds a raw pointer or
-//! runs inline assembly may change a local with no such statement, so there every edge into
-//! those blocks checks the facts, and a local taken for unchanged that the loop does change makes
-//! verification fail. No unknown is added, and the facts hold no predicate variable, so the cone
-//! of no goal grows.
+//! interior mutability is not taken for unchanged. A verified body cannot take or dereference a
+//! raw pointer (`check_opaque_use`) and Thrust does not implement inline assembly, so neither
+//! changes a local unseen; a write through a pointer by a trusted callee is outside the encoding
+//! as it is without these facts. No unknown is added, and the facts hold no predicate variable,
+//! so the cone of no goal grows.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -40,12 +40,9 @@ pub struct LoopFrame {
     /// The blocks of the loop with a precondition of their own, the head first, then in order.
     pub blocks_with_precondition: Vec<BasicBlock>,
     /// The locals no block of the loop writes, mutably borrows or moves out, of a type without
-    /// interior mutability.
+    /// interior mutability or with a type parameter: a generic body changes a value of a type
+    /// parameter only through trait methods, whose `&self` contracts cannot state a change.
     pub unchanged: HashSet<Local>,
-    /// Whether the blocks of the loop assume the facts, which only the edge into the head checks,
-    /// or every edge into them checks them, where the function may change a local through a
-    /// raw pointer or inline assembly.
-    pub assumes_facts: bool,
     /// The heads of every loop of the function. The analysis reaches the edges back to a head
     /// after the blocks of its loop, so the clauses defining its template are not all there yet.
     pub loop_heads: Rc<HashSet<BasicBlock>>,
@@ -61,7 +58,6 @@ pub fn loop_frames<'tcx>(
     written_heads: &HashSet<BasicBlock>,
 ) -> HashMap<BasicBlock, LoopFrame> {
     let typing_env = body.typing_env(tcx);
-    let assumes_facts = !reaches_locals_unseen(body);
     let reachable = mir::traversal::reachable_as_bitset(body);
     let loops = natural_loops(body);
     let loop_heads = Rc::new(loops.keys().copied().collect::<HashSet<_>>());
@@ -71,7 +67,10 @@ pub fn loop_frames<'tcx>(
     let mut frames = HashMap::new();
     for (head, blocks) in framed {
         let preds = &body.basic_blocks.predecessors()[*head];
-        if preds.iter().filter(|p| !blocks.contains(p)).count() != 1 {
+        let entries = preds
+            .iter()
+            .filter(|&&p| reachable.contains(p) && !blocks.contains(&p));
+        if entries.count() != 1 {
             continue;
         }
         let mut blocks_with_precondition: Vec<_> = blocks
@@ -101,7 +100,6 @@ pub fn loop_frames<'tcx>(
                 blocks: blocks.clone(),
                 blocks_with_precondition,
                 unchanged,
-                assumes_facts,
                 loop_heads: Rc::clone(&loop_heads),
             },
         );
@@ -112,13 +110,19 @@ pub fn loop_frames<'tcx>(
 /// The natural loops of `body` by head: each target of a back edge with the blocks that reach
 /// the edge without passing through the head.
 fn natural_loops(body: &Body<'_>) -> HashMap<BasicBlock, HashSet<BasicBlock>> {
+    // Dominance is defined only between reachable blocks; an unreachable one is never analyzed.
+    let reachable = mir::traversal::reachable_as_bitset(body);
     let dominators = body.basic_blocks.dominators();
     let preds = body.basic_blocks.predecessors();
+    let reachable_preds =
+        |bb: BasicBlock| preds[bb].iter().copied().filter(|&p| reachable.contains(p));
     let mut loops: HashMap<BasicBlock, HashSet<BasicBlock>> = HashMap::new();
-    for head in body.basic_blocks.indices() {
-        let mut pending: Vec<_> = preds[head]
-            .iter()
-            .copied()
+    for head in body
+        .basic_blocks
+        .indices()
+        .filter(|&bb| reachable.contains(bb))
+    {
+        let mut pending: Vec<_> = reachable_preds(head)
             .filter(|&p| dominators.dominates(head, p))
             .collect();
         if pending.is_empty() {
@@ -127,39 +131,11 @@ fn natural_loops(body: &Body<'_>) -> HashMap<BasicBlock, HashSet<BasicBlock>> {
         let blocks = loops.entry(head).or_insert_with(|| HashSet::from([head]));
         while let Some(bb) = pending.pop() {
             if blocks.insert(bb) {
-                pending.extend(preds[bb].iter().copied());
+                pending.extend(reachable_preds(bb));
             }
         }
     }
     loops
-}
-
-/// Whether `body` may change a local other than through its place: it takes a raw pointer, has a
-/// local of a type that holds one, or runs inline assembly. A write through a raw pointer has no
-/// place of the local it writes.
-fn reaches_locals_unseen(body: &Body<'_>) -> bool {
-    let holds_raw_pointer = body.local_decls.iter().any(|decl| {
-        decl.ty
-            .walk()
-            .any(|arg| arg.as_type().is_some_and(|ty| ty.is_raw_ptr()))
-    });
-    let takes_raw_pointer = body.basic_blocks.iter().any(|data| {
-        data.statements.iter().any(|stmt| {
-            matches!(
-                &stmt.kind,
-                mir::StatementKind::Assign(assign)
-                    if matches!(assign.1, mir::Rvalue::RawPtr(kind, _)
-                        if kind != mir::RawPtrKind::FakeForPtrMetadata)
-            )
-        })
-    });
-    let runs_assembly = body.basic_blocks.iter().any(|data| {
-        matches!(
-            data.terminator().kind,
-            mir::TerminatorKind::InlineAsm { .. }
-        )
-    });
-    holds_raw_pointer || takes_raw_pointer || runs_assembly
 }
 
 /// The locals some block of `blocks` writes, mutably borrows or moves out, as a whole or in part.
@@ -343,7 +319,30 @@ fn definition(
         chc::Term::Var(v) if eliminated(v) && !other.fv().any(|w| w == v) => {
             Some((*v, other.clone()))
         }
-        _ => None,
+        chc::Term::Var(_)
+        | chc::Term::Null
+        | chc::Term::ForallDefault(_)
+        | chc::Term::Bool(_)
+        | chc::Term::Int(_)
+        | chc::Term::String(_)
+        | chc::Term::Box(_)
+        | chc::Term::Mut(..)
+        | chc::Term::BoxCurrent(_)
+        | chc::Term::MutCurrent(_)
+        | chc::Term::MutFinal(_)
+        | chc::Term::App(..)
+        | chc::Term::ArrayEmpty(..)
+        | chc::Term::SeqEmpty(_)
+        | chc::Term::Tuple(_)
+        | chc::Term::TupleProj(..)
+        | chc::Term::DatatypeCtor(..)
+        | chc::Term::DatatypeDiscr(..)
+        | chc::Term::DatatypeSelector(..)
+        | chc::Term::UserDefinedFn(..)
+        | chc::Term::ForallFn(..)
+        | chc::Term::IntToBitVec { .. }
+        | chc::Term::UserQuantifiedVar(..)
+        | chc::Term::ArrayLambda(..) => None,
     };
     defines(lhs, rhs).or_else(|| defines(rhs, lhs))
 }
@@ -394,7 +393,29 @@ fn decompose(
                 .map(|(i, elem)| (elem.clone(), other.clone().tuple_proj(i)))
                 .collect(),
         ),
-        _ => None,
+        // A datatype constructor's fields are read under its tester, which an equation of the
+        // constructor's own selectors would leave out.
+        chc::Term::Null
+        | chc::Term::ForallDefault(_)
+        | chc::Term::Var(_)
+        | chc::Term::Bool(_)
+        | chc::Term::Int(_)
+        | chc::Term::String(_)
+        | chc::Term::BoxCurrent(_)
+        | chc::Term::MutCurrent(_)
+        | chc::Term::MutFinal(_)
+        | chc::Term::App(..)
+        | chc::Term::ArrayEmpty(..)
+        | chc::Term::SeqEmpty(_)
+        | chc::Term::TupleProj(..)
+        | chc::Term::DatatypeCtor(..)
+        | chc::Term::DatatypeDiscr(..)
+        | chc::Term::DatatypeSelector(..)
+        | chc::Term::UserDefinedFn(..)
+        | chc::Term::ForallFn(..)
+        | chc::Term::IntToBitVec { .. }
+        | chc::Term::UserQuantifiedVar(..)
+        | chc::Term::ArrayLambda(..) => None,
     };
     let Some(pairs) = components(lhs, rhs).or_else(|| components(rhs, lhs)) else {
         return vec![conjunct];
