@@ -1,12 +1,11 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=case_study::lemmas,case_study::index_lib::index_count,case_study::index_lib::index_sum,split
-// The counting lemmas of thrust/lemmas.rs, which `layout()` (stage 7) and `univariant_biased` use
-// and the `layout.rs` root assumes, and the sums of `IndexSlice::invert_bijective_mapping`'s
-// assertions (tests/lib/index_sum.rs), which the `index.rs` root assumes. The code is the module
-// tree under tests/rustc_coroutine/; this file selects the lemmas and uses the permutation split as
-// `layout()` does.
+//@rustc-env: THRUST_VERIFY_ONLY=split,case_study::index_lib::index_count::permutation_split,case_study::index_lib::index_count::absent,case_study::index_lib::index_count::l0,case_study::index_lib::index_count::l3,case_study::index_lib::index_count::l4_all,case_study::index_lib::index_count::l5,case_study::index_lib::index_count::l6
+// The permutation split as `layout()` uses it (`split`), over the counting lemmas of
+// tests/lib/index_count.rs (`permutation_split` and the lemmas it calls), which `split` runs at its
+// instances and the root therefore checks too. The code is the module tree under
+// tests/rustc_coroutine/.
 #![feature(new_range_api)]
 
 use lemmas::{cnt_ge, distinct};

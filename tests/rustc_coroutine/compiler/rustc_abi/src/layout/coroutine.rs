@@ -49,7 +49,7 @@ impl<VariantIdx: Model, FieldIdx: Model> Model
 
 /// The members of the ineligible set below `k` are `Ineligible` (stage 5's property 4), so they
 /// and the locals Assigned to any one variant are at most `k`: the count of `layout()`'s
-/// per-variant closure (stage 7), at every variant. The `counts.rs` root checks it.
+/// per-variant closure (stage 7), at every variant. The generated root layout_rustc_abi_layout_coroutine_helpers_split_goals.rs checks it.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[requires(forall(|l: usize|

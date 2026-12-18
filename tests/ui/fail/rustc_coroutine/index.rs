@@ -82,14 +82,6 @@ fn filled(n: usize, elem: i64) -> IndexVec<usize, i64> { //~ ERROR: Unsat
     v
 }
 
-// `<[T]>::fill`, at the word type, for `insert_all`.
-#[thrust::extern_spec_fn]
-#[ensures((!slice).len() == (*slice).len())]
-#[ensures(forall(|k: USize| 0 <= k && k < (*slice).len() ==> (!slice)[k] == value))]
-fn _extern_spec_slice_fill_word(slice: &mut [u64], value: u64) {
-    <[u64]>::fill(slice, value)
-}
-
 // The count of members, through `insert`'s contract: inserting 1 twice counts once.
 #[ensures(DenseBitSet::<usize>::card(result) == 2)]
 fn two_members() -> DenseBitSet<usize> {
