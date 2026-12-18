@@ -99,8 +99,9 @@ pub(super) fn has_fn_mut_closure(generic_args: mir_ty::GenericArgsRef<'_>) -> bo
 impl<'tcx> Analyzer<'tcx> {
     /// Whether an instance of the generic def `def_id` at `generic_args`, which has an `FnMut`
     /// closure among them or is an instance of an `FnMut`-bounded def, can use its contract as
-    /// instantiated rather than analyzing the body again. The generic analysis stands for the instance once the closures obey what it
-    /// assumed of their type parameters; those obligations are recorded here. It requires:
+    /// instantiated rather than analyzing the body again. The generic analysis stands for the
+    /// instance once the closures obey what it assumed of their type parameters; those
+    /// obligations are recorded here. It requires:
     ///
     /// - the def, if `FnMut`-bounded, to be hist_inv-specified ([`Analyzer::is_hist_inv_specified`]);
     /// - every `FnMut`-bounded def that a closure among the type arguments reaches through the
@@ -280,8 +281,9 @@ impl<'tcx> Analyzer<'tcx> {
     ///
     /// For such a def the test is syntactic: which items reach `pre!`/`post!` and `hist_inv!`
     /// through the HIR ([`Analyzer::closure_contract_readers`]).
-    /// [`Analyzer::is_hist_inv_specified`] is decided from the parameters a translated contract relates by `hist_inv!`, and `std.rs`
-    /// states its adapters' contracts through predicates of its spec traits (`IteratorSpec` of
+    /// [`Analyzer::is_hist_inv_specified`] is decided from the parameters a translated contract
+    /// relates by `hist_inv!`, and `std.rs` states its adapters' contracts through predicates of
+    /// its spec traits (`IteratorSpec` of
     /// `Map<I, F>`), which read `hist_inv!` in their bodies and are never translated at the
     /// def's own `F`, so it never holds of them. With no body analyzed there is no generic
     /// analysis whose assumptions an instance must meet; what matters is only whether the written

@@ -1,9 +1,10 @@
 //! A walk that changes the formulas, atoms, terms and sorts of a constraint in place.
 //!
-//! The walk enters formulas, atoms' guards and arguments, terms and the sorts they carry. It does
-//! not enter an atom's predicate: a predicate holds no term, and the sorts it holds (the datatype
-//! arguments of a matcher, the sorts of a forall predicate) are `Datatype` and `Forall` sorts,
-//! which no term rewrite reads. A walk that changes a predicate overrides `visit_atom` and handles `atom.pred` itself, as `Unbox` does.
+//! The walk enters formulas, atoms' guards and arguments, terms and the sorts they carry, down to
+//! the sorts a compound sort is built of. It does not enter an atom's predicate: a predicate
+//! holds no term, and the sorts it holds (the datatype arguments of a matcher, the sorts of a
+//! forall predicate) are `Datatype` and `Forall` sorts, which no term rewrite reads. A walk that
+//! changes a predicate overrides `visit_atom` and handles `atom.pred` itself, as `Unbox` does.
 
 use super::{Atom, Body, Clause, Formula, Sort, Term, TermVarIdx};
 
@@ -72,8 +73,9 @@ where
     }
 }
 
-/// The sort's own children, in order: the sorts a compound sort is built of. `V` is only the
-/// variable type of the visitor's trait, which a sort does not mention.
+/// The sort's children (`Sort::children_mut`), in order: the sorts a compound sort is built of,
+/// each entered through `visit_sort`. `V` is only the variable type of the visitor's trait, which
+/// a sort does not mention.
 pub(crate) fn walk_sort<V, W>(visitor: &mut W, sort: &mut Sort)
 where
     W: VisitMut<V> + ?Sized,
@@ -132,10 +134,10 @@ mod tests {
 
     struct CountSorts(usize);
 
-    impl<V> VisitMut<V> for CountSorts {
+    impl VisitMut<TermVarIdx> for CountSorts {
         fn visit_sort(&mut self, sort: &mut Sort) {
             self.0 += 1;
-            walk_sort::<V, _>(self, sort);
+            walk_sort(self, sort);
         }
     }
 
