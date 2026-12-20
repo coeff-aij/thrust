@@ -7,7 +7,6 @@ use rustc_index::IndexVec;
 use rustc_middle::mir::Local;
 use rustc_middle::ty as mir_ty;
 
-use crate::chc;
 use crate::rty;
 
 #[derive(Debug, Clone)]
@@ -200,46 +199,6 @@ impl BasicBlockType {
             .unwrap()
             .refinement
             .push_conj(mapped);
-    }
-
-    /// Conjoins `facts` to the precondition, each fact not already a conjunct of it, and returns
-    /// those it conjoined, as they now appear in the precondition.
-    pub fn conjoin_precondition_facts(
-        &mut self,
-        facts: Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
-    ) -> Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>> {
-        let last_param_idx = self.ty.params.last_index().unwrap();
-        let precondition = &mut self.ty.params.raw.last_mut().unwrap().refinement;
-        let mut conjoined = Vec::new();
-        for fact in facts {
-            let fact = fact.map_var(|v| {
-                if v == rty::RefinedTypeVar::Free(last_param_idx) {
-                    rty::RefinedTypeVar::Value
-                } else {
-                    v
-                }
-            });
-            if !chc::conjuncts(&precondition.body.formula).contains(&fact) {
-                precondition.push_conj(rty::Refinement::new(
-                    Default::default(),
-                    chc::Body::from(fact.clone()),
-                ));
-                conjoined.push(fact);
-            }
-        }
-        conjoined
-    }
-
-    /// This type with `facts`, conjuncts [`Self::conjoin_precondition_facts`] returned, taken out
-    /// of the precondition.
-    pub fn without_precondition_facts(
-        &self,
-        facts: &[chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>],
-    ) -> Self {
-        let mut ty = self.clone();
-        let precondition = &mut ty.ty.params.raw.last_mut().unwrap().refinement;
-        precondition.body.formula.remove_conjuncts(facts);
-        ty
     }
 
     /// Inner function type of BasicBlockType contains extra parameters that carry original

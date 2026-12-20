@@ -276,6 +276,7 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 iter: Iter<LocalIdx>,
                 variant_index: VariantIdx,
                 variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
+                storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>,
                 nb_locals: FnParam<usize>
             |
                 locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
@@ -285,10 +286,14 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 )
                 && 0 <= iter!('variants).1 && iter!('variants).1 <= iter!('variants).0.len()
                 && *iter!('variants).0 == *variant_fields
+                && forall(|v: USize|
+                    0 <= v && v <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(v))
                 && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(
                     assignments,
                     variant_fields
                 )
+                && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
+                && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
                 && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
                     assignments,
                     ineligible_locals,
@@ -313,6 +318,12 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 nb_locals: FnParam<usize>
             |
                 *iter!('variants).0 == *variant_fields.at_entry()
+                && forall(|v: USize, f: USize|
+                    (0 <= v && v < (*variant_fields.at_entry()).len()
+                        && 0 <= f && f < (*variant_fields.at_entry())[v].len())
+                    ==> forall(|i: USize|
+                        <LocalIdx as Idx>::index_is((*variant_fields.at_entry())[v][f], i)
+                        ==> i < nb_locals.at_entry()))
                 && forall(|p: USize|
                     <VariantIdx as Idx>::index_is(variant_index, p)
                     ==> iter.0 == (*variant_fields.at_entry())[p])
@@ -383,6 +394,8 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 assignments,
                 variant_fields
             )
+            && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
+            && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
             && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
                 assignments,
                 ineligible_locals,
@@ -426,6 +439,8 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                     assignments,
                     variant_fields
                 )
+                && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
+                && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
                 && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
                     assignments,
                     ineligible_locals,
@@ -512,7 +527,10 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
             thrust_macros::invariant!(|
                 used_variants: DenseBitSet<VariantIdx>,
                 iter: Iter<SavedLocalEligibility<VariantIdx, FieldIdx>>,
-                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                ineligible_locals: DenseBitSet<LocalIdx>,
+                variant_fields: FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>,
+                nb_locals: FnParam<usize>
             |
                 0 <= iter.1 && iter.1 <= iter.0.len()
                 && iter.0 == assignments
@@ -522,7 +540,24 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                         && <VariantIdx as Idx>::index_is(v, i))
                     ==> i < used_variants.0)
                 // `insert` requires it of `used_variants`.
-                && DenseBitSet::<VariantIdx>::words_cover_domain(used_variants));
+                && DenseBitSet::<VariantIdx>::words_cover_domain(used_variants)
+                && locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                )
+                && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
+                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields.at_entry(),
+                    nb_locals.at_entry(),
+                    (*variant_fields.at_entry()).len()
+                )
+                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                ));
             if let Assigned(idx) = assignment {
                 used_variants.insert(*idx);
             }
@@ -543,7 +578,9 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                     && forall(|k: USize|
                         0 <= k && k < iter.2
                         ==> iter.1[k] == SavedLocalEligibility::Ineligible(None))
-                    && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals.at_entry()));
+                    && nb_locals.at_entry() <= 18446744073709551615usize
+                    && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals.at_entry())
+                    && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry()));
                 *assignment = Ineligible(None);
             }
             ineligible_locals.insert_all();

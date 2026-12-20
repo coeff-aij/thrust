@@ -43,7 +43,7 @@ mod refutation;
 mod standalone;
 mod unbox;
 
-pub use candidate_atoms::{simplify_projections, ContractConjunct, LoopHead};
+pub use candidate_atoms::{ContractConjunct, LoopHead};
 pub use cones::NotHorn;
 pub use prune::{derivable_clause_ids, pred_vars_of};
 pub use unbox::{unbox, unbox_formula, unbox_sort};

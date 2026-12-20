@@ -552,9 +552,7 @@ fn the_parts_of_one_function_tell_apart() {
 }
 
 /// The variables of a written invariant at the loop's exit, which no longer hold a variable of
-/// the program there, are named by the variables they held at the loop's head. The loop keeps
-/// `n >= 0` of the `requires` from its entry. The solver may pick any failing values, so only the
-/// names are compared.
+/// the program there, are named by the variables they held at the loop's head.
 #[test]
 fn the_variables_of_an_invariant_keep_their_names_after_the_loop() {
     let output = run_with(
@@ -565,17 +563,17 @@ fn the_variables_of_an_invariant_keep_their_names_after_the_loop() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let exit = stderr
         .lines()
-        .filter_map(|l| l.trim().strip_prefix("= note: where it fails: "))
-        .find(|values| values.starts_with("result = "))
+        .filter(|l| l.contains("where it fails:"))
+        .find(|l| l.contains("result = "))
         .unwrap_or_default();
-    let names: Vec<_> = exit
-        .split(", ")
-        .filter_map(|value| value.split(" = ").next())
-        .collect();
-    assert_eq!(names, ["result", "n", "i"], "{stderr}");
+    assert_eq!(
+        exit.trim(),
+        "= note: where it fails: result = 1, n = 1, i = 1",
+        "{stderr}"
+    );
     assert!(
         stderr.contains(
-            "c1: (i = n ∧ 0 <= i ∧ 2 * result = i * (i + 1) ∧ n >= 0) ==> 2 * result = n * (n - 1)"
+            "c1: (i = n ∧ 0 <= i ∧ 2 * result = i * (i + 1)) ==> 2 * result = n * (n - 1)"
         ),
         "{stderr}"
     );

@@ -39,7 +39,6 @@ mod ghost_const;
 mod invariant_args;
 mod lemma;
 mod local_def;
-mod loop_entry_facts;
 mod model_eq;
 mod pred_inst;
 mod reconstruct_slice_indexing;
@@ -671,12 +670,6 @@ struct BasicBlockDef {
     ty: BasicBlockType,
     has_precondition: bool,
     has_param_types: bool,
-    /// The facts of the precondition each loop, by head, keeps from its entry and assumes in its
-    /// blocks: the edges from inside that loop do not check them.
-    assumed_entry_facts: Vec<(
-        BasicBlock,
-        Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
-    )>,
 }
 
 /// The definitions of the enums the crate's types name: those whose datatypes the query declares
@@ -2988,7 +2981,6 @@ impl<'tcx> Analyzer<'tcx> {
                 ty: rty,
                 has_precondition: true,
                 has_param_types: bb == rustc_middle::mir::START_BLOCK,
-                assumed_entry_facts: Vec::new(),
             },
         );
     }
@@ -3006,7 +2998,6 @@ impl<'tcx> Analyzer<'tcx> {
                 ty: rty,
                 has_precondition: false,
                 has_param_types: false,
-                assumed_entry_facts: Vec::new(),
             },
         );
     }
@@ -3054,84 +3045,6 @@ impl<'tcx> Analyzer<'tcx> {
             def.ty.set_param_type(idx, ty);
         }
         def.has_param_types = true;
-    }
-
-    /// Adds `facts` to the precondition of `bb` ([`BasicBlockType::conjoin_precondition_facts`]) as
-    /// facts the loop headed by `head` assumes: the edge into `head` from outside its loop
-    /// checks them, the edges inside it do not ([`Self::basic_block_ty_on_edge`]).
-    pub fn assume_basic_block_precondition_facts(
-        &mut self,
-        key: AnalysisKey<'tcx>,
-        bb: BasicBlock,
-        head: BasicBlock,
-        facts: Vec<chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>>,
-    ) {
-        let def = self
-            .basic_blocks
-            .get_mut(&key)
-            .unwrap()
-            .get_mut(&bb)
-            .unwrap();
-        assert!(
-            def.has_precondition,
-            "basic block does not have precondition"
-        );
-        let conjoined = def.ty.conjoin_precondition_facts(facts);
-        def.assumed_entry_facts.push((head, conjoined));
-    }
-
-    /// The type of `bb` that an edge checks, without the facts of each loop that assumes them
-    /// whose blocks `inside` accepts the edge's source for.
-    pub fn basic_block_ty_on_edge(
-        &self,
-        key: AnalysisKey<'tcx>,
-        bb: BasicBlock,
-        inside: impl Fn(BasicBlock) -> bool,
-    ) -> BasicBlockType {
-        let def = &self.basic_blocks[&key][&bb];
-        let assumed: Vec<_> = def
-            .assumed_entry_facts
-            .iter()
-            .filter(|(head, _)| inside(*head))
-            .flat_map(|(_, facts)| facts.iter().cloned())
-            .collect();
-        if assumed.is_empty() {
-            return def.ty.clone();
-        }
-        def.ty.without_precondition_facts(&assumed)
-    }
-
-    /// The clauses so far whose head applies one of `preds`.
-    pub fn clauses_defining(&self, preds: &HashSet<chc::PredVarId>) -> Vec<chc::Clause> {
-        self.system
-            .borrow()
-            .clauses
-            .iter()
-            .filter(|clause| matches!(clause.head.pred, chc::Pred::Var(p) if preds.contains(&p)))
-            .cloned()
-            .collect()
-    }
-
-    /// The predicate variables of the templates of `blocks`, those of `key` with a precondition of
-    /// their own.
-    pub fn basic_block_template_preds(
-        &self,
-        key: AnalysisKey<'tcx>,
-        blocks: &HashSet<BasicBlock>,
-    ) -> HashSet<chc::PredVarId> {
-        let Some(defs) = self.basic_blocks.get(&key) else {
-            return HashSet::new();
-        };
-        defs.iter()
-            .filter(|(bb, def)| def.has_precondition && blocks.contains(bb))
-            .map(|(_, def)| def)
-            .flat_map(|def| def.ty.as_ref().params.iter())
-            .flat_map(|param| param.refinement.body.atoms.iter())
-            .filter_map(|atom| match atom.pred {
-                chc::Pred::Var(pred) => Some(pred),
-                _ => None,
-            })
-            .collect()
     }
 
     pub fn basic_block_ty_with_precondition(
