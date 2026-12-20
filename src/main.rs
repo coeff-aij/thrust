@@ -164,6 +164,10 @@ impl Callbacks for CompilerCalls {
         _compiler: &Compiler,
         tcx: rustc_middle::ty::TyCtxt<'tcx>,
     ) -> Compilation {
+        thrust::check_attribute_names(tcx);
+        if tcx.dcx().has_errors().is_some() {
+            return Compilation::Stop;
+        }
         let mut ctx = thrust::Analyzer::new(tcx);
         ctx.register_well_known_defs();
         ctx.crate_analyzer().run();

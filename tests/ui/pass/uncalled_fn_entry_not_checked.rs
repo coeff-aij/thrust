@@ -13,10 +13,4 @@ pub fn unselected(x: i64) -> i64 {
     x
 }
 
-#[thrust::ignored]
-pub fn opted_out(x: i64) -> i64 {
-    assert!(x < 10);
-    x
-}
-
 fn main() {}
