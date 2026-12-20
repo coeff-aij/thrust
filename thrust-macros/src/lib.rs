@@ -248,8 +248,6 @@ pub fn _assume_with_context(input: TokenStream) -> TokenStream {
 /// SMT-LIB2 string. In a trait, `#[thrust_macros::predicate(derived)]` without a body declares a
 /// predicate an impl may leave undefined: its meaning there is the least fixpoint of what the
 /// impl's own bodies conclude of it (the trait's laws and contracts), which the solver infers.
-/// `#[thrust_macros::predicate(inline)]` names a formula: each call in a specification stands for
-/// the body at the call's arguments, so the query is the one with the body written out.
 #[proc_macro_attribute]
 pub fn predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
     spec::expand_predicate(attr, item)
@@ -259,8 +257,8 @@ pub fn predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// expression of the specification language. It may call itself, at its own type arguments,
 /// when it carries a [`macro@variant`].
 #[proc_macro_attribute]
-pub fn logic(attr: TokenStream, item: TokenStream) -> TokenStream {
-    spec::expand_logic(attr, item)
+pub fn logic(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    spec::expand_logic(item)
 }
 
 /// The termination measure of a recursive `#[logic]` function or `#[lemma]`: an integer

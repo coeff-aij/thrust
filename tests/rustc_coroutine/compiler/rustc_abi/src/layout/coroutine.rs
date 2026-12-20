@@ -938,7 +938,7 @@ fn assigned_entry_counted<FieldIdx: Idx + Model, LocalIdx: Idx + Model, VariantI
 }
 
 /// Every entry of `promoted_memory_index` is an index of it.
-#[predicate(inline)]
+#[thrust_macros::predicate]
 fn memory_index_in_bounds<FieldIdx: Idx + Model>(
     promoted_memory_index: &IndexVec<FieldIdx, u32>,
 ) -> bool {
@@ -1464,7 +1464,7 @@ fn weighs_always_sized_of<
 }
 
 /// `b` bounds the size of an object on a target of `dl`'s pointer size.
-#[predicate(inline)]
+#[thrust_macros::predicate]
 fn object_size_bound(dl: TargetDataLayout, b: USize) -> bool {
     (dl.default_address_space_pointer_spec.pointer_size.raw == 2 && b == 32768u64)
     || (dl.default_address_space_pointer_spec.pointer_size.raw == 4 && b == 2147483648u64)
