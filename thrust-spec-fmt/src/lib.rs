@@ -30,10 +30,10 @@
 mod comments;
 mod print;
 
-use proc_macro2::{LineColumn, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
 use thrust_spec_syntax::formula;
-use thrust_spec_syntax::names::{has_role, Role};
+use thrust_spec_syntax::regions::{self, Imported, Kind, LineIndex, PathPolicy, Region};
 
 /// The width of a line, rustfmt's default `max_width`.
 pub const WIDTH: usize = 100;
@@ -107,13 +107,7 @@ fn format_pass(src: &str, debug_check: bool) -> Result<(String, Vec<Kept>), Stri
         format!("{}:{}: {e}", at.line, at.column + 1)
     })?;
     let lines = LineIndex::new(src);
-    let mut finder = RegionFinder {
-        lines: &lines,
-        imported: Imported::of(&file),
-        regions: vec![],
-    };
-    finder.visit_file(&file);
-    let regions = outermost(finder.regions);
+    let regions = outermost_regions(&file, &lines);
 
     let mut out = src.to_owned();
     let mut kept = vec![];
@@ -131,21 +125,34 @@ fn format_pass(src: &str, debug_check: bool) -> Result<(String, Vec<Kept>), Stri
     Ok((out, kept))
 }
 
-/// What a region's delimiters enclose.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
-    /// Comma-separated formulas in parentheses.
-    Args,
-    /// A function body in braces that is one formula.
-    Body,
+/// The regions `format_source` lays out in `src`, one description each (the line the region
+/// starts on, its kind and its byte range): the dry run of the selection. Fails where `src` does
+/// not parse.
+pub fn list_regions(src: &str) -> Result<Vec<String>, String> {
+    let file = syn::parse_file(src).map_err(|e| {
+        let at = e.span().start();
+        format!("{}:{}: {e}", at.line, at.column + 1)
+    })?;
+    let lines = LineIndex::new(src);
+    Ok(outermost_regions(&file, &lines)
+        .iter()
+        .map(|r| {
+            format!(
+                "{}: {:?} {}..{}",
+                lines.line_of(r.open),
+                r.kind,
+                r.open,
+                r.close
+            )
+        })
+        .collect())
 }
 
-/// A region: the byte offsets of its opening and closing delimiters.
-#[derive(Clone, Copy, Debug)]
-struct Region {
-    open: usize,
-    close: usize,
-    kind: Kind,
+/// The regions of `file`, whose text `lines` indexes, that no other region encloses, in order. A
+/// bare name counts where the file imports it from `thrust_macros`.
+fn outermost_regions(file: &syn::File, lines: &LineIndex<'_>) -> Vec<Region> {
+    let policy = PathPolicy::ImportAware(Imported::of(file));
+    outermost(regions::find(file, lines, &policy))
 }
 
 /// The regions that no other region encloses, in order.
@@ -381,173 +388,6 @@ fn token_texts(text: &str) -> Option<Vec<String>> {
     let mut out = vec![];
     flatten(stream, &mut out);
     Some(out)
-}
-
-/// Byte offsets of the lines of a text, to read proc-macro2's line and column positions.
-pub(crate) struct LineIndex<'a> {
-    text: &'a str,
-    starts: Vec<usize>,
-}
-
-impl<'a> LineIndex<'a> {
-    pub(crate) fn new(text: &'a str) -> Self {
-        let starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-            .collect();
-        LineIndex { text, starts }
-    }
-
-    /// The byte offset of `at`, whose column counts characters.
-    pub(crate) fn offset(&self, at: LineColumn) -> usize {
-        let start = self.starts[at.line - 1];
-        self.text[start..]
-            .char_indices()
-            .nth(at.column)
-            .map_or(self.text.len(), |(i, _)| start + i)
-    }
-
-    fn line_of(&self, offset: usize) -> usize {
-        self.starts.partition_point(|&start| start <= offset)
-    }
-}
-
-/// The names of `thrust_macros` a file imports.
-enum Imported {
-    All,
-    Names(Vec<String>),
-}
-
-impl Imported {
-    fn of(file: &syn::File) -> Self {
-        struct Uses(Vec<String>, bool);
-        impl<'ast> Visit<'ast> for Uses {
-            fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-                if let syn::UseTree::Path(path) = &item.tree {
-                    if path.ident == "thrust_macros" {
-                        self.collect(&path.tree);
-                    }
-                }
-            }
-        }
-        impl Uses {
-            fn collect(&mut self, tree: &syn::UseTree) {
-                match tree {
-                    syn::UseTree::Name(name) => self.0.push(name.ident.to_string()),
-                    syn::UseTree::Group(group) => group.items.iter().for_each(|t| self.collect(t)),
-                    syn::UseTree::Glob(_) => self.1 = true,
-                    syn::UseTree::Path(_) | syn::UseTree::Rename(_) => {}
-                }
-            }
-        }
-        let mut uses = Uses(vec![], false);
-        uses.visit_file(file);
-        match uses {
-            Uses(_, true) => Imported::All,
-            Uses(names, false) => Imported::Names(names),
-        }
-    }
-
-    fn contains(&self, name: &str) -> bool {
-        match self {
-            Imported::All => true,
-            Imported::Names(names) => names.iter().any(|n| n == name),
-        }
-    }
-}
-
-struct RegionFinder<'a> {
-    lines: &'a LineIndex<'a>,
-    imported: Imported,
-    regions: Vec<Region>,
-}
-
-impl RegionFinder<'_> {
-    /// Whether `path` names a name of `thrust_macros` that plays `role`.
-    fn names(&self, path: &syn::Path, role: Role) -> bool {
-        let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-        match &segments[..] {
-            [krate, name] => krate == "thrust_macros" && has_role(name, role),
-            [name] => {
-                path.leading_colon.is_none() && has_role(name, role) && self.imported.contains(name)
-            }
-            _ => false,
-        }
-    }
-
-    fn push(&mut self, span: proc_macro2::extra::DelimSpan, kind: Kind) {
-        self.regions.push(Region {
-            open: self.lines.offset(span.open().start()),
-            close: self.lines.offset(span.close().start()),
-            kind,
-        });
-    }
-
-    fn spec_fn(&mut self, attrs: &[syn::Attribute], block: Option<&syn::Block>) {
-        if !attrs
-            .iter()
-            .any(|a| self.names(a.path(), Role::FormattedFn))
-        {
-            return;
-        }
-        let Some(block) = block else {
-            return;
-        };
-        if let [syn::Stmt::Expr(_, None)] = &block.stmts[..] {
-            self.push(block.brace_token.span, Kind::Body);
-        }
-    }
-
-    /// The `requires(..)` and `ensures(..)` among the arguments of a `block_contract!`.
-    fn block_contract(&mut self, tokens: &TokenStream) {
-        let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
-        for pair in tokens.windows(2) {
-            let [TokenTree::Ident(ident), TokenTree::Group(group)] = pair else {
-                continue;
-            };
-            let contract = ident == "requires" || ident == "ensures";
-            if contract && group.delimiter() == proc_macro2::Delimiter::Parenthesis {
-                self.push(group.delim_span(), Kind::Args);
-            }
-        }
-    }
-}
-
-impl<'ast> Visit<'ast> for RegionFinder<'_> {
-    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if let syn::Meta::List(list) = &attr.meta {
-            if let syn::MacroDelimiter::Paren(paren) = &list.delimiter {
-                if self.names(&list.path, Role::FormattedAttr) {
-                    self.push(paren.span, Kind::Args);
-                }
-            }
-        }
-    }
-
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        let syn::MacroDelimiter::Paren(paren) = &mac.delimiter else {
-            return;
-        };
-        if self.names(&mac.path, Role::FormattedMacro) {
-            self.push(paren.span, Kind::Args);
-        } else if self.names(&mac.path, Role::BlockContractMacro) {
-            self.block_contract(&mac.tokens);
-        }
-    }
-
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.spec_fn(&item.attrs, Some(&item.block));
-        syn::visit::visit_item_fn(self, item);
-    }
-
-    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        self.spec_fn(&item.attrs, Some(&item.block));
-        syn::visit::visit_impl_item_fn(self, item);
-    }
-
-    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        self.spec_fn(&item.attrs, item.default.as_ref());
-        syn::visit::visit_trait_item_fn(self, item);
-    }
 }
 
 #[cfg(test)]

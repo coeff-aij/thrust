@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use proc_macro2::{TokenStream, TokenTree};
 
-use crate::LineIndex;
+use thrust_spec_syntax::regions::LineIndex;
 
 /// The comment lines before each token that has some, by the token's byte offset.
 pub(crate) type Comments = HashMap<usize, Vec<String>>;

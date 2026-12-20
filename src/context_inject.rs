@@ -31,7 +31,13 @@ use syn::visit::Visit;
 
 use thrust_spec_syntax::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
 use thrust_spec_syntax::formula;
-use thrust_spec_syntax::names::{has_role, Role};
+use thrust_spec_syntax::names::Role;
+use thrust_spec_syntax::regions::PathPolicy;
+
+/// How this module reads the path of an attribute or a macro: by its last segment, so that an item
+/// that merely might hold a specification gets the attribute (an extra one is harmless). The
+/// formatter reads paths by imports instead ([`PathPolicy::ImportAware`]).
+const PATHS: PathPolicy = PathPolicy::LastSegment;
 
 /// Reads files as rustc does and rewrites the Rust sources.
 pub struct ContextInjectingLoader;
@@ -198,10 +204,7 @@ fn has_context(attrs: &[syn::Attribute]) -> bool {
 /// `context` is harmless. The expander's own `is_spec_attr` (thrust-macros/src/context.rs) moves
 /// attributes and so takes only Thrust's paths as written; do not unify the two.
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    attr.path().segments.last().is_some_and(|segment| {
-        let name = segment.ident.to_string();
-        has_role(&name, Role::ClauseAttr) || has_role(&name, Role::ItemSpecAttr)
-    })
+    PATHS.names(attr.path(), Role::ClauseAttr) || PATHS.names(attr.path(), Role::ItemSpecAttr)
 }
 
 /// The names a formula may use to refer to the host's generics, plus `extra`.
@@ -336,8 +339,8 @@ impl Finder<'_> {
 impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         let name = Self::macro_name(mac);
-        let formula = has_role(&name, Role::FormulaMacro);
-        let hoisted = has_role(&name, Role::BlockContractMacro);
+        let formula = PATHS.names(&mac.path, Role::FormulaMacro);
+        let hoisted = PATHS.names(&mac.path, Role::BlockContractMacro);
         // The arguments of a lemma use may hold a `ghost!` (`use_lemma!(lemma(ghost!(..), n))`).
         if name == "use_lemma" {
             if let Ok(call) = mac.parse_body::<syn::Expr>() {
@@ -393,7 +396,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             syn::Stmt::Macro(stmt) => Some(&stmt.mac),
             _ => None,
         });
-        if opening.is_some_and(|mac| has_role(&Self::macro_name(mac), Role::LoopInvariantMacro)) {
+        if opening.is_some_and(|mac| PATHS.names(&mac.path, Role::LoopInvariantMacro)) {
             self.found = true;
         }
         syn::visit::visit_expr_for_loop(self, expr);
@@ -404,7 +407,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 /// them, and rustc drops an inert one such as `#[thrust::trusted]` without a word, so
 /// `#[thrust_macros::context]` reads them.
 fn is_attributed_block_contract(attrs: &[syn::Attribute], mac: &syn::Macro) -> bool {
-    !attrs.is_empty() && has_role(&Finder::macro_name(mac), Role::BlockContractMacro)
+    !attrs.is_empty() && PATHS.names(&mac.path, Role::BlockContractMacro)
 }
 
 #[cfg(test)]

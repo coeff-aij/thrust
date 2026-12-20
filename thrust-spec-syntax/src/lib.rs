@@ -6,3 +6,4 @@
 pub mod closure_clauses;
 pub mod formula;
 pub mod names;
+pub mod regions;
