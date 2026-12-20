@@ -1,12 +1,93 @@
-//! A walk that changes the formulas, atoms, terms and sorts of a constraint in place.
+//! Walks over the formulas, atoms, terms and sorts of a constraint: [`Visit`] reads them,
+//! [`VisitMut`] changes them in place.
 //!
 //! The walk enters formulas, atoms' guards and arguments, terms and the sorts they carry, down to
 //! the sorts a compound sort is built of. It does not enter an atom's predicate: a predicate
 //! holds no term, and the sorts it holds (the datatype arguments of a matcher, the sorts of a
 //! forall predicate) are `Datatype` and `Forall` sorts, which no term rewrite reads. A walk that
 //! changes a predicate overrides `visit_atom` and handles `atom.pred` itself, as `Unbox` does.
+//! [`Visit`] enters the same nodes in the same order.
 
 use super::{Atom, Body, Clause, Formula, Sort, Term, TermVarIdx};
+
+/// A walk that reads a constraint, after syn's `Visit` and rustc's `Visitor`; [`VisitMut`] is
+/// its twin that changes the constraint.
+///
+/// The lifetime `'a` is that of the constraint, as in syn's `Visit<'ast>`, so that a walk can
+/// keep references into it. A walk that stops early, or that carries state down the tree (the
+/// polarity of [`Formula::atoms_with_polarity`]), is better written by hand than as a visitor.
+///
+/// A method a walk overrides descends into the node's children only by calling the matching
+/// `walk_*_ref`; without it the walk does not enter them.
+pub(crate) trait Visit<'a, V> {
+    fn visit_formula(&mut self, formula: &'a Formula<V>) {
+        walk_formula_ref(self, formula);
+    }
+
+    fn visit_atom(&mut self, atom: &'a Atom<V>) {
+        walk_atom_ref(self, atom);
+    }
+
+    fn visit_term(&mut self, term: &'a Term<V>) {
+        walk_term_ref(self, term);
+    }
+
+    fn visit_sort(&mut self, sort: &'a Sort) {
+        walk_sort_ref(self, sort);
+    }
+}
+
+/// As [`walk_formula`], for a [`Visit`].
+pub(crate) fn walk_formula_ref<'a, V, W>(visitor: &mut W, formula: &'a Formula<V>)
+where
+    W: Visit<'a, V> + ?Sized,
+{
+    if let Formula::Atom(atom) = formula {
+        visitor.visit_atom(atom);
+    }
+    for sort in formula.sorts() {
+        visitor.visit_sort(sort);
+    }
+    for subformula in formula.subformulas() {
+        visitor.visit_formula(subformula);
+    }
+}
+
+/// As [`walk_atom`], for a [`Visit`].
+pub(crate) fn walk_atom_ref<'a, V, W>(visitor: &mut W, atom: &'a Atom<V>)
+where
+    W: Visit<'a, V> + ?Sized,
+{
+    if let Some(guard) = &atom.guard {
+        visitor.visit_formula(guard);
+    }
+    for arg in &atom.args {
+        visitor.visit_term(arg);
+    }
+}
+
+/// As [`walk_term`], for a [`Visit`].
+pub(crate) fn walk_term_ref<'a, V, W>(visitor: &mut W, term: &'a Term<V>)
+where
+    W: Visit<'a, V> + ?Sized,
+{
+    for sort in term.sorts() {
+        visitor.visit_sort(sort);
+    }
+    for subterm in term.subterms() {
+        visitor.visit_term(subterm);
+    }
+}
+
+/// As [`walk_sort`], for a [`Visit`].
+pub(crate) fn walk_sort_ref<'a, V, W>(visitor: &mut W, sort: &'a Sort)
+where
+    W: Visit<'a, V> + ?Sized,
+{
+    for child in sort.children() {
+        visitor.visit_sort(child);
+    }
+}
 
 /// A walk that changes a constraint in place, after syn's `VisitMut` and rustc's `MutVisitor`.
 ///
@@ -154,5 +235,29 @@ mod tests {
         atom.args = vec![Term::SeqEmpty(Sort::int())];
         VisitMut::<TermVarIdx>::visit_atom(&mut count, &mut atom);
         assert_eq!(count.0, 1);
+    }
+
+    struct CountSortsRef(usize);
+
+    impl<'a> Visit<'a, TermVarIdx> for CountSortsRef {
+        fn visit_sort(&mut self, sort: &'a Sort) {
+            self.0 += 1;
+            walk_sort_ref(self, sort);
+        }
+    }
+
+    /// `Visit` reaches the sorts `VisitMut` does, in the same nodes.
+    #[test]
+    fn visit_reaches_the_sorts_visit_mut_does() {
+        let term: Term<TermVarIdx> = Term::tuple(vec![
+            Term::SeqEmpty(Sort::int()),
+            Term::ArrayEmpty(Sort::int(), Sort::seq(Sort::bool())),
+        ]);
+        let mut counted = CountSortsRef(0);
+        counted.visit_term(&term);
+        let mut counted_mut = CountSorts(0);
+        counted_mut.visit_term(&mut term.clone());
+        assert_eq!(counted.0, counted_mut.0);
+        assert_eq!(counted.0, 4);
     }
 }
