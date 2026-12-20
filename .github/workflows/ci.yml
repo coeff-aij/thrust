@@ -69,7 +69,8 @@ jobs:
   # The ui tests that name a CoAR wrapper need the CoAR image built from fptprove, which CI does
   # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides. The ui tests are
   # split over three jobs (THRUST_UI_SHARD) to keep each under the time limit.
-  test:
+  ui:
+    name: ui (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -102,3 +103,11 @@ jobs:
       - run: >-
           cargo test --lib --test cargo --test inline_predicate --test report
           --test split --test std_int_specs --test std_transcriptions
+  # The required check: green only when every ui shard and test-other succeeded.
+  test:
+    needs: [ui, test-other]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ join(needs.*.result, ' ') }}" = "success success"
