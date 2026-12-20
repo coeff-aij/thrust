@@ -104,10 +104,11 @@ pub fn expand(input: TokenStream) -> TokenStream {
         Err(e) => return e.to_compile_error(),
     };
 
-    // Rewrites each assignment `lhs = rhs` (produced by [`thrust_spec_syntax::formula::arrows_as_assignments`] from
-    // `lhs ==> rhs`) into `crate::thrust_models::implies(lhs, rhs)`. Visiting
-    // post-order means nested implications are rewritten innermost-first, so the
-    // right-associative chain `a ==> b ==> c` becomes `implies(a, implies(b, c))`.
+    // Rewrites each assignment `lhs = rhs` (produced by
+    // [`thrust_spec_syntax::formula::arrows_as_assignments`] from `lhs ==> rhs`) into
+    // `crate::thrust_models::implies(lhs, rhs)`. Visiting post-order means nested implications are
+    // rewritten innermost-first, so the right-associative chain `a ==> b ==> c` becomes
+    // `implies(a, implies(b, c))`.
     struct ImplicationRewriter;
 
     impl VisitMut for ImplicationRewriter {
