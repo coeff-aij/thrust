@@ -42,13 +42,17 @@ pub(super) struct SpecAssumptions<'tcx> {
 }
 
 /// Binds the parameters of an extern spec function to the arguments of an actual call, by
-/// matching `target_args` (the spec's own tail call, in the target's parameter space) against
-/// `generic_args` (the actual call's instantiation of the same target).
+/// unifying `target_args` (the spec's own tail call, in the target's parameter space) with
+/// `generic_args` (the actual call's instantiation of the same target), lifetimes left out.
 ///
 /// A parameter of the spec occurring in `target_args` is one the spec generalizes over and takes
-/// whatever the actual call has at that place. Anything else the spec fixed is covered only by
-/// the same type: the spec's body was checked once, against that one instantiation, and only
-/// handles it. Returns `None` when the call is not covered.
+/// whatever makes the tail call the actual call; any such binding will do, since the spec's
+/// contract holds at every value of its parameters. So a projection of a parameter unifies with a
+/// projection of the same item by its arguments (`<T as Tr>::A` with `<X as Tr>::A` binds `T` to
+/// `X`), unnormalized: a projection never unifies with the type it may normalize to, and the call
+/// is then not covered, as before. Anything else the spec fixed is covered only by the same type:
+/// the spec's body was checked once, against that one instantiation, and only handles it. Returns
+/// `None` when the call is not covered.
 pub(super) fn bind_spec_args<'tcx>(
     tcx: TyCtxt<'tcx>,
     spec_def_id: LocalDefId,
@@ -86,6 +90,7 @@ fn bind_args<'tcx>(
     consts_are_premises: bool,
 ) -> Option<mir_ty::GenericArgsRef<'tcx>> {
     use mir_ty::TypeFoldable as _;
+    use mir_ty::TypeVisitableExt as _;
     use rustc_infer::infer::TyCtxtInferExt as _;
 
     // Rust's own unification binds the spec's parameters; no trait is solved, since the spec's
@@ -116,18 +121,20 @@ fn bind_args<'tcx>(
     }
     let fresh =
         fresh.fold_with(&mut rustc_infer::infer::resolve::OpportunisticVarResolver::new(&infcx));
-    Some(mir_ty::GenericArgs::for_item(
-        tcx,
-        spec_def_id.to_def_id(),
-        |param, _| match (&param.kind, fresh[param.index as usize].kind()) {
+    let bound = mir_ty::GenericArgs::for_item(tcx, spec_def_id.to_def_id(), |param, _| {
+        match (&param.kind, fresh[param.index as usize].kind()) {
             (mir_ty::GenericParamDefKind::Lifetime, _) => tcx.lifetimes.re_erased.into(),
             (_, mir_ty::GenericArgKind::Type(ty)) if ty.is_ty_var() => tcx.mk_param_from_def(param),
             (_, mir_ty::GenericArgKind::Const(ct)) if ct.is_ct_infer() => {
                 tcx.mk_param_from_def(param)
             }
             (_, _) => tcx.erase_regions(fresh[param.index as usize]),
-        },
-    ))
+        }
+    });
+    // A spec parameter is left unbound only as a whole (absent from the tail call, or a const
+    // premise rolled back); the obligations of `eq` are dropped, so none may leave a variable.
+    debug_assert!(!bound.has_infer(), "inference variable left in {bound:?}");
+    Some(bound)
 }
 
 /// Whether some instance of a target is covered by both extern specs: the arguments their own
