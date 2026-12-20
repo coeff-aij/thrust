@@ -1622,10 +1622,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// The crate functions that no other code of the crate names and whose precondition is
-    /// inferred, checked as entries ([`Self::fix_unnamed_fn_preconditions`]): Creusot, Verus and
-    /// Prusti check every function, one without a `requires` for every argument, and the
-    /// precondition of such a function would otherwise be derived by no clause, its body left
-    /// unchecked. Only a plain function or an inherent method without type or const parameters,
+    /// inferred, checked as entries ([`Self::fix_unnamed_fn_preconditions`]) when
+    /// `THRUST_CHECK_UNCALLED_FNS` is set: Creusot, Verus and Prusti check every function, one
+    /// without a `requires` for every argument, and the precondition of such a function would
+    /// otherwise be derived by no clause, its body left unchecked. Only a plain function or an inherent method without type or const parameters,
     /// its own or its impl's, is one. A closure is not fixed (the module documentation of
     /// [`analyze::unanalyzed_entry`]). A generic function is left out as a limit of scope, not
     /// of the scan, which sees its calls: the entry is built at the function's one instance
