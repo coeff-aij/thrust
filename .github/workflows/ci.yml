@@ -98,6 +98,7 @@ jobs:
       - uses: ./.github/actions/setup-z3
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+      - run: cargo test --doc
       - run: >-
-          cargo test --lib --doc --test cargo --test inline_predicate --test report
+          cargo test --lib --test cargo --test inline_predicate --test report
           --test split --test std_int_specs --test std_transcriptions
