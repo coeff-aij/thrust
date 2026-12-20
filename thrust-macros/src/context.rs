@@ -817,7 +817,11 @@ impl VisitMut for ContextInjector<'_> {
             return;
         }
         if let Some(entry_values) = fills_binders(&mac.path) {
-            match self.scope.fill_binders(mac.tokens.clone(), entry_values) {
+            let infer_types = is_ghost(&mac.path);
+            match self
+                .scope
+                .fill_binders(mac.tokens.clone(), entry_values, infer_types)
+            {
                 Ok(tokens) => mac.tokens = tokens,
                 Err(e) => {
                     let message = e.to_string();
@@ -848,6 +852,13 @@ fn fills_binders(path: &syn::Path) -> Option<bool> {
         Some(marker) => Some(marker.reads_entry_values()),
         None => matches!(name.as_str(), "ghost" | "choose").then_some(false),
     }
+}
+
+/// `ghost!`, whose binders may leave their types to rustc (`ghost::expand_inferred_binders`).
+fn is_ghost(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == "ghost")
 }
 
 fn is_use_lemma(path: &syn::Path) -> bool {

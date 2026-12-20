@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proc_macro::TokenStream;
-use quote::{format_ident, ToTokens};
+use quote::{format_ident, quote, ToTokens};
 use syn::FnArg;
 
 use crate::formula_fn_lifting::{self, ClosureWithContext, EnclosingContext, LiftedFormulaFn};
@@ -113,6 +113,9 @@ fn expand_ghost(
             "choose expression must have an explicit type, e.g. `|x: i64| -> Seq<Int> { .. }`",
         ));
     }
+    if matches!(form, Form::Term) && leaves_binder_types_to_inference(closure) {
+        return expand_inferred_binders(closure, written_ty.as_ref());
+    }
     // Left out, the value's type is a hole the analyzer fills with the marker's value type, which
     // rustc infers from where the `Ghost<_>` is used.
     let value_ty: syn::Type = written_ty.clone().unwrap_or_else(|| {
@@ -159,5 +162,103 @@ fn expand_ghost(
         #item
 
         crate::thrust_models::#marker::<_, #marker_value_ty>(#reference)
+    }))
+}
+
+/// Whether a binder of `closure` is a plain name with no type: `ghost!(|i| ..)`.
+fn leaves_binder_types_to_inference(closure: &syn::ExprClosure) -> bool {
+    closure
+        .inputs
+        .iter()
+        .any(|param| matches!(param, syn::Pat::Ident(_)))
+}
+
+/// `ghost!(|i, v: T| ..)` with a binder whose type is left out: the formula is a
+/// `#[thrust::formula_fn]` closure in dead code of the host body, as `closure!` writes its clauses
+/// (`closure::inferred_clauses`), so that rustc gives each binder the type of the live variable it
+/// names (`ghost_formula::same_type`) and the closure its parameters' models through the `Fn`
+/// bound of `ghost_formula::formulaN`. Dead code reaches neither the MIR the analyzer reads nor
+/// the borrow checker, so a variable moved before the term is still named; the live marker
+/// carries the closure's type, and the closure is the formula the analyzer reads. The closure
+/// is in the host body, so the generics in scope need no context.
+fn expand_inferred_binders(
+    closure: &syn::ExprClosure,
+    written_ty: Option<&syn::Type>,
+) -> syn::Result<syn::Expr> {
+    const MAX_BINDERS: usize = 8;
+    if closure.inputs.len() > MAX_BINDERS {
+        return Err(syn::Error::new_spanned(
+            &closure.inputs,
+            format!("a `ghost!` that leaves binder types out takes at most {MAX_BINDERS} binders"),
+        ));
+    }
+    let mixed = proc_macro2::Span::mixed_site();
+    let value = syn::Ident::new("__thrust_ghost_value", mixed);
+    let value_witness = syn::Ident::new("__thrust_ghost_value_ty", mixed);
+    let closure_witness = syn::Ident::new("__thrust_ghost_formula_ty", mixed);
+    let mut pats = Vec::new();
+    let mut witnesses = Vec::new();
+    let mut witness_decls = Vec::new();
+    let mut unifications = Vec::new();
+    for (i, param) in closure.inputs.iter().enumerate() {
+        let witness = syn::Ident::new(&format!("__thrust_ghost_binder_ty{i}"), mixed);
+        match param {
+            syn::Pat::Type(pt) => {
+                let ty = &pt.ty;
+                witness_decls.push(quote!(let #witness: ::core::marker::PhantomData<#ty> = ::core::marker::PhantomData;));
+                let syn::Pat::Ident(pi) = &*pt.pat else {
+                    return Err(syn::Error::new_spanned(
+                        &pt.pat,
+                        "a binder of a `ghost!` that leaves another binder's type out is a plain \
+                         variable name",
+                    ));
+                };
+                let ident = &pi.ident;
+                unifications.push(
+                    quote!(crate::thrust_models::ghost_formula::same_type(&#witness, &#ident);),
+                );
+                pats.push(pt.pat.to_token_stream());
+            }
+            syn::Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => {
+                let ident = &pi.ident;
+                witness_decls.push(quote!(let #witness = ::core::marker::PhantomData;));
+                unifications.push(
+                    quote!(crate::thrust_models::ghost_formula::same_type(&#witness, &#ident);),
+                );
+                pats.push(ident.to_token_stream());
+            }
+            _ => return Err(syn::Error::new_spanned(
+                param,
+                "a ghost binder whose type is left out must be a plain variable name, which the \
+                     type is taken from; write the type of another pattern",
+            )),
+        }
+        witnesses.push(witness);
+    }
+    let value_decl = match written_ty {
+        Some(ty) => {
+            quote!(let #value_witness: ::core::marker::PhantomData<#ty> = ::core::marker::PhantomData;)
+        }
+        None => quote!(let #value_witness = ::core::marker::PhantomData;),
+    };
+    let relation = Form::Term.relation(&value, &closure.body, written_ty.is_none());
+    let helper = format_ident!("formula{}", closure.inputs.len());
+    Ok(syn::parse_quote!({
+        #value_decl
+        let #closure_witness = ::core::marker::PhantomData;
+        #(#witness_decls)*
+        #[allow(unreachable_code, unused_variables, non_snake_case)]
+        '__thrust_ghost_dead: {
+            break '__thrust_ghost_dead;
+            #(#unifications)*
+            crate::thrust_models::ghost_formula::#helper(
+                &#value_witness,
+                &#closure_witness,
+                #(&#witnesses,)*
+                #[thrust::formula_fn]
+                |#value, #(#pats),*| -> bool { #relation },
+            );
+        }
+        crate::thrust_models::__ghost_closure_marker(#closure_witness, #value_witness)
     }))
 }

@@ -1168,6 +1168,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let markers = [
             self.ctx.def_ids().ghost_marker(),
             self.ctx.def_ids().choose_marker(),
+            self.ctx.def_ids().ghost_closure_marker(),
         ];
         let forall_marker = self.ctx.def_ids().lemma_forall_marker();
         analyze::lemma::check_lemmas(self.tcx, proof_branch, markers, forall_marker);

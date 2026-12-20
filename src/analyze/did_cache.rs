@@ -104,6 +104,8 @@ annotated_defs! {
     for_loop_produced_push_marker => for_loop_produced_push_marker_path;
     for_loop_produced_push => for_loop_produced_push_path;
     ghost_marker => ghost_marker_path;
+    /// The marker of a `ghost!` whose formula is a closure in the body.
+    ghost_closure_marker => ghost_closure_marker_path;
     choose_marker => choose_marker_path;
     witness => witness_path;
     assert_marker => assert_marker_path;

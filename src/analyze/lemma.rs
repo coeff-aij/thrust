@@ -25,7 +25,7 @@ use crate::analyze;
 pub fn check_lemmas(
     tcx: TyCtxt<'_>,
     proof_branch: Option<DefId>,
-    markers: [Option<DefId>; 2],
+    markers: [Option<DefId>; 3],
     forall_marker: Option<DefId>,
 ) {
     let checker = Checker {
@@ -65,7 +65,7 @@ pub fn is_proof(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     let checker = Checker {
         tcx,
         proof_branch: None,
-        markers: [None; 2],
+        markers: [None; 3],
         forall_marker: None,
     };
     checker.is_lemma(def_id) || checker.is_lemma_rec(def_id) || checker.is_law_proof(def_id)
@@ -77,7 +77,7 @@ pub fn is_own_companion(tcx: TyCtxt<'_>, caller: LocalDefId, callee: DefId) -> b
     let checker = Checker {
         tcx,
         proof_branch: None,
-        markers: [None; 2],
+        markers: [None; 3],
         forall_marker: None,
     };
     callee
@@ -97,7 +97,7 @@ pub fn check_proof_branches(
         let checker = Checker {
             tcx,
             proof_branch: Some(proof_branch),
-            markers: [None; 2],
+            markers: [None; 3],
             forall_marker,
         };
         for &def_id in tcx.mir_keys(()) {
@@ -113,8 +113,8 @@ pub fn check_proof_branches(
 struct Checker<'tcx> {
     tcx: TyCtxt<'tcx>,
     proof_branch: Option<DefId>,
-    /// The `ghost!` and `choose!` markers, as the crate's definition cache resolves them.
-    markers: [Option<DefId>; 2],
+    /// The `ghost!` (both forms) and `choose!` markers, as the crate's definition cache resolves them.
+    markers: [Option<DefId>; 3],
     /// The marker of `use_lemma!(forall(..))` ([`QuantifiedUse`]).
     forall_marker: Option<DefId>,
 }

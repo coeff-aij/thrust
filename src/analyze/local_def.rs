@@ -2414,6 +2414,26 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // body that the formula names has no function type before the body is analyzed. A
         // formula without `|f: _|` is translated here as before, which fixes the order in which
         // its predicates are numbered.
+        if self.tcx.is_closure_like(formula_def_id.to_def_id()) {
+            // A formula closure has no `fn_sig`: its translation carries its signature.
+            let formula_fn = self
+                .ctx
+                .formula_fn_with_args(formula_def_id, generic_args, self.owner_fn_id)
+                .expect("marker formula closure is not registered");
+            let names = formula_fn
+                .param_idents()
+                .iter()
+                .zip(formula_fn.params())
+                .skip(first_named_param)
+                .filter(|(_, ty)| {
+                    !self.is_fn_param_wrapper(self.lifted_param_ty(formula_def_id, **ty))
+                })
+                .map(|(ident, _)| ident.expect("formula parameters must be named"))
+                .filter(|ident| analyze::annot_fn::entry_value_param_name(*ident).is_none())
+                .map(analyze::annot_fn::lifted_param_source_name)
+                .collect();
+            return Some(names);
+        }
         if !self
             .tcx
             .generics_of(formula_def_id.to_def_id())

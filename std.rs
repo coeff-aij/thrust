@@ -1229,6 +1229,61 @@ mod thrust_models {
         Ghost(std::marker::PhantomData)
     }
 
+    /// The marker of a `ghost!` whose binders leave their types to inference
+    /// (`thrust-macros/src/ghost.rs`, `expand_inferred_binders`): the formula is a
+    /// `#[thrust::formula_fn]` closure in dead code, typed by rustc through `ghost_formula`, and
+    /// `F`, the closure's type, reaches the analyzer as this marker's generic argument.
+    #[doc(hidden)]
+    #[thrust::def::ghost_closure_marker]
+    #[thrust::def::model_operation]
+    #[inline(never)]
+    pub fn __ghost_closure_marker<F, T: ?Sized>(
+        _f: std::marker::PhantomData<F>,
+        _t: std::marker::PhantomData<T>,
+    ) -> Ghost<T> {
+        Ghost(std::marker::PhantomData)
+    }
+
+    /// The helpers a `ghost!` that leaves its binders' types to inference passes its formula
+    /// closure to, in dead code only: `formulaN` takes the closure, a witness of its type, the
+    /// value's type and the types of its `N` binders, which `same_type` takes from the live
+    /// variables, and gives the closure its parameters' models through its `Fn` bound
+    /// (see `closure_contract`).
+    #[doc(hidden)]
+    pub mod ghost_formula {
+        use super::Model;
+        use std::marker::PhantomData;
+
+        #[thrust::ignored]
+        pub fn same_type<A>(_: &PhantomData<A>, _: &A) {}
+
+        macro_rules! ghost_formula_helpers {
+            ($name:ident; $($A:ident),*) => {
+                #[thrust::ignored]
+                pub fn $name<T: ?Sized + Model, $($A: Model,)* F>(
+                    _: &PhantomData<T>,
+                    _: &PhantomData<F>,
+                    $(_: &PhantomData<$A>,)*
+                    _: F,
+                )
+                where
+                    F: Fn(<T as Model>::Ty, $(<$A as Model>::Ty,)*) -> bool,
+                {
+                }
+            };
+        }
+
+        ghost_formula_helpers!(formula0;);
+        ghost_formula_helpers!(formula1; A0);
+        ghost_formula_helpers!(formula2; A0, A1);
+        ghost_formula_helpers!(formula3; A0, A1, A2);
+        ghost_formula_helpers!(formula4; A0, A1, A2, A3);
+        ghost_formula_helpers!(formula5; A0, A1, A2, A3, A4);
+        ghost_formula_helpers!(formula6; A0, A1, A2, A3, A4, A5);
+        ghost_formula_helpers!(formula7; A0, A1, A2, A3, A4, A5, A6);
+        ghost_formula_helpers!(formula8; A0, A1, A2, A3, A4, A5, A6, A7);
+    }
+
     #[doc(hidden)]
     #[thrust::def::choose_marker]
     #[thrust::def::model_operation]

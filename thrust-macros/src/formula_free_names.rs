@@ -82,10 +82,12 @@ pub(crate) fn written_binders(tokens: &[TokenTree], bars: (usize, usize)) -> Vec
         .inputs
         .iter()
         .filter_map(|input| {
-            let syn::Pat::Type(pat_type) = input else {
-                return None;
+            let pat = match input {
+                syn::Pat::Type(pat_type) => &*pat_type.pat,
+                pat @ syn::Pat::Ident(_) => pat,
+                _ => return None,
             };
-            match &*pat_type.pat {
+            match pat {
                 syn::Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
                 syn::Pat::Macro(pat_macro) if is_old(&pat_macro.mac) => pat_macro
                     .mac

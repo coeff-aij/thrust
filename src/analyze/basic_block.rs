@@ -112,6 +112,18 @@ pub fn formula_marker_call<'tcx>(
             .expect("`for` loop ghost formula must be local");
         return Some((FormulaMarker::Ghost, formula_def_id, marker_args));
     }
+    if Some(def_id) == ctx.def_ids().ghost_closure_marker() {
+        // The formula is the closure `F` the marker names, a `#[thrust::formula_fn]` closure of the
+        // body whose generic arguments are those of its type here.
+        let mir_ty::TyKind::Closure(closure_def_id, closure_args) = marker_args.type_at(0).kind()
+        else {
+            panic!("the formula of a `ghost!` that leaves binder types out is a closure");
+        };
+        let closure_def_id = closure_def_id
+            .as_local()
+            .expect("marker formula closure must be local");
+        return Some((FormulaMarker::Ghost, closure_def_id, closure_args));
+    }
     let marker = if Some(def_id) == ctx.def_ids().ghost_marker() {
         FormulaMarker::Ghost
     } else if Some(def_id) == ctx.def_ids().choose_marker() {
@@ -3506,15 +3518,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         formula_fn: &FormulaFn<'tcx>,
         span: rustc_span::Span,
     ) -> IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>> {
-        let sig = self
-            .tcx
-            .fn_sig(formula_fn_def_id)
-            .instantiate(self.tcx, generic_args);
-        let written_sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        // A formula closure has no `fn_sig`; its translation carries the signature.
+        let written_inputs: Vec<mir_ty::Ty<'tcx>> = if self.tcx.is_closure_like(formula_fn_def_id) {
+            formula_fn.params().raw.clone()
+        } else {
+            let sig = self
+                .tcx
+                .fn_sig(formula_fn_def_id)
+                .instantiate(self.tcx, generic_args);
+            self.tcx
+                .instantiate_bound_regions_with_erased(sig)
+                .inputs()
+                .to_vec()
+        };
         formula_fn
             .param_idents()
             .iter()
-            .zip(written_sig.inputs())
+            .zip(&written_inputs)
             .skip(1)
             .map(|(ident, written_input_ty)| {
                 let ident = ident.expect("ghost term parameters must be named");
@@ -3524,7 +3544,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         "{what} refers to `{name}`, which is not a live variable here"
                     ))
                 });
-                self.check_spec_param_ty(what, span, name.name, *written_input_ty, &operand);
+                // rustc gave a formula closure's parameter the variable's own type.
+                if !self.tcx.is_closure_like(formula_fn_def_id) {
+                    self.check_spec_param_ty(what, span, name.name, *written_input_ty, &operand);
+                }
                 self.operand_refined_type(operand)
             })
             .collect()

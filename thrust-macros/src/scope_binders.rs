@@ -139,11 +139,13 @@ impl Scope {
     /// and, when `entry_values`, `old!(x): T` for each `old!(x)` it reads without a binder, `T`
     /// the type of the parameter `x`; these come ahead of the written binders, in the order the
     /// formula reads them. A formula written without a binder list gets one. Tokens that need no
-    /// binder are returned as they are.
+    /// binder are returned as they are. With `infer_types` (`ghost!`), each binder is the bare
+    /// name `x`, whose type rustc takes from the variable (`ghost::expand_inferred_binders`).
     pub fn fill_binders(
         &self,
         tokens: TokenStream,
         entry_values: bool,
+        infer_types: bool,
     ) -> syn::Result<TokenStream> {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         let bars = binder_bars(&tokens);
@@ -162,6 +164,7 @@ impl Scope {
             }
             match self.lookup(&name) {
                 None => {}
+                Some(_) if infer_types => added.push(quote!(#var)),
                 Some(None) => return Err(untyped_error(var)),
                 Some(Some(ty)) => added.push(quote!(#var: #ty)),
             }

@@ -133,6 +133,7 @@ thrust_paths! {
     choose_marker_path = "choose_marker";
     witness_path = "witness";
     ghost_marker_path = "ghost_marker";
+    ghost_closure_marker_path = "ghost_closure_marker";
     fn_param_wrapper_path = "fn_param_wrapper";
     fn_param_at_entry_path = "fn_param_at_entry";
     closure_precondition_path = "closure_precondition";
