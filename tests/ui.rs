@@ -68,6 +68,19 @@ fn main() {
             .skip_files
             .extend(skipped.iter().map(|path| path.display().to_string()));
     }
+    // THRUST_UI_SHARD=<i>/<n> (1-based) runs only the i-th of n parts of the test files, so that
+    // CI can run the parts in parallel jobs; the others count as filtered out.
+    if let Ok(shard) = std::env::var("THRUST_UI_SHARD") {
+        let (index, count) = parse_shard(&shard);
+        let skipped = tests_outside_shard(Path::new("tests/ui"), index, count);
+        println!(
+            "THRUST_UI_SHARD={shard}: skipping the {} tests of the other shards",
+            skipped.len()
+        );
+        config
+            .skip_files
+            .extend(skipped.iter().map(|path| path.display().to_string()));
+    }
     // THRUST_UI_CACHE_DIR=<dir> keeps the sat/unsat verdicts of the tests in <dir>, so that a
     // development run solves only the queries that changed (see the README).
     if let Some(dir) = std::env::var_os("THRUST_UI_CACHE_DIR") {
@@ -138,6 +151,30 @@ fn directory_hash(dir: &Path) -> String {
         }
     }
     format!("{:016x}", hasher.finish())
+}
+
+/// The `(i, n)` of a `THRUST_UI_SHARD` value `<i>/<n>`, with 1 <= i <= n.
+fn parse_shard(value: &str) -> (usize, usize) {
+    let parsed = value
+        .split_once('/')
+        .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)));
+    match parsed {
+        Some((i, n)) if (1..=n).contains(&i) => (i, n),
+        _ => panic!("THRUST_UI_SHARD must be <i>/<n> with 1 <= i <= n, got `{value}`"),
+    }
+}
+
+/// The test files under `dir` that are not in part `index` of `count`: the files are sorted by
+/// path and part `index` holds those whose position is `index - 1` modulo `count`.
+fn tests_outside_shard(dir: &Path, index: usize, count: usize) -> Vec<PathBuf> {
+    let mut tests = tests_where(dir, |_| true);
+    tests.sort();
+    tests
+        .into_iter()
+        .enumerate()
+        .filter(|(position, _)| position % count != index - 1)
+        .map(|(_, path)| path)
+        .collect()
 }
 
 fn env_flag(name: &str) -> bool {

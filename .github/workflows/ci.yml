@@ -67,8 +67,28 @@ jobs:
           ! -path tests/ui/fail/closure_attribute_misuse.rs -print0
           | xargs -0 target/debug/thrust-spec-fmt --check
   # The ui tests that name a CoAR wrapper need the CoAR image built from fptprove, which CI does
-  # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides.
+  # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides. The ui tests are
+  # split over three jobs (THRUST_UI_SHARD) to keep each under the time limit.
   test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-z3
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --test ui
+        env:
+          THRUST_UI_SKIP_COAR: 1
+          THRUST_UI_SHARD: ${{ matrix.shard }}/3
+  # Every test target except ui: list a new tests/*.rs here.
+  test-other:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -78,6 +98,6 @@ jobs:
       - uses: ./.github/actions/setup-z3
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test
-        env:
-          THRUST_UI_SKIP_COAR: 1
+      - run: >-
+          cargo test --lib --doc --test cargo --test inline_predicate --test report
+          --test split --test std_int_specs --test std_transcriptions
