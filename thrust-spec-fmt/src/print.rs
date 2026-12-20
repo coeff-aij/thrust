@@ -79,7 +79,8 @@ use syn::{BinOp, Expr};
 use thrust_spec_syntax::formula;
 
 use crate::comments::Comments;
-use crate::{LineIndex, GROUP_CLOSE, GROUP_OPEN};
+use crate::{GROUP_CLOSE, GROUP_OPEN};
+use thrust_spec_syntax::regions::LineIndex;
 
 type Doc = RcDoc<'static, ()>;
 

@@ -1,9 +1,11 @@
-//! `thrust-spec-fmt [--check] [--debug-check] <file or directory>...`: formats the specifications of the Rust
+//! `thrust-spec-fmt [--check] [--debug-check] [--list-regions] <file or directory>...`: formats the specifications of the Rust
 //! files named and of those under the directories named (see the library's documentation).
 //! With `--check` it changes nothing, names each file that formatting would change, and exits
 //! with status 1 if there is one. A file that does not parse is named and makes the exit status
 //! 1 in either mode; with `--debug-check` each formatted region is
 //! checked and each region kept as written is reported on stderr, which is not an error.
+//! With `--list-regions` it changes nothing and prints, for each file, the regions it would
+//! format.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -11,14 +13,16 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let mut check = false;
     let mut debug_check = false;
+    let mut list_regions = false;
     let mut roots = vec![];
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--check" => check = true,
             "--debug-check" => debug_check = true,
+            "--list-regions" => list_regions = true,
             _ if arg.starts_with('-') => {
                 eprintln!(
-                    "usage: thrust-spec-fmt [--check] [--debug-check] <file or directory>..."
+                    "usage: thrust-spec-fmt [--check] [--debug-check] [--list-regions] <file or directory>..."
                 );
                 return ExitCode::from(2);
             }
@@ -31,7 +35,10 @@ fn main() -> ExitCode {
     }
     let mut clean = true;
     for file in &files {
-        clean &= format_file(file, check, debug_check);
+        clean &= match list_regions {
+            true => list_file_regions(file),
+            false => format_file(file, check, debug_check),
+        };
     }
     if clean {
         ExitCode::SUCCESS
@@ -53,6 +60,24 @@ fn collect_rust_files(path: &Path, out: &mut Vec<PathBuf>) {
     for entry in entries {
         if entry.is_dir() || entry.extension().is_some_and(|ext| ext == "rs") {
             collect_rust_files(&entry, out);
+        }
+    }
+}
+
+/// Prints the regions of `file` that formatting would lay out; whether it parsed.
+fn list_file_regions(file: &Path) -> bool {
+    let src = std::fs::read_to_string(file)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
+    match thrust_spec_fmt::list_regions(&src) {
+        Ok(regions) => {
+            regions
+                .iter()
+                .for_each(|region| println!("{}:{region}", file.display()));
+            true
+        }
+        Err(e) => {
+            eprintln!("{}:{e}", file.display());
+            false
         }
     }
 }
