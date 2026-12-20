@@ -10,7 +10,7 @@
 //! The passes are implication lowering and the rewriting of `==` and `!=` into
 //! logical equality; further passes can be appended in [`expand`].
 
-use proc_macro2::{Group, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Group, TokenStream, TokenTree};
 use quote::{quote, ToTokens};
 use syn::spanned::Spanned as _;
 use syn::visit_mut::VisitMut;
@@ -91,20 +91,20 @@ fn wrap_block_tail(block: &Group) -> TokenStream {
 
 /// Expands `formula!(<tokens>)` into the preprocessed boolean expression.
 pub fn expand(input: TokenStream) -> TokenStream {
-    if let Err(e) = reject_bare_assignment(&input) {
+    if let Err(e) = thrust_spec_syntax::formula::reject_bare_assignment(&input) {
         return e.to_compile_error();
     }
 
     // `==>` is desugared to assignment (the lowest-precedence, right-associative
     // operator) so `syn` reproduces its precedence, then each assignment node is
     // rewritten into a marker call that the analyzer lowers to `chc::Formula::Implies`.
-    let desugared = crate::formula_free_names::arrows_as_assignments(input);
+    let desugared = thrust_spec_syntax::formula::arrows_as_assignments(input);
     let mut expr: syn::Expr = match syn::parse2(desugared) {
         Ok(expr) => expr,
         Err(e) => return e.to_compile_error(),
     };
 
-    // Rewrites each assignment `lhs = rhs` (produced by [`crate::formula_free_names::arrows_as_assignments`] from
+    // Rewrites each assignment `lhs = rhs` (produced by [`thrust_spec_syntax::formula::arrows_as_assignments`] from
     // `lhs ==> rhs`) into `crate::thrust_models::implies(lhs, rhs)`. Visiting
     // post-order means nested implications are rewritten innermost-first, so the
     // right-associative chain `a ==> b ==> c` becomes `implies(a, implies(b, c))`.
@@ -155,34 +155,6 @@ impl VisitMut for EqRewriter {
             crate::thrust_models::log_eq_args(&(#left), &(#right)).#fun()
         );
     }
-}
-
-/// Rejects a bare assignment `=` anywhere in `input`. Desugaring turns `==>` into
-/// `=`, so a genuine `=` would be read as an implication; since assignment is
-/// meaningless in a formula we reject it up front. A genuine `=` is a lone
-/// `Punct('=')` with [`Spacing::Alone`] not preceded by a joint punct, which
-/// excludes the `=`s of `==`, `!=`, `<=`, `>=`, and `==>`.
-fn reject_bare_assignment(input: &TokenStream) -> syn::Result<()> {
-    let mut prev_joint = false;
-    for tt in input.clone() {
-        match tt {
-            TokenTree::Group(g) => {
-                reject_bare_assignment(&g.stream())?;
-                prev_joint = false;
-            }
-            TokenTree::Punct(p) => {
-                if p.as_char() == '=' && p.spacing() == Spacing::Alone && !prev_joint {
-                    return Err(syn::Error::new(
-                        p.span(),
-                        "`=` is not allowed in a formula; use `==` for equality or `==>` for implication",
-                    ));
-                }
-                prev_joint = p.spacing() == Spacing::Joint;
-            }
-            _ => prev_joint = false,
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

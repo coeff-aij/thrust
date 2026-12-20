@@ -13,7 +13,7 @@
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 
-use crate::formula_free_names::{
+use thrust_spec_syntax::formula::{
     binder_bars, formula_free_names, formula_tokens, pattern_names, reads_as_path, written_binders,
 };
 
