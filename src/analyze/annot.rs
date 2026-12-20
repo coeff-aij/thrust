@@ -12,7 +12,9 @@ use crate::rty;
 /// segments: `attr` paths are `thrust::<name>` (attributes), `def` paths are
 /// `thrust::def::<name>` (items of the model, sequence, logic and marker library in std.rs).
 macro_rules! thrust_paths {
-    ($kind:ident; $($(#[$doc:meta])* $fn_name:ident = $segment:literal;)*) => {
+    ($kind:ident, $names:ident; $($(#[$doc:meta])* $fn_name:ident = $segment:literal;)*) => {
+        /// The names of the paths of this kind, the recognised `thrust::` attributes.
+        pub const $names: &[&str] = &[$($segment),*];
         $(
             $(#[$doc])*
             pub fn $fn_name() -> thrust_paths!(@ty $kind) {
@@ -29,7 +31,7 @@ macro_rules! thrust_paths {
 }
 
 thrust_paths! {
-    attr;
+    attr, ATTR_NAMES;
     trusted_path = "trusted";
     sealed_path = "sealed";
     crate_types_only_path = "crate_types_only";
@@ -69,7 +71,7 @@ thrust_paths! {
 }
 
 thrust_paths! {
-    def;
+    def, DEF_NAMES;
     type_invariant_path = "type_invariant";
     model_ty_path = "model_ty";
     int_model_path = "int_model";
@@ -138,6 +140,37 @@ thrust_paths! {
     closure_precondition_path = "closure_precondition";
     closure_postcondition_path = "closure_postcondition";
     closure_hist_inv_path = "closure_hist_inv";
+}
+
+/// The `thrust::` attributes the macros stamp on items for each other, which no `*_path` function
+/// reads.
+const INTERNAL_ATTR_NAMES: &[&str] = &["_outer_context", "_impl_trait_names"];
+
+/// Errors on each attribute `thrust::<name>` that is not one Thrust reads: rustc accepts any name
+/// under a registered tool, so a removed attribute or a typo would be ignored.
+pub fn check_attribute_names(tcx: TyCtxt<'_>) {
+    let known = |path: &[Symbol]| match path.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
+        ["thrust", "def", name] => DEF_NAMES.contains(&name),
+        ["thrust", name] => ATTR_NAMES.contains(&name) || INTERNAL_ATTR_NAMES.contains(&name),
+        _ => false,
+    };
+    for owner in tcx.hir_crate(()).owners.iter() {
+        let Some(owner) = owner.as_owner() else {
+            continue;
+        };
+        for attr in owner.attrs.map.values().flat_map(|attrs| attrs.iter()) {
+            let path = attr.path();
+            if path.first().is_some_and(|s| s.as_str() == "thrust") && !known(&path) {
+                let shown = path
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                tcx.dcx()
+                    .span_err(attr.span(), format!("unrecognized attribute `{shown}`"));
+            }
+        }
+    }
 }
 
 pub fn extract_annot_tokens(attr: Attribute) -> TokenStream {
@@ -252,4 +285,55 @@ pub fn reveal_paths(attr: &Attribute) -> Result<Option<Vec<Vec<Symbol>>>, String
 /// Whether `def_id` carries the attribute at `path` (one of the `*_path` functions above).
 pub fn has_thrust_attr(tcx: TyCtxt<'_>, def_id: DefId, path: &[Symbol]) -> bool {
     tcx.get_attrs_by_path(def_id, path).next().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// [`super::ATTR_NAMES`], [`super::DEF_NAMES`] and [`super::INTERNAL_ATTR_NAMES`] list every
+    /// `thrust::` attribute the sources, `thrust-macros` and `std.rs` write, so a new one cannot be
+    /// forgotten and reported as unrecognized.
+    #[test]
+    fn attribute_names_list_every_attribute_written() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let this_file = root.join("src/analyze/annot.rs");
+        let mut files = vec![root.join("std.rs"), root.join("std_try.rs")];
+        let mut dirs = vec![root.join("src"), root.join("thrust-macros/src")];
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path != this_file {
+                    files.push(path);
+                }
+            }
+        }
+        let known: BTreeSet<String> = super::ATTR_NAMES
+            .iter()
+            .chain(super::INTERNAL_ATTR_NAMES)
+            .map(|n| n.to_string())
+            .chain(super::DEF_NAMES.iter().map(|n| format!("def::{n}")))
+            .collect();
+        let mut missing = BTreeSet::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for marker in ["#[thrust::", "parse_quote!(thrust::"] {
+                for (at, _) in text.match_indices(marker) {
+                    let rest = &text[at + marker.len()..];
+                    let end = rest
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+                        .unwrap_or(rest.len());
+                    let name = &rest[..end];
+                    if !known.contains(name) {
+                        missing.insert(name.to_string());
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "attributes missing from the lists: {missing:?}"
+        );
+    }
 }

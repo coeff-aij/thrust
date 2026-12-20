@@ -22,6 +22,7 @@ extern crate rustc_trait_selection;
 
 // works with MIR
 mod analyze;
+pub use analyze::annot::check_attribute_names;
 pub mod context_inject;
 
 // TODO: remove refine module
