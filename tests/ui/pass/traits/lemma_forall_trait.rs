@@ -3,10 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/traits/lemma_forall_trait.rs`: a trait's lemma used at every value. The
-// trait's lemma has no contract: at the impl's type `X` the use is the impl's lemma, whose
-// contract is what gives `id(k) == k` (`id` is opaque).
+// trait's law is proved by each impl; at `X` the proof is what gives `id(k) == k` (`id` is
+// opaque), and at a type parameter the trait's contract gives it.
 
-use thrust_macros::{lemma, logic};
+use thrust_macros::{law, logic};
 use thrust_models::forall;
 use thrust_models::model::UInt;
 use thrust_models::Model;
@@ -18,9 +18,10 @@ where
     #[logic]
     fn id(n: usize) -> usize;
 
-    // Each impl states and proves what it is at its type.
-    #[lemma]
-    fn id_is_n(n: usize) {}
+    // Each impl proves it.
+    #[law]
+    #[thrust_macros::ensures(Self::id(n) == n)]
+    fn id_is_n(n: usize);
 }
 
 struct X;
@@ -34,9 +35,7 @@ impl Ident for X {
     }
 
     #[thrust::reveal]
-    #[lemma]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(X::id(n) == n)]
+    #[law]
     fn id_is_n(n: usize) {}
 }
 
@@ -47,7 +46,7 @@ fn at_concrete() {
 }
 
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures(forall(|k: UInt| 0 <= k && T::id(k) == k ==> T::id(k) == k))]
+#[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> T::id(k) == k))]
 fn at_param<T: Ident>()
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,

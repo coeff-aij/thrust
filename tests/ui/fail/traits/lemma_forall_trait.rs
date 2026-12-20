@@ -5,7 +5,7 @@
 // The twin of `pass/traits/lemma_forall_trait.rs` without the use at `X`: `id` is opaque, so
 // `id(k) == k` follows only from the impl's lemma.
 
-use thrust_macros::{lemma, logic};
+use thrust_macros::{law, logic};
 use thrust_models::forall;
 use thrust_models::model::UInt;
 use thrust_models::Model;
@@ -17,9 +17,10 @@ where
     #[logic]
     fn id(n: usize) -> usize;
 
-    // Each impl states and proves what it is at its type.
-    #[lemma]
-    fn id_is_n(n: usize) {}
+    // Each impl proves it.
+    #[law]
+    #[thrust_macros::ensures(Self::id(n) == n)]
+    fn id_is_n(n: usize);
 }
 
 struct X;
@@ -33,9 +34,7 @@ impl Ident for X {
     }
 
     #[thrust::reveal]
-    #[lemma]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(X::id(n) == n)]
+    #[law]
     fn id_is_n(n: usize) {}
 }
 
@@ -45,7 +44,7 @@ fn at_concrete() {
 }
 
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures(forall(|k: UInt| 0 <= k && T::id(k) == k ==> T::id(k) == k))]
+#[thrust_macros::ensures(forall(|k: UInt| 0 <= k ==> T::id(k) == k))]
 fn at_param<T: Ident>()
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,
