@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_CHECK_UNCALLED_FNS=1
 // A function without a contract that no other code of the crate names is checked for every
 // argument, as one marked `#[thrust::callable]` is: `guarded` and `count_down`, which calls only
 // itself. A function that code names keeps the precondition its callers establish: `below_ten`,
