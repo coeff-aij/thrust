@@ -25,7 +25,10 @@ pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilde
 pub use debug::DebugInfo;
 pub use passes::{simplify_projections, unbox_formula, unbox_sort};
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
-pub(crate) use visit::{map_formula_terms, walk_atom, walk_clause, walk_term, VisitMut};
+pub(crate) use visit::{
+    map_formula_terms, walk_atom, walk_atom_ref, walk_clause, walk_formula_ref, walk_term,
+    walk_term_ref, Visit, VisitMut,
+};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///
@@ -1331,6 +1334,42 @@ impl<V> Term<V> {
         }
     }
 
+    /// The sorts this term states itself, not those of its subterms, nor
+    /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
+    pub fn sorts(&self) -> Vec<&Sort> {
+        match self {
+            Term::ArrayEmpty(s1, s2) => vec![s1, s2],
+            Term::SeqEmpty(s)
+            | Term::UserDefinedFn(_, s, _)
+            | Term::UserQuantifiedVar(s, _)
+            | Term::ArrayLambda(_, s, _) => vec![s],
+            Term::DatatypeCtor(sort, _, _) => sort.args().iter().collect(),
+            Term::DatatypeSelector(sel, _) => {
+                let Selector { sort, field, .. } = &**sel;
+                let mut sorts: Vec<&Sort> = sort.args().iter().collect();
+                sorts.push(field);
+                sorts
+            }
+            Term::Null
+            | Term::ForallDefault(_)
+            | Term::Var(_)
+            | Term::Bool(_)
+            | Term::Int(_)
+            | Term::String(_)
+            | Term::Box(_)
+            | Term::Mut(..)
+            | Term::BoxCurrent(_)
+            | Term::MutCurrent(_)
+            | Term::MutFinal(_)
+            | Term::App(..)
+            | Term::Tuple(_)
+            | Term::TupleProj(..)
+            | Term::DatatypeDiscr(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. } => Vec::new(),
+        }
+    }
+
     /// The sorts this term states itself, to modify in place: not those of its subterms, nor
     /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
     pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
@@ -1419,77 +1458,33 @@ impl<V> Term<V> {
 
     /// This term and all its subterms, each before its own subterms.
     fn preorder(&self) -> Vec<&Term<V>> {
-        let mut terms = vec![self];
-        for t in self.subterms() {
-            terms.extend(t.preorder());
-        }
-        terms
+        self.collect_in_preorder(Some)
+    }
+
+    /// What `pick` selects of this term and of each of its subterms, in preorder.
+    fn collect_in_preorder<'a, T>(&'a self, pick: fn(&'a Term<V>) -> Option<&'a T>) -> Vec<&'a T> {
+        let mut collect = CollectTerms {
+            pick,
+            found: Vec::new(),
+        };
+        collect.visit_term(self);
+        collect.found
     }
 
     /// The forall functions applied anywhere in this term.
     pub fn forall_fns(&self) -> Vec<&ForallPred> {
-        self.preorder()
-            .into_iter()
-            .filter_map(|t| match t {
-                Term::ForallFn(pred, _) => Some(pred),
-                Term::Null
-                | Term::ForallDefault(..)
-                | Term::Var(..)
-                | Term::Bool(..)
-                | Term::Int(..)
-                | Term::String(..)
-                | Term::Box(..)
-                | Term::Mut(..)
-                | Term::BoxCurrent(..)
-                | Term::MutCurrent(..)
-                | Term::MutFinal(..)
-                | Term::App(..)
-                | Term::ArrayEmpty(..)
-                | Term::SeqEmpty(..)
-                | Term::Tuple(..)
-                | Term::TupleProj(..)
-                | Term::DatatypeCtor(..)
-                | Term::DatatypeDiscr(..)
-                | Term::DatatypeSelector(..)
-                | Term::UserDefinedFn(..)
-                | Term::IntToBitVec { .. }
-                | Term::UserQuantifiedVar(..)
-                | Term::ArrayLambda(..) => None,
-            })
-            .collect()
+        self.collect_in_preorder(|t| match t {
+            Term::ForallFn(pred, _) => Some(pred),
+            _ => None,
+        })
     }
 
     /// The user-defined functions called anywhere in this term.
     fn user_defined_fns(&self) -> Vec<&UserDefinedPred> {
-        self.preorder()
-            .into_iter()
-            .filter_map(|t| match t {
-                Term::UserDefinedFn(symbol, _, _) => Some(symbol),
-                Term::Null
-                | Term::ForallDefault(..)
-                | Term::Var(..)
-                | Term::Bool(..)
-                | Term::Int(..)
-                | Term::String(..)
-                | Term::Box(..)
-                | Term::Mut(..)
-                | Term::BoxCurrent(..)
-                | Term::MutCurrent(..)
-                | Term::MutFinal(..)
-                | Term::App(..)
-                | Term::ArrayEmpty(..)
-                | Term::SeqEmpty(..)
-                | Term::Tuple(..)
-                | Term::TupleProj(..)
-                | Term::DatatypeCtor(..)
-                | Term::DatatypeDiscr(..)
-                | Term::DatatypeSelector(..)
-                | Term::ForallFn(..)
-                | Term::IntToBitVec { .. }
-                | Term::UserQuantifiedVar(..)
-                | Term::ArrayLambda(..) => None,
-            })
-            .collect()
+        self.collect_in_preorder(|t| match t {
+            Term::UserDefinedFn(symbol, _, _) => Some(symbol),
+            _ => None,
+        })
     }
 
     /// The calls to user-defined functions in this term outside `lambda`s, each with the `ite`
@@ -2842,6 +2837,20 @@ impl<V> Formula<V> {
         }
     }
 
+    /// The sorts of the variables this formula binds.
+    pub fn sorts(&self) -> Vec<&Sort> {
+        match self {
+            Formula::Exists(vars, _) | Formula::Forall(vars, _) => {
+                vars.iter().map(|(_, sort)| sort).collect()
+            }
+            Formula::Atom(_)
+            | Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..) => Vec::new(),
+        }
+    }
+
     /// The sorts of the variables this formula binds, to modify in place.
     pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
         match self {
@@ -3564,53 +3573,63 @@ pub struct UserDefinedPredDef {
     pub result_facts: Option<Formula<TermVarIdx>>,
 }
 
+/// What `pick` selects of each term a walk enters, in the order it enters them.
+struct CollectTerms<'a, V, T> {
+    pick: fn(&'a Term<V>) -> Option<&'a T>,
+    found: Vec<&'a T>,
+}
+
+impl<'a, V, T> Visit<'a, V> for CollectTerms<'a, V, T> {
+    fn visit_term(&mut self, term: &'a Term<V>) {
+        self.found.extend((self.pick)(term));
+        walk_term_ref(self, term);
+    }
+}
+
+/// Every atom a walk enters, an atom before the atoms of its guard.
+struct CollectAtoms<'a, V> {
+    found: Vec<&'a Atom<V>>,
+}
+
+impl<'a, V> Visit<'a, V> for CollectAtoms<'a, V> {
+    fn visit_atom(&mut self, atom: &'a Atom<V>) {
+        self.found.push(atom);
+        walk_atom_ref(self, atom);
+    }
+}
+
 /// The forall predicates and functions `atoms` apply, as predicates or in their arguments, and in
 /// their guards, as `user_defined_in` reads them.
 fn forall_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<&'a ForallPred> {
-    atoms
+    atoms_with_guards(atoms)
+        .into_iter()
         .flat_map(|atom| {
             let pred = match &atom.pred {
                 Pred::ForallPred(pred) => Some(pred),
                 _ => None,
             };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| forall_in(guard.iter_atoms()));
             pred.into_iter()
                 .chain(atom.args.iter().flat_map(Term::forall_fns))
-                .chain(in_guard)
-                .collect::<Vec<_>>()
         })
         .collect()
 }
 
 /// `atoms` and the atoms of their guards, recursively.
 fn atoms_with_guards<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<&'a Atom<V>> {
-    atoms
-        .flat_map(|atom| {
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| atoms_with_guards(guard.iter_atoms()));
-            std::iter::once(atom).chain(in_guard).collect::<Vec<_>>()
-        })
-        .collect()
+    let mut collect = CollectAtoms { found: Vec::new() };
+    for atom in atoms {
+        collect.visit_atom(atom);
+    }
+    collect.found
 }
 
 /// The unknowns `atoms` apply, in their guards too.
 fn pred_vars_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<PredVarId> {
-    atoms
-        .flat_map(|atom| {
-            let applied = match atom.pred {
-                Pred::Var(p) => Some(p),
-                _ => None,
-            };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| pred_vars_in(guard.iter_atoms()));
-            applied.into_iter().chain(in_guard).collect::<Vec<_>>()
+    atoms_with_guards(atoms)
+        .into_iter()
+        .filter_map(|atom| match atom.pred {
+            Pred::Var(p) => Some(p),
+            _ => None,
         })
         .collect()
 }
@@ -3619,20 +3638,15 @@ fn pred_vars_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<Pred
 fn user_defined_in<'a, V: 'a>(
     atoms: impl Iterator<Item = &'a Atom<V>>,
 ) -> Vec<&'a UserDefinedPred> {
-    atoms
+    atoms_with_guards(atoms)
+        .into_iter()
         .flat_map(|atom| {
             let pred = match &atom.pred {
                 Pred::UserDefined(pred) => Some(pred),
                 _ => None,
             };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| user_defined_in(guard.iter_atoms()));
             pred.into_iter()
                 .chain(atom.args.iter().flat_map(Term::user_defined_fns))
-                .chain(in_guard)
-                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -4753,39 +4767,26 @@ impl System {
 /// Collects the forall sorts referenced via [`Term::ForallDefault`] in `term`
 /// into `used`.
 fn collect_forall_defaults(term: &Term<TermVarIdx>, used: &mut HashSet<ForallSortIdx>) {
-    match term {
-        Term::ForallDefault(idx) => {
-            used.insert(*idx);
+    ForallDefaults { used }.visit_term(term);
+}
+
+struct ForallDefaults<'u> {
+    used: &'u mut HashSet<ForallSortIdx>,
+}
+
+impl<'a> Visit<'a, TermVarIdx> for ForallDefaults<'_> {
+    fn visit_term(&mut self, term: &'a Term<TermVarIdx>) {
+        if let Term::ForallDefault(idx) = term {
+            self.used.insert(*idx);
         }
-        Term::ArrayLambda(_, s, _) => collect_forall_defaults(&Term::default_for(s), used),
         // An empty array carries no default of its own in the AST: the SMT-LIB2
         // writer synthesises `default_for(elem)` for it at print time, so ask the
-        // same function which defaults that will reference.
-        Term::ArrayEmpty(_, elem) => collect_forall_defaults(&Term::default_for(elem), used),
-        Term::Null
-        | Term::Var(_)
-        | Term::Bool(_)
-        | Term::Int(_)
-        | Term::String(_)
-        | Term::Box(_)
-        | Term::Mut(..)
-        | Term::BoxCurrent(_)
-        | Term::MutCurrent(_)
-        | Term::MutFinal(_)
-        | Term::App(..)
-        | Term::SeqEmpty(_)
-        | Term::Tuple(_)
-        | Term::TupleProj(..)
-        | Term::DatatypeCtor(..)
-        | Term::DatatypeDiscr(..)
-        | Term::DatatypeSelector(..)
-        | Term::UserDefinedFn(..)
-        | Term::ForallFn(..)
-        | Term::IntToBitVec { .. }
-        | Term::UserQuantifiedVar(..) => {}
-    }
-    for t in term.subterms() {
-        collect_forall_defaults(t, used);
+        // same function which defaults that will reference. A lambda does the same
+        // for the sort it states.
+        if let Term::ArrayLambda(_, s, _) | Term::ArrayEmpty(_, s) = term {
+            collect_forall_defaults(&Term::default_for(s), self.used);
+        }
+        walk_term_ref(self, term);
     }
 }
 

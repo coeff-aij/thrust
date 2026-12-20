@@ -449,42 +449,27 @@ fn kill_unestablished(clause: &Clause, alive: &mut Pairs) -> bool {
     killed
 }
 
-fn collect_pred_vars(formula: &Formula, out: &mut HashSet<PredVarId>) {
-    for atom in formula.iter_atoms() {
-        collect_atom_pred_vars(atom, out);
-    }
-}
-
-fn collect_atom_pred_vars(atom: &Atom, out: &mut HashSet<PredVarId>) {
-    if let Pred::Var(p) = atom.pred {
-        out.insert(p);
-    }
-    if let Some(guard) = &atom.guard {
-        collect_pred_vars(guard, out);
-    }
-}
-
 /// Predicate variables that occur somewhere other than as a clause head or a body atom: in a
 /// formula, a guard, the body of a user-defined predicate or a law. The pass leaves them alone,
 /// since it only rewrites heads and body atoms.
 pub(super) fn pred_vars_in_formulas(system: &System) -> HashSet<PredVarId> {
     let mut out = HashSet::new();
     for clause in &system.clauses {
-        collect_pred_vars(&clause.body.formula, &mut out);
+        out.extend(pred_vars_in(clause.body.formula.iter_atoms()));
         for atom in std::iter::once(&clause.head).chain(&clause.body.atoms) {
             if let Some(guard) = &atom.guard {
-                collect_pred_vars(guard, &mut out);
+                out.extend(pred_vars_in(guard.iter_atoms()));
             }
         }
     }
     for def in &system.user_defined_pred_defs {
         if let UserDefinedPredBody::Formula(formula) = &def.body {
-            collect_pred_vars(formula, &mut out);
+            out.extend(pred_vars_in(formula.iter_atoms()));
         }
     }
     for laws in system.laws.values() {
         for law in laws {
-            collect_pred_vars(law, &mut out);
+            out.extend(pred_vars_in(law.iter_atoms()));
         }
     }
     out
