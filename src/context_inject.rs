@@ -29,27 +29,13 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-// Which macros have their formulas rewritten against the host's generics, shared with the
-// expander.
-mod formula_macro_names {
-    include!("../thrust-macros/src/formula_macro_names.rs");
-}
-use formula_macro_names::FORMULA_MACROS;
-const LOOP_INVARIANT_MACROS: &[&str] = &["invariant", "partial_invariant"];
-const HOISTED_MACROS: &[&str] = &["block_contract"];
-// `clause_of_attribute`: which attributes make a closure expression a `closure!`, shared with the
-// expander.
-include!("../thrust-macros/src/closure_clauses.rs");
+use thrust_spec_syntax::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
+use thrust_spec_syntax::names::{has_role, Role};
+
 // Which variables a formula reads without a binder, shared with the expander.
 mod formula_free_names {
     include!("../thrust-macros/src/formula_free_names.rs");
 }
-// Which attributes state a method's contract, shared with the expander.
-mod clause_attr_names {
-    include!("../thrust-macros/src/clause_attr_names.rs");
-}
-/// The attributes of a specification besides those that state a contract.
-const ITEM_SPEC_ATTRS: &[&str] = &["law", "lemma", "predicate", "logic", "variant"];
 
 /// Reads files as rustc does and rewrites the Rust sources.
 pub struct ContextInjectingLoader;
@@ -217,8 +203,8 @@ fn has_context(attrs: &[syn::Attribute]) -> bool {
 /// attributes and so takes only Thrust's paths as written; do not unify the two.
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
     attr.path().segments.last().is_some_and(|segment| {
-        let is = |name: &&str| segment.ident == name;
-        clause_attr_names::CLAUSE_ATTRS.iter().any(is) || ITEM_SPEC_ATTRS.iter().any(is)
+        let name = segment.ident.to_string();
+        has_role(&name, Role::ClauseAttr) || has_role(&name, Role::ItemSpecAttr)
     })
 }
 
@@ -354,8 +340,8 @@ impl Finder<'_> {
 impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         let name = Self::macro_name(mac);
-        let formula = FORMULA_MACROS.contains(&name.as_str());
-        let hoisted = HOISTED_MACROS.contains(&name.as_str());
+        let formula = has_role(&name, Role::FormulaMacro);
+        let hoisted = has_role(&name, Role::BlockContractMacro);
         // The arguments of a lemma use may hold a `ghost!` (`use_lemma!(lemma(ghost!(..), n))`).
         if name == "use_lemma" {
             if let Ok(call) = mac.parse_body::<syn::Expr>() {
@@ -411,9 +397,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             syn::Stmt::Macro(stmt) => Some(&stmt.mac),
             _ => None,
         });
-        if opening
-            .is_some_and(|mac| LOOP_INVARIANT_MACROS.contains(&Self::macro_name(mac).as_str()))
-        {
+        if opening.is_some_and(|mac| has_role(&Self::macro_name(mac), Role::LoopInvariantMacro)) {
             self.found = true;
         }
         syn::visit::visit_expr_for_loop(self, expr);
@@ -424,7 +408,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 /// them, and rustc drops an inert one such as `#[thrust::trusted]` without a word, so
 /// `#[thrust_macros::context]` reads them.
 fn is_attributed_block_contract(attrs: &[syn::Attribute], mac: &syn::Macro) -> bool {
-    !attrs.is_empty() && HOISTED_MACROS.contains(&Finder::macro_name(mac).as_str())
+    !attrs.is_empty() && has_role(&Finder::macro_name(mac), Role::BlockContractMacro)
 }
 
 #[cfg(test)]

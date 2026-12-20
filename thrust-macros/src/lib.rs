@@ -3,9 +3,7 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 
 mod apit;
 mod block_contract;
-mod clause_attr_names;
 mod closure;
-mod closure_clauses;
 mod context;
 mod entry_value;
 mod fn_outer_item;
@@ -14,7 +12,6 @@ mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
 mod formula_free_names;
-mod formula_macro_names;
 mod ghost;
 mod invariant;
 mod lemma;
@@ -316,7 +313,7 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     apit::expand_names(attr, item)
 }
 
-use closure_clauses::own_attribute_name;
+use thrust_spec_syntax::closure_clauses::own_attribute_name;
 
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {

@@ -14,6 +14,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote, ToTokens};
 use syn::visit_mut::VisitMut;
 
+use thrust_spec_syntax::names::{with_role, Role};
+
 use crate::formula_fn_type_lowering::FormulaFnTypeLowering;
 use crate::spec::{generic_params_tokens, generic_turbofish, has_last_segment, take_variant};
 
@@ -60,11 +62,10 @@ fn expand_recursive(mut func: syn::ItemFn, variant: TokenStream2) -> syn::Result
     }
     .visit_block_mut(&mut func.block);
 
-    let contract = func.attrs.iter().filter(|attr| {
-        ["requires", "ensures", "_requires_ensures"]
-            .iter()
-            .any(|name| has_last_segment(attr, name))
-    });
+    let contract = func
+        .attrs
+        .iter()
+        .filter(|attr| with_role(Role::ClauseAttr).any(|name| has_last_segment(attr, name)));
     let generics = generic_params_tokens(&func.sig.generics);
     let turbofish = generic_turbofish(&func.sig.generics);
     let where_clause = &func.sig.generics.where_clause;

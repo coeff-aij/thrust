@@ -12,6 +12,8 @@
 use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use syn::visit_mut::VisitMut;
 
+use thrust_spec_syntax::names::{has_role, Role};
+
 use crate::for_loop::LabelledGhosts;
 
 /// The ghosts of a `for` loop a reference can name.
@@ -121,10 +123,7 @@ pub fn is_formula_macro(path: &syn::Path) -> bool {
         return false;
     };
     let name = segment.ident.to_string();
-    crate::invariant::Marker::of_macro(&name).is_some()
-        || crate::invariant::Marker::statement_of_macro(&name).is_some()
-        || name == "ghost"
-        || name == "choose"
+    name != "closure" && has_role(&name, Role::FormulaMacro)
 }
 
 /// The closure parameters of a formula macro's `tokens`, between the first two `|`, and the

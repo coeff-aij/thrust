@@ -57,9 +57,9 @@ use syn::{
     FnArg,
 };
 
-use crate::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
 use crate::formula_fn_lifting::{self, EnclosingContext, LiftedFormulaFn};
 use crate::FormulaFnTypeLowering;
+use thrust_spec_syntax::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
 
 mod kw {
     syn::custom_keyword!(captures);

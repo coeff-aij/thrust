@@ -38,6 +38,8 @@ use syn::{
     Signature,
 };
 
+use thrust_spec_syntax::names::{has_role, with_role, Role};
+
 use crate::formula_fn_lifting::EnclosingContext;
 use crate::scope_binders::Scope;
 use crate::{fn_outer_item::FnOuterItem, spec::FnItemWithSignature};
@@ -495,8 +497,7 @@ fn take_spec_attrs(attrs: &mut Vec<syn::Attribute>) -> Vec<syn::Attribute> {
 }
 
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    crate::clause_attr_names::CLAUSE_ATTRS
-        .iter()
+    with_role(Role::ClauseAttr)
         .any(|name| crate::block_contract::is_thrust_macro_path(attr.path(), name))
 }
 
@@ -853,7 +854,7 @@ fn unresolved_reference(mac: &syn::Macro) -> Option<crate::loop_label::Reference
 fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
     // TODO: identify the macro precisely
     let name = path.segments.last()?.ident.to_string();
-    if !crate::formula_macro_names::FORMULA_MACROS.contains(&name.as_str()) {
+    if !has_role(&name, Role::FormulaMacro) {
         return None;
     }
     let marker = crate::invariant::Marker::of_macro(&name)
@@ -872,7 +873,7 @@ fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
 #[cfg(test)]
 mod tests {
     use super::{context_carrying_form, is_spec_attr};
-    use crate::formula_macro_names::FORMULA_MACROS;
+    use thrust_spec_syntax::names::{with_role, Role};
 
     fn attr(text: &str) -> syn::Attribute {
         let file: syn::File = syn::parse_str(&format!("{text} fn f() {{}}")).unwrap();
@@ -882,11 +883,11 @@ mod tests {
         item.attrs[0].clone()
     }
 
-    /// The driver's loader (`src/context_inject.rs`) decides by `FORMULA_MACROS` whether a function
-    /// needs `context`, so it must name exactly the macros `context` rewrites.
+    /// The driver's loader (`src/context_inject.rs`) decides by `Role::FormulaMacro` whether a
+    /// function needs `context`, so it must name exactly the macros `context` rewrites.
     #[test]
     fn formula_macro_names_are_the_ones_context_rewrites() {
-        for name in FORMULA_MACROS {
+        for name in with_role(Role::FormulaMacro) {
             let path: syn::Path = syn::parse_str(name).unwrap();
             assert!(context_carrying_form(&path).is_some(), "{name}");
         }
