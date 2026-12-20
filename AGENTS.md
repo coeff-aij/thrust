@@ -44,10 +44,12 @@ and should be rewritten if possible.
 
 ## Matches over `Term`, `Formula` and `Sort`
 
-List every variant, with no catch-all arm, only in a match whose job is to handle each node, where
-a new variant needs a decision (the one-level child primitives, visit walks, rewrites that rebuild a
-node, printers); a match that asks about one or a few shapes ends in a catch-all whose default
-(`None`, `false`, unchanged, the generic branch) is evidently right.
+A match whose job is to handle each node lists every variant, with no catch-all arm, so that a new
+variant needs a decision there: the one-level child primitives, visit walks, rewrites that rebuild a
+node, printers of a whole node, and the code that splits a sort into columns or declares the
+datatypes a sort needs. A match that asks about one or a few shapes, such as whether a node needs
+parentheses, ends in a catch-all whose default (`None`, `false`, unchanged, the generic branch) is
+evidently right.
 
 ## Panics on unsupported input
 
