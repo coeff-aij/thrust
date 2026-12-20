@@ -16,6 +16,9 @@ use super::{Atom, Body, Clause, Formula, Sort, Term, TermVarIdx};
 /// The lifetime `'a` is that of the constraint, as in syn's `Visit<'ast>`, so that a walk can
 /// keep references into it. A walk that stops early, or that carries state down the tree (the
 /// polarity of [`Formula::atoms_with_polarity`]), is better written by hand than as a visitor.
+///
+/// A method a walk overrides descends into the node's children only by calling the matching
+/// `walk_*_ref`; without it the walk does not enter them.
 pub(crate) trait Visit<'a, V> {
     fn visit_formula(&mut self, formula: &'a Formula<V>) {
         walk_formula_ref(self, formula);

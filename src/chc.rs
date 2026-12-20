@@ -1473,17 +1473,23 @@ impl<V> Term<V> {
 
     /// The forall functions applied anywhere in this term.
     pub fn forall_fns(&self) -> Vec<&ForallPred> {
-        self.collect_in_preorder(|t| match t {
-            Term::ForallFn(pred, _) => Some(pred),
-            _ => None,
+        self.collect_in_preorder(|t| {
+            if let Term::ForallFn(pred, _) = t {
+                Some(pred)
+            } else {
+                None
+            }
         })
     }
 
     /// The user-defined functions called anywhere in this term.
     fn user_defined_fns(&self) -> Vec<&UserDefinedPred> {
-        self.collect_in_preorder(|t| match t {
-            Term::UserDefinedFn(symbol, _, _) => Some(symbol),
-            _ => None,
+        self.collect_in_preorder(|t| {
+            if let Term::UserDefinedFn(symbol, _, _) = t {
+                Some(symbol)
+            } else {
+                None
+            }
         })
     }
 
@@ -4770,6 +4776,7 @@ fn collect_forall_defaults(term: &Term<TermVarIdx>, used: &mut HashSet<ForallSor
     ForallDefaults { used }.visit_term(term);
 }
 
+/// The walk of [`collect_forall_defaults`]: the forall sorts a term's defaults name.
 struct ForallDefaults<'u> {
     used: &'u mut HashSet<ForallSortIdx>,
 }

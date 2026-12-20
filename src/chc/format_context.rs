@@ -145,7 +145,6 @@ pub struct FormatContext {
 
 /// Collects the sorts of the terms a walk enters, those the writer reads from them at print time
 /// included, and of the variables a formula binds.
-// FIXME: this is obviously ineffective and should be replaced
 struct SortsOf<'s> {
     var_sorts: &'s IndexVec<chc::TermVarIdx, chc::Sort>,
     sorts: &'s mut BTreeSet<chc::Sort>,
@@ -163,6 +162,8 @@ impl<'a> Visit<'a, chc::TermVarIdx> for SortsOf<'_> {
         self.sorts.insert(t.sort(|v| self.var_sorts[*v].clone()));
         // The writer synthesises `default_for(elem)` for an empty array at print time, so the
         // sorts that term mentions have to be declared even though no clause spells it out.
+        // `default_for(elem)` is a temporary, not part of the constraint the walk borrows for
+        // `'a`, so its sorts are collected by a walk of its own.
         if let chc::Term::ArrayEmpty(_, elem) = t {
             term_sorts(self.var_sorts, &chc::Term::default_for(elem), self.sorts);
         }
@@ -173,6 +174,7 @@ impl<'a> Visit<'a, chc::TermVarIdx> for SortsOf<'_> {
     }
 }
 
+// FIXME: this is obviously ineffective and should be replaced
 fn term_sorts(
     var_sorts: &IndexVec<chc::TermVarIdx, chc::Sort>,
     t: &chc::Term,
