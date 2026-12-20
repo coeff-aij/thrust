@@ -34,12 +34,12 @@ fn absent(x: usize, s: &[usize], k: usize) {
 #[thrust_macros::variant(k)]
 #[requires(k <= s.len() && distinct(s, k))]
 #[ensures(occ(x, s, k) <= 0)]
-fn l4(x: usize, s: &[usize], k: usize) {
+fn distinct_at_most_once(x: usize, s: &[usize], k: usize) {
     if k > 0 {
         if s[k - 1] == x {
             absent(x, s, k - 1);
         } else {
-            l4(x, s, k - 1);
+            distinct_at_most_once(x, s, k - 1);
         }
     }
 }

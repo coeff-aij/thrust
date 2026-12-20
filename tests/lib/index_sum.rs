@@ -46,9 +46,9 @@ pub fn index_sum_of<S: IndexSeq>(s: S, k: USize, x: USize) -> Int {
 #[ensures(
     index_sum_below::<S>(s, k, b + 1) == index_sum_below::<S>(s, k, b) + index_sum_of::<S>(s, k, b)
 )]
-pub fn index_sum_l3<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
+pub fn index_sum_below_succ<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
-        index_sum_l3(s, k - 1, b);
+        index_sum_below_succ(s, k - 1, b);
     }
 }
 
@@ -70,9 +70,9 @@ pub fn index_sum_of_once<S: IndexSeq>(s: Ghost<S>, k: usize, x: usize) {
 #[thrust_macros::variant(k)]
 #[requires(b == 0)]
 #[ensures(index_sum_below::<S>(s, k, b) == 0)]
-pub fn index_sum_l0<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
+pub fn index_sum_below_zero<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
-        index_sum_l0(s, k - 1, b);
+        index_sum_below_zero(s, k - 1, b);
     }
 }
 
@@ -97,11 +97,11 @@ pub fn index_sum_all_below<S: IndexSeq>(s: Ghost<S>, m: Ghost<Seq<USize>>, k: us
 pub fn permutation_sum_below<S: IndexSeq>(s: Ghost<S>, r: Ghost<Seq<USize>>, n: usize, b: usize) {
     if b > 0 {
         permutation_sum_below(s, r, n, b - 1);
-        index_sum_l3(s, n, b - 1);
+        index_sum_below_succ(s, n, b - 1);
         occurs_once(s, n, b - 1);
         index_sum_of_once(s, n, b - 1);
     } else {
-        index_sum_l0(s, n, b);
+        index_sum_below_zero(s, n, b);
     }
 }
 

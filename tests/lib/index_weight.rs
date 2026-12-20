@@ -8,7 +8,7 @@ use crate::thrust_models;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Ghost};
 
-use super::index_count::{distinct, l4_all, occ};
+use super::index_count::{distinct, distinct_all_at_most_once, occ};
 use super::{IndexSeq, USize};
 
 /// The sum of the first `k` entries of `ts`.
@@ -51,13 +51,13 @@ pub fn weight_of<S: IndexSeq>(ts: Seq<Int>, s: S, k: USize, x: USize) -> Int {
     }
 }
 
-/// The weighted L3: a bound one higher adds the weight of the entries at the bound.
+/// The weighted `count_below_succ`: a bound one higher adds the weight of the entries at the bound.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(weight_below::<S>(ts, s, k, b + 1) == weight_below::<S>(ts, s, k, b) + weight_of::<S>(ts, s, k, b))]
-pub fn weight_l3<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usize) {
+pub fn weight_below_succ<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
-        weight_l3(ts, s, k - 1, b);
+        weight_below_succ(ts, s, k - 1, b);
     }
 }
 
@@ -81,13 +81,13 @@ pub fn weight_of_le<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, x: 
 #[thrust_macros::variant(k)]
 #[requires(b == 0)]
 #[ensures(weight_below::<S>(ts, s, k, b) == 0)]
-pub fn weight_l0<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usize) {
+pub fn weight_below_zero<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
-        weight_l0(ts, s, k - 1, b);
+        weight_below_zero(ts, s, k - 1, b);
     }
 }
 
-/// The weighted L5 for two lists: when every index below `b` occurs at most once in the first `k1`
+/// The weighted `pigeonhole_count_below` for two lists: when every index below `b` occurs at most once in the first `k1`
 /// entries of `s1` and the first `k2` of `s2` together, their entries below `b` weigh at most the
 /// first `b` entries of `ts`, none of which is negative.
 #[lemma]
@@ -95,7 +95,7 @@ pub fn weight_l0<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize, b: usi
 #[requires(forall(|x: USize| x < b ==> occ::<S>(x, s1, k1) + occ::<S>(x, s2, k2) <= 1))]
 #[requires(forall(|x: Int| 0 <= x && x < b ==> 0 <= (ts)[x]))]
 #[ensures(weight_below::<S>(ts, s1, k1, b) + weight_below::<S>(ts, s2, k2, b) <= weight_first(ts, b))]
-pub fn weight_l5<S: IndexSeq>(
+pub fn pigeonhole_weight_below<S: IndexSeq>(
     ts: Ghost<Seq<Int>>,
     s1: Ghost<S>,
     k1: usize,
@@ -104,14 +104,14 @@ pub fn weight_l5<S: IndexSeq>(
     b: usize,
 ) {
     if b > 0 {
-        weight_l5(ts, s1, k1, s2, k2, b - 1);
-        weight_l3(ts, s1, k1, b - 1);
-        weight_l3(ts, s2, k2, b - 1);
+        pigeonhole_weight_below(ts, s1, k1, s2, k2, b - 1);
+        weight_below_succ(ts, s1, k1, b - 1);
+        weight_below_succ(ts, s2, k2, b - 1);
         weight_of_le(ts, s1, k1, b - 1);
         weight_of_le(ts, s2, k2, b - 1);
     } else {
-        weight_l0(ts, s1, k1, b);
-        weight_l0(ts, s2, k2, b);
+        weight_below_zero(ts, s1, k1, b);
+        weight_below_zero(ts, s2, k2, b);
     }
 }
 
@@ -143,7 +143,7 @@ pub fn weight_at_le<S: IndexSeq>(
     k2: usize,
     n: usize,
 ) {
-    weight_l5(ts, s1, k1, s2, k2, n);
+    pigeonhole_weight_below(ts, s1, k1, s2, k2, n);
     weight_all_below(ts, s1, k1, n);
     weight_all_below(ts, s2, k2, n);
 }
@@ -168,6 +168,6 @@ pub fn weight_at_nonneg<S: IndexSeq>(ts: Ghost<Seq<Int>>, s: Ghost<S>, k: usize,
 #[requires(forall(|x: Int| 0 <= x && x < n ==> 0 <= (ts)[x]))]
 #[ensures(weight_at::<S>(ts, s, k) <= weight_first(ts, n))]
 pub fn weight_at_le_distinct<S: IndexSeq>(s: Ghost<S>, ts: Ghost<Seq<Int>>, k: usize, n: usize) {
-    l4_all(s, k);
+    distinct_all_at_most_once(s, k);
     weight_at_le(ts, s, k, s, 0, n);
 }

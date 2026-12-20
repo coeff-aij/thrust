@@ -37,7 +37,7 @@ pub fn weight_at_common_prefix<I: Idx + Model>(ts: Ghost<Seq<Int>>, old: Ghost<I
 #[requires(forall(|x: Int| 0 <= x && x < n ==> 0 <= ts[x]))]
 #[ensures(weight_at::<IndexVec<u32, I>>(ts, s, k) <= weight_first(ts, n))]
 pub fn weight_at_le_repeated<I: Idx + Model>(ts: Ghost<Seq<Int>>, s: Ghost<IndexVec<u32, I>>, k: usize, n: usize) {
-    weight_l5(ts, s, k, s, 0, n);
+    pigeonhole_weight_below(ts, s, k, s, 0, n);
     weight_all_below(ts, s, k, n);
 }
 
