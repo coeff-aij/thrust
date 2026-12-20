@@ -79,6 +79,6 @@ jobs:
       - uses: ./.github/actions/setup-z3
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test
+      - run: cargo test --release
         env:
           THRUST_UI_SKIP_COAR: 1
