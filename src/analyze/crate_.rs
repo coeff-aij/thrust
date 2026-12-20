@@ -10,8 +10,6 @@ use crate::analyze;
 use crate::analyze::selection::ItemPath;
 use crate::chc;
 use crate::chc::debug;
-use crate::pretty::PrettyDisplayExt as _;
-use crate::rty;
 use crate::rty::ClauseBuilderExt as _;
 
 /// An implementation of local crate analysis.
@@ -276,6 +274,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let has_constrained_type_param = !self.constrained_type_params(local_def_id).is_empty();
         let has_const_param = self.has_const_param(local_def_id);
         let is_law_impl = self.is_law_impl(local_def_id);
+        let takes_trait_contract = self.takes_written_trait_contract(local_def_id);
         let outside_selection = self.is_outside_selection(local_def_id);
         let per_instance_requested = self.ctx.per_instance_generics();
         let mut analyzer = self.ctx.local_def_analyzer(local_def_id);
@@ -288,12 +287,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let per_instance_too =
             per_instance && !per_instance_generics_requested() && !is_extracted_block;
 
-        // An impl's definition of a trait law has the law's contract, when the law has one. The
-        // injected std.rs is checked where it is compiled on its own: building the contract here
+        // An impl's method has the contract of the trait method it implements, when the trait
+        // writes one, as an impl's definition of a trait law does. The injected std.rs is checked
+        // where it is compiled on its own: building the contract here
         // would add its types to every crate's query.
         if analyzer.is_annotated_as_trusted() {
             let is_checked = analyzer.is_fully_annotated()
-                || (is_law_impl
+                || (takes_trait_contract
                     && (analyzer.is_injected_std() || !analyzer.expected_ty().has_pred_var()));
             if !is_checked {
                 self.tcx
@@ -301,7 +301,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .struct_span_fatal(
                         self.tcx.def_span(local_def_id),
                         format!(
-                            "`#[thrust::trusted]` needs both `requires` and `ensures` (or `#[thrust::callable]`), or the contract of the trait law it defines, on `{}`",
+                            "`#[thrust::trusted]` needs both `requires` and `ensures` (or `#[thrust::callable]`), or the contract of the trait method it implements, on `{}`",
                             self.tcx.def_path_str(local_def_id)
                         ),
                     )
@@ -605,69 +605,24 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// Checks that the contract written on a method of a local trait impl refines the trait's
-    /// contract of that method at the impl, as Creusot does for each method of an impl
-    /// (`translation/traits.rs`, `translate_impl`): under the trait's precondition the impl's
-    /// holds, and the impl's postcondition implies the trait's. The trait's contract is the one
-    /// a call through a type parameter bounded by the trait uses: an extern spec of a std trait's
-    /// method, which may hold only under a bound of its own (`I: IteratorSpec` of
-    /// `Iterator::next`), or a local trait's. A method without a contract of its own takes the
-    /// trait's (`local_def::Analyzer::expected_ty`), so its body is checked against it directly.
-    fn check_impl_refinements(&mut self) {
+    /// Stops at a method of a local impl of a std trait that has a contract of its own while the
+    /// std spec of the trait method covers the impl (`Iterator::next`'s under `I: IteratorSpec`):
+    /// the contract is written on one of them ([`analyze::second_contract_error`]). A local
+    /// trait's is stopped where the contract is looked up
+    /// (`local_def::Analyzer::reject_second_contract`).
+    fn check_std_trait_impl_contracts(&self) {
         for def_id in self.ctx.impl_methods_with_own_contract() {
-            if self
-                .selection
-                .as_ref()
-                .is_some_and(|selection| !selection.contains(self.tcx, def_id))
-            {
-                continue;
-            }
-            // A trait contract inferred from the default body is not one the impl refines.
-            let trait_item = self.tcx.associated_item(def_id).trait_item_def_id;
-            if trait_item.is_some_and(|item| !self.ctx.trait_method_contract_written(item)) {
-                continue;
-            }
-            let impl_ty = self.ctx.concrete_def_ty(def_id).cloned();
-            let Some(trait_ty) = self
-                .ctx
-                .local_def_analyzer(def_id.expect_local())
-                .trait_item_ty()
-            else {
+            let Some(trait_item) = self.tcx.associated_item(def_id).trait_item_def_id else {
                 continue;
             };
-            // A trusted method of a generic impl is deferred, with no type registered.
-            let impl_ty = impl_ty.unwrap_or_else(|| {
-                let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, def_id);
-                self.ctx
-                    .def_ty_with_args(def_id, identity, def_id)
-                    .unwrap_or_else(|| self.unsupported_narrower_own_contract(def_id))
-            });
-            tracing::info!(
-                ?def_id,
-                impl_ty = %impl_ty.display(),
-                trait_ty = %trait_ty.display(),
-                "impl refinement"
-            );
-            let clauses = crate::rty::relate_refining_function_type(
-                impl_ty.ty.as_function().unwrap(),
-                trait_ty.ty.as_function().unwrap(),
-                Some(&self.ctx.enum_defs),
-            );
-            self.ctx.extend_clauses(clauses);
+            let in_selection = self
+                .selection
+                .as_ref()
+                .is_none_or(|selection| selection.contains(self.tcx, def_id));
+            if !trait_item.is_local() && in_selection && self.ctx.trait_spec_covers_impl(def_id) {
+                analyze::second_contract_error(self.tcx, def_id, trait_item);
+            }
         }
-    }
-
-    /// Stops on an impl method whose own contract, an extern spec at fixed arguments, covers
-    /// only some instances of its type parameters while the trait's contract covers them all
-    /// (`Iterator::collect`'s at every `B: FromIteratorSpec`): Creusot checks an impl method's
-    /// contract against its trait's once, over its type parameters, which such a contract is not.
-    fn unsupported_narrower_own_contract(&self, def_id: DefId) -> ! {
-        self.tcx.dcx().fatal(format!(
-            "the contract of `{}` covers only some of its instances, while the contract of the \
-             trait method it implements covers them all; write it over the method's type \
-             parameters",
-            self.tcx.def_path_str(def_id),
-        ))
     }
 
     /// Whether `local_def_id` is an impl's definition of a `#[thrust::law]` of its trait.
@@ -678,6 +633,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .is_some_and(|trait_item| {
                 analyze::annot::has_thrust_attr(self.tcx, trait_item, &analyze::annot::law_path())
             })
+    }
+
+    /// Whether `local_def_id` is an impl's method of a trait method whose contract is written.
+    fn takes_written_trait_contract(&self, local_def_id: LocalDefId) -> bool {
+        self.tcx
+            .opt_associated_item(local_def_id.to_def_id())
+            .and_then(|item| item.trait_item_def_id)
+            .is_some_and(|trait_item| self.ctx.trait_method_contract_written(trait_item))
     }
 
     /// Whether `local_def_id` is a `#[thrust::law]` declared in a local trait.
@@ -1182,7 +1145,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.report_unmatched_selection();
         self.refine_local_defs();
         self.ctx.record_trait_spec_premises();
-        self.check_impl_refinements();
+        self.check_std_trait_impl_contracts();
         analyze::lemma::check_proof_branches(self.tcx, proof_branch, forall_marker, |def_id| {
             !self.skip_analysis.contains(&def_id)
         });
@@ -1495,36 +1458,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         let mut fixed = HashSet::new();
         for (callee, from) in &entries.items {
-            // A method entered through a vtable runs on the value the trait object packs, whose
-            // invariant the packing required.
-            let through_vtable = matches!(from.def, mir_ty::InstanceKind::Virtual(..));
-            if !fixed.insert((*callee, through_vtable)) {
+            if !fixed.insert(*callee) {
                 continue;
             }
             self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
             self.stop_unanalyzed_closure_arg(*callee, *from);
-            // A call through the trait object takes the trait's contract, which states nothing
-            // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted
-            // one). The method refines it, so a `requires` of its own must hold of every
-            // argument as well.
-            let fn_ty = if through_vtable {
-                self.ctx.entered_fn_ty(*callee)
-            } else {
-                self.ctx.entered_inferred_fn_ty(*callee)
-            };
-            let Some(fn_ty) = fn_ty else {
+            let Some(fn_ty) = self.ctx.entered_inferred_fn_ty(*callee) else {
                 continue;
             };
             tracing::debug!(%callee, %from, "entered from code Thrust does not analyze");
-            let receiver = through_vtable
-                .then(|| self.ctx.receiver_invariant(*callee))
-                .flatten()
-                .map(|receiver| {
-                    let receiver_idx = rty::FunctionParamIdx::from_usize(0);
-                    (receiver_idx, receiver.map_free_var(|var| match var {}))
-                });
-            let assumed: Vec<_> = receiver.into_iter().collect();
-            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, &assumed);
+            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, &[]);
             self.ctx.extend_clauses(clauses);
         }
     }

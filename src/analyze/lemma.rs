@@ -479,6 +479,14 @@ impl<'tcx> Checker<'tcx> {
                 return;
             }
         };
+        if self.is_law_at_type_param(quantified.lemma, quantified.generic_args) {
+            calls.laws.push(Call {
+                def_id: quantified.lemma,
+                args: quantified.generic_args,
+                span,
+            });
+            return;
+        }
         let Some((def_id, args)) =
             self.resolve_trait_lemma(lemma, quantified.lemma, quantified.generic_args, span)
         else {
@@ -1008,12 +1016,14 @@ pub fn quantified_use<'tcx>(
             "`use_lemma!(forall(..))` calls a lemma named by its path".to_owned(),
         ));
     };
-    if !analyze::annot::has_thrust_attr(tcx, lemma, &analyze::annot::lemma_path()) {
+    if !analyze::annot::has_thrust_attr(tcx, lemma, &analyze::annot::lemma_path())
+        && !analyze::annot::has_thrust_attr(tcx, lemma, &analyze::annot::law_path())
+    {
         return Err((
             func.span,
             format!(
                 "`use_lemma!(forall(..))` uses a lemma, and `{}` is not one: declare it with \
-                 `#[thrust_macros::lemma]`",
+                 `#[thrust_macros::lemma]` or `#[thrust_macros::law]`",
                 tcx.def_path_str(lemma)
             ),
         ));

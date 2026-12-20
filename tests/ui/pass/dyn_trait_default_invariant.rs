@@ -4,11 +4,11 @@
 
 // A default body in the vtable of a type with an invariant is analyzed at that type, so its
 // contract there ensures the invariant of `&mut self`'s final value, which later calls through
-// the trait object assume. `get`, which the trait gives no contract, can be called through the
-// trait object only by code Thrust does not analyze, under the invariant, and changes nothing.
+// the trait object assume. `get` is callable and changes nothing.
 use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
+    #[thrust::callable]
     fn get(&self) -> u32;
 
     #[ensures(true)]

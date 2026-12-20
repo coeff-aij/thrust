@@ -10,17 +10,12 @@
 // are the conjuncts of `layout_pre` the closures and the items read rely on: the niche of every
 // field is well formed (`available` asserts its size), and so is the scalar of every scalar
 // field (`scalar_pair` requires it).
-//
-// The filter's items are used as indices into `offsets` and as fields whose scalars are paired,
-// so `Filter::next` states, besides the trait's contract, that the item it returns is the last
-// one the inner iterator produced in that call. thrust/iter.rs's `Filter::produces` states only
-// the count.
 
 use thrust_macros::{context, lemma, predicate};
 use thrust_models::{FnParam, Model};
 use thrust_models::implies;
 use std::ops::Deref;
-use thrust_models::model::{Closure, Int, Mut, Seq, UInt};
+use thrust_models::model::{Array, Closure, Int, Mut, Seq, UInt};
 use thrust_models::{exists, forall, Ghost};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -376,7 +371,7 @@ where
     fn produces_refl(a: &Self) {}
 }
 
-// thrust/iter.rs's `Filter`, with `next`'s contract of its own.
+// thrust/iter.rs's `Filter`.
 struct Filter<I, P> {
     iter: I,
     predicate: P,
@@ -400,6 +395,7 @@ where
         Filter { iter, predicate }
     }
 
+    // The closure's precondition holds on every item `iter` can yield, after any number of others.
     #[predicate]
     fn pre_all(iter: I, func: P) -> bool {
         forall(|s: Seq<<I::Item as Model>::Ty>|
@@ -408,6 +404,7 @@ where
                     !I::produces(iter, s.push(e), i) || thrust_macros::pre!(func(&e)))))
     }
 
+    // Creusot's `reinitialize`: after completion, the precondition holds again.
     #[predicate]
     fn reinitialize() -> bool {
         forall(|cur: <I as Model>::Ty|
@@ -418,29 +415,106 @@ where
                 )))
     }
 
+    // The precondition holds of `Self`'s state.
     #[predicate]
     fn pre_ok(a: Self) -> bool {
         Self::pre_all(a.0, a.1)
     }
 
+    // `b` follows `a` by yielding `x`, and the closure is the same.
     #[predicate]
     fn stepped(a: Self, x: I::Item, b: Self) -> bool {
         Self::pre_ok(a) && I::produces(a.0, Seq::singleton(x), b.0) && a.1 == b.1
     }
 
+    // `pre_all` moves along one yielded item; the lemma proves it apart from the loop that uses it.
     #[thrust_macros::requires(Self::stepped(a, x, b))]
     #[thrust_macros::ensures(Self::pre_ok(b))]
     fn pre_all_step(a: Ghost<Self>, x: Ghost<I::Item>, b: Ghost<Self>) {}
 
+    // The closure answers `r` on the `k`-th item of `s`.
     #[predicate]
-    fn produces_at(s0: Self, visited: Vec<I::Item>, o: Self, s: Seq<<I::Item as Model>::Ty>) -> bool {
-        s0.1 == o.1 && I::produces(s0.0, s, o.0) && visited.len() <= s.len()
+    fn answers(func: Closure<P>, s: Seq<<I::Item as Model>::Ty>, k: Int, r: bool) -> bool {
+        thrust_macros::post!(func(&s[k]), r)
     }
 
+    // `produces` with the inner iterator's items `s` and Creusot's index map `f` given: the items
+    // yielded are those of `s` at the increasing positions `f`, so no more than `s` (stated, as an
+    // increasing map gives it only by induction), and the closure answered `true` on the items at
+    // those positions and `false` on the others. The last item yielded is the last of `s`, and no
+    // item yielded means none consumed: the items the closure rejected after the last one yielded
+    // are consumed by the `next` that completes, so `produces` composes.
+    #[predicate]
+    fn produces_at(s0: Self, visited: Vec<I::Item>, o: Self, s: Seq<<I::Item as Model>::Ty>, f: Array<Int, Int>) -> bool {
+        s0.1 == o.1
+        && I::produces(s0.0, s, o.0)
+        && visited.len() <= s.len()
+        && forall(|i: Int|
+            implies(
+                0 <= i && i < visited.len(),
+                0 <= f[i] && f[i] < s.len() && visited[i] == s[f[i]]
+            ))
+        && forall(|i: Int, j: Int| implies(0 <= i && i < j && j < visited.len(), f[i] < f[j]))
+        && implies(visited.len() == 0, s.len() == 0)
+        && implies(0 < visited.len(), f[visited.len() - 1] == s.len() - 1)
+        && forall(|k: Int|
+            implies(
+                0 <= k && k < s.len(),
+                implies(
+                    exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k),
+                    Self::answers(s0.1, s, k, true)
+                )
+                && (exists(|j: Int| 0 <= j && j < visited.len() && f[j] == k)
+                    || Self::answers(s0.1, s, k, false))
+            ))
+    }
+
+    // `next`'s step, with the witnesses of `produces` named: the inner items are those the closure
+    // rejected followed by `x`, which it accepted, and the index map sends the one item yielded
+    // to `x`'s position.
+    #[thrust_macros::requires(
+        a.1 == b.1
+        && I::produces(a.0, skipped, mid.0)
+        && I::produces(mid.0, Seq::singleton(x), b.0)
+        && forall(|k: Int| 0 <= k && k < skipped.len() ==> Self::answers(a.1, skipped, k, false))
+        && forall(|p: Int|
+            p == skipped.len() ==> Self::answers(a.1, skipped.concat(Seq::singleton(x)), p, true))
+    )]
+    #[thrust_macros::ensures(forall(|p: Int|
+        p == skipped.len()
+        ==> Self::produces_at(
+            a,
+            Seq::singleton(x),
+            b,
+            skipped.concat(Seq::singleton(x)),
+            Array::<Int, Int>::from_fn(|i: Int| p)
+        )))]
+    #[lemma]
+    fn next_at(
+        a: Ghost<Self>,
+        skipped: Ghost<Seq<<I::Item as Model>::Ty>>,
+        mid: Ghost<Self>,
+        x: Ghost<I::Item>,
+        b: Ghost<Self>,
+    ) {
+    }
+
+    // `produces_at` of the joined witnesses: the inner items concatenated and the index maps
+    // joined, the second shifted past the first's inner items (Creusot's `Mapping`, here
+    // `Array::from_fn`).
     #[thrust_macros::ensures(forall(|sab: Seq<<I::Item as Model>::Ty>|
         forall(|sbc: Seq<<I::Item as Model>::Ty>|
-            Self::produces_at(a, ab, b, sab) && Self::produces_at(b, bc, c, sbc)
-            ==> Self::produces_at(a, ab.concat(bc), c, sab.concat(sbc)))))]
+            forall(|fab: Array<Int, Int>|
+                forall(|fbc: Array<Int, Int>|
+                    Self::produces_at(a, ab, b, sab, fab) && Self::produces_at(b, bc, c, sbc, fbc)
+                    ==> Self::produces_at(
+                        a,
+                        ab.concat(bc),
+                        c,
+                        sab.concat(sbc),
+                        Array::<Int, Int>::from_fn(|i: Int|
+                            if i < ab.len() { fab[i] } else { fbc[i - ab.len()] + sab.len() })
+                    ))))))]
     #[lemma]
     fn produces_trans_at(
         a: Ghost<Self>,
@@ -460,32 +534,29 @@ where
 {
     type Item = I::Item;
 
-    // The trait's contract, and the item returned is the last the inner iterator produced.
-    #[thrust_macros::requires(<Self as IteratorSpec>::inv(*self))]
-    #[thrust_macros::ensures(
-        <Self as IteratorSpec>::inv(!self)
-        && (result == None ==> <Self as IteratorSpec>::completed(self))
-        && forall(|x: <I::Item as Model>::Ty|
-            result == Some(x)
-            ==> (<Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self)
-                && exists(|s: Seq<<I::Item as Model>::Ty>|
-                    I::produces((*self).0, s.push(x), (!self).0))))
-    )]
     fn next(&mut self) -> Option<I::Item> {
+        // `skipped` records the items the closure rejected, for the loop invariant: the inner
+        // iterator yielded them, and the closure answered `false` on each.
         let this = self;
+        let entry = thrust_macros::ghost!(|this: &mut Filter<I, P>| -> Filter<I, P> { *this });
         let mut skipped: Vec<I::Item> = Vec::new();
         loop {
             thrust_macros::invariant!(|
                 this: &mut Filter<I, P>,
                 skipped: Vec<I::Item>,
+                entry: Ghost<Filter<I, P>>,
                 self: FnParam<&mut Filter<I, P>>
             |
                 !this == !self.at_entry()
+                && entry == *self.at_entry()
                 && Filter::<I, P>::reinitialize()
                 && Filter::<I, P>::pre_all((*this).0, (*this).1)
                 && I::inv((*this).0)
                 && (*this).1 == (*self.at_entry()).1
-                && I::produces((*self.at_entry()).0, skipped, (*this).0));
+                && I::produces((*self.at_entry()).0, skipped, (*this).0)
+                && forall(|k: Int|
+                    0 <= k && k < skipped.len()
+                    ==> Filter::<I, P>::answers((*this).1, skipped, k, false)));
             let before = thrust_macros::ghost!(|this: &mut Filter<I, P>| -> Filter<I, P> { *this });
             let Some(x) = this.iter.next() else {
                 break;
@@ -493,7 +564,17 @@ where
             let yielded = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
             let after = thrust_macros::ghost!(|this: &mut Filter<I, P>| -> Filter<I, P> { *this });
             Filter::<I, P>::pre_all_step(before, yielded, after);
-            if (this.predicate)(&x) {
+            let accepted = (this.predicate)(&x);
+            // The fail twin of the filter root sets this cfg: `next` then returns the item whether
+            // or not the closure accepted it, against the `ensures` that the closure answered
+            // `true` on the item returned.
+            #[cfg(thrust_filter_fail)]
+            let accepted = true;
+            if accepted {
+                let rejected = thrust_macros::ghost!(|
+                    skipped: Vec<I::Item>
+                | -> Seq<<I::Item as Model>::Ty> { skipped });
+                Filter::<I, P>::next_at(entry, rejected, before, yielded, after);
                 return Some(x);
             }
             skipped.push(x);
@@ -508,6 +589,9 @@ where
     P: Fn(&I::Item) -> bool,
     I::Item: Model,
 {
+
+
+
     #[predicate]
     fn inv(self) -> bool {
         Self::reinitialize() && I::inv(self.0) && Self::pre_all(self.0, self.1)
@@ -515,15 +599,21 @@ where
 
     #[predicate]
     fn produces(self, visited: Vec<Self::Item>, o: Self) -> bool {
-        exists(|s: Seq<<I::Item as Model>::Ty>| Self::produces_at(self, visited, o, s))
+        exists(|s: Seq<<I::Item as Model>::Ty>|
+            exists(|f: Array<Int, Int>| Self::produces_at(self, visited, o, s, f)))
     }
 
+    // Creusot's `completed`: the inner iterator produced the rest, all of which the closure
+    // rejected, then completed.
     #[predicate]
     fn completed(&mut self) -> bool {
         (*self).1 == (!self).1
         && exists(|s: Seq<<I::Item as Model>::Ty>|
             exists(|mid: <I as Model>::Ty|
-                I::produces((*self).0, s, mid) && I::completed(Mut::new(mid, (!self).0))))
+                I::produces((*self).0, s, mid)
+                && I::completed(Mut::new(mid, (!self).0))
+                && forall(|k: Int|
+                    implies(0 <= k && k < s.len(), Self::answers((*self).1, s, k, false)))))
     }
 
     fn produces_trans(

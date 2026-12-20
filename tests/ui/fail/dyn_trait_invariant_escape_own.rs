@@ -1,9 +1,8 @@
-//@error-in-other-file: its invariant is not ensured after
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// As `dyn_trait_invariant_escape`, with a contract of the impl's own on `get`, which does not
-// ensure `C`'s invariant either (its borrow outlives the call), so packing `C` is rejected.
+// As `dyn_trait_invariant_escape`, with a contract of the impl's own on `get` while the trait
+// writes one: the contract of a method is written in one place, so the impl's is an error.
 use thrust_macros::predicate;
 use thrust_models::Model;
 trait Counter {
@@ -31,7 +30,7 @@ impl Invariant for C {
 
 impl Counter for C {
     #[thrust_macros::ensures(true)]
-    fn get(&mut self) -> &mut u32 {
+    fn get(&mut self) -> &mut u32 { //~ ERROR: has a contract of its own
         &mut self.n
     }
 

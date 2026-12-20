@@ -1,10 +1,8 @@
-//@error-in-other-file: this cannot be checked of the impls it stands for
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A call of `h` through `dyn Tr` takes the contract of its default body, analyzed over `Self`
-// assuming that `g`, which has no contract on the trait, accepts any arguments. At `Self = dyn Tr`
-// that assumption would have to hold of every impl, which is not checked, so it is rejected.
+// `g`, which `h`'s default body calls, has no contract on the trait: packing into `dyn Tr` is
+// an error.
 use thrust_macros::ensures;
 use thrust_models::Model;
 trait Tr {
@@ -26,7 +24,7 @@ impl Model for C {
 
 impl Tr for C {}
 
-fn main() {
+fn main() { //~ ERROR: has no written contract
     let c = C;
     let d: &dyn Tr = &c;
     assert!(d.h() >= 1);

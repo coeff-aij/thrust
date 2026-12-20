@@ -16,8 +16,6 @@ trait Helper {
 struct X;
 
 impl Helper for X {
-    #[thrust_macros::requires(x == 0)]
-    #[thrust_macros::ensures(x == 0)]
     fn h(x: i64) {} //~ ERROR: an impl's definition of a trait's lemma is a `#[thrust_macros::lemma]` too
 }
 

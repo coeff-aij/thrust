@@ -3,12 +3,12 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `pass/dyn_trait_default_invariant.rs`: `get` hands out `&mut self.n`, so its
-// `&mut self` borrow outlives the call and its contract does not ensure `C`'s invariant. Code
-// Thrust does not analyze may call it through the trait object and leave the invariant broken for
-// `bump`, so the packing stops.
+// `&mut self` borrow outlives the call and its contract does not ensure `C`'s invariant. A
+// call through the trait object may leave the invariant broken for `bump`, so the packing stops.
 use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {
+    #[thrust::callable]
     fn get(&mut self) -> &mut u32;
 
     #[ensures(true)]

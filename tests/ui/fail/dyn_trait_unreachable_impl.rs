@@ -1,13 +1,10 @@
-//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-// `#[thrust::unreachable]` is a trusted method with `requires(false)`. The trait gives `m` no
-// contract, so code Thrust does not analyze may call it through the trait object, and
-// `requires(false)` does not refine the omitted `requires(true)`: packing `S` is refused, as
-// handing an unreachable function to a trusted body as a function pointer is
-// (`fail/unreachable_fn_pointer.rs`).
+// `#[thrust::unreachable]` is a contract of the impl's own, so with the trait's contract of `m` it
+// is a second one: an error.
 use thrust_models::Model;
 trait Tr {
+    #[thrust::callable]
     fn m(&self, x: i32) -> i32;
 }
 struct S;
@@ -16,7 +13,7 @@ impl Model for S {
 }
 impl Tr for S {
     #[thrust::unreachable]
-    fn m(&self, x: i32) -> i32 {
+    fn m(&self, x: i32) -> i32 { //~ ERROR: has a contract of its own
         unimplemented!()
     }
 }

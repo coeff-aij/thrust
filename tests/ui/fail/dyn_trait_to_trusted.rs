@@ -2,11 +2,12 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A method the trait gives no contract is called through the trait object only by code Thrust
-// does not analyze, so it must accept every argument.
+// A method the trait makes callable must accept every argument, as code Thrust does not analyze
+// may call it through the trait object with any.
 
 use thrust_macros::{ensures, requires};
 trait Call {
+    #[thrust::callable]
     fn call(&self, x: &i64) -> bool;
 }
 

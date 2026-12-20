@@ -3,10 +3,11 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A closure behind a trait object handed to code Thrust does not analyze, through a blanket impl
-// whose method the trait gives no contract: the closure must accept every argument.
+// whose method the trait makes callable: the closure must accept every argument.
 
 use thrust_macros::{ensures, requires};
 trait Call {
+    #[thrust::callable]
     fn call(&self, x: &i64) -> bool;
 }
 

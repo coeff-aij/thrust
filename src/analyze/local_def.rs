@@ -388,6 +388,33 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         analyze::trait_item_args(self.tcx, self.local_def_id.to_def_id(), self.generic_args)
     }
 
+    /// Stops when this function is the contract of a method of a local trait's impl, written as
+    /// an extern spec of it, `requires`/`ensures` on it (`written_here`) or
+    /// `#[thrust::unreachable]`, and the trait writes the method's contract too: the contract is
+    /// written on one of them. A std trait's contract is an extern spec that holds only where its
+    /// bounds do, known once all specs are registered, so the impl method is recorded for
+    /// [`analyze::crate_`]'s check ([`analyze::second_contract_error`]).
+    fn reject_second_contract(&mut self, written_here: bool) {
+        let impl_method = if self.is_annotated_as_extern_spec_fn() {
+            self.extern_spec_fn_target_def_id()
+        } else if written_here || self.is_taken_as_unreachable() {
+            self.local_def_id.to_def_id()
+        } else {
+            return;
+        };
+        if !impl_method.is_local() || !analyze::is_trait_impl_method(self.tcx, impl_method) {
+            return;
+        }
+        let Some(trait_item) = self.tcx.associated_item(impl_method).trait_item_def_id else {
+            return;
+        };
+        if !trait_item.is_local() {
+            self.ctx.register_impl_method_with_own_contract(impl_method);
+        } else if self.ctx.trait_method_contract_written(trait_item) {
+            analyze::second_contract_error(self.tcx, impl_method, trait_item);
+        }
+    }
+
     pub fn trait_item_ty(&mut self) -> Option<rty::RefinedType> {
         let trait_item_args = self.trait_item_args()?;
         let trait_item_did = self
@@ -686,9 +713,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .extract_ensure_annot(self.local_def_id, self.generic_args, self.owner_fn_id);
 
-        // An unreachable impl method has a contract of its own, which refines the trait's
-        // (`check_impl_refinements` in [`analyze::crate_`]).
+        // A method's contract is written in one place: an impl method with a contract of its own
+        // (an extern spec of it, or `#[thrust::unreachable]`) where the trait's contract applies
+        // to the impl is an error.
         let own_contract = self.is_taken_as_unreachable();
+        self.reject_second_contract(require_annot.is_some() || ensure_annot.is_some());
         if let Some((trait_item_id, trait_item_args)) = self
             .local_trait_item_id()
             .zip(self.trait_item_args())
@@ -741,7 +770,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 UNREACHABLE_WITH_CONTRACT_ERROR,
             );
         }
-        if self.is_annotated_as_callable() {
+        // An impl method without a contract of its own takes a trait method's `callable` as well.
+        let inherits_callable = !self.is_taken_as_unreachable()
+            && require_annot.is_none()
+            && ensure_annot.is_none()
+            && self.local_trait_item_id().is_some_and(|trait_item| {
+                analyze::annot::has_thrust_attr(
+                    self.tcx,
+                    trait_item.to_def_id(),
+                    &analyze::annot::callable_path(),
+                )
+            });
+        if self.is_annotated_as_callable() || inherits_callable {
             assert!(require_annot.is_none() && ensure_annot.is_none());
             require_annot = Some(chc::Formula::top());
             ensure_annot = Some(chc::Formula::top());
