@@ -129,16 +129,7 @@ impl HeadTerms {
             Sort::Box(inner) => {
                 fillers.extend(self.fillers(inner).into_iter().map(Term::box_));
             }
-            Sort::Null
-            | Sort::Int
-            | Sort::BitVec { .. }
-            | Sort::Bool
-            | Sort::String
-            | Sort::Tuple(..)
-            | Sort::Array(..)
-            | Sort::Seq(..)
-            | Sort::Datatype(..)
-            | Sort::Forall(..) => {}
+            _ => {}
         }
         fillers
     }
@@ -186,16 +177,7 @@ fn push_projections(terms: &mut Vec<(Term, Sort)>, term: Term, sort: Sort, depth
                 push_projections(terms, term.clone().tuple_proj(i), elem, depth - 1);
             }
         }
-        Sort::Null
-        | Sort::Int
-        | Sort::BitVec { .. }
-        | Sort::Bool
-        | Sort::String
-        | Sort::Box(..)
-        | Sort::Array(..)
-        | Sort::Seq(..)
-        | Sort::Datatype(..)
-        | Sort::Forall(..) => {}
+        _ => {}
     }
 }
 
@@ -307,11 +289,7 @@ fn is_trivial(formula: &Formula) -> bool {
                     && reflexive.iter().any(|&p| atom.pred == Pred::Known(p)))
         }
         Formula::Implies(lhs, rhs) => lhs == rhs,
-        f @ (Formula::Not(..)
-        | Formula::And(..)
-        | Formula::Or(..)
-        | Formula::Exists(..)
-        | Formula::Forall(..)) => f.is_top(),
+        f => f.is_top(),
     }
 }
 
@@ -350,29 +328,7 @@ where
             .get(&Slot::Bound(var))
             .cloned()
             .unwrap_or(Term::UserQuantifiedVar(sort, var)),
-        t @ (Term::Null
-        | Term::ForallDefault(..)
-        | Term::Var(..)
-        | Term::Bool(..)
-        | Term::Int(..)
-        | Term::String(..)
-        | Term::Box(..)
-        | Term::Mut(..)
-        | Term::BoxCurrent(..)
-        | Term::MutCurrent(..)
-        | Term::MutFinal(..)
-        | Term::App(..)
-        | Term::ArrayEmpty(..)
-        | Term::SeqEmpty(..)
-        | Term::Tuple(..)
-        | Term::TupleProj(..)
-        | Term::DatatypeCtor(..)
-        | Term::DatatypeDiscr(..)
-        | Term::DatatypeSelector(..)
-        | Term::UserDefinedFn(..)
-        | Term::ForallFn(..)
-        | Term::IntToBitVec { .. }
-        | Term::ArrayLambda(..)) => simplify_term(t),
+        t => simplify_term(t),
     });
     formula.simplify();
     formula
@@ -412,50 +368,23 @@ pub fn simplify_projections<V>(formula: Formula<V>) -> Formula<V> {
 
 fn simplify_term<V>(term: Term<V>) -> Term<V> {
     match term {
-        Term::MutCurrent(t) => {
-            let Term::Mut(current, _) = *t else {
-                return Term::MutCurrent(t);
-            };
-            *current
-        }
-        Term::MutFinal(t) => {
-            let Term::Mut(_, final_) = *t else {
-                return Term::MutFinal(t);
-            };
-            *final_
-        }
-        Term::BoxCurrent(t) => {
-            let Term::Box(inner) = *t else {
-                return Term::BoxCurrent(t);
-            };
-            *inner
-        }
-        Term::TupleProj(t, i) => {
-            let Term::Tuple(mut ts) = *t else {
-                return Term::TupleProj(t, i);
-            };
-            ts.swap_remove(i)
-        }
-        t @ (Term::Null
-        | Term::ForallDefault(..)
-        | Term::Var(..)
-        | Term::Bool(..)
-        | Term::Int(..)
-        | Term::String(..)
-        | Term::Box(..)
-        | Term::Mut(..)
-        | Term::App(..)
-        | Term::ArrayEmpty(..)
-        | Term::SeqEmpty(..)
-        | Term::Tuple(..)
-        | Term::DatatypeCtor(..)
-        | Term::DatatypeDiscr(..)
-        | Term::DatatypeSelector(..)
-        | Term::UserDefinedFn(..)
-        | Term::ForallFn(..)
-        | Term::IntToBitVec { .. }
-        | Term::UserQuantifiedVar(..)
-        | Term::ArrayLambda(..)) => t,
+        Term::MutCurrent(t) => match *t {
+            Term::Mut(current, _) => *current,
+            t => Term::MutCurrent(Box::new(t)),
+        },
+        Term::MutFinal(t) => match *t {
+            Term::Mut(_, final_) => *final_,
+            t => Term::MutFinal(Box::new(t)),
+        },
+        Term::BoxCurrent(t) => match *t {
+            Term::Box(inner) => *inner,
+            t => Term::BoxCurrent(Box::new(t)),
+        },
+        Term::TupleProj(t, i) => match *t {
+            Term::Tuple(mut ts) => ts.swap_remove(i),
+            t => Term::TupleProj(Box::new(t), i),
+        },
+        t => t,
     }
 }
 
@@ -732,28 +661,7 @@ fn read_back(
                 read_back(t, at.clone().tuple_proj(i), mapping, built);
             }
         }
-        h @ (Term::Null
-        | Term::ForallDefault(..)
-        | Term::Var(..)
-        | Term::Bool(..)
-        | Term::Int(..)
-        | Term::String(..)
-        | Term::Box(..)
-        | Term::BoxCurrent(..)
-        | Term::MutCurrent(..)
-        | Term::MutFinal(..)
-        | Term::App(..)
-        | Term::ArrayEmpty(..)
-        | Term::SeqEmpty(..)
-        | Term::TupleProj(..)
-        | Term::DatatypeCtor(..)
-        | Term::DatatypeDiscr(..)
-        | Term::DatatypeSelector(..)
-        | Term::UserDefinedFn(..)
-        | Term::ForallFn(..)
-        | Term::IntToBitVec { .. }
-        | Term::UserQuantifiedVar(..)
-        | Term::ArrayLambda(..)) => built.push((at, h)),
+        h => built.push((at, h)),
     }
 }
 
