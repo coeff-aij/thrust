@@ -766,7 +766,6 @@ impl<'a> Printer<'a> {
     fn closure(&self, closure: &syn::ExprClosure) -> Result<Doc, Unsupported> {
         let plain = closure.lifetimes.is_none()
             && closure.constness.is_none()
-            && closure.modifiers.require_empty().is_ok()
             && closure.asyncness.is_none()
             && closure.capture.is_none()
             && closure.attrs.is_empty();
