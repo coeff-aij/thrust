@@ -32,6 +32,7 @@ mod print;
 
 use proc_macro2::{LineColumn, Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
+use thrust_spec_syntax::formula;
 use thrust_spec_syntax::names::{has_role, Role};
 
 /// The width of a line, rustfmt's default `max_width`.
@@ -183,14 +184,13 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
     }
 
     let printer = print::Printer::new(inner, comments::of(inner)?);
-    let stand_in = inner.replace("==>", ">>=");
     let (open, close) = match region.kind {
         Kind::Args => ("(", ")"),
         Kind::Body => ("{", "}"),
     };
     let doc = match region.kind {
-        Kind::Args => printer.region_args(&stand_in, suffix)?,
-        Kind::Body => printer.region_body(&stand_in, suffix)?,
+        Kind::Args => printer.region_args(inner, suffix)?,
+        Kind::Body => printer.region_body(inner, suffix)?,
     };
     if !printer.placed_every_comment() {
         return Err("a comment stands where no line starts".to_owned());
@@ -280,7 +280,6 @@ fn split_markers(text: &str) -> Result<(String, Vec<(usize, usize)>), String> {
 /// markers, is exactly an operand (spaces apart) that is a chain of an operator binding tighter
 /// than the operator it is an operand of: the only place grouping parentheses may be added.
 fn grouping_is_sound(plain: &str, marked: &[(usize, usize)], kind: Kind) -> bool {
-    use syn::parse::Parser as _;
     struct Operands<'a> {
         lines: &'a LineIndex<'a>,
         grouped: Vec<(usize, usize)>,
@@ -289,7 +288,7 @@ fn grouping_is_sound(plain: &str, marked: &[(usize, usize)], kind: Kind) -> bool
         fn visit_expr_binary(&mut self, binary: &'ast syn::ExprBinary) {
             for operand in [&*binary.left, &*binary.right] {
                 let tighter = matches!(operand, syn::Expr::Binary(b)
-                    if print::binds_tighter(&b.op, &binary.op));
+                    if formula::binds_tighter(&b.op, &binary.op));
                 if tighter {
                     let span = syn::spanned::Spanned::span(operand);
                     self.grouped.push((
@@ -301,24 +300,20 @@ fn grouping_is_sound(plain: &str, marked: &[(usize, usize)], kind: Kind) -> bool
             syn::visit::visit_expr_binary(self, binary);
         }
     }
-    let stand_in = plain.replace("==>", ">>=");
-    let lines = LineIndex::new(&stand_in);
+    let lines = LineIndex::new(plain);
     let mut operands = Operands {
         lines: &lines,
         grouped: vec![],
     };
     match kind {
         Kind::Args => {
-            let Ok(args) =
-                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
-                    .parse_str(&stand_in)
-            else {
+            let Ok(args) = formula::parse_args_text(plain) else {
                 return false;
             };
             args.iter().for_each(|e| operands.visit_expr(e));
         }
         Kind::Body => {
-            let Ok(body) = syn::parse_str::<syn::Expr>(&stand_in) else {
+            let Ok(body) = formula::parse_text(plain) else {
                 return false;
             };
             operands.visit_expr(&body);

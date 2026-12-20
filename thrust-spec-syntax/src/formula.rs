@@ -321,6 +321,67 @@ pub fn reject_bare_assignment(input: &TokenStream) -> syn::Result<()> {
     Ok(())
 }
 
+/// The width of `==>` and of `>>=` is the same, so a position in the text of a formula is a
+/// position in its [`parse_text`] stand-in.
+fn arrows_as_shift_assignments(text: &str) -> String {
+    text.replace("==>", ">>=")
+}
+
+/// The expression written in `text`, a formula of a specification as it is written in the source,
+/// where `==>` is read as `>>=`: the operator of the same width, so that the byte offsets of
+/// `text` stay valid in the parse, which binds as loosely as the implication and also to the
+/// right. A written `>>=` reads as `==>` as well; the caller rejects one if it matters.
+pub fn parse_text(text: &str) -> syn::Result<syn::Expr> {
+    syn::parse_str(&arrows_as_shift_assignments(text))
+}
+
+/// The comma-separated expressions written in `text`, as [`parse_text`] reads each.
+pub fn parse_args_text(
+    text: &str,
+) -> syn::Result<syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>> {
+    use syn::parse::Parser as _;
+    syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+        .parse_str(&arrows_as_shift_assignments(text))
+}
+
+/// Whether `op` binds tighter than `parent`; an operator this does not know binds no tighter.
+pub fn binds_tighter(op: &syn::BinOp, parent: &syn::BinOp) -> bool {
+    matches!((precedence(op), precedence(parent)), (Some(a), Some(b)) if a > b)
+}
+
+/// How tightly `op` binds, as in Rust; `>>=`, which stands for `==>` (see [`parse_text`]), is the loosest. syn's
+/// `BinOp` is `non_exhaustive`, so an operator a later syn adds has none, and its chain is
+/// kept as written.
+pub fn precedence(op: &syn::BinOp) -> Option<u8> {
+    Some(match op {
+        syn::BinOp::AddAssign(_)
+        | syn::BinOp::SubAssign(_)
+        | syn::BinOp::MulAssign(_)
+        | syn::BinOp::DivAssign(_)
+        | syn::BinOp::RemAssign(_)
+        | syn::BinOp::BitXorAssign(_)
+        | syn::BinOp::BitAndAssign(_)
+        | syn::BinOp::BitOrAssign(_)
+        | syn::BinOp::ShlAssign(_)
+        | syn::BinOp::ShrAssign(_) => 0,
+        syn::BinOp::Or(_) => 1,
+        syn::BinOp::And(_) => 2,
+        syn::BinOp::Eq(_)
+        | syn::BinOp::Lt(_)
+        | syn::BinOp::Le(_)
+        | syn::BinOp::Ne(_)
+        | syn::BinOp::Ge(_)
+        | syn::BinOp::Gt(_) => 3,
+        syn::BinOp::BitOr(_) => 4,
+        syn::BinOp::BitXor(_) => 5,
+        syn::BinOp::BitAnd(_) => 6,
+        syn::BinOp::Shl(_) | syn::BinOp::Shr(_) => 7,
+        syn::BinOp::Add(_) | syn::BinOp::Sub(_) => 8,
+        syn::BinOp::Mul(_) | syn::BinOp::Div(_) | syn::BinOp::Rem(_) => 9,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

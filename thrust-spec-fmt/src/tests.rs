@@ -408,7 +408,7 @@ fn grouping_markers_must_enclose_an_operand_of_a_looser_operator() {
 
 #[test]
 fn the_precedence_table_agrees_with_the_parser() {
-    use super::print::binds_tighter;
+    use thrust_spec_syntax::formula::binds_tighter;
     let ops = [
         "||", "&&", "==", "<", "|", "^", "&", "<<", "+", "-", "*", "/", "%", ">>=",
     ];

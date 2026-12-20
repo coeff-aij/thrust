@@ -76,6 +76,8 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr};
 
+use thrust_spec_syntax::formula;
+
 use crate::comments::Comments;
 use crate::{LineIndex, GROUP_CLOSE, GROUP_OPEN};
 
@@ -145,12 +147,9 @@ impl<'a> Printer<'a> {
         Ok(self.comments_before(expr).append(self.expr(expr)?))
     }
 
-    /// `(args)suffix` of a region whose text, with `==>` stood in for, is `stand_in`.
-    pub(crate) fn region_args(&self, stand_in: &str, suffix: &str) -> Result<Doc, Unsupported> {
-        use syn::parse::Parser as _;
-        let args = Punctuated::<Expr, syn::Token![,]>::parse_terminated
-            .parse_str(stand_in)
-            .map_err(|e| format!("it does not parse: {e}"))?;
+    /// `(args)suffix` of a region whose text is `text`.
+    pub(crate) fn region_args(&self, text: &str, suffix: &str) -> Result<Doc, Unsupported> {
+        let args = formula::parse_args_text(text).map_err(|e| format!("it does not parse: {e}"))?;
         if args.trailing_punct() {
             return Err("it ends with a comma".to_owned());
         }
@@ -172,8 +171,8 @@ impl<'a> Printer<'a> {
     }
 
     /// `{ body }suffix` of a function body that is one formula.
-    pub(crate) fn region_body(&self, stand_in: &str, suffix: &str) -> Result<Doc, Unsupported> {
-        let body: Expr = syn::parse_str(stand_in).map_err(|e| format!("it does not parse: {e}"))?;
+    pub(crate) fn region_body(&self, text: &str, suffix: &str) -> Result<Doc, Unsupported> {
+        let body = formula::parse_text(text).map_err(|e| format!("it does not parse: {e}"))?;
         Ok(RcDoc::text("{")
             .append(RcDoc::hardline().append(self.commented(&body)?).nest(4))
             .append(RcDoc::hardline())
@@ -379,7 +378,7 @@ impl<'a> Printer<'a> {
         binary: &syn::ExprBinary,
         indent_set_by_head: bool,
     ) -> Result<Chain, Unsupported> {
-        if precedence(&binary.op).is_none() {
+        if formula::precedence(&binary.op).is_none() {
             return Err("the printer does not know an operator".to_owned());
         }
         let mut operands = vec![];
@@ -767,7 +766,7 @@ impl<'a> Printer<'a> {
     fn closure(&self, closure: &syn::ExprClosure) -> Result<Doc, Unsupported> {
         let plain = closure.lifetimes.is_none()
             && closure.constness.is_none()
-            && closure.movability.is_none()
+            && closure.modifiers.require_empty().is_ok()
             && closure.asyncness.is_none()
             && closure.capture.is_none()
             && closure.attrs.is_empty();
@@ -784,7 +783,7 @@ impl<'a> Printer<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         let header = if params.is_empty() {
             // `| |` and `||` are different tokens.
-            let start = self.lines.offset(closure.or1_token.span().start());
+            let start = self.lines.offset(closure.inputs_begin.span().start());
             RcDoc::text(match self.lines.text[start..].starts_with("||") {
                 true => "||",
                 false => "| |",
@@ -887,48 +886,15 @@ fn strip_parens(mut expr: &Expr) -> &Expr {
 /// of an operator binding tighter, and whether it is parenthesised in the source.
 fn as_group<'e>(parent: &BinOp, expr: &'e Expr) -> Option<(&'e syn::ExprBinary, bool)> {
     match expr {
-        Expr::Binary(b) if b.attrs.is_empty() && binds_tighter(&b.op, parent) => Some((b, false)),
+        Expr::Binary(b) if b.attrs.is_empty() && formula::binds_tighter(&b.op, parent) => {
+            Some((b, false))
+        }
         Expr::Paren(p) if p.attrs.is_empty() => match &*p.expr {
             Expr::Binary(b) if b.attrs.is_empty() => Some((b, true)),
             _ => None,
         },
         _ => None,
     }
-}
-
-/// Whether `op` binds tighter than `parent`; an operator this does not know binds no tighter.
-pub(crate) fn binds_tighter(op: &BinOp, parent: &BinOp) -> bool {
-    matches!((precedence(op), precedence(parent)), (Some(a), Some(b)) if a > b)
-}
-
-/// How tightly `op` binds, as in Rust; `>>=`, which stands for `==>`, is the loosest. syn's
-/// `BinOp` is `non_exhaustive`, so an operator a later syn adds has none, and its chain is
-/// kept as written.
-fn precedence(op: &BinOp) -> Option<u8> {
-    Some(match op {
-        BinOp::AddAssign(_)
-        | BinOp::SubAssign(_)
-        | BinOp::MulAssign(_)
-        | BinOp::DivAssign(_)
-        | BinOp::RemAssign(_)
-        | BinOp::BitXorAssign(_)
-        | BinOp::BitAndAssign(_)
-        | BinOp::BitOrAssign(_)
-        | BinOp::ShlAssign(_)
-        | BinOp::ShrAssign(_) => 0,
-        BinOp::Or(_) => 1,
-        BinOp::And(_) => 2,
-        BinOp::Eq(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Ne(_) | BinOp::Ge(_) | BinOp::Gt(_) => {
-            3
-        }
-        BinOp::BitOr(_) => 4,
-        BinOp::BitXor(_) => 5,
-        BinOp::BitAnd(_) => 6,
-        BinOp::Shl(_) | BinOp::Shr(_) => 7,
-        BinOp::Add(_) | BinOp::Sub(_) => 8,
-        BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_) => 9,
-        _ => return None,
-    })
 }
 
 /// The connectives of formulas, whose chains keep their operators flush with the first operand.
@@ -943,13 +909,13 @@ fn same_op(a: &BinOp, b: &BinOp) -> bool {
 /// Whether `a` and `b` are links of one chain: the same operator, or two operators of the
 /// arithmetic and bit levels that bind equally (`a - b + c` is one chain of `+` and `-`).
 fn same_level(a: &BinOp, b: &BinOp) -> bool {
-    same_op(a, b) || (is_fill(a) && is_fill(b) && precedence(a) == precedence(b))
+    same_op(a, b) || (is_fill(a) && is_fill(b) && formula::precedence(a) == formula::precedence(b))
 }
 
 /// The operators whose chains are filled: the arithmetic, bit and shift operators, which bind
 /// tighter than the comparisons.
 fn is_fill(op: &BinOp) -> bool {
-    matches!(precedence(op), Some(level) if level >= 4)
+    matches!(formula::precedence(op), Some(level) if level >= 4)
 }
 
 /// The last operand of a chain as the break of its overflow layout.
