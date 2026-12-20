@@ -30,10 +30,10 @@
  #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
  pub mod rustc_hashes;
  #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
-@@ -25,13 +27,13 @@
- // `max_by_key` on the iterator form `scalar_pair` passes it, a chain of two options, with concrete
+@@ -26,13 +28,13 @@
  // items: the fail twin asserts false after the call, and its refutation shows the code after such
  // a call reachable under `max_by_key`'s contract.
+ #[thrust::callable]
 -fn drive_max_by_key() {
 +fn drive_max_by_key() { //~ ERROR: Unsat
      let best = Some(1u32)

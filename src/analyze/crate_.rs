@@ -1197,7 +1197,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         self.analyze_local_defs();
         self.fix_entered_preconditions();
-        self.fix_unnamed_fn_preconditions();
+        // The compatibility mode with Creusot, Verus and Prusti, which check every function.
+        if std::env::var_os("THRUST_CHECK_UNCALLED_FNS").is_some() {
+            self.fix_unnamed_fn_preconditions();
+        }
         self.check_instance_laws();
         self.ctx.emit_pending_pred_instances();
         self.ctx.emit_pending_laws();

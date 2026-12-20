@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_CHECK_UNCALLED_FNS=1
 
 // concat_vec, `extend_index` of the 2022 artifact's `examples/extend.rs`: `v1.extend` over
 // `v2.into_iter()`, std's `Vec::extend` under std.rs's contract (Creusot's, creusot-std

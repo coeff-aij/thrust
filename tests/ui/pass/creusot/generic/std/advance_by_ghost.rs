@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_CHECK_UNCALLED_FNS=1
 
 // std's default `Iterator::advance_by` (`spec_advance_by` in `library/core/src/iter/traits/iterator.rs`
 // of the rust-src of nightly-2025-09-08, the toolchain this repository pins), as a free function
