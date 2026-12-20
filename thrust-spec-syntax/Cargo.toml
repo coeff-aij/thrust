@@ -1,0 +1,8 @@
+[package]
+name = "thrust-spec-syntax"
+version = "0.1.0"
+edition = "2021"
+description = "The syntax of Thrust specifications that the macros, the driver and the formatter share"
+
+[dependencies]
+syn = { version = "3", features = ["full"] }
