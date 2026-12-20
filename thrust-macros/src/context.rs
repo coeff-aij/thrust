@@ -883,8 +883,8 @@ mod tests {
         item.attrs[0].clone()
     }
 
-    /// The driver's loader (`src/context_inject.rs`) decides by `Role::FormulaMacro` whether a function
-    /// needs `context`, so it must name exactly the macros `context` rewrites.
+    /// The driver's loader (`src/context_inject.rs`) decides by `Role::FormulaMacro` whether a
+    /// function needs `context`, so it must name exactly the macros `context` rewrites.
     #[test]
     fn formula_macro_names_are_the_ones_context_rewrites() {
         for name in with_role(Role::FormulaMacro) {

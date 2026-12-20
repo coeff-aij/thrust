@@ -21,9 +21,8 @@ pub enum Role {
     ItemSpecAttr,
     /// An attribute whose arguments the formatter formats as a formula.
     FormattedAttr,
-    /// A macro whose arguments the formatter formats as a formula. The formatter has `use_lemma`
-    /// (whose arguments are formulas) and not `choose` and `closure`; no reason for the omission is
-    /// recorded, so the membership stays as the formatter had it.
+    /// A macro whose arguments the formatter formats as a formula: the formula macros other than
+    /// `choose` and `closure`, and `use_lemma`, whose arguments are formulas.
     FormattedMacro,
     /// A function attribute whose one-expression body the formatter formats as a formula.
     FormattedFn,

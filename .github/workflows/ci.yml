@@ -82,3 +82,4 @@ jobs:
       - run: cargo test
         env:
           THRUST_UI_SKIP_COAR: 1
+      - run: cargo test -p thrust-spec-syntax
