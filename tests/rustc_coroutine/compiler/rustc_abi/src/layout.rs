@@ -309,7 +309,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         weight_seq::<F>(*local_layouts, n)
     });
     thrust_macros::use_lemma!(weight_seq_nonneg::<F>(l, n));
-    thrust_macros::use_lemma!(lemmas::l4_all(p, c));
+    thrust_macros::use_lemma!(lemmas::distinct_all_at_most_once(p, c));
     thrust_macros::use_lemma!(lemmas::occurs(p, c));
     // Each lemma at every selection `f` of `m` positions, and at every list `s`.
     let vf_g = thrust_macros::ghost!(|vf: &IndexVec<J, L>| -> IndexVec<J, L> { *vf });
@@ -317,7 +317,8 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
     let e_g = thrust_macros::ghost!(|e: &T| -> T { *e });
     thrust_macros::use_lemma!(forall(|f: Ghost<Array<Int, Int>>, m: usize, mi: Ghost<Int>|
         selection_weights::sel_list_distinct(vf_g, f, a_g, e_g, m, mi)));
-    thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::l4_all(s, k)));
+    thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize|
+        lemmas::distinct_all_at_most_once(s, k)));
     thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::occurs(s, k)));
     thrust_macros::use_lemma!(forall(|
         fs: Ghost<Seq<<F as Model>::Ty>>,

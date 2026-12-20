@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=split,case_study::index_lib::index_count::permutation_split,case_study::index_lib::index_count::absent,case_study::index_lib::index_count::l0,case_study::index_lib::index_count::l3,case_study::index_lib::index_count::l4_all,case_study::index_lib::index_count::l5,case_study::index_lib::index_count::l6
+//@rustc-env: THRUST_VERIFY_ONLY=split,case_study::index_lib::index_count::permutation_split,case_study::index_lib::index_count::absent,case_study::index_lib::index_count::count_below_zero,case_study::index_lib::index_count::count_below_succ,case_study::index_lib::index_count::distinct_all_at_most_once,case_study::index_lib::index_count::pigeonhole_count_below,case_study::index_lib::index_count::count_below_ge_total
 // The permutation split as `layout()` uses it (`split`), over the counting lemmas of
 // tests/lib/index_count.rs (`permutation_split` and the lemmas it calls), which `split` runs at its
 // instances and the root therefore checks too. The code is the module tree under

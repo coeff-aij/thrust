@@ -20,9 +20,9 @@ fn cnt_lt(s: &[usize], k: usize, b: usize) -> usize {
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt(s, k, b + 1) == cnt_lt(s, k, b) + occ(b, s, k))]
-fn l3(s: &[usize], k: usize, b: usize) {
+fn count_below_succ(s: &[usize], k: usize, b: usize) {
     if k > 0 {
-        l3(s, k - 1, b);
+        count_below_succ(s, k - 1, b);
     }
 }
 
