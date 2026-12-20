@@ -251,6 +251,11 @@ fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
         fn visit_receiver(&mut self, _: &'ast syn::Receiver) {
             self.0.push("self".to_owned());
         }
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            for arg in plain_macro_arguments(mac) {
+                self.visit_expr(&arg);
+            }
+        }
     }
     let mut names = Names(Vec::new());
     for input in &sig.inputs {
@@ -344,6 +349,12 @@ impl<'ast> Visit<'ast> for Finder<'_> {
                 self.visit_expr(&call);
             }
         }
+        // The arguments of any other macro that reads as expressions (`assert_eq!(a.map(#[ensures(..)]
+        // |x| ..), b)`) are visited as outside a macro, so that a closure written there is
+        // handled alike. Arguments that do not read as expressions are left alone.
+        for arg in plain_macro_arguments(mac) {
+            self.visit_expr(&arg);
+        }
         self.has_formula |= formula;
         if name == "closure" && self.inferred_closure_in_generic_host(mac.tokens.clone()) {
             self.found = true;
@@ -400,6 +411,26 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 }
 
+/// The arguments of a macro call that is not a specification macro, where they read as
+/// comma-separated expressions. The specification macros hold formulas, which their own rules
+/// read, and `use_lemma!` is entered by the visitor itself.
+fn plain_macro_arguments(mac: &syn::Macro) -> Vec<syn::Expr> {
+    let name = Finder::macro_name(mac);
+    let is_spec = [
+        Role::FormulaMacro,
+        Role::BlockContractMacro,
+        Role::FormattedMacro,
+    ]
+    .iter()
+    .any(|role| has_role(&name, *role));
+    if is_spec {
+        return Vec::new();
+    }
+    formula::parse_arguments(mac.tokens.clone())
+        .map(|args| args.into_iter().collect())
+        .unwrap_or_default()
+}
+
 /// Whether `mac` is a `block_contract!` call with attributes written on it. The macro does not see
 /// them, and rustc drops an inert one such as `#[thrust::trusted]` without a word, so
 /// `#[thrust_macros::context]` reads them.
@@ -424,6 +455,28 @@ mod tests {
     fn closure_naming_a_type_parameter_of_its_function() {
         assert!(gets_context(
             "fn g<D>(d: D) { let f = #[ensures(true)] |x: D| x; }"
+        ));
+    }
+
+    #[test]
+    fn closure_in_the_arguments_of_a_macro() {
+        for call in [
+            "assert_eq!(f(#[ensures(true)] |x: D| x), 1)",
+            "assert!(f(#[ensures(true)] |x: D| x) == 1, \"message {}\", 2)",
+            "foo!(bar!(#[ensures(true)] |x: D| x))",
+        ] {
+            let source = format!("impl<D> S<D> {{ fn m(&self, d: D) {{ {call}; }} }}");
+            assert!(gets_context(&source), "{call}");
+        }
+    }
+
+    #[test]
+    fn macro_arguments_that_are_not_expressions_are_left_alone() {
+        assert!(!gets_context(
+            "impl<D> S<D> { fn m(&self, d: D) { foo!(x; #[ensures(true)] |x: D| x); } }"
+        ));
+        assert!(!gets_context(
+            "impl<D> S<D> { fn m(&self, d: D) { assert_eq!(1, 1); } }"
         ));
     }
 

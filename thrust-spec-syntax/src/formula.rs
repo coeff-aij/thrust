@@ -250,12 +250,20 @@ impl<'ast> Visit<'ast> for FreeNameFinder {
             }
             return;
         }
-        let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
-        match syn::parse::Parser::parse2(parser, arrows_as_assignments(mac.tokens.clone())) {
+        match parse_arguments(arrows_as_assignments(mac.tokens.clone())) {
             Ok(args) => args.iter().for_each(|arg| self.visit_expr(arg)),
             Err(_) => self.read_tokens(mac.tokens.clone()),
         }
     }
+}
+
+/// The comma-separated expressions that `tokens` hold, as the arguments of a macro call; an error
+/// where they are not (`vec![x; n]`, `matches!(x, Some(_))`).
+pub fn parse_arguments(
+    tokens: TokenStream,
+) -> syn::Result<syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>> {
+    let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+    syn::parse::Parser::parse2(parser, tokens)
 }
 
 /// `input` with every contiguous `==>` (the puncts `=`, `=`, `>`) replaced by a single `=`, in

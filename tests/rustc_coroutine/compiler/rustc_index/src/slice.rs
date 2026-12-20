@@ -210,21 +210,24 @@ impl<I: Idx + Model, J: Idx + Model> IndexSlice<I, J> {
                 r,
             )
         ));
-        // The closure is bound before the assertion so that its contract can name `J`, which an
-        // annotation inside the arguments of `assert_eq!` cannot.
-        let index_of = #[ensures(result == <J as Idx>::index_logic(*x))] |x: &J| -> u128 {
-            x.index() as u128
-        };
         #[cfg(not(thrust_invert_assert_fail))]
         assert_eq!(
-            self.iter().map(index_of).sum::<u128>(),
+            self.iter()
+                .map(#[ensures(result == <J as Idx>::index_logic(*x))] |x: &J| -> u128 {
+                    x.index() as u128
+                })
+                .sum::<u128>(),
             (0..self.len() as u128).sum::<u128>(),
         );
         // The fail twin (tests/ui/fail/rustc_coroutine/invert_assert.rs): one more in the range,
         // false for a non-empty `self`.
         #[cfg(thrust_invert_assert_fail)]
         assert_eq!(
-            self.iter().map(index_of).sum::<u128>(),
+            self.iter()
+                .map(#[ensures(result == <J as Idx>::index_logic(*x))] |x: &J| -> u128 {
+                    x.index() as u128
+                })
+                .sum::<u128>(),
             (0..self.len() as u128 + 1).sum::<u128>(),
         );
 
