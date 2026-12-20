@@ -462,7 +462,7 @@ impl BlockContract {
         // the copy is a free function: a `self` parameter is renamed in all of its text
         let has_self_param = params.iter().any(|param| param.pat.ident == "self");
         let rename = |tokens: TokenStream| match has_self_param {
-            true => rename_self_value(tokens),
+            true => crate::rename_self_value(tokens, SELF_PARAM),
             false => tokens,
         };
         let param_pats: Vec<syn::PatIdent> = params
@@ -533,11 +533,11 @@ impl BlockContract {
             let to = self_tokens.expect("the rewriter is given");
             requires = requires
                 .into_iter()
-                .map(|t| replace_self_type(t, &to))
+                .map(|t| crate::replace_self_type(t, &to))
                 .collect();
             ensures = ensures
                 .into_iter()
-                .map(|t| replace_self_type(t, &to))
+                .map(|t| crate::replace_self_type(t, &to))
                 .collect();
         }
 
@@ -637,28 +637,8 @@ impl BlockContract {
 /// The name a `self` parameter has in the copy, a free function.
 const SELF_PARAM: &str = "__block_contract_self";
 
-/// `tokens` with each `self` that is a value (not a path's `self::` or `::self`) renamed to
-/// [`SELF_PARAM`]: the clauses, and the arguments of the body's macros, which the copy's text
-/// shares with the block. A `self` of an item written in a macro's arguments is renamed too.
-fn rename_self_value(tokens: TokenStream) -> TokenStream {
-    crate::map_tokens(tokens, &mut |tokens, i| {
-        let proc_macro2::TokenTree::Ident(ident) = &tokens[i] else {
-            return None;
-        };
-        // `self::` and `::self` are paths; `self:` (a closure's parameter) and `f: self` are the
-        // value
-        let path_sep_after = crate::is_punct_at(tokens, Some(i + 1), ':')
-            && crate::is_punct_at(tokens, Some(i + 2), ':');
-        if ident != "self" || path_sep_after || crate::after_access(tokens, i) {
-            return None;
-        }
-        let renamed = syn::Ident::new(SELF_PARAM, ident.span());
-        Some((renamed.into_token_stream(), 1))
-    })
-}
-
 /// Renames each `self` value of the copy's body to [`SELF_PARAM`]: a path `self`, and the
-/// arguments of a macro as tokens ([`rename_self_value`]), but not in an item declared in the
+/// arguments of a macro as tokens ([`crate::rename_self_value`]), but not in an item declared in the
 /// body, whose `self` is its own.
 struct SelfValueRenamer;
 
@@ -674,23 +654,8 @@ impl VisitMut for SelfValueRenamer {
     fn visit_item_mut(&mut self, _: &mut syn::Item) {}
 
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-        mac.tokens = rename_self_value(std::mem::take(&mut mac.tokens));
+        mac.tokens = crate::rename_self_value(std::mem::take(&mut mac.tokens), SELF_PARAM);
     }
-}
-
-/// `tokens` with each `Self` replaced by `to`: `<to>::` before a path's rest, `to` elsewhere.
-fn replace_self_type(tokens: TokenStream, to: &TokenStream) -> TokenStream {
-    crate::map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
-        proc_macro2::TokenTree::Ident(ident) if ident == "Self" => {
-            let before_path = crate::is_punct_at(tokens, Some(i + 1), ':');
-            let replaced = match before_path {
-                true => quote!(<#to>),
-                false => to.clone(),
-            };
-            Some((replaced, 1))
-        }
-        _ => None,
-    })
 }
 
 /// Replaces `Self` in the tokens of each macro call by the type it stands for.
@@ -698,7 +663,7 @@ struct SelfInMacros(TokenStream);
 
 impl VisitMut for SelfInMacros {
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-        mac.tokens = replace_self_type(std::mem::take(&mut mac.tokens), &self.0);
+        mac.tokens = crate::replace_self_type(std::mem::take(&mut mac.tokens), &self.0);
     }
 }
 

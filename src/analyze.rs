@@ -2108,7 +2108,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// one for `Option<Option<i64>>`) is refused at its second instance. A call at an associated
     /// type of the definition's own type argument (`p<T>` calling `p::<T::Out>`) reaches the
     /// definition at the projection, which is not normalized and so contains the earlier
-    /// argument; the message says so rather than claiming growth.
+    /// argument; the chain in the message shows the projection.
     fn refuse_growing_instance(&self, def_id: DefId, generic_args: mir_ty::GenericArgsRef<'tcx>) {
         let defining = self.defining_predicates.borrow();
         let Some(start) = defining
@@ -2117,14 +2117,6 @@ impl<'tcx> Analyzer<'tcx> {
         else {
             return;
         };
-        let earlier_args = defining[start].1;
-        let projections: Vec<_> = generic_args
-            .types()
-            .zip(earlier_args.types())
-            .filter(|(ty, earlier_ty)| {
-                ty != earlier_ty && matches!(ty.kind(), mir_ty::TyKind::Alias(..))
-            })
-            .collect();
         let chain: Vec<String> = defining[start..]
             .iter()
             .map(|(id, args, _)| self.tcx.def_path_str_with_args(*id, args))
@@ -2133,25 +2125,17 @@ impl<'tcx> Analyzer<'tcx> {
             ))
             .map(|instance| format!("`{instance}`"))
             .collect();
-        let message = if projections.is_empty() {
-            "a predicate or logic function calls itself at growing type arguments, which is not supported"
-        } else {
-            "a predicate or logic function calls itself at an associated type of its own type arguments, which is not supported"
-        };
-        let mut diag = self
-            .tcx
+        self.tcx
             .dcx()
-            .struct_span_fatal(self.tcx.def_span(def_id), message)
+            .struct_span_fatal(
+                self.tcx.def_span(def_id),
+                "a predicate or logic function calls itself at growing type arguments, which is not supported",
+            )
             .with_note(format!(
                 "each instance is defined separately: {}",
                 chain.join(" calls ")
-            ));
-        for (projection, earlier_ty) in projections {
-            diag = diag.with_note(format!(
-                "the type argument `{projection}` is not normalized, so it is taken to contain `{earlier_ty}` and to grow"
-            ));
-        }
-        diag.emit()
+            ))
+            .emit()
     }
 
     /// The facts of `ret`, the result type of the logic function `pred`, stated of its value at its

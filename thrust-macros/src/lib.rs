@@ -488,16 +488,56 @@ fn map_tokens(
     mapped
 }
 
+/// `tokens` with each `self` that is a value renamed to `to`: not a path's `self::` or `::self`
+/// (the module), nor a `self` after a single `.` (a field); a range's `..self` is the value. `self:` (a closure's parameter) and
+/// `f: self` are the value.
+fn rename_self_value(tokens: TokenStream2, to: &str) -> TokenStream2 {
+    map_tokens(tokens, &mut |tokens, i| {
+        let TokenTree2::Ident(ident) = &tokens[i] else {
+            return None;
+        };
+        let path_sep_after =
+            is_punct_at(tokens, Some(i + 1), ':') && is_punct_at(tokens, Some(i + 2), ':');
+        if ident != "self" || path_sep_after || after_access(tokens, i) {
+            return None;
+        }
+        Some((
+            TokenStream2::from(TokenTree2::Ident(syn::Ident::new(to, ident.span()))),
+            1,
+        ))
+    })
+}
+
+/// `tokens` with each `Self` replaced by `to`: `<to>::` before a path's rest, unless `to` is a
+/// single identifier, which a path continues from as it is; `to` elsewhere.
+fn replace_self_type(tokens: TokenStream2, to: &TokenStream2) -> TokenStream2 {
+    let is_ident = matches!(
+        to.clone().into_iter().collect::<Vec<_>>().as_slice(),
+        [TokenTree2::Ident(_)]
+    );
+    map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
+        TokenTree2::Ident(ident) if ident == "Self" => {
+            let before_path = is_punct_at(tokens, Some(i + 1), ':');
+            let replaced = match before_path && !is_ident {
+                true => quote::quote!(<#to>),
+                false => to.clone(),
+            };
+            Some((replaced, 1))
+        }
+        _ => None,
+    })
+}
+
 /// Whether the token at `i` of `tokens` is a punctuation `c`.
 fn is_punct_at(tokens: &[TokenTree2], i: Option<usize>, c: char) -> bool {
     matches!(i.and_then(|i| tokens.get(i)), Some(TokenTree2::Punct(p)) if p.as_char() == c)
 }
 
 /// Whether the token at `i` of `tokens` follows a `.` or a `::`: a field, a method or a segment
-/// after the first of a path.
+/// after the first of a path. The `.` must not end a `..`, after which a range's end follows.
 fn after_access(tokens: &[TokenTree2], i: usize) -> bool {
     let before = |back: usize| i.checked_sub(back);
-    is_punct_at(tokens, before(1), '.')
+    (is_punct_at(tokens, before(1), '.') && !is_punct_at(tokens, before(2), '.'))
         || (is_punct_at(tokens, before(1), ':') && is_punct_at(tokens, before(2), ':'))
 }
 
@@ -511,4 +551,48 @@ where
         TokenTree2::Group(group) => tokens_contain_ident(&group.stream(), target),
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rename_self_value, replace_self_type};
+    use proc_macro2::TokenStream as TokenStream2;
+
+    fn tokens(text: &str) -> TokenStream2 {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn rename_self_value_renames_values_only() {
+        let cases = [
+            ("self . x", "self_ . x"),
+            ("self :: E :: A", "self :: E :: A"),
+            ("crate :: m :: self", "crate :: m :: self"),
+            ("0 .. self . len ()", "0 .. self_ . len ()"),
+            ("f (self)", "f (self_)"),
+            ("| self : u8 | self", "| self_ : u8 | self_"),
+        ];
+        for (input, expected) in cases {
+            let renamed = rename_self_value(tokens(input), "self_");
+            assert_eq!(renamed.to_string(), tokens(expected).to_string(), "{input}");
+        }
+    }
+
+    #[test]
+    fn replace_self_type_keeps_paths_well_formed() {
+        let cases = [
+            ("Self :: f", "S", "S :: f"),
+            ("Self :: f", "Vec < u8 >", "< Vec < u8 > > :: f"),
+            ("< Self as T > :: f", "S", "< S as T > :: f"),
+            ("Self { x }", "S", "S { x }"),
+        ];
+        for (input, to, expected) in cases {
+            let replaced = replace_self_type(tokens(input), &tokens(to));
+            assert_eq!(
+                replaced.to_string(),
+                tokens(expected).to_string(),
+                "{input} / {to}"
+            );
+        }
+    }
 }
