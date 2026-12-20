@@ -222,10 +222,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Requests each method of `hidden_ty`'s impl of `dyn_ty`'s trait and its supertraits that a
-    /// call through the vtable may reach, a method with a written trait contract, so that its body
-    /// is checked against that contract. A method without one is entered from code Thrust does
-    /// not analyze (`unanalyzed_entry`), under the invariant of the packed value when it has one,
-    /// so it is checked to keep that invariant as well.
+    /// call through the vtable may reach, so that its body is checked against the trait's
+    /// contract, and, when the packed type has an invariant, that it keeps it. The trait writes
+    /// that contract: a call through the trait object takes it, and an impl method has none of
+    /// its own, so a trait method without one is an error at the packing.
     fn check_vtable_methods(
         &mut self,
         hidden_ty: mir_ty::Ty<'tcx>,
@@ -235,16 +235,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         for vtable_trait in vtable_traits(self.tcx, hidden_ty, dyn_ty) {
             self.check_dyn_trait(vtable_trait.trait_ref.def_id, dyn_ty);
             for (def_id, args) in vtable_trait.methods {
-                let contract_written = self.ctx.trait_method_contract_written(def_id);
-                if contract_written || has_invariant {
-                    self.request_vtable_method(
-                        def_id,
-                        args,
-                        dyn_ty,
-                        has_invariant,
-                        contract_written,
+                if !self.ctx.trait_method_contract_written(def_id) {
+                    self.tcx.dcx().span_fatal(
+                        {
+                            let owner = self.type_builder.owner_fn_id();
+                            self.tcx
+                                .def_ident_span(owner)
+                                .unwrap_or_else(|| self.tcx.def_span(owner))
+                        },
+                        format!(
+                            "`{hidden_ty}` is packed into `{dyn_ty}`, whose method `{}` has no \
+                             written contract: give the trait method one (`#[thrust::callable]` \
+                             if any argument is fine)",
+                            self.tcx.def_path_str(def_id),
+                        ),
                     );
                 }
+                self.request_vtable_method(def_id, args, dyn_ty, has_invariant);
             }
         }
     }
@@ -258,7 +265,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: mir_ty::GenericArgsRef<'tcx>,
         dyn_ty: mir_ty::Ty<'tcx>,
         has_invariant: bool,
-        contract_written: bool,
     ) {
         // At a type parameter (a body verified once over it) the impl is not known here. It is
         // requested where the body is analyzed at an instance, which a crate with an invariant
@@ -272,12 +278,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         };
         let resolved = instance.def_id();
         if has_invariant {
-            self.check_invariant_kept(def_id, args, resolved, instance.args, dyn_ty);
+            self.check_invariant_kept(def_id, args, resolved, dyn_ty);
         }
-        if contract_written {
-            let owner = self.type_builder.owner_fn_id();
-            let _ = self.ctx.def_ty_with_args(resolved, instance.args, owner);
-        }
+        let owner = self.type_builder.owner_fn_id();
+        let _ = self.ctx.def_ty_with_args(resolved, instance.args, owner);
     }
 
     /// Stops unless the body `resolved` the vtable holds for the trait method `def_id`, if it
@@ -292,7 +296,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
         resolved: DefId,
-        resolved_args: mir_ty::GenericArgsRef<'tcx>,
         dyn_ty: mir_ty::Ty<'tcx>,
     ) {
         let tcx = self.tcx;
@@ -301,17 +304,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if !receiver.is_mutable_ptr() {
             return;
         }
-        let own_contract = self.ctx.has_own_impl_contract(resolved)
-            || !self.ctx.trait_method_contract_written(def_id);
-        let (contract_def, contract_args) = if own_contract {
-            (resolved, resolved_args)
-        } else {
-            (def_id, args)
-        };
         let owner = self.type_builder.owner_fn_id();
-        let kept = self
-            .ctx
-            .ensures_final_invariant_at(contract_def, contract_args, owner, 0);
+        let kept = self.ctx.ensures_final_invariant_at(def_id, args, owner, 0);
         if kept {
             return;
         }

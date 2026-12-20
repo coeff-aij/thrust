@@ -7,6 +7,7 @@
 // `#[thrust::unreachable]`.
 use thrust_models::Model;
 trait Tr {
+    #[thrust::callable]
     fn m(&self, x: i32) -> i32;
 }
 struct S;
@@ -15,7 +16,6 @@ impl Model for S {
 }
 impl Tr for S {
     #[thrust::trusted]
-    #[thrust::callable]
     fn m(&self, x: i32) -> i32 {
         unimplemented!()
     }

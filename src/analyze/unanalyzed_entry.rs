@@ -26,11 +26,9 @@
 //! - std's `impl Fn* for &F` forwards a call to `F`, so the walk takes the analyzed-ness of the
 //!   instance it is reached from, as a closure call shim does: the call is typed through the
 //!   contract of `F`, and the instance a function item or closure runs from it is not an entry.
-//! - A method of a vtable that analyzed code makes is called by whoever holds the trait object,
-//!   so it is entered from the virtual call, which covers it only when the trait writes its
-//!   contract; a method without one is an entry, trusted or not, whose own `requires` must hold
-//!   of every argument. A function that analyzed code reifies and Thrust does not analyze is
-//!   walked with nothing covered (`follow_coercions`).
+//! - A function that analyzed code reifies and Thrust does not analyze is walked with nothing
+//!   covered (`follow_coercions`). The methods of a vtable need no entry: packing a value into a
+//!   trait object requires the trait to write their contracts (`basic_block::trait_object`).
 
 use std::collections::{HashSet, VecDeque};
 
@@ -129,15 +127,6 @@ impl<'tcx, F> Walk<'_, 'tcx, F> {
             self.pending.push_back(node);
         }
     }
-}
-
-/// A method a vtable holds: the instance that runs, and the virtual call through the trait object
-/// that runs it.
-struct VtableMethod<'tcx> {
-    virtual_call: mir_ty::Instance<'tcx>,
-    method: mir_ty::Instance<'tcx>,
-    /// Whether the trait gives the method a written contract.
-    contract_written: bool,
 }
 
 impl<'tcx> analyze::Analyzer<'tcx> {
@@ -381,15 +370,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     /// Follows what the analyzed `instance` makes callable without calling it, which the edges
     /// to its callees would take as called from analyzed code.
     ///
-    /// - A method of a vtable it makes is called through the trait object, by whoever holds it:
-    ///   an edge from the virtual call into the method, with nothing covered. Analyzed code calls
-    ///   it only through a contract the trait writes (`basic_block::trait_object`), which the
-    ///   packing checks the method against and code Thrust does not analyze is trusted to keep,
-    ///   so the virtual call covers the method then, as a `requires` stating its `pre!` does.
-    ///   A method without one is entered from code Thrust does not analyze, as Creusot and
-    ///   Prusti check a trait object's method only against the trait's contract; so is a
-    ///   trusted one, whose own `requires` must refine the omitted contract as well, as Creusot
-    ///   checks a `#[trusted]` impl method's refinement of its trait method.
     /// - A function it reifies into a function pointer that Thrust does not analyze is walked
     ///   with nothing covered: whoever holds the pointer may call it, so what a direct call
     ///   covers does not cover the calls its body makes. A reified analyzed function is called
@@ -400,36 +380,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         walk: &mut Walk<'_, 'tcx, impl Fn(mir_ty::Instance<'tcx>) -> bool>,
         instance: mir_ty::Instance<'tcx>,
     ) {
-        for (source, target) in self.unsize_casts(instance) {
-            for entry in self.vtable_methods(source, target) {
-                let covered = if entry.contract_written {
-                    Covered {
-                        functions: vec![entry.method],
-                        stated_in: Some(entry.virtual_call.def_id()),
-                    }
-                } else {
-                    Covered::default()
-                };
-                let virtual_call = Node {
-                    instance: entry.virtual_call,
-                    named: entry.virtual_call,
-                    analyzed: false,
-                    covered,
-                };
-                self.follow_edge(walk, &virtual_call, entry.method);
-                // A crate method Thrust does not analyze (trusted, unreachable, or outside
-                // `THRUST_VERIFY_ONLY` with a written contract) is entered here as well: its
-                // own `requires` refines the omitted trait contract, as an analyzed method's
-                // does, and code Thrust does not analyze relies on nothing else.
-                let unanalyzed_crate_method = matches!(
-                    entry.method.def,
-                    mir_ty::InstanceKind::Item(def_id) if def_id.is_local()
-                ) && !(walk.item_analyzed)(entry.method);
-                if !entry.contract_written && unanalyzed_crate_method {
-                    walk.entries.items.push((entry.method, entry.virtual_call));
-                }
-            }
-        }
         for reified in self.reified_fns(instance) {
             let item = matches!(reified.def, mir_ty::InstanceKind::Item(_));
             if !item || (walk.item_analyzed)(reified) {
@@ -481,32 +431,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         casts
     }
 
-    /// The unsize coercions in the body of the analyzed `instance` that make a trait object,
-    /// each as the type packed and the trait object, at the instance.
-    fn unsize_casts(
-        &self,
-        instance: mir_ty::Instance<'tcx>,
-    ) -> Vec<(mir_ty::Ty<'tcx>, mir_ty::Ty<'tcx>)> {
-        use rustc_middle::mir::CastKind;
-        use rustc_middle::ty::adjustment::PointerCoercion;
-
-        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
-        self.casts_in(instance)
-            .into_iter()
-            .filter_map(|(kind, source, target)| {
-                if !matches!(kind, CastKind::PointerCoercion(PointerCoercion::Unsize, _)) {
-                    return None;
-                }
-                let (source, target) = self.tcx.struct_lockstep_tails_for_codegen(
-                    pointee(source)?,
-                    pointee(target)?,
-                    typing_env,
-                );
-                (target.is_trait() && !source.is_trait()).then_some((source, target))
-            })
-            .collect()
-    }
-
     /// The functions the analyzed `instance` reifies into function pointers.
     fn reified_fns(&self, instance: mir_ty::Instance<'tcx>) -> Vec<mir_ty::Instance<'tcx>> {
         use rustc_middle::mir::CastKind;
@@ -528,40 +452,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 mir_ty::Instance::resolve_for_fn_ptr(self.tcx, typing_env, def_id, args)
             })
             .collect()
-    }
-
-    /// The methods of the vtable of `hidden_ty`'s impl of the trait object `dyn_ty`'s trait and
-    /// its supertraits ([`vtable_traits`]).
-    fn vtable_methods(
-        &self,
-        hidden_ty: mir_ty::Ty<'tcx>,
-        dyn_ty: mir_ty::Ty<'tcx>,
-    ) -> Vec<VtableMethod<'tcx>> {
-        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
-        let resolve = |def_id, args| {
-            mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
-                .ok()
-                .flatten()
-        };
-        let mut methods = Vec::new();
-        for vtable_trait in vtable_traits(self.tcx, hidden_ty, dyn_ty) {
-            for (def_id, args) in vtable_trait.methods {
-                let dyn_args = self
-                    .tcx
-                    .mk_args_from_iter(std::iter::once(dyn_ty.into()).chain(args.iter().skip(1)));
-                let (Some(virtual_call), Some(method)) =
-                    (resolve(def_id, dyn_args), resolve(def_id, args))
-                else {
-                    continue;
-                };
-                methods.push(VtableMethod {
-                    virtual_call,
-                    method,
-                    contract_written: self.trait_method_contract_written(def_id),
-                });
-            }
-        }
-        methods
     }
 
     /// Whether `def_id` is a method of std's `impl Fn*<A> for &F`, which forwards a call to `F`:
@@ -734,33 +624,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             &mut chc::ClauseBuilder::default(),
             None,
         )
-    }
-
-    /// The type invariant of the value the receiver of `method`, a method of a vtable, points to,
-    /// as a refinement of the receiver: the packing required it of the value the trait object
-    /// holds, and a call through the trait object assumes it (`basic_block::trait_object`).
-    /// `None` when the value's type has no invariant, or the receiver is not a reference or a box.
-    pub fn receiver_invariant(
-        &self,
-        method: mir_ty::Instance<'tcx>,
-    ) -> Option<rty::Refinement<rty::Closed>> {
-        let def_id = method.def_id();
-        let sig = self.tcx.fn_sig(def_id).instantiate(self.tcx, method.args);
-        let receiver = *self
-            .tcx
-            .instantiate_bound_regions_with_erased(sig)
-            .inputs()
-            .first()?;
-        let value = chc::Term::var(rty::RefinedTypeVar::Value);
-        let (pointee, current) = match receiver.kind() {
-            mir_ty::TyKind::Ref(_, inner, mir_ty::Mutability::Mut) => (*inner, value.mut_current()),
-            mir_ty::TyKind::Ref(_, inner, mir_ty::Mutability::Not) => (*inner, value.box_current()),
-            _ => (receiver.boxed_ty()?, value.box_current()),
-        };
-        let instance = self.type_invariant_instance(pointee, def_id)?;
-        let pred =
-            chc::Pred::from(self.predicate_with_args(instance.def_id(), instance.args, def_id));
-        Some(chc::Formula::Atom(chc::Atom::new(pred, vec![current])).into())
     }
 
     /// What an unanalyzed instance that `covered` covers covers in `callee`, unanalyzed too: the

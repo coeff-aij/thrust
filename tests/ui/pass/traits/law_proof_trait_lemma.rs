@@ -36,8 +36,6 @@ impl<T: Model> Model for Wrap<T> {
 
 trait Helper {
     #[lemma]
-    #[thrust_macros::requires(false)]
-    #[thrust_macros::ensures(U::small(*a) && *a == *b)]
     fn h<U: Tagged>(a: &U, b: &U) {}
 }
 

@@ -6,6 +6,7 @@
 
 use thrust_macros::{ensures, requires};
 trait Call {
+    #[thrust::callable]
     fn call(&self, x: &i64) -> bool;
 }
 

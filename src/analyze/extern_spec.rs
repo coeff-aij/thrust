@@ -559,6 +559,30 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
+    /// Whether the std spec of the trait method that the crate impl's method `def_id` implements
+    /// covers the impl, at the impl's own type parameters: the spec writes the method's contract
+    /// there (`Iterator::next`'s under `I: IteratorSpec`, for a type implementing it).
+    pub fn trait_spec_covers_impl(&self, def_id: DefId) -> bool {
+        let Some(trait_item) = self
+            .tcx
+            .opt_associated_item(def_id)
+            .and_then(|item| item.trait_item_def_id)
+        else {
+            return false;
+        };
+        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, def_id);
+        let Some(trait_args) = trait_item_args(self.tcx, def_id, identity) else {
+            return false;
+        };
+        match self.defs.get(&trait_item) {
+            Some(DefTy::Generic(_)) => true,
+            Some(DefTy::Deferred(_)) => {
+                self.covering_spec(trait_item, trait_args, def_id).is_some()
+            }
+            Some(DefTy::Concrete(..)) | None => false,
+        }
+    }
+
     /// Whether `def_id`, a crate impl's method that overrides a trait method with an extern spec,
     /// takes at `generic_args` a spec that does not cover its own type parameters:
     /// `Iterator::sum`'s covers only `S = usize`. A method without a contract of its own has
@@ -598,8 +622,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// ([`Self::takes_narrower_trait_spec`]): the override is typed at the instance
     /// ([`Analyzer::def_ty_with_args`]), which analyzes its body there against its contract (the
     /// trait's spec, or a spec of its own such as an extern spec at that instance), and that
-    /// contract must refine the spec the call took, as the check at the impl
-    /// (`check_impl_refinements`) does for a spec that covers it.
+    /// contract must refine the spec the call took.
     fn check_override_at_instance(
         &mut self,
         (method, method_args): MethodCall<'tcx>,

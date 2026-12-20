@@ -1,12 +1,11 @@
-//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The trait gives `call` no contract, so a call through the trait object requires nothing, and
-// `S::call` refines that: its own `requires` must hold of every argument, as code Thrust does not
-// analyze may call it through the trait object with any.
+// The trait writes `call`'s contract, which a call through the trait object takes, so a `requires`
+// of `S::call`'s own is a second contract: an error.
 use thrust_models::Model;
 trait Call {
+    #[thrust::callable]
     fn call(&self, x: &i64) -> bool;
 }
 
@@ -19,7 +18,7 @@ impl Model for S {
 impl Call for S {
     #[thrust_macros::requires(*x < 10)]
     #[thrust_macros::ensures(true)]
-    fn call(&self, x: &i64) -> bool {
+    fn call(&self, x: &i64) -> bool { //~ ERROR: has a contract of its own
         assert!(*x < 10);
         *x > 0
     }

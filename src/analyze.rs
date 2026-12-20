@@ -582,6 +582,23 @@ pub fn is_annotated_as_unreachable(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bo
     analyze::annot::has_thrust_attr(tcx, def_id, &annot::unreachable_path())
 }
 
+/// Stops at a method of a trait impl that has a contract of its own while the trait's contract of
+/// the method applies to the impl: a method's contract is written in one place, and what depends
+/// on the impl goes into a trait predicate that the impl defines.
+pub fn second_contract_error(tcx: mir_ty::TyCtxt<'_>, impl_method: DefId, trait_item: DefId) -> ! {
+    tcx.dcx().span_fatal(
+        tcx.def_ident_span(impl_method)
+            .unwrap_or_else(|| tcx.def_span(impl_method)),
+        format!(
+            "`{}` has a contract of its own, and the contract of the trait method `{}` applies to \
+             it: write the contract on one of them, and put what depends on the impl in a trait \
+             predicate that the impl defines",
+            tcx.def_path_str(impl_method),
+            tcx.def_path_str(trait_item),
+        ),
+    )
+}
+
 /// Whether `def_id` has the contract of `#[thrust::unreachable]`: marked so, or the `fmt` of a
 /// derived `Debug`, which has no mark ([`derive::is_debug_fmt`]).
 pub fn is_taken_as_unreachable(tcx: mir_ty::TyCtxt<'_>, def_id: DefId) -> bool {
@@ -1403,13 +1420,21 @@ impl<'tcx> Analyzer<'tcx> {
         self.tcx.dcx().span_fatal(span, message)
     }
 
+    pub fn impl_methods_with_own_contract(&self) -> Vec<DefId> {
+        self.impl_methods_with_own_contract
+            .iter()
+            .copied()
+            .collect()
+    }
+
     pub fn register_impl_method_with_own_contract(&mut self, def_id: DefId) {
         self.impl_methods_with_own_contract.insert(def_id);
     }
 
     /// Whether `def_id` is a local method of a trait impl with a contract of its own. A call
-    /// resolved to it uses that contract, which refines the trait's (`check_impl_refinements` in
-    /// [`crate_`]); one without its own contract takes the trait's.
+    /// resolved to it uses that contract, which the trait does not also write
+    /// (`local_def::Analyzer::reject_second_contract`); one without its own contract takes the
+    /// trait's.
     pub fn has_own_impl_contract(&self, def_id: DefId) -> bool {
         self.impl_methods_with_own_contract.contains(&def_id)
     }
@@ -1704,13 +1729,6 @@ impl<'tcx> Analyzer<'tcx> {
             &self.per_instance_law_impls,
             closure_contract_fns,
         );
-    }
-
-    pub fn impl_methods_with_own_contract(&self) -> Vec<DefId> {
-        self.impl_methods_with_own_contract
-            .iter()
-            .copied()
-            .collect()
     }
 
     pub fn register_deferred_def(
@@ -4004,9 +4022,13 @@ impl<'tcx> Analyzer<'tcx> {
                     self.spec_args(spec, def_id, generic_args, caller_def_id)?,
                 ))
             }),
-            Some(DefTy::Concrete(..)) | None => {
-                def_id.as_local().map(|local| (local, generic_args))
-            }
+            Some(DefTy::Concrete(..)) => def_id.as_local().map(|local| (local, generic_args)),
+            // A trait method with no body and no contract type (`#[thrust::callable]`) ensures
+            // nothing.
+            None => def_id
+                .as_local()
+                .filter(|local| self.tcx.hir_maybe_body_owned_by(*local).is_some())
+                .map(|local| (local, generic_args)),
         };
         let Some((spec, args)) = spec else {
             return false;

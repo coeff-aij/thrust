@@ -17,10 +17,8 @@ where
     #[logic]
     fn id(n: usize) -> usize;
 
-    // What the trait's own body proves, at a type parameter: its premise.
+    // Each impl states and proves what it is at its type.
     #[lemma]
-    #[thrust_macros::requires(Self::id(n) == n)]
-    #[thrust_macros::ensures(Self::id(n) == n)]
     fn id_is_n(n: usize) {}
 }
 

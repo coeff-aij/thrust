@@ -2,9 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/traits/lemma_forall_trait.rs`: a trait's lemma used at every value. At the
-// impl's type `X` the use is the impl's lemma, whose contract is what gives `id(k) == k` (`id` is
-// opaque); at a type parameter it is the trait's lemma, whose contract is its premise.
+// The twin of `fail/traits/lemma_forall_trait.rs`: a trait's lemma used at every value. The
+// trait's lemma has no contract: at the impl's type `X` the use is the impl's lemma, whose
+// contract is what gives `id(k) == k` (`id` is opaque).
 
 use thrust_macros::{lemma, logic};
 use thrust_models::forall;
@@ -18,10 +18,8 @@ where
     #[logic]
     fn id(n: usize) -> usize;
 
-    // What the trait's own body proves, at a type parameter: its premise.
+    // Each impl states and proves what it is at its type.
     #[lemma]
-    #[thrust_macros::requires(Self::id(n) == n)]
-    #[thrust_macros::ensures(Self::id(n) == n)]
     fn id_is_n(n: usize) {}
 }
 
