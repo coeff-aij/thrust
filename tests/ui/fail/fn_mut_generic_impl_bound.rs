@@ -3,10 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 use thrust_macros::{ensures, requires};
 use thrust_models::{Model, model::Closure};
-// `W`'s `apply` is `FnMut`-bounded through its impl's parameter and verified at each concrete
-// closure (D34); `conc`'s closure is such an instance. `gen` reaches `apply` only through `Ap`,
-// and `caller2` runs it at `W` holding `dec`: that dispatched instance is analyzed, where `dec`'s
-// assertion fails at 1.
+// `W`'s `apply` is `FnMut`-bounded through its impl's parameter and its trait contract cannot state `F`'s precondition or result, so the generic body is verified once over `F`
+// without them, and Thrust refutes it: `apply` calls `F` at 1, and `dec`, the closure `caller2` gives, asserts `x > 0`. A specification that needs those facts must state them
+// in the contract of a generic function (`pre!`, `post!`, `hist_inv!`); a trait contract cannot, and
+// an instance is not analyzed again at the closure.
 trait Ap {
     #[requires(true)]
     #[ensures(true)]
@@ -33,7 +33,7 @@ fn gen<T: Ap>(t: &mut T) -> i32 {
 }
 
 fn dec(x: i32) -> i32 {
-    assert!(x > 5);
+    assert!(x > 0);
     x + 1
 }
 

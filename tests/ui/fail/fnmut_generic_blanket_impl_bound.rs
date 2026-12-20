@@ -4,9 +4,10 @@
 
 use thrust_macros::{ensures, requires};
 
-// `gen`'s parameter reaches the blanket impl's `ap`, which is `FnMut`-bounded without `hist_inv!`
-// and so verified at each concrete closure (D34). The call in `main` is analyzed at the closure,
-// which finds that instance of `ap`; its analysis over `F` would fail the assertion.
+// the blanket impl's `ap` is `FnMut`-bounded and its trait contract cannot state `F`'s precondition or result, so the generic body is verified once over `F`
+// without them, and Thrust refutes it: `ap` asserts on the result of `F`. A specification that needs those facts must state them
+// in the contract of a generic function (`pre!`, `post!`, `hist_inv!`); a trait contract cannot, and
+// an instance is not analyzed again at the closure.
 trait Ap {
     #[requires(true)]
     #[ensures(true)]
@@ -32,11 +33,11 @@ fn main() {
     let c =
         #[thrust_macros::captures(n: &mut &mut i64)]
         #[requires(true)]
-        #[ensures(*(!n) == *(*n) + 1 && result == 0)]
+        #[ensures(*(!n) == *(*n) + 1 && result == 1)]
         #[ensures(!(!n) == !(*n))]
         || -> i64 {
             n += 1;
-            0
+            1
         };
     gen(c);
 }

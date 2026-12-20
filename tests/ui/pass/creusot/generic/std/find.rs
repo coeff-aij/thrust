@@ -15,7 +15,7 @@ use thrust_models::Model;
 // `ControlFlow<I::Item>`, and `check` is a closure written in `find` instead of a nested function
 // returning `impl FnMut` (the frontend panics on the opaque type, `src/rty/subtyping.rs`).
 // Both specifications relate the closure's states by `hist_inv!`, so each def is verified once over
-// its type parameters (D34) and `main` uses `find`'s contract as instantiated. `check`'s
+// its type parameters and `main` uses `find`'s contract as instantiated. `check`'s
 // `hist_inv` clause relates its states through the predicate it owns.
 
 // Creusot's `common.rs`, the iterator specification every case shares: the trait predicates

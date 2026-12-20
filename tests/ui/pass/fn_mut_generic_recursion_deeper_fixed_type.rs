@@ -2,11 +2,14 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `g` is analyzed at the function item `inc`, and its body calls it at the opaque type `wrapped`
-// returns, a type that is not the entry instance's. That type is fixed: the instance's own recursive call reaches
-// the instance already analyzed, so this is not polymorphic recursion
-// (`fail/fn_mut_generic_polymorphic_recursion.rs`).
+// `g` is verified once over `F`, its contract stating the precondition of `F` at 1; its body
+// calls itself at the opaque type `wrapped` returns, whose precondition the recursive call
+// establishes.
 
+use thrust_macros::requires;
+use thrust_models::{forall, model::Closure};
+
+#[requires(forall(|c: Closure<F>| thrust_macros::pre!(c(1))))]
 #[thrust::callable]
 fn g<F: FnMut(i32) -> i32>(mut f: F, n: i32) -> i32 {
     if n <= 0 {

@@ -2,10 +2,10 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `W`'s `m` is `FnMut`-bounded through its impl's parameter and verified at each concrete closure
-// (D34); `other`'s closure is such an instance. The selected generic `h` reaches `m` only through
-// `Tr`, and `caller` runs `h` at `W` holding a closure, whose captured `k` does not decide its result, that returns 0 at 1: that dispatched instance is
-// analyzed when `h`'s instance is checked.
+// `W`'s `m` is `FnMut`-bounded through its impl's parameter and its trait contract cannot state `F`'s precondition or result, so the generic body is verified once over `F`
+// without them, and Thrust refutes it: `m`'s body asserts on the result of `F` at 1. A specification that needs those facts must state them
+// in the contract of a generic function (`pre!`, `post!`, `hist_inv!`); a trait contract cannot, and
+// an instance is not analyzed again at the closure.
 use thrust_macros::{ensures, requires};
 use thrust_models::{Model, model::Closure};
 trait Tr {
@@ -33,7 +33,7 @@ fn caller() {
     let k = 1;
     h(W(|x: i32| {
         let _k = k;
-        x - 1
+        x + 1
     }));
 }
 #[thrust::callable]
