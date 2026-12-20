@@ -8,8 +8,8 @@
 //! An item needs the attribute when
 //! - it is an `impl` or `trait` with a method carrying a specification attribute (the attribute
 //!   stamps the enclosing header on its methods), or with a method that needs it;
-//! - it is a function whose body has a `for` loop opening with `invariant!` or
-//!   `partial_invariant!`, a `block_contract!` (in a generic function or a method, or with an
+//! - it is a function whose body has a `for` loop (which the attribute desugars with the iterator's
+//!   history ghosts, annotated or not), a `block_contract!` (in a generic function or a method, or with an
 //!   attribute written on the call), or a specification macro whose tokens name a
 //!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`, or a
 //!   `closure!` in a function with such generics that leaves a type of its closure to inference,
@@ -389,13 +389,9 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
-        let opening = expr.body.stmts.first().and_then(|stmt| match stmt {
-            syn::Stmt::Macro(stmt) => Some(&stmt.mac),
-            _ => None,
-        });
-        if opening.is_some_and(|mac| has_role(&Self::macro_name(mac), Role::LoopInvariantMacro)) {
-            self.found = true;
-        }
+        // Every `for` loop needs the context: it keeps the iterator's history ghosts, as Creusot's
+        // desugaring does for a loop, whether or not the loop is annotated.
+        self.found = true;
         syn::visit::visit_expr_for_loop(self, expr);
     }
 }
@@ -435,6 +431,15 @@ mod tests {
         assert!(gets_context(
             "impl S { fn m(&self) { let f = #[ensures(true)] |x: &Self| 0; } }"
         ));
+    }
+
+    #[test]
+    fn for_loop_with_or_without_an_invariant() {
+        assert!(gets_context("fn g(n: i64) { for _ in 0..n {} }"));
+        assert!(gets_context(
+            "fn g(n: i64) { for _ in 0..n { thrust_macros::invariant!(|iter: i64| true); } }"
+        ));
+        assert!(!gets_context("fn g(n: i64) { let _ = n; }"));
     }
 
     #[test]
