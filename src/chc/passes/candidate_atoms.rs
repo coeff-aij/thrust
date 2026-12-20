@@ -360,13 +360,7 @@ pub(super) fn rewrite_atoms(
     rewritten
 }
 
-/// `formula` with each projection of a constructor (`*<x>`, the current or final value of
-/// `<c, f>`, a tuple's element) replaced by the component it reads.
-pub fn simplify_projections<V>(formula: Formula<V>) -> Formula<V> {
-    map_formula_terms(formula, &mut simplify_term)
-}
-
-fn simplify_term<V>(term: Term<V>) -> Term<V> {
+fn simplify_term(term: Term) -> Term {
     match term {
         Term::MutCurrent(t) => match *t {
             Term::Mut(current, _) => *current,

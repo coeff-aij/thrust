@@ -23,7 +23,7 @@ mod visit;
 
 pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilder, Var};
 pub use debug::DebugInfo;
-pub use passes::{simplify_projections, unbox_formula, unbox_sort};
+pub use passes::{unbox_formula, unbox_sort};
 pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
 pub(crate) use visit::{
     map_formula_terms, walk_atom, walk_atom_ref, walk_clause, walk_formula_ref, walk_term,
