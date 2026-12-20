@@ -11,7 +11,6 @@ mod for_loop;
 mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
-mod formula_free_names;
 mod ghost;
 mod invariant;
 mod lemma;

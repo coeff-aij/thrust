@@ -30,12 +30,8 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 use thrust_spec_syntax::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
+use thrust_spec_syntax::formula;
 use thrust_spec_syntax::names::{has_role, Role};
-
-// Which variables a formula reads without a binder, shared with the expander.
-mod formula_free_names {
-    include!("../thrust-macros/src/formula_free_names.rs");
-}
 
 /// Reads files as rustc does and rewrites the Rust sources.
 pub struct ContextInjectingLoader;
@@ -250,7 +246,7 @@ fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
     struct Names(Vec<String>);
     impl<'ast> Visit<'ast> for Names {
         fn visit_pat(&mut self, pat: &'ast syn::Pat) {
-            self.0.extend(formula_free_names::pattern_names(pat));
+            self.0.extend(formula::pattern_names(pat));
         }
         fn visit_receiver(&mut self, _: &'ast syn::Receiver) {
             self.0.push("self".to_owned());
@@ -268,7 +264,7 @@ fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
 /// parameter's entry value, without a binder for it, or has no binder list: the attribute fills
 /// the binders from scope.
 fn reads_scope(tokens: TokenStream, declared: &[String]) -> bool {
-    use formula_free_names::{binder_bars, formula_free_names, formula_tokens, written_binders};
+    use formula::{binder_bars, formula_free_names, formula_tokens, written_binders};
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let Some(bars) = binder_bars(&tokens) else {
         return true;

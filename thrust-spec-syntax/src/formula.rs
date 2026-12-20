@@ -1,7 +1,8 @@
-// The variables a formula macro reads without a binder for them. This file is a module of
-// thrust-macros and is included by the driver's loader (`src/context_inject.rs`), so that the
-// loader puts `#[thrust_macros::context]` on the hosts of exactly the formulas whose binders
-// `context` fills from the declarations in scope (`scope_binders.rs`).
+//! Reading a formula of a specification macro: the variables it reads without a binder, the
+//! binder list of a formula macro, and `==>` as the assignment that has the implication's
+//! precedence and associativity. `thrust-macros` expands formulas with it, and the driver's
+//! loader puts `#[thrust_macros::context]` on the hosts of exactly the formulas whose binders
+//! `context` fills from the declarations in scope.
 
 use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
@@ -9,15 +10,15 @@ use syn::visit::Visit;
 /// The variables a formula reads that it does not bind itself, each by its first occurrence, and
 /// the parameters `x` of the `old!(x)` it reads.
 #[derive(Default)]
-pub(crate) struct FreeNames {
-    pub(crate) vars: Vec<proc_macro2::Ident>,
-    pub(crate) entry_values: Vec<proc_macro2::Ident>,
+pub struct FreeNames {
+    pub vars: Vec<proc_macro2::Ident>,
+    pub entry_values: Vec<proc_macro2::Ident>,
 }
 
 /// The positions of the two `|` that delimit the binder list of a formula macro's tokens: a
 /// closure (`|x: T| ..`, `|| ..`), or one after the local types of a statement (`<P: ..> |..| ..`);
 /// `None` for a formula written without a binder list.
-pub(crate) fn binder_bars(tokens: &[TokenTree]) -> Option<(usize, usize)> {
+pub fn binder_bars(tokens: &[TokenTree]) -> Option<(usize, usize)> {
     let open = match tokens.first()? {
         TokenTree::Punct(p) if p.as_char() == '|' => 0,
         TokenTree::Punct(p) if p.as_char() == '<' => after_angle_brackets(tokens)?,
@@ -59,7 +60,7 @@ fn after_angle_brackets(tokens: &[TokenTree]) -> Option<usize> {
 
 /// The formula of a formula macro's tokens: what follows the binder list, the block of a ghost
 /// term with a written type (`|..| -> T { .. }`) included, or the whole tokens without one.
-pub(crate) fn formula_tokens(tokens: &[TokenTree], bars: Option<(usize, usize)>) -> TokenStream {
+pub fn formula_tokens(tokens: &[TokenTree], bars: Option<(usize, usize)>) -> TokenStream {
     let Some((_, close)) = bars else {
         return tokens.iter().cloned().collect();
     };
@@ -72,7 +73,7 @@ pub(crate) fn formula_tokens(tokens: &[TokenTree], bars: Option<(usize, usize)>)
 }
 
 /// The variables and the `old!` entry values the binder list between `bars` declares.
-pub(crate) fn written_binders(tokens: &[TokenTree], bars: (usize, usize)) -> Vec<String> {
+pub fn written_binders(tokens: &[TokenTree], bars: (usize, usize)) -> Vec<String> {
     let (open, close) = bars;
     let header: TokenStream = tokens[open..=close].iter().cloned().collect();
     let Ok(closure) = syn::parse2::<syn::ExprClosure>(quote::quote!(#header ())) else {
@@ -102,7 +103,7 @@ pub(crate) fn written_binders(tokens: &[TokenTree], bars: (usize, usize)) -> Vec
 /// starts with an upper-case letter is not among them: rustc reads it as a path to a constant or
 /// a unit variant (`ZERO`, `None`) wherever one is in scope, and the `non_upper_case_globals` and
 /// `non_snake_case` lints keep the names of constants and of variables apart.
-pub(crate) fn pattern_names(pat: &syn::Pat) -> Vec<String> {
+pub fn pattern_names(pat: &syn::Pat) -> Vec<String> {
     struct Names(Vec<String>);
     impl<'ast> Visit<'ast> for Names {
         fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
@@ -119,7 +120,7 @@ pub(crate) fn pattern_names(pat: &syn::Pat) -> Vec<String> {
 
 /// Whether rustc reads the identifier pattern `pat` as a path rather than a binding, by the
 /// convention [`pattern_names`] states.
-pub(crate) fn reads_as_path(pat: &syn::PatIdent) -> bool {
+pub fn reads_as_path(pat: &syn::PatIdent) -> bool {
     pat.by_ref.is_none()
         && pat.mutability.is_none()
         && pat.subpat.is_none()
@@ -127,7 +128,7 @@ pub(crate) fn reads_as_path(pat: &syn::PatIdent) -> bool {
 }
 
 /// The free names of `formula`, or `None` when it does not parse as an expression.
-pub(crate) fn formula_free_names(formula: TokenStream) -> Option<FreeNames> {
+pub fn formula_free_names(formula: TokenStream) -> Option<FreeNames> {
     let expr: syn::Expr = syn::parse2(arrows_as_assignments(formula)).ok()?;
     let mut finder = FreeNameFinder::default();
     finder.visit_expr(&expr);
@@ -261,7 +262,7 @@ impl<'ast> Visit<'ast> for FreeNameFinder {
 /// every delimiter group, so that a formula parses as an expression: the assignment has the
 /// precedence and the associativity of the implication. `==`, `=>`, `>=` and `->` do not match the
 /// triple, nor does a spaced-out `= = >` or `== >`.
-pub(crate) fn arrows_as_assignments(input: TokenStream) -> TokenStream {
+pub fn arrows_as_assignments(input: TokenStream) -> TokenStream {
     let mut out = TokenStream::new();
     let mut iter = input.into_iter().peekable();
     while let Some(tt) = iter.next() {
@@ -290,4 +291,57 @@ pub(crate) fn arrows_as_assignments(input: TokenStream) -> TokenStream {
         }
     }
     out
+}
+
+/// Rejects a bare assignment `=` anywhere in `input`. Desugaring turns `==>` into
+/// `=`, so a genuine `=` would be read as an implication; since assignment is
+/// meaningless in a formula we reject it up front. A genuine `=` is a lone
+/// `Punct('=')` with [`Spacing::Alone`] not preceded by a joint punct, which
+/// excludes the `=`s of `==`, `!=`, `<=`, `>=`, and `==>`.
+pub fn reject_bare_assignment(input: &TokenStream) -> syn::Result<()> {
+    let mut prev_joint = false;
+    for tt in input.clone() {
+        match tt {
+            TokenTree::Group(g) => {
+                reject_bare_assignment(&g.stream())?;
+                prev_joint = false;
+            }
+            TokenTree::Punct(p) => {
+                if p.as_char() == '=' && p.spacing() == Spacing::Alone && !prev_joint {
+                    return Err(syn::Error::new(
+                        p.span(),
+                        "`=` is not allowed in a formula; use `==` for equality or `==>` for implication",
+                    ));
+                }
+                prev_joint = p.spacing() == Spacing::Joint;
+            }
+            _ => prev_joint = false,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_bare_assignment() {
+        for s in ["a = b", "f(x = y)"] {
+            assert!(reject_bare_assignment(&s.parse().unwrap()).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn accepts_implication_and_comparisons() {
+        for s in [
+            "a ==> b",
+            "a == b",
+            "a != b",
+            "a <= b ==> c >= d",
+            "f(x == y)",
+        ] {
+            assert!(reject_bare_assignment(&s.parse().unwrap()).is_ok(), "{s}");
+        }
+    }
 }

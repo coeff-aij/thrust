@@ -384,8 +384,8 @@ fn reads_history(stmt: &syn::Stmt) -> bool {
         _ => return false,
     };
     let tokens: Vec<TokenTree> = mac.tokens.clone().into_iter().collect();
-    let bars = crate::formula_free_names::binder_bars(&tokens);
-    crate::formula_free_names::formula_free_names(crate::formula_free_names::formula_tokens(
+    let bars = thrust_spec_syntax::formula::binder_bars(&tokens);
+    thrust_spec_syntax::formula::formula_free_names(thrust_spec_syntax::formula::formula_tokens(
         &tokens, bars,
     ))
     .is_some_and(|free| {
