@@ -44,7 +44,7 @@ impl<K: Idx + Model, I: Idx + Model> IndexSeq for IndexVec<K, I> {
 #[ensures(cnt_ge::<IndexVec<u32, I>>(s, n, b) <= n - b)]
 pub fn permutation_split_le<I: Idx + Model>(s: Ghost<IndexVec<u32, I>>, n: usize, b: usize) {
     below_at_least(s, n, b);
-    l6(s, n, b);
+    count_below_ge_total(s, n, b);
 }
 
 /// `distinct` from injectivity stated by `index_is`, as univariant's `arbitrary_of` states it.

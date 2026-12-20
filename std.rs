@@ -1199,7 +1199,7 @@ mod thrust_models {
     // TODO: keep this in step with the `ghost_model` arm of `model_adt` in
     // `refine::template`, which resolves a `Ghost<T>` to its content as well.
     //
-    // The other `#[thrust::def::*_model]` types are fixed points of `Model` and leave the
+    // The other `thrust::def::*_model` types are fixed points of `Model` and leave the
     // meaning to `model_adt` alone. This one cannot be: a specification names a ghost value
     // as its content (`s.len()` on a `Ghost<Seq<Int>>`), so the lifted formula function has
     // to receive `<T as Model>::Ty` for the term to type-check.
@@ -1247,21 +1247,18 @@ mod thrust_models {
         use super::Model;
         use std::marker::PhantomData;
 
-        #[thrust::ignored]
         pub fn type_of<A>(_: &A) -> PhantomData<A> {
             PhantomData
         }
 
         macro_rules! closure_contract_helpers {
             ($requires:ident, $ensures:ident; $($A:ident),*) => {
-                #[thrust::ignored]
                 pub fn $requires<U, $($A: Model,)* F>($(_: PhantomData<$A>,)* _: F)
                 where
                     F: Fn(U, $(<$A as Model>::Ty,)*) -> bool,
                 {
                 }
 
-                #[thrust::ignored]
                 pub fn $ensures<R: Model, U, $($A: Model,)* F>(
                     _: PhantomData<R>,
                     $(_: PhantomData<$A>,)*

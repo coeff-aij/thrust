@@ -38,6 +38,8 @@ use syn::{
     Signature,
 };
 
+use thrust_spec_syntax::names::{has_role, with_role, Role};
+
 use crate::formula_fn_lifting::EnclosingContext;
 use crate::scope_binders::Scope;
 use crate::{fn_outer_item::FnOuterItem, spec::FnItemWithSignature};
@@ -364,7 +366,9 @@ fn read_specs_at_self_ty(specs: &[syn::Attribute], self_ty: &syn::Type) -> Vec<s
         .map(|spec| {
             let mut spec = spec.clone();
             if let syn::Meta::List(list) = &mut spec.meta {
-                list.tokens = reread_self_in_tokens(list.tokens.clone(), self_ty);
+                let tokens = crate::rename_self_value(list.tokens.clone(), "self_");
+                list.tokens =
+                    crate::replace_self_type(tokens, &quote::ToTokens::to_token_stream(self_ty));
             }
             spec
         })
@@ -390,45 +394,6 @@ fn merged_generics(
             .extend(method_where.predicates.iter().cloned());
     }
     merged
-}
-
-/// Reads `self` as the parameter `self_` and `Self` as `self_ty` in a specification's tokens.
-/// A `Self::` that is not a bare parameter reads as `<self_ty>::`, which is how a path
-/// continues from a type that is not a path.
-fn reread_self_in_tokens(tokens: TokenStream2, self_ty: &syn::Type) -> TokenStream2 {
-    use proc_macro2::TokenTree;
-    use quote::ToTokens as _;
-    let is_param_like = matches!(self_ty, syn::Type::Path(path) if path.qself.is_none() && path.path.get_ident().is_some());
-    let mut out = Vec::new();
-    let mut tokens = tokens.into_iter().peekable();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Ident(ident) if ident == "self" => {
-                out.push(TokenTree::Ident(syn::Ident::new("self_", ident.span())))
-            }
-            TokenTree::Ident(ident) if ident == "Self" => {
-                let continues = matches!(
-                    tokens.peek(),
-                    Some(TokenTree::Punct(punct)) if punct.as_char() == ':'
-                );
-                if continues && !is_param_like {
-                    out.extend(quote!(<#self_ty>));
-                } else {
-                    out.extend(self_ty.to_token_stream());
-                }
-            }
-            TokenTree::Group(group) => {
-                let mut rewritten = proc_macro2::Group::new(
-                    group.delimiter(),
-                    reread_self_in_tokens(group.stream(), self_ty),
-                );
-                rewritten.set_span(group.span());
-                out.push(TokenTree::Group(rewritten));
-            }
-            token => out.push(token),
-        }
-    }
-    out.into_iter().collect()
 }
 
 /// Gives the elided lifetimes of a type a given lifetime: those of a return type the lifetime
@@ -532,8 +497,7 @@ fn take_spec_attrs(attrs: &mut Vec<syn::Attribute>) -> Vec<syn::Attribute> {
 }
 
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    crate::clause_attr_names::CLAUSE_ATTRS
-        .iter()
+    with_role(Role::ClauseAttr)
         .any(|name| crate::block_contract::is_thrust_macro_path(attr.path(), name))
 }
 
@@ -890,7 +854,7 @@ fn unresolved_reference(mac: &syn::Macro) -> Option<crate::loop_label::Reference
 fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
     // TODO: identify the macro precisely
     let name = path.segments.last()?.ident.to_string();
-    if !crate::formula_macro_names::FORMULA_MACROS.contains(&name.as_str()) {
+    if !has_role(&name, Role::FormulaMacro) {
         return None;
     }
     let marker = crate::invariant::Marker::of_macro(&name)
@@ -909,7 +873,7 @@ fn context_carrying_form(path: &syn::Path) -> Option<syn::Path> {
 #[cfg(test)]
 mod tests {
     use super::{context_carrying_form, is_spec_attr};
-    use crate::formula_macro_names::FORMULA_MACROS;
+    use thrust_spec_syntax::names::{with_role, Role};
 
     fn attr(text: &str) -> syn::Attribute {
         let file: syn::File = syn::parse_str(&format!("{text} fn f() {{}}")).unwrap();
@@ -919,11 +883,11 @@ mod tests {
         item.attrs[0].clone()
     }
 
-    /// The driver's loader (`src/context_inject.rs`) decides by `FORMULA_MACROS` whether a function
-    /// needs `context`, so it must name exactly the macros `context` rewrites.
+    /// The driver's loader (`src/context_inject.rs`) decides by `Role::FormulaMacro` whether a
+    /// function needs `context`, so it must name exactly the macros `context` rewrites.
     #[test]
     fn formula_macro_names_are_the_ones_context_rewrites() {
-        for name in FORMULA_MACROS {
+        for name in with_role(Role::FormulaMacro) {
             let path: syn::Path = syn::parse_str(name).unwrap();
             assert!(context_carrying_form(&path).is_some(), "{name}");
         }

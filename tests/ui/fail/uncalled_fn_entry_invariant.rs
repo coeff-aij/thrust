@@ -1,5 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_CHECK_UNCALLED_FNS=1
 // `check`, which no other code of the crate names, may rely on `Even`'s invariant and nothing
 // more, so its assertion fails at an `n` that is even but not a multiple of 4.
 use thrust_macros::predicate;

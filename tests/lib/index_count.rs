@@ -55,13 +55,13 @@ pub fn distinct<S: IndexSeq>(s: S, k: USize) -> bool {
     })
 }
 
-/// L3: an index bound one higher counts the entries at the bound as well.
+/// An index bound one higher counts the entries at the bound as well.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt::<S>(s, k, b + 1) == cnt_lt::<S>(s, k, b) + occ::<S>(b, s, k))]
-pub fn l3<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
+pub fn count_below_succ<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
-        l3(s, k - 1, b);
+        count_below_succ(s, k - 1, b);
     }
 }
 
@@ -77,14 +77,14 @@ pub fn absent<S: IndexSeq>(s: Ghost<S>, k: usize, j: usize) {
     }
 }
 
-/// L4 for every index: distinct entries hold each index at most once.
+/// Distinct entries hold each index at most once.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[requires(distinct::<S>(s, k))]
 #[ensures(forall(|x: USize| occ::<S>(x, s, k) <= 1))]
-pub fn l4_all<S: IndexSeq>(s: Ghost<S>, k: usize) {
+pub fn distinct_all_at_most_once<S: IndexSeq>(s: Ghost<S>, k: usize) {
     if k > 0 {
-        l4_all(s, k - 1);
+        distinct_all_at_most_once(s, k - 1);
         absent(s, k - 1, k - 1);
     }
 }
@@ -94,34 +94,34 @@ pub fn l4_all<S: IndexSeq>(s: Ghost<S>, k: usize) {
 #[thrust_macros::variant(k)]
 #[requires(b == 0)]
 #[ensures(cnt_lt::<S>(s, k, b) == 0)]
-pub fn l0<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
+pub fn count_below_zero<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
-        l0(s, k - 1, b);
+        count_below_zero(s, k - 1, b);
     }
 }
 
-/// L5, the pigeonhole bound: when every index below `b` occurs at most once, at most `b`
+/// The pigeonhole bound: when every index below `b` occurs at most once, at most `b`
 /// entries are below `b`.
 #[lemma]
 #[thrust_macros::variant(b)]
 #[requires(forall(|x: USize| x < b ==> occ::<S>(x, s, n) <= 1))]
 #[ensures(cnt_lt::<S>(s, n, b) <= b)]
-pub fn l5<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
+pub fn pigeonhole_count_below<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
     if b > 0 {
-        l5(s, n, b - 1);
-        l3(s, n, b - 1);
+        pigeonhole_count_below(s, n, b - 1);
+        count_below_succ(s, n, b - 1);
     } else {
-        l0(s, n, b);
+        count_below_zero(s, n, b);
     }
 }
 
-/// L6: every entry is below `b` or at least `b`.
+/// Every entry is below `b` or at least `b`.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt::<S>(s, k, b) + cnt_ge::<S>(s, k, b) == k)]
-pub fn l6<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
+pub fn count_below_ge_total<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
     if k > 0 {
-        l6(s, k - 1, b);
+        count_below_ge_total(s, k - 1, b);
     }
 }
 
@@ -130,9 +130,9 @@ pub fn l6<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
 #[requires(b <= n && distinct::<S>(s, n))]
 #[ensures(cnt_ge::<S>(s, n, b) >= n - b)]
 pub fn permutation_split<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
-    l4_all(s, n);
-    l5(s, n, b);
-    l6(s, n, b);
+    distinct_all_at_most_once(s, n);
+    pigeonhole_count_below(s, n, b);
+    count_below_ge_total(s, n, b);
 }
 
 /// Entries all below `b` are all counted below `b`.
@@ -159,8 +159,8 @@ pub fn all_below<S: IndexSeq>(s: Ghost<S>, k: usize, b: usize) {
 pub fn below_at_least<S: IndexSeq>(s: Ghost<S>, n: usize, b: usize) {
     if b < n {
         below_at_least(s, n, b + 1);
-        l3(s, n, b);
-        l4_all(s, n);
+        count_below_succ(s, n, b);
+        distinct_all_at_most_once(s, n);
     } else {
         all_below(s, n, b);
     }
@@ -189,9 +189,9 @@ pub fn occurs<S: IndexSeq>(s: Ghost<S>, k: usize) {
 #[ensures(occ::<S>(i, s, n) == 1)]
 pub fn occurs_once<S: IndexSeq>(s: Ghost<S>, n: usize, i: usize) {
     below_at_least(s, n, i + 1);
-    l4_all(s, n);
-    l5(s, n, i);
-    l3(s, n, i);
+    distinct_all_at_most_once(s, n);
+    pigeonhole_count_below(s, n, i);
+    count_below_succ(s, n, i);
 }
 
 /// The pigeonhole principle for one index: `n` distinct indices below `n` hold `i < n`.

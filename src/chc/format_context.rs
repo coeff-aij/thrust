@@ -825,15 +825,7 @@ impl FormatContext {
                 let s2 = self.fmt_sort(s2);
                 Box::new(format!("(Array {} {})", s1, s2))
             }
-            chc::Sort::Null
-            | chc::Sort::Int
-            | chc::Sort::Bool
-            | chc::Sort::String
-            | chc::Sort::Box(..)
-            | chc::Sort::Mut(..)
-            | chc::Sort::Tuple(..)
-            | chc::Sort::Datatype(..)
-            | chc::Sort::Forall(..) => {
+            _ => {
                 let sym = SortSymbol::new(sort).to_symbol();
                 Box::new(self.fmt_datatype_symbol(&sym))
             }

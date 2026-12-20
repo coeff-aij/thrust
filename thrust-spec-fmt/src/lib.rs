@@ -32,6 +32,7 @@ mod print;
 
 use proc_macro2::{LineColumn, Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
+use thrust_spec_syntax::names::{has_role, Role};
 
 /// The width of a line, rustfmt's default `max_width`.
 pub const WIDTH: usize = 100;
@@ -54,18 +55,6 @@ pub const CHECK_FAILED: &str = "debug check failed: ";
 
 /// Starts the reason of a region the printer broke, in any mode.
 pub const PRINTER_FAILED: &str = "printer failure: ";
-
-const SPEC_ATTRS: &[&str] = &["requires", "ensures", "variant"];
-const SPEC_MACROS: &[&str] = &[
-    "invariant",
-    "partial_invariant",
-    "proof_assert",
-    "assume",
-    "ghost",
-    "use_lemma",
-];
-const SPEC_FNS: &[&str] = &["predicate", "logic"];
-const BLOCK_CONTRACT: &str = "block_contract";
 
 /// A formatted file and the regions kept as written.
 pub struct Formatted {
@@ -478,15 +467,13 @@ struct RegionFinder<'a> {
 }
 
 impl RegionFinder<'_> {
-    /// Whether `path` names one of `names` of `thrust_macros`.
-    fn names(&self, path: &syn::Path, names: &[&str]) -> bool {
+    /// Whether `path` names a name of `thrust_macros` that plays `role`.
+    fn names(&self, path: &syn::Path, role: Role) -> bool {
         let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
         match &segments[..] {
-            [krate, name] => krate == "thrust_macros" && names.contains(&name.as_str()),
+            [krate, name] => krate == "thrust_macros" && has_role(name, role),
             [name] => {
-                path.leading_colon.is_none()
-                    && names.contains(&name.as_str())
-                    && self.imported.contains(name)
+                path.leading_colon.is_none() && has_role(name, role) && self.imported.contains(name)
             }
             _ => false,
         }
@@ -501,7 +488,10 @@ impl RegionFinder<'_> {
     }
 
     fn spec_fn(&mut self, attrs: &[syn::Attribute], block: Option<&syn::Block>) {
-        if !attrs.iter().any(|a| self.names(a.path(), SPEC_FNS)) {
+        if !attrs
+            .iter()
+            .any(|a| self.names(a.path(), Role::FormattedFn))
+        {
             return;
         }
         let Some(block) = block else {
@@ -531,7 +521,7 @@ impl<'ast> Visit<'ast> for RegionFinder<'_> {
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
         if let syn::Meta::List(list) = &attr.meta {
             if let syn::MacroDelimiter::Paren(paren) = &list.delimiter {
-                if self.names(&list.path, SPEC_ATTRS) {
+                if self.names(&list.path, Role::FormattedAttr) {
                     self.push(paren.span, Kind::Args);
                 }
             }
@@ -542,9 +532,9 @@ impl<'ast> Visit<'ast> for RegionFinder<'_> {
         let syn::MacroDelimiter::Paren(paren) = &mac.delimiter else {
             return;
         };
-        if self.names(&mac.path, SPEC_MACROS) {
+        if self.names(&mac.path, Role::FormattedMacro) {
             self.push(paren.span, Kind::Args);
-        } else if self.names(&mac.path, &[BLOCK_CONTRACT]) {
+        } else if self.names(&mac.path, Role::BlockContractMacro) {
             self.block_contract(&mac.tokens);
         }
     }

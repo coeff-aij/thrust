@@ -2,8 +2,9 @@
 //! the items a `Map` over a `Filter` of a variant's field list yields are no more than the locals
 //! of the class the filter accepts. The counts are recursive logic functions over positions, read
 //! through `Idx::index_logic` as in `lemmas`, and the lemmas prove them by induction: the
-//! pigeonhole bound L5 over the field list's entries of the class (`acc_bound`), and the bound of
-//! Creusot's index map of `Filter` by those entries (`map_bound`). `filter_count` joins them at
+//! pigeonhole bound `pigeonhole_count_below` over the field list's entries of the class
+//! (`acc_bound`), and the bound of Creusot's index map of `Filter` by those entries
+//! (`map_bound`). `filter_count` joins them at
 //! the witnesses of `Map::produces`.
 #![allow(thrust::repeated_formula, reason = "the repeated formulas are not named by predicates yet: a predicate changes the emitted clauses, so naming them is left to a change checked with the solver")]
 
@@ -110,7 +111,7 @@ pub fn acc_distinct<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     })
 }
 
-/// L3 of `lemmas` over the entries of class `e`.
+/// `count_below_succ` of `index_count` over the entries of class `e`.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(
@@ -118,11 +119,11 @@ pub fn acc_distinct<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
         == (acc_lt::<J, L, K, T>(*fields, *a, *e, k, b)
             + acc_occ::<J, L, K, T>(b, *fields, *a, *e, k))
 )]
-pub fn acc_l3<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
+pub fn acc_below_succ<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T, k: usize, b: usize,
 ) {
     if k > 0 {
-        acc_l3(fields, a, e, k - 1, b);
+        acc_below_succ(fields, a, e, k - 1, b);
     }
 }
 
@@ -139,16 +140,16 @@ pub fn acc_absent<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     }
 }
 
-/// L4 of `lemmas` over the entries of class `e`: each local occurs at most once among them.
+/// `distinct_all_at_most_once` of `index_count` over the entries of class `e`: each local occurs at most once among them.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[requires(acc_distinct::<J, L, K, T>(*fields, *a, *e, k))]
 #[ensures(forall(|x: USize| acc_occ::<J, L, K, T>(x, *fields, *a, *e, k) <= 1))]
-pub fn acc_l4_all<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
+pub fn acc_distinct_all_at_most_once<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T, k: usize,
 ) {
     if k > 0 {
-        acc_l4_all(fields, a, e, k - 1);
+        acc_distinct_all_at_most_once(fields, a, e, k - 1);
         acc_absent(fields, a, e, k - 1, k - 1);
     }
 }
@@ -170,29 +171,29 @@ pub fn acc_zero<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
 #[thrust_macros::variant(k)]
 #[requires(b == 0)]
 #[ensures(acc_lt::<J, L, K, T>(*fields, *a, *e, k, b) == 0)]
-pub fn acc_l0<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
+pub fn acc_below_zero<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T, k: usize, b: usize,
 ) {
     if k > 0 {
-        acc_l0(fields, a, e, k - 1, b);
+        acc_below_zero(fields, a, e, k - 1, b);
     }
 }
 
-/// L5 of `lemmas` over the entries of class `e`: when each local below `b` occurs at most once among them,
+/// `pigeonhole_count_below` of `index_count` over the entries of class `e`: when each local below `b` occurs at most once among them,
 /// they name no more locals below `b` than there are of class `e`.
 #[lemma]
 #[thrust_macros::variant(b)]
 #[requires(forall(|x: USize| x < b ==> acc_occ::<J, L, K, T>(x, *fields, *a, *e, k) <= 1))]
 #[ensures(acc_lt::<J, L, K, T>(*fields, *a, *e, k, b) <= class_cnt::<K, T>(*a, b, *e))]
-pub fn acc_l5<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
+pub fn acc_pigeonhole_below<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T, k: usize, b: usize,
 ) {
     if b > 0 {
-        acc_l5(fields, a, e, k, b - 1);
-        acc_l3(fields, a, e, k, b - 1);
+        acc_pigeonhole_below(fields, a, e, k, b - 1);
+        acc_below_succ(fields, a, e, k, b - 1);
         acc_zero(fields, a, e, k);
     } else {
-        acc_l0(fields, a, e, k, b);
+        acc_below_zero(fields, a, e, k, b);
     }
 }
 
@@ -217,8 +218,8 @@ pub fn acc_all<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
 pub fn acc_bound<J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     fields: &IndexVec<J, L>, a: &IndexVec<K, T>, e: &T, k: usize, n: usize,
 ) {
-    acc_l4_all(fields, a, e, k);
-    acc_l5(fields, a, e, k, n);
+    acc_distinct_all_at_most_once(fields, a, e, k);
+    acc_pigeonhole_below(fields, a, e, k, n);
     acc_all(fields, a, e, k, n);
 }
 

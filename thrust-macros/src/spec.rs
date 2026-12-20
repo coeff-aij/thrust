@@ -13,6 +13,8 @@ use syn::{
     parse_macro_input, punctuated::Punctuated, FnArg, GenericParam, Generics, WherePredicate,
 };
 
+use thrust_spec_syntax::names::{has_role, Role};
+
 use crate::{apit, fn_outer_item::FnOuterItem, FormulaFnTypeLowering};
 
 pub fn expand_predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -364,10 +366,8 @@ fn is_contract_attr(attr: &syn::Attribute) -> bool {
     let Some(last) = attr.path().segments.last() else {
         return false;
     };
-    matches!(
-        last.ident.to_string().as_str(),
-        "requires" | "ensures" | "_requires_ensures" | "variant"
-    )
+    let name = last.ident.to_string();
+    has_role(&name, Role::ClauseAttr) || name == "variant"
 }
 
 /// The identifiers `tokens` mention, for an argument that does not parse as formulas.

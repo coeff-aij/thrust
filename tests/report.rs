@@ -753,10 +753,10 @@ fn a_function_line_says_why_a_body_is_not_checked() {
 /// A checked body is `entered` when a clause made at it is derivable, so that a goal in it would
 /// be in the query: functions with no contract that only call each other are not, one that is
 /// called is, also when no goal depends on its result, and so is one that no other code names,
-/// which is checked as an entry.
+/// which `THRUST_CHECK_UNCALLED_FNS` checks as an entry.
 #[test]
 fn a_function_line_says_whether_the_body_is_entered() {
-    let lines = function_lines("entered.rs", &[]);
+    let lines = function_lines("entered.rs", &[("THRUST_CHECK_UNCALLED_FNS", "1")]);
     let checked = |entered: bool| {
         format!(
             r#""body":"checked","reason":null,"parts":null,"verdict":"sat","entered":{entered}}}"#
@@ -784,7 +784,11 @@ fn a_function_line_says_whether_the_body_is_entered() {
         function_line(&lines, "main").ends_with(&entered),
         "{lines:?}"
     );
-    let output = report("entered.rs", "functions");
+    let output = report_with(
+        "entered.rs",
+        "functions",
+        &[("THRUST_CHECK_UNCALLED_FNS", "1")],
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("`uncalled`: checked, never entered (sat)"),

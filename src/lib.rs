@@ -22,6 +22,7 @@ extern crate rustc_trait_selection;
 
 // works with MIR
 mod analyze;
+pub use analyze::annot::check_attribute_names;
 pub mod context_inject;
 
 // TODO: remove refine module
@@ -61,6 +62,7 @@ pub const ENV_VARS: &[&str] = &[
     "THRUST_CALL_RESULT_DIRECT",
     "THRUST_CANDIDATE_ATOMS",
     "THRUST_CHECK_OVERFLOW",
+    "THRUST_CHECK_UNCALLED_FNS",
     "THRUST_DEDUP_PRED_ARGS",
     "THRUST_EMIT_ALL_CLAUSES",
     "THRUST_ENUM_EXPANSION_DEPTH_LIMIT",

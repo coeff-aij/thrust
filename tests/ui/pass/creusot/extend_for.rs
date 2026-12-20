@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_CHECK_UNCALLED_FNS=1
 
 // Creusot's `extend` and `extend_index` (`examples/iterators/08_collect_extend.rs`, 3620de437),
 // with Creusot's code and Thrust's annotations: a `for` loop over an iterator implementing std.rs's
