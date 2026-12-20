@@ -762,28 +762,7 @@ pub fn inherited_attrs(host_attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
 /// The name of the macro.
 const BLOCK_CONTRACT: &str = "block_contract";
 
-/// Whether `path` is written as a call of Thrust's `block_contract!`: the bare name (a `use`; a
-/// path of one segment with a leading `::` names an external crate instead) or
-/// `thrust_macros::block_contract`, with or without a leading `::`. An attribute macro cannot
-/// resolve a path, so another path that ends in `block_contract` is not taken as Thrust's: it is
-/// left to rustc, or refused where the call carries attributes only Thrust's macro reads.
-pub fn is_thrust_block_contract(path: &syn::Path) -> bool {
-    is_thrust_macro_path(path, BLOCK_CONTRACT)
-}
-
-/// Whether `path` names Thrust's macro `name` as written: bare (imported, no leading `::`) or
-/// `thrust_macros::<name>` with or without a leading `::`, and no generic arguments.
-pub fn is_thrust_macro_path(path: &syn::Path, name: &str) -> bool {
-    let names: Vec<_> = path.segments.iter().collect();
-    if names.iter().any(|segment| !segment.arguments.is_none()) {
-        return false;
-    }
-    match names.as_slice() {
-        [macro_name] => path.leading_colon.is_none() && macro_name.ident == name,
-        [krate, macro_name] => krate.ident == "thrust_macros" && macro_name.ident == name,
-        _ => false,
-    }
-}
+pub use crate::block_attr_scan::{is_thrust_block_contract, is_thrust_macro_path};
 
 /// Whether `path` ends in `block_contract`, the name of the macros that are given `@in_place`.
 pub fn is_block_contract(path: &syn::Path) -> bool {

@@ -798,6 +798,10 @@ impl VisitMut for ContextInjector<'_> {
     }
 
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        if let Some(span) = crate::block_attr_scan::lost_block_attribute(mac.tokens.clone()) {
+            crate::loop_label::replace_with_error(mac, span, LOST_BLOCK_ATTRIBUTE);
+            return;
+        }
         if is_use_lemma(&mac.path) {
             // Only a use with a formula macro among its arguments needs the context; any other is
             // left as written.
@@ -831,6 +835,14 @@ impl VisitMut for ContextInjector<'_> {
         mac.path = with_context;
     }
 }
+
+/// The error for `#[thrust::trusted]` or `#[thrust::callable]` on a `block_contract!` call in the
+/// arguments of another macro ([`crate::block_attr_scan::lost_block_attribute`]).
+const LOST_BLOCK_ATTRIBUTE: &str = "this attribute is not read: a `block_contract!` call in the \
+    arguments of another macro is not seen by Thrust, so the block would be verified as written; \
+    write the call outside the macro's arguments (bind the block to a variable or a statement of \
+    its own), or add a `#[thrust_macros::requires(..)]` or `#[thrust_macros::ensures(..)]` \
+    attribute, which rustc expands on the call";
 
 /// `#[thrust::extracted_block]`, which marks the function a `block_contract!` block is copied into.
 fn is_extracted_block_attr(attr: &syn::Attribute) -> bool {

@@ -44,6 +44,11 @@ include!("../thrust-macros/src/closure_clauses.rs");
 mod formula_free_names {
     include!("../thrust-macros/src/formula_free_names.rs");
 }
+// Which paths are Thrust's `block_contract!` and which attributes on a call in another macro's
+// arguments are lost, shared with the expander (which reports them).
+mod block_attr_scan {
+    include!("../thrust-macros/src/block_attr_scan.rs");
+}
 // Which attributes state a method's contract, shared with the expander.
 mod clause_attr_names {
     include!("../thrust-macros/src/clause_attr_names.rs");
@@ -355,6 +360,10 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         let name = Self::macro_name(mac);
         let formula = FORMULA_MACROS.contains(&name.as_str());
+        // the expander reports an attribute lost in the arguments of this macro
+        if block_attr_scan::lost_block_attribute(mac.tokens.clone()).is_some() {
+            self.found = true;
+        }
         let hoisted = HOISTED_MACROS.contains(&name.as_str());
         // The arguments of a lemma use may hold a `ghost!` (`use_lemma!(lemma(ghost!(..), n))`).
         if name == "use_lemma" {
@@ -516,5 +525,28 @@ mod tests {
         )));
         assert!(!gets_context(&host("#[other::ensures(true)]")));
         assert!(!gets_context(&host("#[thrust::trusted]")));
+    }
+
+    #[test]
+    fn attributed_block_contract_in_the_arguments_of_a_macro() {
+        let host = |args: &str| format!("fn g() {{ twice!({args}); }}");
+        assert!(gets_context(&host(
+            "#[thrust::trusted] thrust_macros::block_contract!(|| {})"
+        )));
+        assert!(gets_context(&host(
+            "#[thrust::callable] #[inline] ::thrust_macros::block_contract!(|| {})"
+        )));
+        assert!(gets_context(&host(
+            "[(#[thrust::trusted] block_contract!(|| {}))]"
+        )));
+        // a clause attribute makes rustc expand the call; another path or attribute is not Thrust's
+        assert!(!gets_context(&host(
+            "#[thrust::trusted] #[thrust_macros::ensures(true)] block_contract!(|| {})"
+        )));
+        assert!(!gets_context(&host(
+            "#[thrust::trusted] other::block_contract!(|| {})"
+        )));
+        assert!(!gets_context(&host("#[thrust::trusted] f(|| {})")));
+        assert!(!gets_context(&host("#[inline] block_contract!(|| {})")));
     }
 }
