@@ -364,7 +364,9 @@ fn read_specs_at_self_ty(specs: &[syn::Attribute], self_ty: &syn::Type) -> Vec<s
         .map(|spec| {
             let mut spec = spec.clone();
             if let syn::Meta::List(list) = &mut spec.meta {
-                list.tokens = reread_self_in_tokens(list.tokens.clone(), self_ty);
+                let tokens = crate::rename_self_value(list.tokens.clone(), "self_");
+                list.tokens =
+                    crate::replace_self_type(tokens, &quote::ToTokens::to_token_stream(self_ty));
             }
             spec
         })
@@ -390,45 +392,6 @@ fn merged_generics(
             .extend(method_where.predicates.iter().cloned());
     }
     merged
-}
-
-/// Reads `self` as the parameter `self_` and `Self` as `self_ty` in a specification's tokens.
-/// A `Self::` that is not a bare parameter reads as `<self_ty>::`, which is how a path
-/// continues from a type that is not a path.
-fn reread_self_in_tokens(tokens: TokenStream2, self_ty: &syn::Type) -> TokenStream2 {
-    use proc_macro2::TokenTree;
-    use quote::ToTokens as _;
-    let is_param_like = matches!(self_ty, syn::Type::Path(path) if path.qself.is_none() && path.path.get_ident().is_some());
-    let mut out = Vec::new();
-    let mut tokens = tokens.into_iter().peekable();
-    while let Some(token) = tokens.next() {
-        match token {
-            TokenTree::Ident(ident) if ident == "self" => {
-                out.push(TokenTree::Ident(syn::Ident::new("self_", ident.span())))
-            }
-            TokenTree::Ident(ident) if ident == "Self" => {
-                let continues = matches!(
-                    tokens.peek(),
-                    Some(TokenTree::Punct(punct)) if punct.as_char() == ':'
-                );
-                if continues && !is_param_like {
-                    out.extend(quote!(<#self_ty>));
-                } else {
-                    out.extend(self_ty.to_token_stream());
-                }
-            }
-            TokenTree::Group(group) => {
-                let mut rewritten = proc_macro2::Group::new(
-                    group.delimiter(),
-                    reread_self_in_tokens(group.stream(), self_ty),
-                );
-                rewritten.set_span(group.span());
-                out.push(TokenTree::Group(rewritten));
-            }
-            token => out.push(token),
-        }
-    }
-    out.into_iter().collect()
 }
 
 /// Gives the elided lifetimes of a type a given lifetime: those of a return type the lifetime
