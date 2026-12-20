@@ -42,6 +42,13 @@ change of their own.
 Fewer comments are better. A code comment means the code itself isn't self-explanatory
 and should be rewritten if possible.
 
+## Matches over `Term`, `Formula` and `Sort`
+
+List every variant, with no catch-all arm, only in a match whose job is to handle each node, where
+a new variant needs a decision (the one-level child primitives, visit walks, rewrites that rebuild a
+node, printers); a match that asks about one or a few shapes ends in a catch-all whose default
+(`None`, `false`, unchanged, the generic branch) is evidently right.
+
 ## Panics on unsupported input
 
 Thrust is under active development, and it is fine for an unsupported or unexpected

@@ -319,13 +319,7 @@ fn equation<V>(f: &chc::Formula<V>) -> Option<(&chc::Term<V>, &chc::Term<V>)> {
             pred: chc::Pred::Known(p),
             args,
         }) if *p == chc::KnownPred::EQUAL && args.len() == 2 => Some((&args[0], &args[1])),
-        chc::Formula::Atom(..)
-        | chc::Formula::Not(..)
-        | chc::Formula::And(..)
-        | chc::Formula::Or(..)
-        | chc::Formula::Implies(..)
-        | chc::Formula::Exists(..)
-        | chc::Formula::Forall(..) => None,
+        _ => None,
     }
 }
 
@@ -501,30 +495,7 @@ fn render(
                 Term::Var(v) if unnamed.contains(v) && rhs.fv().all(|w| w != v) => {
                     Some((*v, rhs.clone()))
                 }
-                Term::Null
-                | Term::ForallDefault(..)
-                | Term::Var(..)
-                | Term::Bool(..)
-                | Term::Int(..)
-                | Term::String(..)
-                | Term::Box(..)
-                | Term::Mut(..)
-                | Term::BoxCurrent(..)
-                | Term::MutCurrent(..)
-                | Term::MutFinal(..)
-                | Term::App(..)
-                | Term::ArrayEmpty(..)
-                | Term::SeqEmpty(..)
-                | Term::Tuple(..)
-                | Term::TupleProj(..)
-                | Term::DatatypeCtor(..)
-                | Term::DatatypeDiscr(..)
-                | Term::DatatypeSelector(..)
-                | Term::UserDefinedFn(..)
-                | Term::ForallFn(..)
-                | Term::IntToBitVec { .. }
-                | Term::UserQuantifiedVar(..)
-                | Term::ArrayLambda(..) => None,
+                _ => None,
             })
     };
     while let Some((i, (var, def))) = premises

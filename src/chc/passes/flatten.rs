@@ -26,15 +26,7 @@ pub(super) fn components(term: Term, sort: Sort) -> Vec<(Term, Sort)> {
             parts.extend(components(Term::MutFinal(Box::new(term)), *inner));
             parts
         }
-        sort @ (Sort::Null
-        | Sort::Int
-        | Sort::BitVec { .. }
-        | Sort::Bool
-        | Sort::String
-        | Sort::Array(..)
-        | Sort::Seq(..)
-        | Sort::Datatype(..)
-        | Sort::Forall(..)) => vec![(term, sort)],
+        sort => vec![(term, sort)],
     }
 }
 
@@ -60,15 +52,7 @@ fn rebuild(sort: &Sort, next: &mut usize) -> Option<Term> {
             let current = rebuild(inner, next)?;
             Some(Term::mut_(current, rebuild(inner, next)?))
         }
-        Sort::Null
-        | Sort::Int
-        | Sort::BitVec { .. }
-        | Sort::Bool
-        | Sort::String
-        | Sort::Array(..)
-        | Sort::Seq(..)
-        | Sort::Datatype(..)
-        | Sort::Forall(..) => {
+        _ => {
             let column = Term::var(TermVarIdx::from_usize(*next));
             *next += 1;
             Some(column)
@@ -85,14 +69,7 @@ fn singleton_value(sort: &Sort) -> Option<Term> {
         )),
         Sort::Box(inner) => Some(Term::box_(singleton_value(inner)?)),
         Sort::Mut(inner) => Some(Term::mut_(singleton_value(inner)?, singleton_value(inner)?)),
-        Sort::Int
-        | Sort::BitVec { .. }
-        | Sort::Bool
-        | Sort::String
-        | Sort::Array(..)
-        | Sort::Seq(..)
-        | Sort::Datatype(..)
-        | Sort::Forall(..) => None,
+        _ => None,
     }
 }
 
