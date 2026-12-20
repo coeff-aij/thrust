@@ -821,6 +821,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "thrust-macros",
+ "thrust-spec-fmt",
  "tracing",
  "tracing-subscriber",
  "ui_test",

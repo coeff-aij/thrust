@@ -28,7 +28,10 @@
 //! and the token check accepts exactly those, in the places it allows.
 
 mod comments;
+mod implication;
 mod print;
+
+pub use implication::{negated_implications, Implication};
 
 use proc_macro2::{LineColumn, Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
@@ -117,11 +120,7 @@ fn format_pass(src: &str, debug_check: bool) -> Result<(String, Vec<Kept>), Stri
         format!("{}:{}: {e}", at.line, at.column + 1)
     })?;
     let lines = LineIndex::new(src);
-    let mut finder = RegionFinder {
-        lines: &lines,
-        imported: Imported::of(&file),
-        regions: vec![],
-    };
+    let mut finder = RegionFinder::new(&lines, &file);
     finder.visit_file(&file);
     let regions = outermost(finder.regions);
 
@@ -477,7 +476,15 @@ struct RegionFinder<'a> {
     regions: Vec<Region>,
 }
 
-impl RegionFinder<'_> {
+impl<'a> RegionFinder<'a> {
+    fn new(lines: &'a LineIndex<'a>, file: &syn::File) -> Self {
+        RegionFinder {
+            lines,
+            imported: Imported::of(file),
+            regions: vec![],
+        }
+    }
+
     /// Whether `path` names one of `names` of `thrust_macros`.
     fn names(&self, path: &syn::Path, names: &[&str]) -> bool {
         let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();

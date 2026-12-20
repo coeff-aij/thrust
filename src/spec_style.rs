@@ -16,7 +16,7 @@ use rustc_lint::{LateContext, LateLintPass, LintContext, LintStore};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{LocalDefId, LocalModDefId};
 use rustc_span::hygiene::{ExpnData, ExpnId, ExpnKind, MacroKind};
-use rustc_span::{FileName, InnerSpan, Span};
+use rustc_span::{BytePos, FileName, InnerSpan, Pos, Span};
 
 use crate::analyze::annot;
 
@@ -83,6 +83,8 @@ struct SpecStyle {
     formulas: HashMap<Vec<String>, Vec<(Span, LocalModDefId)>>,
     /// The sites of each module-qualified path, by module and path.
     paths: HashMap<(LocalModDefId, String), Vec<Span>>,
+    /// The implications each source file writes as negated disjunctions, by where the file starts.
+    implications: HashMap<BytePos, Vec<thrust_spec_fmt::Implication>>,
 }
 
 rustc_session::impl_lint_pass!(SpecStyle => [
@@ -366,172 +368,63 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     }
 
     /// `!a || b` and `!a || !b || c`: the longest prefix of negated disjuncts of a maximal `||`
-    /// chain, followed by at least one disjunct, is `a && b ==> c`.
+    /// chain, followed by at least one disjunct, is `a && b ==> c`. The text of the suggestion,
+    /// with its parentheses, is decided on the parsed source by `thrust_spec_fmt`; this only
+    /// finds the disjunction in it.
     fn check_negated_implication(&mut self, expr: &'tcx Expr<'tcx>) {
-        let Some(rewrite) = self.implication_rewrite(expr) else {
+        if !is_binary(expr, BinOpKind::Or) {
+            return;
+        }
+        let Some((span, formula, call)) = self
+            .source_span(expr)
+            .and_then(|span| self.written_implication(span))
+        else {
             return;
         };
-        self.cx.span_lint(NEGATED_IMPLICATION, rewrite.span, |diag| {
+        let (suggestion, applicability) = match self.item {
+            SpecItem::Formula => (formula, Applicability::MachineApplicable),
+            SpecItem::ItemBody => (call, Applicability::MaybeIncorrect),
+        };
+        self.cx.span_lint(NEGATED_IMPLICATION, span, |diag| {
             diag.primary_message("a negated disjunct written as an implication");
             let help = match self.item {
-                SpecItem::Formula => format!("write `{}`", rewrite.suggestion),
+                SpecItem::Formula => format!("write `{suggestion}`"),
                 SpecItem::ItemBody => format!(
-                    "a predicate or logic body cannot use `==>`; write `{}` with `thrust_models::implies`",
-                    rewrite.suggestion
+                    "a predicate or logic body cannot use `==>`; write `{suggestion}` with `thrust_models::implies`"
                 ),
             };
             diag.span_suggestion_with_style(
-                rewrite.span,
+                span,
                 help,
-                rewrite.suggestion,
-                rewrite.applicability,
+                suggestion,
+                applicability,
                 SuggestionStyle::HideCodeInline,
             );
         });
     }
 
-    /// Whether `expr` is a disjunction written in parentheses inside a disjunction that is
-    /// itself reported, whose suggestion covers it.
-    fn inside_reported_disjunction(&self, expr: &'tcx Expr<'tcx>) -> bool {
-        let mut outer = expr;
-        while let Some(parent) = self
-            .parent_expr(outer)
-            .filter(|p| is_binary(p, BinOpKind::Or))
-        {
-            let is_top = !self.inside_chain(parent, BinOpKind::Or);
-            if is_top && self.implication_rewrite(parent).is_some() {
-                return true;
-            }
-            outer = parent;
-        }
-        false
-    }
-
-    /// The implication that `expr` is written as a disjunction of, if it is one.
-    fn implication_rewrite(&self, expr: &'tcx Expr<'tcx>) -> Option<Rewrite> {
-        if !is_binary(expr, BinOpKind::Or)
-            || self.inside_chain(expr, BinOpKind::Or)
-            || self.inside_reported_disjunction(expr)
-        {
-            return None;
-        }
-        let disjuncts = self.flatten(expr, BinOpKind::Or);
-        let negated: Vec<&Expr<'_>> = disjuncts
+    /// The implication the source writes at `span`, which is the disjunction with or without the
+    /// parentheses around it: where it is written, and its two forms.
+    fn written_implication(&mut self, span: Span) -> Option<(Span, String, String)> {
+        let file = self.cx.sess().source_map().lookup_source_file(span.lo());
+        let implications = self
+            .style
+            .implications
+            .entry(file.start_pos)
+            .or_insert_with(|| {
+                let src = file.src.as_deref().map_or("", String::as_str);
+                thrust_spec_fmt::negated_implications(src).unwrap_or_default()
+            });
+        let offset = |pos: BytePos| (pos - file.start_pos).to_usize();
+        let range = offset(span.lo())..offset(span.hi());
+        let found = implications
             .iter()
-            .map_while(|d| match d.kind {
-                ExprKind::Unary(UnOp::Not, inner) => Some(inner),
-                _ => None,
-            })
-            .take_while(|inner| self.negation_written(inner))
-            .collect();
-        if negated.is_empty() || negated.len() == disjuncts.len() {
-            return None;
-        }
-        let rest = &disjuncts[negated.len()..];
-        let lhs = negated
-            .iter()
-            .map(|e| self.conjunct_text(e))
-            .collect::<Option<Vec<_>>>()?;
-        let chain = self.chain_span(&disjuncts, "||")?;
-        let rhs = self.snippet(self.chain_span(rest, "||")?)?;
-        // Where the formula macro's parentheses stand for the chain's, the chain is written
-        // without parentheses of its own and is a whole formula.
-        let span = self.source_span(expr)?;
-        let whole = self.snippet(span)?;
-        let chain_text = self.snippet(chain)?;
-        let parenthesized = is_parenthesized(&whole);
-        let inside = if parenthesized {
-            &whole[1..whole.len() - 1]
-        } else {
-            &whole[..]
-        };
-        if inside.trim() != chain_text {
-            return None;
-        }
-        let (suggestion, applicability) = match self.item {
-            SpecItem::Formula => {
-                let implication = format!("{} ==> {rhs}", lhs.join(" && "));
-                let wrap = self.implication_needs_parens(expr, parenthesized);
-                (wrap_if(wrap, implication), Applicability::MachineApplicable)
-            }
-            // A call needs no parentheses around it, nor around an argument.
-            SpecItem::ItemBody => {
-                let premise = match &lhs[..] {
-                    [one] => unparenthesized(one),
-                    _ => lhs.join(" && "),
-                };
-                let call = format!("implies({premise}, {})", unparenthesized(&rhs));
-                (call, Applicability::MaybeIncorrect)
-            }
-        };
-        Some(Rewrite {
-            span,
-            suggestion,
-            applicability,
-        })
-    }
-
-    /// Whether `expr`, rewritten as an implication, needs parentheses where it stands. It needs
-    /// none as an argument of a call written in the source, a closure's or a block's value, or a
-    /// whole contract formula, which the contract macros join by `&&` in parentheses of their
-    /// own; `written_parens` says the author parenthesized the disjunction. The calls a formula
-    /// macro writes (`implies` for a `==>`) take operators' operands.
-    fn implication_needs_parens(&self, expr: &Expr<'_>, written_parens: bool) -> bool {
-        match self.cx.tcx.parent_hir_node(expr.hir_id) {
-            // The `&&` that joins the formulas of a contract has the span of the macro's
-            // parentheses, and so does a `&&` written as the whole formula; only the written one
-            // has `&&` written between its operands.
-            Node::Expr(parent) if parent.span.from_expansion() => match parent.kind {
-                ExprKind::Binary(op, l, r) if op.node == BinOpKind::And => {
-                    // Parentheses the author wrote stay in a `&&` chain whose operands are not
-                    // all written (an `old!` operand): without them `==>` would take the
-                    // whole chain before it as its premise.
-                    written_parens || self.chain_span(&[l, r], "&&").is_some()
-                }
-                // A call the author wrote keeps its callee's span, though the macro gives the
-                // call another; `implies` of a `==>` has no written callee.
-                ExprKind::Call(callee, args) if self.written(callee.span) => {
-                    !args.iter().any(|a| a.hir_id == expr.hir_id)
-                }
-                _ => true,
-            },
-            Node::Expr(parent) => match parent.kind {
-                ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
-                    !args.iter().any(|a| a.hir_id == expr.hir_id)
-                }
-                ExprKind::Closure(_) => false,
-                // Under any other operator or expression, keeping the parentheses is safe.
-                _ => true,
-            },
-            Node::Block(_) => false,
-            // A statement, a `let` or another node: parentheses are safe where unsure.
-            _ => true,
-        }
-    }
-
-    /// Whether the `!` whose operand is `inner` is written as `!` followed by `inner`'s text. A
-    /// formula macro's rewriting (`old!(x)`) can leave an operand a span that is not its text.
-    fn negation_written(&self, inner: &Expr<'_>) -> bool {
-        let Node::Expr(not) = self.cx.tcx.parent_hir_node(inner.hir_id) else {
-            return false;
-        };
-        let (Some(not_span), Some(inner_span)) = (self.source_span(not), self.source_span(inner))
-        else {
-            return false;
-        };
-        let bang = self.snippet(not_span.until(inner_span));
-        bang.is_some_and(|b| b.trim() == "!") && not_span.hi() == inner_span.hi()
-    }
-
-    /// The text of `expr` as a conjunct: its parentheses dropped where `&&` binds looser than
-    /// what they enclose.
-    fn conjunct_text(&self, expr: &Expr<'_>) -> Option<String> {
-        let text = self.snippet(expr.span)?;
-        let keep = is_binary(expr, BinOpKind::Or) || text.contains("==>");
-        if is_parenthesized(&text) && !keep {
-            return Some(text[1..text.len() - 1].trim().to_owned());
-        }
-        Some(text)
+            .find(|i| i.replace == range || i.node == range)?;
+        let at = |offset: usize| file.start_pos + BytePos::from_usize(offset);
+        let span = span
+            .with_lo(at(found.replace.start))
+            .with_hi(at(found.replace.end));
+        Some((span, found.formula(), found.call()))
     }
 
     /// In a maximal `&&` chain, two adjacent comparisons that bound one operand, `lo <= x` and
@@ -780,13 +673,6 @@ struct Comparison {
     greater_constant: bool,
 }
 
-/// What `implication_rewrite` suggests for a disjunction.
-struct Rewrite {
-    span: Span,
-    suggestion: String,
-    applicability: Applicability,
-}
-
 fn is_binary(expr: &Expr<'_>, kind: BinOpKind) -> bool {
     matches!(expr.kind, ExprKind::Binary(op, _, _) if op.node == kind)
 }
@@ -837,21 +723,6 @@ fn is_parenthesized(text: &str) -> bool {
 }
 
 /// `text` without the parentheses around it, if it is one parenthesized expression.
-fn unparenthesized(text: &str) -> String {
-    match is_parenthesized(text) {
-        true => text[1..text.len() - 1].trim().to_owned(),
-        false => text.to_owned(),
-    }
-}
-
-fn wrap_if(wrap: bool, text: String) -> String {
-    if wrap {
-        format!("({text})")
-    } else {
-        text
-    }
-}
-
 /// `text` without whitespace, to compare two spellings of one expression.
 fn squash(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()

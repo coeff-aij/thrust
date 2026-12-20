@@ -22,6 +22,7 @@ harness = false
 # a dependency ensures cargo builds (and rebuilds) it alongside thrust. thrust-rustc
 # passes the most recently modified build to the analyzed crate via --extern.
 thrust-macros = { path = "thrust-macros" }
+thrust-spec-fmt = { path = "thrust-spec-fmt" }
 
 anyhow = "1.0.102"
 pretty = { version = "0.12.5", features = ["termcolor"] }

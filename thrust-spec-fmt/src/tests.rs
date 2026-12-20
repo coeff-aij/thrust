@@ -858,3 +858,72 @@ fn comment_check_tells_a_comment_moved_to_another_token() {
     assert_eq!(by_token_index(before), by_token_index("a\n\n// c\n&&   b"));
     assert_ne!(by_token_index(before), by_token_index("a\n&&\n// c\nb"));
 }
+
+fn implication_at(src: &str, needle: &str) -> Option<String> {
+    let found = crate::negated_implications(src).unwrap();
+    let at = src.find(needle).unwrap();
+    found
+        .iter()
+        .find(|i| i.replace.contains(&at))
+        .map(|i| i.formula())
+}
+
+#[test]
+fn implication_keeps_parentheses_inside_a_conjunction() {
+    let src = "#[thrust_macros::requires(a && (!(m && l) || f) && b)]\nfn g() {}\n";
+    assert_eq!(
+        implication_at(src, "!(m").as_deref(),
+        Some("(m && l ==> f)")
+    );
+}
+
+#[test]
+fn implication_needs_no_parentheses_where_the_parent_takes_a_whole_expression() {
+    let cases = [
+        (
+            "#[thrust_macros::requires(!a || b)]\nfn g() {}\n",
+            "a ==> b",
+        ),
+        (
+            "#[thrust_macros::requires(f(!a || b, c))]\nfn g() {}\n",
+            "a ==> b",
+        ),
+        (
+            "#[thrust_macros::requires(|x: i64| (!a || b))]\nfn g() {}\n",
+            "a ==> b",
+        ),
+        (
+            "#[thrust_macros::requires(!(a || b) || c)]\nfn g() {}\n",
+            "(a || b) ==> c",
+        ),
+        (
+            "#[thrust_macros::requires(!(a && b) || c || d)]\nfn g() {}\n",
+            "a && b ==> c || d",
+        ),
+        (
+            "#[thrust_macros::requires(!a || (b || c))]\nfn g() {}\n",
+            "a ==> (b || c)",
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(implication_at(src, "!").as_deref(), Some(want), "{src}");
+    }
+}
+
+#[test]
+fn implication_on_the_left_of_an_implication_is_parenthesised() {
+    let src = "#[thrust_macros::requires((!a || b) ==> c)]\nfn g() {}\n";
+    assert_eq!(implication_at(src, "!a").as_deref(), Some("(a ==> b)"));
+    let src = "#[thrust_macros::requires(x && (!a || b) ==> c)]\nfn g() {}\n";
+    assert_eq!(implication_at(src, "!a").as_deref(), Some("(a ==> b)"));
+    let src = "#[thrust_macros::requires(c ==> (!a || b))]\nfn g() {}\n";
+    assert_eq!(implication_at(src, "!a").as_deref(), Some("a ==> b"));
+}
+
+#[test]
+fn implication_is_not_reported_inside_a_reported_one_nor_for_all_negated() {
+    let src = "#[thrust_macros::requires(!a || (!b || c))]\nfn g() {}\n";
+    assert_eq!(crate::negated_implications(src).unwrap().len(), 1);
+    let src = "#[thrust_macros::requires(!a || !b)]\nfn g() {}\n";
+    assert!(crate::negated_implications(src).unwrap().is_empty());
+}
