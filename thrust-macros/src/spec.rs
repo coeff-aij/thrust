@@ -30,8 +30,16 @@ pub fn expand_predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Like a predicate, but the return type is any model type: the function is callable in the
 /// term position of a specification.
-pub fn expand_logic(item: TokenStream) -> TokenStream {
-    expand_spec_fn(item, SpecFnKind::Logic, false)
+pub fn expand_logic(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = TokenStream2::from(attr);
+    let logic = expand_spec_fn(item, SpecFnKind::Logic, false);
+    if attr.is_empty() {
+        return logic;
+    }
+    // The function is still declared, so that its calls type-check and the error is the only one.
+    let err = syn::Error::new_spanned(attr, "`logic` takes no argument").to_compile_error();
+    let logic = TokenStream2::from(logic);
+    quote! { #err #logic }.into()
 }
 
 /// `#[variant(e)]` written above `#[logic]` or `#[lemma]` is moved below it, where that attribute
