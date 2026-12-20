@@ -1,9 +1,10 @@
 //! The facts a loop keeps from its entry about the variables it does not change.
 //!
-//! A loop head with a written `invariant!` has the invariant as its precondition, so without this
-//! what the code before the loop established about a variable the loop never changes (a
-//! `requires` of the function, the result of a call, the iterator a `for` loop started from) would
-//! have to be restated in the invariant. Dafny and Boogie keep such facts by havocking only the
+//! A loop head has an invariant, written or inferred, as its precondition, so without this what the
+//! code before the loop established about a variable the loop never changes (a `requires` of the
+//! function, the result of a call, the iterator a `for` loop started from) would have to be
+//! restated in the invariant, or found again by the solver as part of an unknown head predicate.
+//! Dafny and Boogie keep such facts by havocking only the
 //! variables a loop assigns, Creusot through its Coma encoding, and Verus with
 //! `loop_isolation(false)`.
 //!
@@ -48,24 +49,15 @@ pub struct LoopFrame {
     pub loop_heads: Rc<HashSet<BasicBlock>>,
 }
 
-/// The loops of `body` that keep the facts of their entry, by head: each loop with a written
-/// `invariant!` at its head (`written_heads`) and each loop around one, whose head carries the
-/// facts to the inner one. A head entered from outside its loop by more than one edge keeps
-/// none, as the facts are those of one edge.
-pub fn loop_frames<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    body: &Body<'tcx>,
-    written_heads: &HashSet<BasicBlock>,
-) -> HashMap<BasicBlock, LoopFrame> {
+/// The loops of `body` that keep the facts of their entry, by head: every loop whose head is
+/// entered from outside by exactly one edge, as the facts are those of one edge.
+pub fn loop_frames<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> HashMap<BasicBlock, LoopFrame> {
     let typing_env = body.typing_env(tcx);
     let reachable = mir::traversal::reachable_as_bitset(body);
     let loops = natural_loops(body);
     let loop_heads = Rc::new(loops.keys().copied().collect::<HashSet<_>>());
-    let framed = loops
-        .iter()
-        .filter(|(_, blocks)| written_heads.iter().any(|written| blocks.contains(written)));
     let mut frames = HashMap::new();
-    for (head, blocks) in framed {
+    for (head, blocks) in &loops {
         let preds = &body.basic_blocks.predecessors()[*head];
         let entries = preds
             .iter()

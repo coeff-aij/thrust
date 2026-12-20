@@ -2447,22 +2447,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     fn refine_basic_blocks(&mut self, move_data: &MoveData<'tcx>) {
         let loop_invariants = self.collect_loop_invariant_annotations();
-        let written_heads = loop_invariants
-            .iter()
-            .filter(|(_, invariants)| {
-                invariants.iter().any(|invariant| {
-                    !invariant.from_enclosing_loop
-                        && invariant.kind
-                            == WrittenPreconditionKind::LoopInvariant(InvariantMarker::Full)
-                })
-            })
-            .map(|(&head, _)| head)
-            .collect();
-        self.loop_frames = Rc::new(analyze::loop_entry_facts::loop_frames(
-            self.tcx,
-            &self.body,
-            &written_heads,
-        ));
+        self.loop_frames = Rc::new(analyze::loop_entry_facts::loop_frames(self.tcx, &self.body));
         for (header, invariants) in &loop_invariants {
             let formulas = invariants
                 .iter()

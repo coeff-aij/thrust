@@ -66,7 +66,11 @@ pub(super) fn add_loop_head_atoms(system: &mut System, heads: Vec<LoopHead>) {
     for head in heads {
         let terms = HeadTerms::new(&system.pred_vars[head.pred].sig);
         let mut atoms = terms.prophecy_atoms();
-        atoms.extend(head.entry_facts);
+        atoms.extend(
+            head.entry_facts
+                .into_iter()
+                .filter(|fact| !applies_unknown(fact)),
+        );
         for conjunct in &head.contract_conjuncts {
             let var_sort = |v: &TermVarIdx| conjunct.var_sorts[v.index()].clone();
             atoms.extend(instances(
