@@ -489,7 +489,7 @@ fn map_tokens(
 }
 
 /// `tokens` with each `self` that is a value renamed to `to`: not a path's `self::` or `::self`
-/// (the module), nor a `self` after a `.` (a field). `self:` (a closure's parameter) and
+/// (the module), nor a `self` after a single `.` (a field); a range's `..self` is the value. `self:` (a closure's parameter) and
 /// `f: self` are the value.
 fn rename_self_value(tokens: TokenStream2, to: &str) -> TokenStream2 {
     map_tokens(tokens, &mut |tokens, i| {
@@ -534,10 +534,10 @@ fn is_punct_at(tokens: &[TokenTree2], i: Option<usize>, c: char) -> bool {
 }
 
 /// Whether the token at `i` of `tokens` follows a `.` or a `::`: a field, a method or a segment
-/// after the first of a path.
+/// after the first of a path. The `.` must not end a `..`, after which a range's end follows.
 fn after_access(tokens: &[TokenTree2], i: usize) -> bool {
     let before = |back: usize| i.checked_sub(back);
-    is_punct_at(tokens, before(1), '.')
+    (is_punct_at(tokens, before(1), '.') && !is_punct_at(tokens, before(2), '.'))
         || (is_punct_at(tokens, before(1), ':') && is_punct_at(tokens, before(2), ':'))
 }
 
@@ -551,4 +551,48 @@ where
         TokenTree2::Group(group) => tokens_contain_ident(&group.stream(), target),
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rename_self_value, replace_self_type};
+    use proc_macro2::TokenStream as TokenStream2;
+
+    fn tokens(text: &str) -> TokenStream2 {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn rename_self_value_renames_values_only() {
+        let cases = [
+            ("self . x", "self_ . x"),
+            ("self :: E :: A", "self :: E :: A"),
+            ("crate :: m :: self", "crate :: m :: self"),
+            ("0 .. self . len ()", "0 .. self_ . len ()"),
+            ("f (self)", "f (self_)"),
+            ("| self : u8 | self", "| self_ : u8 | self_"),
+        ];
+        for (input, expected) in cases {
+            let renamed = rename_self_value(tokens(input), "self_");
+            assert_eq!(renamed.to_string(), tokens(expected).to_string(), "{input}");
+        }
+    }
+
+    #[test]
+    fn replace_self_type_keeps_paths_well_formed() {
+        let cases = [
+            ("Self :: f", "S", "S :: f"),
+            ("Self :: f", "Vec < u8 >", "< Vec < u8 > > :: f"),
+            ("< Self as T > :: f", "S", "< S as T > :: f"),
+            ("Self { x }", "S", "S { x }"),
+        ];
+        for (input, to, expected) in cases {
+            let replaced = replace_self_type(tokens(input), &tokens(to));
+            assert_eq!(
+                replaced.to_string(),
+                tokens(expected).to_string(),
+                "{input} / {to}"
+            );
+        }
+    }
 }
