@@ -2,6 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::FnParam;
 // The paper's running example: a generic `Map` adapter over a `Range` source, consumed by a
 // generic `count` with a written loop invariant. The call site's closure is defined on every
@@ -68,7 +69,7 @@ where
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <I::Item as Model>::Ty|
-            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
     #[predicate]

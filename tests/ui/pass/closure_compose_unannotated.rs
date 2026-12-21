@@ -10,7 +10,7 @@ use thrust_models::{exists, forall, model::Int};
 // the two postcondition unknowns under an existential in the head.
 #[requires(
     thrust_macros::pre!(f(x))
-    && forall(|y: Int| !thrust_macros::post!(f(x), y) || thrust_macros::pre!(g(y)))
+    && forall(|y: Int| thrust_macros::post!(f(x), y) ==> thrust_macros::pre!(g(y)))
 )]
 #[ensures(exists(|y: Int| thrust_macros::post!(f(x), y) && thrust_macros::post!(g(y), result)))]
 fn compose<F: Fn(i64) -> i64, G: Fn(i64) -> i64>(x: i64, f: F, g: G) -> i64 {

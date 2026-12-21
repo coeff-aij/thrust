@@ -32,7 +32,7 @@ fn univariant<'a, F: Deref<Target = &'a LayoutData> + Copy>(fields: &Vec<F>) -> 
 }
 
 #[requires(forall(|d: &&LayoutData|
-    !thrust_macros::post!(<F as Deref>::deref(&local), d) || (**d).niche >= 0))]
+    thrust_macros::post!(<F as Deref>::deref(&local), d) ==> (**d).niche >= 0))]
 #[requires(forall(|s: i64| thrust_macros::pre!(tag_to_layout(s))))]
 #[ensures(true)]
 fn layout<'a, F: Deref<Target = &'a LayoutData> + Copy, T: Fn(i64) -> F>(local: F, tag_to_layout: T) -> i64 {

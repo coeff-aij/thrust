@@ -101,7 +101,10 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item a
     pub fn next_precondition(iter: I, func: F, produced: Seq<<<I as Iterator>::Item as Model>::Ty>) -> bool {
         forall(|e: <<I as Iterator>::Item as Model>::Ty|
             forall(|i: <I as Model>::Ty|
-                !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e, produced))))
+                implies(
+                    I::produces(iter, Seq::singleton(e), i),
+                    thrust_macros::pre!(func(e, produced))
+                )))
     }
 
     // Creusot's `f: &mut F` is the pair of closure states `f1` (`*f`) and `f2` (`^f`).
@@ -114,10 +117,12 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item a
                         forall(|f2: Closure<F>|
                             forall(|b: <B as Model>::Ty|
                                 forall(|i: <I as Model>::Ty|
-                                    !(thrust_macros::hist_inv!(func, f1)
+                                    implies(
+                                        thrust_macros::hist_inv!(func, f1)
                                         && I::produces(iter, s.push(e1).push(e2), i)
-                                        && thrust_macros::post!(Mut::new(f1, f2)(e1, produced.concat(s)), b))
-                                    || thrust_macros::pre!(f2(e2, produced.concat(s).push(e1))))))))))
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1, produced.concat(s)), b),
+                                        thrust_macros::pre!(f2(e2, produced.concat(s).push(e1)))
+                                    ))))))))
     }
 
     // Creusot's `preservation` is `preservation_inv` at the empty history, which Creusot's
@@ -145,8 +150,8 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item a
 #[requires(I::invariant(iter))]
 #[requires(forall(|e: <<I as Iterator>::Item as Model>::Ty|
     forall(|i2: <I as Model>::Ty|
-        !I::produces(iter, Seq::singleton(e), i2)
-        || thrust_macros::pre!(func(e, Seq::<<<I as Iterator>::Item as Model>::Ty>::empty())))))]
+        I::produces(iter, Seq::singleton(e), i2)
+        ==> thrust_macros::pre!(func(e, Seq::<<<I as Iterator>::Item as Model>::Ty>::empty())))))]
 #[requires(Map::<I, F>::reinitialize())]
 #[requires(Map::<I, F>::preservation(iter, func))]
 #[ensures(result.0 == iter && result.1 == func && result.2 == Seq::empty())]

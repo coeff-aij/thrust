@@ -15,9 +15,9 @@ use thrust_macros::{ensures, requires};
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::forall;
 
-#[requires(forall(|c: Closure<F>, x: Int| !(0 <= x && x < 1000) || thrust_macros::pre!(c(x))))]
+#[requires(forall(|c: Closure<F>, x: Int| 0 <= x && x < 1000 ==> thrust_macros::pre!(c(x))))]
 #[requires(forall(|c: Closure<F>, d: Closure<F>, x: Int, y: Int|
-    !thrust_macros::post!(Mut::new(c, d)(x), y) || y == x * 2))]
+    thrust_macros::post!(Mut::new(c, d)(x), y) ==> y == x * 2))]
 #[ensures(result == 10)]
 fn count_nonneg<F: FnMut(i64) -> i64>(f: F) -> i64 {
     let mut n = 0;
@@ -28,7 +28,7 @@ fn count_nonneg<F: FnMut(i64) -> i64>(f: F) -> i64 {
             && 0 <= iter.0.start && iter.0.start <= 10
             && n == iter.0.start
             && forall(|c: Closure<F>, d: Closure<F>, x: Int, y: Int|
-                !thrust_macros::post!(Mut::new(c, d)(x), y) || y == x * 2));
+                thrust_macros::post!(Mut::new(c, d)(x), y) ==> y == x * 2));
         if y >= 0 {
             n += 1;
         }

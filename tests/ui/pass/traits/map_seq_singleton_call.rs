@@ -12,6 +12,7 @@
 // mapper is defined on everything the inner iterator can still produce — read
 // at that instantiation.
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Closure, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -83,7 +84,7 @@ where
         // forall(|i: I::Item| self.iter.produces(i) ==> pre!(self.func(i)))
         I::invariant(self.iter)
         && forall(|i: <<I as Iterator>::Item as Model>::Ty|
-            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
     #[predicate]

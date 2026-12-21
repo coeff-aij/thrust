@@ -112,9 +112,11 @@ where
         && exists(|iters: Array<Int, <I as Model>::Ty>|
             iters[0] == self.0
             && forall(|k: Int|
-                !(0 <= k && k < self.1)
-                || exists(|i: <<I as Iterator>::Item as Model>::Ty|
-                    I::step(iters[k], i, iters[k + 1])))
+                implies(
+                    0 <= k && k < self.1,
+                    exists(|i: <<I as Iterator>::Item as Model>::Ty|
+                        I::step(iters[k], i, iters[k + 1]))
+                ))
             && I::step(iters[self.1], item, dist.0))
     }
 }

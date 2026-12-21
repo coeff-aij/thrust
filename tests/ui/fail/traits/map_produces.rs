@@ -2,6 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::Model;
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::{exists, forall};
@@ -56,7 +57,8 @@ impl<I: Iterator<Item = i64> + Model, F: Fn(i64) -> i64> Iterator for Map<I, F>
         // the inner iterator may still produce. No iterator state is bound, which
         // is what keeps the call-site discharge tractable.
         I::invariant(self.iter)
-        && forall(|ze: Int| !I::produces(self.iter, ze) || thrust_macros::pre!((self.func)(ze)))
+        && forall(|ze: Int|
+            implies(I::produces(self.iter, ze), thrust_macros::pre!((self.func)(ze))))
     }
 
     #[predicate]

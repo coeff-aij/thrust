@@ -2,6 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::Model;
 // `Map` over `Range` with a partial closure, with `produces` declared derived: `Range` leaves it undefined, and
 // the solver infers it from what `Range::next` concludes of it (its two `ensures` over
@@ -74,7 +75,7 @@ where
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <<I as Iterator>::Item as Model>::Ty|
-            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
     #[predicate]

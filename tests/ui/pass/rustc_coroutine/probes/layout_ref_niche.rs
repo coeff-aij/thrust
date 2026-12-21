@@ -31,7 +31,7 @@ fn univariant<'a, F: Deref<Target = &'a LayoutData> + Copy>(fields: &Vec<F>) -> 
 }
 
 #[requires(forall(|d: &&LayoutData|
-    !thrust_macros::post!(<F as Deref>::deref(&local), d) || (**d).niche >= 0))]
+    thrust_macros::post!(<F as Deref>::deref(&local), d) ==> (**d).niche >= 0))]
 #[requires(forall(|s: i64| thrust_macros::pre!(tag_to_layout(s))))]
 #[requires(forall(|s: i64, f: F, d: &&LayoutData|
     thrust_macros::post!(tag_to_layout(s), f) && thrust_macros::post!(<F as Deref>::deref(&f), d)

@@ -39,7 +39,7 @@ where
         I::invariant(self.iter)
         && forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
             forall(|i: <I as Model>::Ty|
-                !I::produces(self.iter, s, i) || self.count + s.len() < usize::MAX))
+                implies(I::produces(self.iter, s, i), self.count + s.len() < usize::MAX)))
         && forall(|i: Mut<<I as Model>::Ty>|
             implies(I::completed(i), I::produces(*i, Seq::empty(), !i)))
     }

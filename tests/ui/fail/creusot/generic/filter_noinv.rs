@@ -100,7 +100,7 @@ impl Iterator for Range {
         && self.start <= o.start
         && implies(visited.len() > 0, o.start <= o.end)
         && visited.len() == o.start - self.start
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.start + i))
     }
 }
 
@@ -116,7 +116,10 @@ where
     && fs.len() == s.len() + 1
     && fs[0] == p
     && forall(|k: Int|
-        !(0 <= k && k < s.len()) || thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), bs[k]))
+        implies(
+            0 <= k && k < s.len(),
+            thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), bs[k])
+        ))
 }
 
 // `out` is the subsequence of `s` at the positions where `bs` is `true`, in order: Creusot's

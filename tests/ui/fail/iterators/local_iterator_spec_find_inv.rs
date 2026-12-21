@@ -5,6 +5,7 @@
 // The pass twin asserting the counter is short of its end, which a `find` that finds nothing
 // leaves it at.
 use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -41,7 +42,7 @@ impl IteratorSpec for Counter {
         self.end == o.end
         && self.cur <= o.cur
         && visited.len() == o.cur - self.cur
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.cur + i))
     }
 
     #[predicate]

@@ -55,7 +55,7 @@ impl Iterator for Range {
         && self.start <= o.start
         && implies(v.len() > 0, o.start <= o.end)
         && v.len() == o.start - self.start
-        && forall(|i: Int| !(0 <= i && i < v.len()) || v[i] == self.start + i)
+        && forall(|i: Int| implies(0 <= i && i < v.len(), v[i] == self.start + i))
     }
 }
 
@@ -67,7 +67,8 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> where I::Item: Mod
 {
     #[predicate] fn next_precondition(iter: I, func: F) -> bool {
         forall(|e: <I::Item as Model>::Ty|
-            forall(|i: <I as Model>::Ty| !I::produces(iter, Seq::singleton(e), i) || pre!(func(e))))
+            forall(|i: <I as Model>::Ty|
+                implies(I::produces(iter, Seq::singleton(e), i), pre!(func(e)))))
     }
     #[predicate] fn preservation_inv(iter: I, func: F) -> bool {
         forall(|s: Seq<<I::Item as Model>::Ty>|
@@ -77,11 +78,13 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> where I::Item: Mod
                         forall(|f1: Closure<F>|
                             forall(|f2: Closure<F>|
                                 forall(|b: B|
-                                    !(hist_inv!(func, f1)
+                                    implies(
+                                        hist_inv!(func, f1)
                                         && I::produces(iter, s.push(e1).push(e2), i)
                                         && pre!(f1(e1))
-                                        && post!(Mut::new(f1, f2)(e1), b))
-                                    || pre!(f2(e2)))))))))
+                                        && post!(Mut::new(f1, f2)(e1), b),
+                                        pre!(f2(e2))
+                                    ))))))))
     }
     #[predicate] fn reinitialize() -> bool {
         forall(|cur: <I as Model>::Ty|

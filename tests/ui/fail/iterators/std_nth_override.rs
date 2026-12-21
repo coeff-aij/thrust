@@ -6,6 +6,7 @@
 // `nth`, which is checked against `Iterator::nth`'s contract.
 // Fail twin: an `nth` that ignores `n`, under which `skip(2)` hands out 0 first.
 use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -44,7 +45,7 @@ impl IteratorSpec for Up {
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.n <= o.n && o.n <= 10
         && visited.len() == o.n - self.n
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.n + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.n + i))
     }
 
     #[predicate]

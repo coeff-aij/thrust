@@ -172,7 +172,7 @@ impl Iterator for BitIter {
         self.0 == o.0
         && o.1 == self.1 + visited.len()
         && o.1 <= self.0
-        && forall(|i: USize| !(0 <= i && i < visited.len()) || visited[i] < self.0)
+        && forall(|i: USize| implies(0 <= i && i < visited.len(), visited[i] < self.0))
     }
 
     #[predicate]
