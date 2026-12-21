@@ -250,12 +250,42 @@ impl<'ast> Visit<'ast> for FreeNameFinder {
             }
             return;
         }
-        let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
-        match syn::parse::Parser::parse2(parser, arrows_as_assignments(mac.tokens.clone())) {
+        match parse_arguments(arrows_as_assignments(mac.tokens.clone())) {
             Ok(args) => args.iter().for_each(|arg| self.visit_expr(arg)),
             Err(_) => self.read_tokens(mac.tokens.clone()),
         }
     }
+}
+
+/// The comma-separated expressions that `tokens` hold, as the arguments of a macro call; an error
+/// where they are not (`vec![x; n]`, `matches!(x, Some(_))`).
+pub fn parse_arguments(
+    tokens: TokenStream,
+) -> syn::Result<syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>> {
+    let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+    syn::parse::Parser::parse2(parser, tokens)
+}
+
+/// The arguments of a macro call that is not a specification macro, where they read as
+/// comma-separated expressions: the calls (`assert_eq!`, `assert!`, `format!`) whose arguments are
+/// ordinary code, which the driver and `context` treat as code outside a macro. The specification
+/// macros hold formulas, which their own rules read; `use_lemma!` is one of them.
+pub fn plain_macro_arguments(
+    mac: &syn::Macro,
+) -> Option<syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>> {
+    use crate::names::{has_role, Role};
+    let name = mac.path.segments.last()?.ident.to_string();
+    let is_spec = [
+        Role::FormulaMacro,
+        Role::BlockContractMacro,
+        Role::FormattedMacro,
+    ]
+    .iter()
+    .any(|role| has_role(&name, *role));
+    if is_spec {
+        return None;
+    }
+    parse_arguments(mac.tokens.clone()).ok()
 }
 
 /// `input` with every contiguous `==>` (the puncts `=`, `=`, `>`) replaced by a single `=`, in
