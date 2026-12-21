@@ -941,4 +941,28 @@ mod tests {
             assert!(!is_spec_attr(&attr(text)), "{text}");
         }
     }
+
+    fn unchanged_by_injection(expr: &str) {
+        let host: syn::ItemFn = syn::parse_str("fn host() {}").unwrap();
+        let mut parsed: syn::Expr = syn::parse_str(expr).unwrap();
+        super::inject_into_expr(&host.sig, None, &mut parsed);
+        let before: syn::Expr = syn::parse_str(expr).unwrap();
+        assert_eq!(
+            quote::ToTokens::to_token_stream(&parsed).to_string(),
+            quote::ToTokens::to_token_stream(&before).to_string(),
+            "{expr}"
+        );
+    }
+
+    #[test]
+    fn plain_macro_arguments_are_untouched_when_nothing_is_injected() {
+        for expr in [
+            "matches!(x, Some(_))",
+            r#"format!("{v}", v = e)"#,
+            r#"format!("{}", a, name = b)"#,
+            "my_macro!(xs.iter().map(|x| x + 1), 3)",
+        ] {
+            unchanged_by_injection(expr);
+        }
+    }
 }
