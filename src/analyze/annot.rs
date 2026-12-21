@@ -49,6 +49,8 @@ thrust_paths! {
     lemma_variant_obligation_path = "lemma_variant_obligation";
     lemma_variant_companion_path = "lemma_variant_companion";
     derived_path = "derived";
+    /// `#[thrust::inline]` on a predicate: a call in a formula is replaced by its body.
+    inline_path = "inline";
     law_path = "law";
     unreachable_path = "unreachable";
     /// `#[thrust::extracted_block]` on the function a `block_contract!` block is copied into.
