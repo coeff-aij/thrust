@@ -732,6 +732,18 @@ mod tests {
     }
 
     #[test]
+    fn renamed_import_is_not_a_clause_attribute() {
+        let renamed = closure("#[requires(true)] #[ens(true)] |x: i32| -> i32 { x }");
+        let out = expand_attributed(renamed, None)
+            .unwrap()
+            .into_token_stream()
+            .to_string();
+        assert!(out.contains("use requires as _"), "{out}");
+        assert!(!out.contains("ens as _"), "{out}");
+        assert!(!has_clause_attribute(&closure("#[ens(true)] |x: i32| x")));
+    }
+
+    #[test]
     fn typed_closure_keeps_companion_items() {
         let out =
             expanded("requires(x > 0), ensures(result > x), |x: i32| -> i32 { x + 1 }").unwrap();
