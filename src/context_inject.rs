@@ -252,8 +252,8 @@ fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
             self.0.push("self".to_owned());
         }
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            for arg in plain_macro_arguments(mac) {
-                self.visit_expr(&arg);
+            for arg in formula::plain_macro_arguments(mac).iter().flatten() {
+                self.visit_expr(arg);
             }
         }
     }
@@ -352,8 +352,8 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         // The arguments of any other macro that reads as expressions (`assert_eq!(a.map(#[ensures(..)]
         // |x| ..), b)`) are visited as outside a macro, so that a closure written there is
         // handled alike. Arguments that do not read as expressions are left alone.
-        for arg in plain_macro_arguments(mac) {
-            self.visit_expr(&arg);
+        for arg in formula::plain_macro_arguments(mac).iter().flatten() {
+            self.visit_expr(arg);
         }
         self.has_formula |= formula;
         if name == "closure" && self.inferred_closure_in_generic_host(mac.tokens.clone()) {
@@ -409,26 +409,6 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         }
         syn::visit::visit_expr_for_loop(self, expr);
     }
-}
-
-/// The arguments of a macro call that is not a specification macro, where they read as
-/// comma-separated expressions. The specification macros hold formulas, which their own rules
-/// read, and `use_lemma!` is entered by the visitor itself.
-fn plain_macro_arguments(mac: &syn::Macro) -> Vec<syn::Expr> {
-    let name = Finder::macro_name(mac);
-    let is_spec = [
-        Role::FormulaMacro,
-        Role::BlockContractMacro,
-        Role::FormattedMacro,
-    ]
-    .iter()
-    .any(|role| has_role(&name, *role));
-    if is_spec {
-        return Vec::new();
-    }
-    formula::parse_arguments(mac.tokens.clone())
-        .map(|args| args.into_iter().collect())
-        .unwrap_or_default()
 }
 
 /// Whether `mac` is a `block_contract!` call with attributes written on it. The macro does not see
