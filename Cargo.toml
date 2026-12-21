@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "thrust-macros", "thrust-spec-fmt", "thrust-spec-syntax"]
+members = [".", "thrust-macros", "thrust-spec-fmt", "thrust-spec-syntax", "thrust-spec-fix"]
 resolver = "2"
 
 [package]

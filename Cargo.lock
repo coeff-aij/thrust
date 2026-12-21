@@ -838,6 +838,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "thrust-spec-fix"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustfix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "thrust-spec-fmt"
 version = "0.1.0"
 dependencies = [
