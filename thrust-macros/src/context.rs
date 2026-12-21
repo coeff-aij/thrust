@@ -602,6 +602,25 @@ impl ContextInjector<'_> {
 }
 
 impl ContextInjector<'_> {
+    /// Gives the context to the closures with clause attributes among the arguments of `mac`, a
+    /// macro that is not a specification macro (`assert_eq!(xs.map(#[ensures(..)] |x| ..), ..)`),
+    /// where the arguments read as expressions, as it does outside a macro. The tokens are
+    /// replaced only where something was injected; arguments that do not read as expressions
+    /// are left as written.
+    fn inject_into_plain_macro(&mut self, mac: &mut syn::Macro) {
+        let Some(mut args) = thrust_spec_syntax::formula::plain_macro_arguments(mac) else {
+            return;
+        };
+        let outer = std::mem::replace(&mut self.injected, false);
+        for arg in args.iter_mut() {
+            self.visit_expr_mut(arg);
+        }
+        if self.injected {
+            mac.tokens = quote!(#args);
+        }
+        self.injected |= outer;
+    }
+
     /// What replaces `mac`, a `block_contract!` with the attributes `attrs` written on it, or
     /// `None` for any other macro: the block in place with its copy nested at it, which
     /// re-declares the host's generics and `Self` (an attribute is seen only here, as a macro does
@@ -773,6 +792,7 @@ impl VisitMut for ContextInjector<'_> {
             return;
         }
         let Some(with_context) = context_carrying_form(&mac.path) else {
+            self.inject_into_plain_macro(mac);
             return;
         };
         if let Some(reference) = unresolved_reference(mac) {
@@ -919,6 +939,30 @@ mod tests {
             "#[inline]",
         ] {
             assert!(!is_spec_attr(&attr(text)), "{text}");
+        }
+    }
+
+    fn unchanged_by_injection(expr: &str) {
+        let host: syn::ItemFn = syn::parse_str("fn host() {}").unwrap();
+        let mut parsed: syn::Expr = syn::parse_str(expr).unwrap();
+        super::inject_into_expr(&host.sig, None, &mut parsed);
+        let before: syn::Expr = syn::parse_str(expr).unwrap();
+        assert_eq!(
+            quote::ToTokens::to_token_stream(&parsed).to_string(),
+            quote::ToTokens::to_token_stream(&before).to_string(),
+            "{expr}"
+        );
+    }
+
+    #[test]
+    fn plain_macro_arguments_are_untouched_when_nothing_is_injected() {
+        for expr in [
+            "matches!(x, Some(_))",
+            r#"format!("{v}", v = e)"#,
+            r#"format!("{}", a, name = b)"#,
+            "my_macro!(xs.iter().map(|x| x + 1), 3)",
+        ] {
+            unchanged_by_injection(expr);
         }
     }
 }

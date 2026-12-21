@@ -571,7 +571,23 @@ pub fn expand_attributed(
     closure: syn::ExprClosure,
     context: Option<&EnclosingContext>,
 ) -> syn::Result<syn::ExprClosure> {
-    expand_closure(ClosureSpec::from_attributes(closure)?, context)
+    // The clause attributes are read here and gone from the expansion, so rustc never resolves
+    // the paths they were written with, and an import used only by them (`use
+    // thrust_macros::ensures;` for the `#[ensures]` that follows a `#[requires]`) would warn as
+    // unused. A `use` of each path keeps it used, as it is for the same attributes on a function.
+    let written: Vec<syn::Path> = closure
+        .attrs
+        .iter()
+        .filter(|attr| clause_of_attribute(attr).is_some())
+        .map(|attr| attr.path().clone())
+        .collect();
+    let mut expansion = expand_closure(ClosureSpec::from_attributes(closure)?, context)?;
+    let uses = written
+        .iter()
+        .map(|path| quote!(#[allow(unused_imports)] use #path as _;))
+        .collect();
+    splice_prelude(&mut expansion, uses);
+    Ok(expansion)
 }
 
 /// What a clause attribute is written on.
@@ -701,6 +717,30 @@ mod tests {
     fn expanded(src: &str) -> syn::Result<String> {
         let spec: ClosureSpec = syn::parse_str(src).unwrap();
         Ok(expand_closure(spec, None)?.into_token_stream().to_string())
+    }
+
+    #[test]
+    fn attributed_closure_names_the_paths_of_its_attributes() {
+        let closure =
+            closure("#[requires(true)] #[thrust_macros::ensures(true)] |x: i32| -> i32 { x }");
+        let out = expand_attributed(closure, None)
+            .unwrap()
+            .into_token_stream()
+            .to_string();
+        assert!(out.contains("use requires as _"), "{out}");
+        assert!(out.contains("use thrust_macros :: ensures as _"), "{out}");
+    }
+
+    #[test]
+    fn renamed_import_is_not_a_clause_attribute() {
+        let renamed = closure("#[requires(true)] #[ens(true)] |x: i32| -> i32 { x }");
+        let out = expand_attributed(renamed, None)
+            .unwrap()
+            .into_token_stream()
+            .to_string();
+        assert!(out.contains("use requires as _"), "{out}");
+        assert!(!out.contains("ens as _"), "{out}");
+        assert!(!has_clause_attribute(&closure("#[ens(true)] |x: i32| x")));
     }
 
     #[test]
