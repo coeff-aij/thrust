@@ -239,7 +239,7 @@ pub(crate) fn weight_seq_nonneg<F: Weighted>(s: Ghost<Seq<<F as Model>::Ty>>, k:
 }
 
 /// `dl`'s pointer size is one Rust supports: 16, 32 or 64 bits.
-#[predicate]
+#[predicate(inline)]
 fn supported_pointer_size(dl: TargetDataLayout) -> bool {
     dl.default_address_space_pointer_spec.pointer_size.raw == 2
     || dl.default_address_space_pointer_spec.pointer_size.raw == 4
@@ -248,7 +248,7 @@ fn supported_pointer_size(dl: TargetDataLayout) -> bool {
 
 /// `fs` lists the fields of `local_layouts` at the `m` (`mu`) positions `f` of a selection of the
 /// entries of class `e` of `vf`.
-#[predicate]
+#[predicate(inline)]
 fn selected_fields<F: Weighted, J: Idx + Model, L: Idx + Model, K: Idx + Model, T: Model>(
     vf: &IndexVec<J, L>,
     a: &IndexVec<K, T>,
