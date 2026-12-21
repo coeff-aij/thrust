@@ -227,7 +227,7 @@ where
     fn next_precondition(iter: I, func: F) -> bool {
         forall(|e: <I::Item as Model>::Ty|
             forall(|i: <I as Model>::Ty|
-                !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e))))
+                implies(I::produces(iter, Seq::singleton(e), i), thrust_macros::pre!(func(e)))))
     }
 
     #[predicate]
@@ -239,11 +239,13 @@ where
                         forall(|f1: Closure<F>|
                             forall(|f2: Closure<F>|
                                 forall(|b: <B as Model>::Ty|
-                                    !(thrust_macros::hist_inv!(func, f1)
+                                    implies(
+                                        thrust_macros::hist_inv!(func, f1)
                                         && I::produces(iter, s.push(e1).push(e2), i)
                                         && thrust_macros::pre!(f1(e1))
-                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
-                                    || thrust_macros::pre!(f2(e2)))))))))
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b),
+                                        thrust_macros::pre!(f2(e2))
+                                    ))))))))
     }
 
     #[predicate]
@@ -405,7 +407,7 @@ where
         forall(|s: Seq<<I::Item as Model>::Ty>|
             forall(|e: <I::Item as Model>::Ty|
                 forall(|i: <I as Model>::Ty|
-                    !I::produces(iter, s.push(e), i) || thrust_macros::pre!(func(&e)))))
+                    implies(I::produces(iter, s.push(e), i), thrust_macros::pre!(func(&e))))))
     }
 
     #[predicate]
@@ -636,19 +638,19 @@ fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + Model>(
 }
 
 // The same with the closures' contracts inferred, under `--cfg inferred_closures`.
-#[thrust_macros::requires(!maybe_unsized || (*fields).len() > 0)]
+#[thrust_macros::requires(maybe_unsized ==> (*fields).len() > 0)]
 #[thrust_macros::requires((*offsets).len() == (*fields).len())]
 // Broken as above.
 #[thrust_macros::requires(forall(|i: usize, d: &&LayoutData, n: Niche|
-    !(i + 1 < (*fields).len()
+    (i + 1 < (*fields).len()
         && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
         && (**d).largest_niche == Some(n))
-    || Primitive::wf_in(n.value, *dl)))]
+    ==> Primitive::wf_in(n.value, *dl)))]
 #[thrust_macros::requires(forall(|i: usize, d: &&LayoutData, p: Primitive|
-    !(i < (*fields).len()
+    (i < (*fields).len()
         && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
         && (**d).backend_repr == BackendRepr::Scalar(p))
-    || Primitive::wf_in(p, *dl)))]
+    ==> Primitive::wf_in(p, *dl)))]
 #[thrust_macros::ensures(true)]
 #[cfg(inferred_closures)]
 fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + Model>(

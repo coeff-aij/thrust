@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
 
 use thrust_macros::{ensures, law, predicate, requires};
+use thrust_models::implies;
 use thrust_models::{FnParam, Model};
 use thrust_models::model::{Int, Mut, Seq, UInt};
 use thrust_models::{exists, forall};
@@ -126,7 +127,7 @@ impl<'a, T: Model> Iterator for SliceIter<'a, T>
         self.0 == o.0
         && self.1 <= o.1 && o.1 <= self.0.len()
         && visited.len() == o.1 - self.1
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == &self.0[self.1 + i]))
     }
 
     #[predicate]

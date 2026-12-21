@@ -103,7 +103,7 @@ impl Iterator for Range {
         && self.start <= o.start
         && implies(visited.len() > 0, o.start <= o.end)
         && visited.len() == o.start - self.start
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.start + i))
     }
 }
 
@@ -176,9 +176,9 @@ where
     x: <<I as Iterator>::Item as Model>::Ty,
     it2: <I as Model>::Ty
 |
-    !(try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs)
+    (try_fold_chain::<I, B, F>(*iter, init, f, s, it, accs, fs)
         && I::produces(it, Seq::singleton(x), it2))
-    || thrust_macros::pre!(fs[s.len()](accs[s.len()], x))))]
+    ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x))))]
 #[ensures(forall(|r: <B as Model>::Ty|
     result == Some(r)
     ==> exists(|
@@ -246,9 +246,9 @@ where
                 x: <<I as Iterator>::Item as Model>::Ty,
                 it2: <I as Model>::Ty
             |
-                !(try_fold_chain::<I, B, F>(*old!(iter), old!(init), old!(f), s, it1, accs, fs)
+                (try_fold_chain::<I, B, F>(*old!(iter), old!(init), old!(f), s, it1, accs, fs)
                     && I::produces(it1, Seq::singleton(x), it2))
-                || thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
+                ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
             && try_fold_chain::<I, B, F>(*old!(iter), old!(init), old!(f), gs, *iter, gaccs, gfs)
             && gaccs[gs.len()] == accum
             && gfs[gs.len()] == f);

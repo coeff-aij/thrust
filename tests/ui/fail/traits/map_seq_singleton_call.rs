@@ -5,6 +5,7 @@
 // The mapper is narrower than the range it is applied to: `1..5` produces `1`,
 // which a closure defined only above `1` cannot be called on.
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Closure, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -76,7 +77,7 @@ where
         // forall(|i: I::Item| self.iter.produces(i) ==> pre!(self.func(i)))
         I::invariant(self.iter)
         && forall(|i: <<I as Iterator>::Item as Model>::Ty|
-            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
     #[predicate]

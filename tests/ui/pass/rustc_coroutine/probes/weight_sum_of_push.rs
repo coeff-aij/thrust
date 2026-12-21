@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 use thrust_macros::{context, ensures, logic, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Int, Seq, UInt};
 use thrust_models::{exists, forall};
 use thrust_models::Model;
@@ -23,7 +24,7 @@ fn deref_graph<F: Weighted>() -> bool
 where <F as Model>::Ty: Model<Ty = <F as Model>::Ty>,
 {
     forall(|x: <F as Model>::Ty, d: &u64|
-        !thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d) || *d == F::weight_of(x))
+        implies(thrust_macros::post!(<F as core::ops::Deref>::deref(&x), d), *d == F::weight_of(x)))
 }
 
 #[context]

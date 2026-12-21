@@ -8,10 +8,10 @@ use thrust_models::{forall, model::{Closure, Mut}};
 // `hist_inv!(f1, f2)`, which for an `Fn` closure is `f1 == f2`, so `pre!(f2(e))` follows from
 // `pre!(f1(e))` as it does for a closure type parameter through `postcondition_mut_hist_inv`.
 #[requires(forall(|f1: Closure<F>, f2: Closure<F>, e: i64, b: i64|
-    !(thrust_macros::hist_inv!(func, f1)
+    (thrust_macros::hist_inv!(func, f1)
         && thrust_macros::pre!(f1(e))
         && thrust_macros::post!(Mut::new(f1, f2)(e), b))
-    || thrust_macros::pre!(f2(e))))]
+    ==> thrust_macros::pre!(f2(e))))]
 fn needs_precondition_preserved<F: FnMut(i64) -> i64>(func: F) {}
 
 fn main() {

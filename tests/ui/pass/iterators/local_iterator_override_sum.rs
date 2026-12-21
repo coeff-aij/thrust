@@ -6,6 +6,7 @@
 // a contract at `usize`. The override is checked against `sum`'s contract at `S = usize`, the
 // instance the call in `main` takes it at.
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::{exists, forall, Model, model::{Int, Mut, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -44,7 +45,7 @@ impl IteratorSpec for Up {
     fn produces(self, visited: Vec<usize>, o: Self) -> bool {
         self.n <= o.n && o.n <= 3
         && visited.len() == o.n - self.n
-        && forall(|i: Int| { !(0 <= i && i < visited.len()) || visited[i] == self.n + i })
+        && forall(|i: Int| { implies(0 <= i && i < visited.len(), visited[i] == self.n + i) })
     }
 
     #[predicate]

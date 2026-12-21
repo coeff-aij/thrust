@@ -45,7 +45,7 @@ fn sum_first_push(ts: Ghost<Seq<Int>>, x: i64, k: usize) {
 }
 
 #[requires(weight::<F>(*s, w))]
-#[requires(forall(|d: &u64| !thrust_macros::post!(<F as Deref>::deref(x), d) || *d == wx))]
+#[requires(forall(|d: &u64| thrust_macros::post!(<F as Deref>::deref(x), d) ==> *d == wx))]
 #[ensures(weight::<F>((*s).push(*x), w + wx))]
 fn weight_push<F: Deref<Target = u64> + Copy + Model>(s: &Vec<F>, x: &F, wx: i64, w: u64) {
     let ts = thrust_macros::choose!(|s: &Vec<F>, w: u64| -> Seq<Int> { weight::<F>(*s, w) });

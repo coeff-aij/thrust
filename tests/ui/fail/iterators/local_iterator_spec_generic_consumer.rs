@@ -4,6 +4,7 @@
 
 // The pass twin asserting one item more than the counter produces.
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::{exists, FnParam, forall, Model, model::{Int, Mut, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -40,7 +41,7 @@ impl IteratorSpec for Counter {
         self.end == o.end
         && self.cur <= o.cur && o.cur <= o.end
         && visited.len() == o.cur - self.cur
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.cur + i))
     }
 
     #[predicate]

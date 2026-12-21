@@ -7,6 +7,7 @@
 // discharges the closure's obligation, as Creusot's `Filter` keeps the closure's precondition in
 // its type invariant (creusot-std/src/std/iter/filter.rs).
 use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Closure, Seq}};
 use thrust_models::model::Int;
 
@@ -39,7 +40,7 @@ impl<P: Fn(&i64) -> bool> IteratorSpec for Keep<P> {
     #[predicate]
     fn inv(self) -> bool {
         self.0 <= self.1
-        && forall(|x: Int| !(self.0 <= x && x < self.1) || thrust_macros::pre!(self.2(&x)))
+        && forall(|x: Int| implies(self.0 <= x && x < self.1, thrust_macros::pre!(self.2(&x))))
     }
 
     #[predicate]

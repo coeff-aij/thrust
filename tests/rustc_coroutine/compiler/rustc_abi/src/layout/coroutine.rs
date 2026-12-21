@@ -2652,7 +2652,7 @@ fn layouts_wf_of_entries<
 #[requires(
     layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, fields)
     && forall(|k: USize| 0 <= k && k <= (*fields).len() ==> <FieldIdx as Idx>::can_new(k))
-    && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
+    && (matches!(kind, StructKind::MaybeUnsized) ==> (*fields).len() > 0)
     && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
     && super::supported_pointer_size(C::dl(*calc))
     && forall(|ps: Size, pa: Align|

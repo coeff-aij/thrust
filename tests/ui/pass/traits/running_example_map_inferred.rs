@@ -7,6 +7,7 @@
 // written. The call site's closure is defined on every value a `1..5` range can still produce,
 // which is exactly what `Map::invariant` requires at that instantiation.
 use thrust_macros::{context, ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Closure, Mut};
 use thrust_models::{exists, forall, Model};
 
@@ -65,7 +66,7 @@ where
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <I::Item as Model>::Ty|
-            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
     #[predicate]

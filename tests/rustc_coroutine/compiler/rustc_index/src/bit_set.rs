@@ -64,7 +64,7 @@ impl<T: Idx> DenseBitSet<T> {
     #[predicate]
     #[thrust::opaque]
     fn no_mem(self) -> bool {
-        forall(|k: USize| !(0 <= k && k < self.1.len()) || self.1[k] == 0)
+        forall(|k: USize| implies(0 <= k && k < self.1.len(), self.1[k] == 0))
     }
 
     /// The word sequence holds `num_words(domain_size)` words, so every word `mem` and
@@ -77,9 +77,11 @@ impl<T: Idx> DenseBitSet<T> {
     pub(crate) fn words_cover_domain(self) -> bool {
         self.1.len() == (self.0 + 63) / 64
         && forall(|k: USize|
-            !(0 <= k && k < self.1.len())
-            || (0 <= self.1[k] && self.1[k] <= 18446744073709551615u64))
-        && forall(|p: USize| !(self.0 <= p && p < 64 * self.1.len()) || bit(self.1, p) == 0)
+            implies(
+                0 <= k && k < self.1.len(),
+                0 <= self.1[k] && self.1[k] <= 18446744073709551615u64
+            ))
+        && forall(|p: USize| implies(self.0 <= p && p < 64 * self.1.len(), bit(self.1, p) == 0))
     }
 
     /// The number of members: the set bits below `domain_size`.
@@ -317,7 +319,8 @@ impl<'a> IteratorSpec for WordIter<'a> {
         Self::same_words(self, o)
         && self.1 <= o.1 && o.1 <= self.0.len()
         && visited.len() == o.1 - self.1
-        && forall(|i: USize| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
+        && forall(|i: USize|
+            implies(0 <= i && i < visited.len(), visited[i] == &self.0[self.1 + i]))
     }
 
     #[predicate]
@@ -389,17 +392,21 @@ impl<'a, T: Idx> BitIter<'a, T> {
         && self.4 <= 18446744073709551615usize
         && 0 <= self.0 && self.0 <= 18446744073709551615u64
         && forall(|i: USize|
-            !(self.2.1 <= i && i < self.2.0.len())
-            || (0 <= self.2.0[i] && self.2.0[i] <= 18446744073709551615u64))
-        && (!(self.2.1 == 0) || (self.0 == 0 && self.1 == 18446744073709551552usize))
-        && (!(0 < self.2.1) || self.1 == 64 * (self.2.1 - 1) || self.4 <= 64 * (self.2.1 - 1))
+            implies(
+                self.2.1 <= i && i < self.2.0.len(),
+                0 <= self.2.0[i] && self.2.0[i] <= 18446744073709551615u64
+            ))
+        && implies(self.2.1 == 0, self.0 == 0 && self.1 == 18446744073709551552usize)
+        && implies(0 < self.2.1, self.1 == 64 * (self.2.1 - 1) || self.4 <= 64 * (self.2.1 - 1))
         && self.6 == ones_to_come(*self.2.0, self.2.1, self.0, 64 * self.2.0.len())
         && forall(|k: USize|
             (self.7[k] != 0)
                 == (0 <= k && k < self.4 && bit_to_come(*self.2.0, self.2.1, self.0, k) == 1))
         && forall(|p: USize|
-            !(self.4 <= p && p < 64 * self.2.0.len())
-            || bit_to_come(*self.2.0, self.2.1, self.0, p) == 0)
+            implies(
+                self.4 <= p && p < 64 * self.2.0.len(),
+                bit_to_come(*self.2.0, self.2.1, self.0, p) == 0
+            ))
     }
 }
 
@@ -512,7 +519,7 @@ impl<'a, T: Idx + Model> IteratorSpec for BitIter<'a, T>
         0 <= self.5
         && 0 <= self.6
         && self.5 + self.6 <= self.4
-        && forall(|k: USize| !(0 <= k && k < self.4) || <T as Idx>::can_new(k))
+        && forall(|k: USize| implies(0 <= k && k < self.4, <T as Idx>::can_new(k)))
         && Self::tracks_words(self)
     }
 
@@ -532,9 +539,11 @@ impl<'a, T: Idx + Model> IteratorSpec for BitIter<'a, T>
         && o.6 + visited.len() == self.6
         && 0 <= o.6
         && forall(|i: USize, k: USize|
-            !(0 <= i && i < visited.len() && <T as Idx>::index_is(visited[i], k))
-            || (k < self.4 && self.7[k] != 0 && o.7[k] == 0))
-        && forall(|k: USize| !(o.7[k] != 0) || self.7[k] != 0)
+            implies(
+                0 <= i && i < visited.len() && <T as Idx>::index_is(visited[i], k),
+                k < self.4 && self.7[k] != 0 && o.7[k] == 0
+            ))
+        && forall(|k: USize| implies(o.7[k] != 0, self.7[k] != 0))
         // No index is yielded twice: the elements of one `visited` sequence are pairwise
         // distinct, which a sum over them (`weight_at`) needs to stay below the sum over all
         // indices.
@@ -607,8 +616,10 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
         && 0 <= *self.col_bound && *self.col_bound <= self.num_columns
         && self.num_columns <= 18446744073709551615usize
         && forall(|k: usize|
-            !(0 <= k && k < self.words.len())
-            || (0 <= self.words[k] && self.words[k] <= 18446744073709551615u64))
+            implies(
+                0 <= k && k < self.words.len(),
+                0 <= self.words[k] && self.words[k] <= 18446744073709551615u64
+            ))
     }
 
     /// Every set bit is at a column below `b`: the fact the ghost `col_bound` stands for
@@ -619,13 +630,15 @@ impl<R: Idx, C: Idx> BitMatrix<R, C> {
     #[thrust::opaque]
     pub(crate) fn cols_below(self, b: usize) -> bool {
         forall(|r: usize, c: usize|
-            !(0 <= r && r < self.num_rows && b <= c && c < 64 * ((self.num_columns + 63) / 64))
-            || (((BitVec::<64, false>::from_int(
-                    self.words[r * ((self.num_columns + 63) / 64) + c / 64]
-                )
-                >> BitVec::from_int(c % 64))
-                & BitVec::from_int(1))
-                == BitVec::from_int(0)))
+            implies(
+                0 <= r && r < self.num_rows && b <= c && c < 64 * ((self.num_columns + 63) / 64),
+                ((BitVec::<64, false>::from_int(
+                        self.words[r * ((self.num_columns + 63) / 64) + c / 64]
+                    )
+                    >> BitVec::from_int(c % 64))
+                    & BitVec::from_int(1))
+                    == BitVec::from_int(0)
+            ))
     }
 
     pub fn rows(&self) -> IdxRange<R> {

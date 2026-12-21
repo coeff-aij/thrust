@@ -54,7 +54,7 @@ impl<'a, I: Idx + Model, T: Model> IteratorSpec for IterEnumerated<'a, I, T>
     #[predicate]
     fn inv(self) -> bool {
         0 <= self.1 && self.1 <= self.0.len()
-        && forall(|k: USize| !(self.1 <= k && k < self.0.len()) || <I as Idx>::can_new(k))
+        && forall(|k: USize| implies(self.1 <= k && k < self.0.len(), <I as Idx>::can_new(k)))
     }
 
     #[predicate]

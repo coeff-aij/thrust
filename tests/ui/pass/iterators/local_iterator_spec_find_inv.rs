@@ -5,6 +5,7 @@
 // `find` keeps `inv`, as each `next` it takes does. `produces` here does not bound the state it
 // reaches, so that is where `c.cur <= c.end` comes from.
 use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -41,7 +42,7 @@ impl IteratorSpec for Counter {
         self.end == o.end
         && self.cur <= o.cur
         && visited.len() == o.cur - self.cur
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.cur + i))
     }
 
     #[predicate]

@@ -9,7 +9,7 @@
 use thrust_macros::{ensures, post, pre, requires};
 use thrust_models::{exists, forall};
 
-#[requires(pre!(f(x)) && forall(|y: i64| !post!(f(x), y) || pre!(g(y))))]
+#[requires(pre!(f(x)) && forall(|y: i64| post!(f(x), y) ==> pre!(g(y))))]
 #[ensures(exists(|y: i64| post!(f(x), y) && post!(g(y), result)))]
 fn compose<F: Fn(i64) -> i64, G: Fn(i64) -> i64>(x: i64, f: F, g: G) -> i64 {
     g(f(x))

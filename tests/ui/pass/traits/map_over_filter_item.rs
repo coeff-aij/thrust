@@ -83,7 +83,7 @@ impl<'a, T: Model> Iterator for SliceIter<'a, T> {
         self.0 == o.0
         && self.1 <= o.1 && o.1 <= self.0.len()
         && visited.len() == o.1 - self.1
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == &self.0[self.1 + i]))
     }
 
     #[predicate]
@@ -129,7 +129,7 @@ where
     fn next_precondition(iter: I, func: F) -> bool {
         forall(|e: <I::Item as Model>::Ty|
             forall(|i: <I as Model>::Ty|
-                !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e))))
+                implies(I::produces(iter, Seq::singleton(e), i), thrust_macros::pre!(func(e)))))
     }
 
     #[predicate]
@@ -141,11 +141,13 @@ where
                         forall(|f1: Closure<F>|
                             forall(|f2: Closure<F>|
                                 forall(|b: <B as Model>::Ty|
-                                    !(thrust_macros::hist_inv!(func, f1)
+                                    implies(
+                                        thrust_macros::hist_inv!(func, f1)
                                         && I::produces(iter, s.push(e1).push(e2), i)
                                         && thrust_macros::pre!(f1(e1))
-                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
-                                    || thrust_macros::pre!(f2(e2)))))))))
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b),
+                                        thrust_macros::pre!(f2(e2))
+                                    ))))))))
     }
 
     #[predicate]
@@ -297,7 +299,7 @@ where
         forall(|s: Seq<<I::Item as Model>::Ty>|
             forall(|e: <I::Item as Model>::Ty|
                 forall(|i: <I as Model>::Ty|
-                    !I::produces(iter, s.push(e), i) || thrust_macros::pre!(func(&e)))))
+                    implies(I::produces(iter, s.push(e), i), thrust_macros::pre!(func(&e))))))
     }
 
     // Creusot's `reinitialize`: after completion, the precondition holds again.
