@@ -5,8 +5,9 @@
 // A closure in a trusted function is part of its trusted body, so it is not analyzed
 // even though it calls a std function that has no specification.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result <= 32)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(result <= 32)]
 #[thrust::trusted]
 fn bits(x: u32) -> u32 {
     let count = |y: u32| y.trailing_zeros();

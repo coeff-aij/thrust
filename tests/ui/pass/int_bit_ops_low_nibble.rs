@@ -3,8 +3,9 @@
 
 // Integer bitwise and shift operators in bodies, computed on bit-vectors of the operand width.
 
-#[thrust_macros::requires(x < 256)]
-#[thrust_macros::ensures(result < 16)]
+use thrust_macros::{ensures, requires};
+#[requires(x < 256)]
+#[ensures(result < 16)]
 fn low_nibble(x: u64) -> u64 {
     x & 15
 }

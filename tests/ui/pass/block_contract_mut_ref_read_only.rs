@@ -5,13 +5,11 @@
 fn main() {
     let mut a = 3i64;
     let r = &mut a;
-    let v = thrust_macros::block_contract!(
-        |r: &mut i64| -> i64
-        requires(true),
-        ensures(result == *r),
-        {
+    let v =
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == *r)]
+        thrust_macros::block_contract!(|r: &mut i64| -> i64 {
             *r
-        }
-    );
+        });
     assert!(*r == 3 && v == 3);
 }

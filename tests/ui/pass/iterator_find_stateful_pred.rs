@@ -8,10 +8,9 @@ fn main() {
     v.push(1);
     let mut n = 0u64;
     let mut it = v.iter();
-    let m = it.find(thrust_macros::closure!(
-        captures(n: &mut &mut u64),
-        requires(*(*n) + 1 <= 1),
-        ensures(*(!n) == *(*n) + 1 && !(!n) == !(*n) && !result),
-        |x: &&u64| -> bool { n += 1; assert!(n <= 1); false },
-    ));
+    let m = it.find(
+        #[thrust_macros::captures(n: &mut &mut u64)]
+        #[thrust_macros::requires(*(*n) + 1 <= 1)]
+        #[thrust_macros::ensures(*(!n) == *(*n) + 1 && !(!n) == !(*n) && !result)]
+        |x: &&u64| -> bool { n += 1; assert!(n <= 1); false });
 }

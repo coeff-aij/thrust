@@ -2,47 +2,43 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A function marked `#[thrust::reveal]` reveals the opaque functions of its module to the
-// functions its `block_contract!`s are hoisted into as well: the `ensures` of the block needs the
-// definition of `big`. `Shape::make` is a method, so its block is hoisted into an associated
-// function, and `#[thrust::reveal(path)]` reveals `bounds::big` to it.
+// functions its `block_contract!`s are copied into as well: the `ensures` of the block needs the
+// definition of `big`. `Shape::make` is a method, whose block is copied into a function nested in
+// it, and `#[thrust::reveal(path)]` reveals `bounds::big` to it.
 
+use crate::bounds::big;
+use thrust_macros::{context, predicate, requires};
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::predicate;
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 }
 
-#[thrust_macros::predicate]
+#[predicate]
 #[thrust::opaque]
 fn small(x: i64) -> bool {
     x < 5
 }
 
-#[thrust_macros::context]
+#[context]
 #[thrust::reveal]
-#[thrust_macros::requires(true)]
+#[requires(true)]
 fn host() -> i64 {
-    thrust_macros::block_contract!(
-        || -> i64
-            ensures(small(result)),
-        { 1 }
-    )
+    #[thrust_macros::ensures(small(result))]
+    thrust_macros::block_contract!(|| -> i64 { 1 })
 }
 
 struct Shape;
 
-#[thrust_macros::context]
 impl Shape {
-    #[thrust::reveal(crate::bounds::big)]
-    #[thrust_macros::requires(true)]
+    #[thrust::reveal(big)]
+    #[requires(true)]
     fn make() -> i64 {
-        thrust_macros::block_contract!(
-            || -> i64
-                ensures(crate::bounds::big(result)),
-            { 11 }
-        )
+        #[thrust_macros::ensures(big(result))]
+        thrust_macros::block_contract!(|| -> i64 { 11 })
     }
 }
 

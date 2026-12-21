@@ -1,19 +1,19 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::{Model, model::Closure};
 // `W`'s `apply` is `FnMut`-bounded through its impl's parameter and verified at each concrete
 // closure (D34); `conc`'s closure is such an instance. the default `twice` reaches `apply` only through `Ap`,
 // and `caller2` runs it at `W` holding `dec`: that dispatched instance is analyzed, where `dec`'s
 // assertion fails at 1.
-#[thrust_macros::context]
 trait Ap {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(true)]
+    #[requires(true)]
+    #[ensures(true)]
     fn apply(&mut self) -> i32;
 
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(true)]
+    #[requires(true)]
+    #[ensures(true)]
     fn twice(&mut self) -> i32 {
         self.apply()
     }

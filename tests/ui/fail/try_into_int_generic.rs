@@ -4,10 +4,11 @@
 
 // A conversion at a type parameter bounded by `TryIntoSpec` is described by its predicates,
 // which a caller at a concrete type sees through that type's impl.
+use thrust_macros::{ensures, requires};
 use std::convert::TryInto;
 
-#[thrust_macros::requires(T::fits(x))]
-#[thrust_macros::ensures(T::converts_to(x, result))]
+#[requires(T::fits(x))]
+#[ensures(T::converts_to(x, result))]
 fn to_u64<T: TryIntoSpec<u64>>(x: T) -> u64 {
     x.try_into().ok().unwrap()
 }

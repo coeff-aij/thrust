@@ -4,19 +4,19 @@
 
 // A default method concluding `produces` of any item, called from `next` with each instance
 // analyzed: the inferred relation includes every pair. Accepted, as `client_requires`.
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::produces(*self, k))]
+    #[requires(true)]
+    #[ensures(Self::produces(*self, k))]
     fn mark(&self, k: Self::Item) {}
 }
 
@@ -29,7 +29,7 @@ impl Model for Small {
     type Ty = Small;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Small {
     type Item = isize;
 

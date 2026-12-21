@@ -4,15 +4,12 @@
 fn main() {
     let mut i = 0i64;
     let k = 7i64;
-    thrust_macros::block_contract!(
-        |mut i: i64| -> ()
-        requires(i == 0),
-        ensures(i == 10),
-        {
-            while i < 10 {
-                i += 1;
-            }
+    #[thrust_macros::requires(i == 0)]
+    #[thrust_macros::ensures(i == 10)]
+    thrust_macros::block_contract!(|mut i: i64| -> () {
+        while i < 10 {
+            i += 1;
         }
-    );
+    });
     assert!(i == 10 && k == 7);
 }

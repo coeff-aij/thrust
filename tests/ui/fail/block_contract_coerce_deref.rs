@@ -7,8 +7,10 @@ fn main() {
     let a = 0i64;
     let b = &a;
     let r = &b;
-    let v = thrust_macros::block_contract!( //~ ERROR: is declared
-        |r: &i64| -> i64 requires(true), ensures(result == 0), { r.which() }
-    );
+    let v =
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == 0)]
+        thrust_macros::block_contract!(//~ ERROR: mismatched types
+        |r: &i64| -> i64 { r.which() });
     assert!(v == 0);
 }

@@ -4,6 +4,7 @@
 // An extern spec of a local generic function that covers only the instances whose projection
 // `R::Output` is `usize`: the body of `get` is checked against the spec at the instance the call
 // reaches, not as the contract of the generic body.
+use thrust_macros::{ensures, requires};
 use std::slice::SliceIndex;
 
 pub trait IntoIdx {
@@ -25,14 +26,14 @@ fn get<R: IntoIdx>(v: &[u64], r: R) -> &<R::Output as SliceIndex<[u64]>>::Output
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(r < (*v).len())]
-#[thrust_macros::ensures(*result == (*v)[r])]
+#[requires(r < (*v).len())]
+#[ensures(*result == (*v)[r])]
 fn _extern_spec_get(v: &[u64], r: usize) -> &u64 {
     get(v, r)
 }
 
-#[thrust_macros::requires((*v).len() == 3 && (*v)[1] == 2)]
-#[thrust_macros::ensures(true)]
+#[requires((*v).len() == 3 && (*v)[1] == 2)]
+#[ensures(true)]
 fn check(v: &[u64]) {
     let x = get(v, 1usize);
     assert!(*x == 2);

@@ -2,10 +2,12 @@
 //! not solved again.
 //!
 //! A query is keyed by its text with the comments left out and the unknowns renamed in the order
-//! they first occur, so that numbering the unknowns of other parts of the crate differently does
-//! not change the key (a part's query numbers its forall sorts and quantified variables itself,
-//! see [`super::standalone`]; the instances of predicates still change it), and by the
-//! solver it is given to ([`Config::identity`]). An entry keeps the text it was stored for, and a
+//! they first occur, and by the solver it is given to ([`Config::identity`]). The printer already
+//! names the unknowns within the query (`chc::format_context::UnknownNames`), and a part's query
+//! numbers its forall sorts and quantified variables itself (`chc::passes::standalone`); the
+//! renaming also closes the gaps a part's pruning leaves in the unknowns' numbers. A predicate's
+//! instance is numbered among that predicate's own instances, so only another instance of the
+//! same predicate changes the key. An entry keeps the text it was stored for, and a
 //! lookup compares it, so two queries with one hash are never confused; a file name from another
 //! toolchain's hasher only misses. Only `sat` and `unsat` are kept; a timeout or an unknown is
 //! solved again. Entries are never removed.

@@ -71,6 +71,7 @@ fn desugar_loop(
         .map_while(|stmt| invariant_params(stmt, label_name))
         .collect();
     let (invariants, rest) = stmts.split_at(leading.len());
+    let reads_history = invariants.iter().any(reads_history);
     let mut params: Vec<_> = leading.into_iter().flatten().collect();
 
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -93,9 +94,10 @@ fn desugar_loop(
             &mut rest, label_name, &renames,
         ));
     }
-    let names_history = params
-        .iter()
-        .any(|(name, _)| name == "iter_old" || name == "produced");
+    let names_history = reads_history
+        || params
+            .iter()
+            .any(|(name, _)| name == "iter_old" || name == "produced");
     let iter_checks = type_checks(&params, "iter", &iter);
 
     let syn::ExprForLoop {
@@ -357,32 +359,40 @@ fn rename_in_stmt(stmt: &syn::Stmt, label: Option<&str>, renames: &[(&str, &Iden
 }
 
 fn rename_tokens(tokens: TokenStream, renames: &[(&str, &Ident)]) -> TokenStream {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut after_access = false;
-    let mut renamed = Vec::with_capacity(tokens.len());
-    for (i, token) in tokens.iter().enumerate() {
-        let in_reference = crate::loop_label::reference_at(&tokens[i..]).is_some();
-        let token = match token {
-            TokenTree::Group(group) => {
-                let mut renamed = proc_macro2::Group::new(
-                    group.delimiter(),
-                    rename_tokens(group.stream(), renames),
-                );
-                renamed.set_span(group.span());
-                TokenTree::Group(renamed)
-            }
-            TokenTree::Ident(ident) if !after_access && !in_reference => renames
-                .iter()
-                .find(|(from, _)| ident == from)
-                .map(|(_, to)| TokenTree::Ident(Ident::new(&to.to_string(), ident.span())))
-                .unwrap_or_else(|| token.clone()),
-            token => token.clone(),
+    crate::map_tokens(tokens, &mut |tokens, i| {
+        let TokenTree::Ident(ident) = &tokens[i] else {
+            return None;
         };
-        after_access =
-            matches!(&token, TokenTree::Punct(p) if p.as_char() == '.' || p.as_char() == ':');
-        renamed.push(token);
-    }
-    renamed.into_iter().collect()
+        let after_access = crate::is_punct_at(tokens, i.checked_sub(1), '.')
+            || crate::is_punct_at(tokens, i.checked_sub(1), ':');
+        if after_access || crate::loop_label::reference_at(&tokens[i..]).is_some() {
+            return None;
+        }
+        let (_, to) = renames.iter().find(|(from, _)| ident == from)?;
+        let renamed = Ident::new(&to.to_string(), ident.span());
+        Some((TokenTree::Ident(renamed).into(), 1))
+    })
+}
+
+/// Whether `stmt`, an invariant macro, reads `iter_old` or `produced` in its formula, also
+/// without a binder for it, which `#[thrust_macros::context]` then fills from the ghost's
+/// declaration.
+fn reads_history(stmt: &syn::Stmt) -> bool {
+    let mac = match stmt {
+        syn::Stmt::Macro(stmt) => &stmt.mac,
+        syn::Stmt::Expr(syn::Expr::Macro(expr), _) => &expr.mac,
+        _ => return false,
+    };
+    let tokens: Vec<TokenTree> = mac.tokens.clone().into_iter().collect();
+    let bars = thrust_spec_syntax::formula::binder_bars(&tokens);
+    thrust_spec_syntax::formula::formula_free_names(thrust_spec_syntax::formula::formula_tokens(
+        &tokens, bars,
+    ))
+    .is_some_and(|free| {
+        free.vars
+            .iter()
+            .any(|var| var == "iter_old" || var == "produced")
+    })
 }
 
 /// The typed parameters of `stmt` when it is an `invariant!(|..| ..)` or a `partial_invariant!`.

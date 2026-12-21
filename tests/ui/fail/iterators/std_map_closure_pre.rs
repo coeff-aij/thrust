@@ -7,11 +7,10 @@
 // Fail twin: the closure rejects the last item, which `extend` reaches after nine calls.
 
 fn main() {
-    let f = thrust_macros::closure!(
-        requires(0 <= x && x < 9),
-        ensures(result == x),
-        |x: i64| -> i64 { x }
-    );
+    let f =
+        #[thrust_macros::requires(0 <= x && x < 9)]
+        #[thrust_macros::ensures(result == x)]
+        |x: i64| -> i64 { x };
     let mut v: Vec<i64> = Vec::new();
     v.extend((0..10).map(f));
 }

@@ -6,11 +6,12 @@
 // quantifies over `<Filter<SliceIter<T>, {closure}> as Iterator>::Item` and passes it to
 // `SliceIter`'s `produces`, which takes the normalized `&T`. The local iterator trait,
 // `SliceIter`, `Map` and `Filter` are those of tests/ui/pass/rustc_coroutine/layout.rs.
+use thrust_macros::{ensures, law, lemma, predicate, requires};
+use thrust_models::implies;
 use thrust_models::{FnParam, Model};
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Ghost};
 
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -18,21 +19,21 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(
         a: &Self,
         ab: Seq<<Self::Item as Model>::Ty>,
@@ -42,15 +43,15 @@ where
     ) {
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -59,7 +60,6 @@ pub struct SliceIter<'a, T> {
     pos: usize,
 }
 
-#[thrust_macros::context]
 impl<'a, T: Model> Iterator for SliceIter<'a, T> {
     type Item = &'a T;
 
@@ -73,21 +73,20 @@ impl<'a, T: Model> Iterator for SliceIter<'a, T> {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         0 <= self.1 && self.1 <= self.0.len()
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.0 == o.0
-            && self.1 <= o.1
-            && o.1 <= self.0.len()
-            && visited.len() == o.1 - self.1
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
+        && self.1 <= o.1 && o.1 <= self.0.len()
+        && visited.len() == o.1 - self.1
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == &self.0[self.1 + i])
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).1 >= (*self).0.len() && *self == !self
     }
@@ -108,7 +107,6 @@ impl<I: Model, F> Model for Map<I, F> {
 
 // Creusot's `next_precondition`, `preservation_inv`, `reinitialize` and `produces`, and the lemma
 // that proves `produces_trans`.
-#[thrust_macros::context]
 impl<I, B, F> Map<I, F>
 where
     I: Iterator,
@@ -116,68 +114,82 @@ where
     F: FnMut(I::Item) -> B,
     I::Item: Model,
 {
-    #[thrust_macros::requires(
+    #[requires(
         I::invariant(iter)
-            && Self::reinitialize()
-            && Self::preservation_inv(iter, func)
-            && Self::next_precondition(iter, func)
+        && Self::reinitialize()
+        && Self::preservation_inv(iter, func)
+        && Self::next_precondition(iter, func)
     )]
-    #[thrust_macros::ensures(result.0 == iter && result.1 == func)]
+    #[ensures(result.0 == iter && result.1 == func)]
     fn new(iter: I, func: F) -> Map<I, F> {
         Map { iter, func }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn next_precondition(iter: I, func: F) -> bool {
-        forall(|e: <I::Item as Model>::Ty| forall(|i: <I as Model>::Ty|
-            !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e))))
+        forall(|e: <I::Item as Model>::Ty|
+            forall(|i: <I as Model>::Ty|
+                !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn preservation_inv(iter: I, func: F) -> bool {
         forall(|s: Seq<<I::Item as Model>::Ty>|
-        forall(|e1: <I::Item as Model>::Ty|
-        forall(|e2: <I::Item as Model>::Ty|
-        forall(|i: <I as Model>::Ty|
-        forall(|f1: Closure<F>|
-        forall(|f2: Closure<F>|
-        forall(|b: <B as Model>::Ty|
-            !(thrust_macros::hist_inv!(func, f1)
-                && I::produces(iter, s.push(e1).push(e2), i)
-                && thrust_macros::pre!(f1(e1))
-                && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
-                || thrust_macros::pre!(f2(e2)))))))))
+            forall(|e1: <I::Item as Model>::Ty|
+                forall(|e2: <I::Item as Model>::Ty|
+                    forall(|i: <I as Model>::Ty|
+                        forall(|f1: Closure<F>|
+                            forall(|f2: Closure<F>|
+                                forall(|b: <B as Model>::Ty|
+                                    !(thrust_macros::hist_inv!(func, f1)
+                                        && I::produces(iter, s.push(e1).push(e2), i)
+                                        && thrust_macros::pre!(f1(e1))
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
+                                    || thrust_macros::pre!(f2(e2)))))))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reinitialize() -> bool {
-        forall(|cur: <I as Model>::Ty| forall(|fin: <I as Model>::Ty| forall(|f: Closure<F>|
-            !I::completed(Mut::new(cur, fin))
-                || (Self::next_precondition(fin, f)
-                    && Self::preservation_inv(fin, f)))))
+        forall(|cur: <I as Model>::Ty|
+            forall(|fin: <I as Model>::Ty|
+                forall(|f: Closure<F>|
+                    implies(
+                        I::completed(Mut::new(cur, fin)),
+                        Self::next_precondition(fin, f) && Self::preservation_inv(fin, f)
+                    ))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces_at(s0: Self, visited: Vec<B>, o: Self, s: Seq<<I::Item as Model>::Ty>, fs: Seq<F>) -> bool {
         thrust_macros::hist_inv!(s0.1, o.1)
-            && s.len() == visited.len()
-            && I::produces(s0.0, s, o.0)
-            && fs.len() == visited.len() + 1
-            && fs[0] == s0.1
-            && fs[visited.len()] == o.1
-            && forall(|k: Int|
-                !(0 <= k && k < visited.len())
-                    || (thrust_macros::hist_inv!(s0.1, fs[k])
-                        && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])))
+        && s.len() == visited.len()
+        && I::produces(s0.0, s, o.0)
+        && fs.len() == visited.len() + 1
+        && fs[0] == s0.1
+        && fs[visited.len()] == o.1
+        && forall(|k: Int|
+            implies(
+                0 <= k && k < visited.len(),
+                thrust_macros::hist_inv!(s0.1, fs[k])
+                && thrust_macros::post!(Mut::new(fs[k], fs[k + 1])(s[k]), visited[k])
+            ))
     }
 
     // `produces_at` of the joined witnesses: the input items concatenated and the closure states
     // joined at their shared state.
-    #[thrust_macros::ensures(forall(|sab: Seq<<I::Item as Model>::Ty>| forall(|sbc: Seq<<I::Item as Model>::Ty>|
-        forall(|fab: Seq<Closure<F>>| forall(|fbc: Seq<Closure<F>>|
-        !(Self::produces_at(a, ab, b, sab, fab) && Self::produces_at(b, bc, c, sbc, fbc))
-            || Self::produces_at(a, ab.concat(bc), c, sab.concat(sbc), fab.subsequence(0, ab.len()).concat(fbc)))))))]
-    #[thrust_macros::lemma]
+    #[ensures(forall(|sab: Seq<<I::Item as Model>::Ty>|
+        forall(|sbc: Seq<<I::Item as Model>::Ty>|
+            forall(|fab: Seq<Closure<F>>|
+                forall(|fbc: Seq<Closure<F>>|
+                    Self::produces_at(a, ab, b, sab, fab) && Self::produces_at(b, bc, c, sbc, fbc)
+                    ==> Self::produces_at(
+                        a,
+                        ab.concat(bc),
+                        c,
+                        sab.concat(sbc),
+                        fab.subsequence(0, ab.len()).concat(fbc)
+                    ))))))]
+    #[lemma]
     fn produces_trans_at(
         a: Ghost<Self>,
         ab: Ghost<Seq<<B as Model>::Ty>>,
@@ -188,7 +200,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, B, F> Iterator for Map<I, F>
 where
     I: Iterator,
@@ -203,7 +214,9 @@ where
         let r = self.iter.next();
         match r {
             Some(v) => {
-                let e = thrust_macros::ghost!(|v: <I as Iterator>::Item| -> <I as Iterator>::Item { v });
+                let e = thrust_macros::ghost!(|v: <I as Iterator>::Item| -> <I as Iterator>::Item {
+                    v
+                });
                 let b = (self.func)(v);
                 let post = thrust_macros::ghost!(|self: &mut Self| -> Self { *self });
                 let bm = thrust_macros::ghost!(|b: B| -> B { b });
@@ -215,25 +228,24 @@ where
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         Self::reinitialize()
-            && Self::preservation_inv(self.0, self.1)
-            && I::invariant(self.0)
-            && Self::next_precondition(self.0, self.1)
+        && Self::preservation_inv(self.0, self.1)
+        && I::invariant(self.0)
+        && Self::next_precondition(self.0, self.1)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         thrust_macros::hist_inv!(self.1, o.1)
-            && exists(|s: Seq<<I::Item as Model>::Ty>| exists(|fs: Seq<Closure<F>>|
-                Self::produces_at(self, visited, o, s, fs)))
+        && exists(|s: Seq<<I::Item as Model>::Ty>|
+            exists(|fs: Seq<Closure<F>>| Self::produces_at(self, visited, o, s, fs)))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
-        I::completed(Mut::new((*self).0, (!self).0))
-            && (*self).1 == (!self).1
+        I::completed(Mut::new((*self).0, (!self).0)) && (*self).1 == (!self).1
     }
 
     fn produces_trans(
@@ -246,8 +258,12 @@ where
         let ga = thrust_macros::ghost!(|a: &Self| -> Self { *a });
         let gb = thrust_macros::ghost!(|b: &Self| -> Self { *b });
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
-        let gab = thrust_macros::ghost!(|ab: Seq<<B as Model>::Ty>| -> Seq<<B as Model>::Ty> { ab });
-        let gbc = thrust_macros::ghost!(|bc: Seq<<B as Model>::Ty>| -> Seq<<B as Model>::Ty> { bc });
+        let gab = thrust_macros::ghost!(|ab: Seq<<B as Model>::Ty>| -> Seq<<B as Model>::Ty> {
+            ab
+        });
+        let gbc = thrust_macros::ghost!(|bc: Seq<<B as Model>::Ty>| -> Seq<<B as Model>::Ty> {
+            bc
+        });
         Self::produces_trans_at(ga, gab, gb, gbc, gc);
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
@@ -263,70 +279,67 @@ impl<I: Model, P> Model for Filter<I, P> {
     type Ty = (<I as Model>::Ty, Closure<P>);
 }
 
-#[thrust_macros::context]
 impl<I, P> Filter<I, P>
 where
     I: Iterator,
     P: Fn(&I::Item) -> bool,
     I::Item: Model,
 {
-    #[thrust_macros::requires(
-        I::invariant(iter)
-            && Self::reinitialize()
-            && Self::pre_all(iter, predicate)
-    )]
-    #[thrust_macros::ensures(result.0 == iter && result.1 == predicate)]
+    #[requires(I::invariant(iter) && Self::reinitialize() && Self::pre_all(iter, predicate))]
+    #[ensures(result.0 == iter && result.1 == predicate)]
     fn new(iter: I, predicate: P) -> Filter<I, P> {
         Filter { iter, predicate }
     }
 
     // The closure's precondition holds on every item `iter` can yield, after any number of others.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn pre_all(iter: I, func: P) -> bool {
         forall(|s: Seq<<I::Item as Model>::Ty>|
-        forall(|e: <I::Item as Model>::Ty|
-        forall(|i: <I as Model>::Ty|
-            !I::produces(iter, s.push(e), i) || thrust_macros::pre!(func(&e)))))
+            forall(|e: <I::Item as Model>::Ty|
+                forall(|i: <I as Model>::Ty|
+                    !I::produces(iter, s.push(e), i) || thrust_macros::pre!(func(&e)))))
     }
 
     // Creusot's `reinitialize`: after completion, the precondition holds again.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn reinitialize() -> bool {
-        forall(|cur: <I as Model>::Ty| forall(|fin: <I as Model>::Ty|
-            !I::completed(Mut::new(cur, fin))
-                || forall(|f: Closure<P>| Self::pre_all(fin, f))))
+        forall(|cur: <I as Model>::Ty|
+            forall(|fin: <I as Model>::Ty|
+                implies(
+                    I::completed(Mut::new(cur, fin)),
+                    forall(|f: Closure<P>| Self::pre_all(fin, f))
+                )))
     }
 
     // The precondition holds of `Self`'s state.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn pre_ok(a: Self) -> bool {
         Self::pre_all(a.0, a.1)
     }
 
     // `b` follows `a` by yielding `x`, and the closure is the same.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn stepped(a: Self, x: I::Item, b: Self) -> bool {
         Self::pre_ok(a) && I::produces(a.0, Seq::singleton(x), b.0) && a.1 == b.1
     }
 
     // `pre_all` moves along one yielded item; the lemma proves it apart from the loop that uses it.
-    #[thrust_macros::requires(Self::stepped(a, x, b))]
-    #[thrust_macros::ensures(Self::pre_ok(b))]
+    #[requires(Self::stepped(a, x, b))]
+    #[ensures(Self::pre_ok(b))]
     fn pre_all_step(a: Ghost<Self>, x: Ghost<I::Item>, b: Ghost<Self>) {}
 
     // `produces` with its input items `s` given.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces_at(s0: Self, visited: Vec<I::Item>, o: Self, s: Seq<<I::Item as Model>::Ty>) -> bool {
-        s0.1 == o.1
-            && I::produces(s0.0, s, o.0)
-            && visited.len() <= s.len()
+        s0.1 == o.1 && I::produces(s0.0, s, o.0) && visited.len() <= s.len()
     }
 
     // `produces_at` of the joined witnesses.
-    #[thrust_macros::ensures(forall(|sab: Seq<<I::Item as Model>::Ty>| forall(|sbc: Seq<<I::Item as Model>::Ty>|
-        !(Self::produces_at(a, ab, b, sab) && Self::produces_at(b, bc, c, sbc))
-            || Self::produces_at(a, ab.concat(bc), c, sab.concat(sbc)))))]
-    #[thrust_macros::lemma]
+    #[ensures(forall(|sab: Seq<<I::Item as Model>::Ty>|
+        forall(|sbc: Seq<<I::Item as Model>::Ty>|
+            Self::produces_at(a, ab, b, sab) && Self::produces_at(b, bc, c, sbc)
+            ==> Self::produces_at(a, ab.concat(bc), c, sab.concat(sbc)))))]
+    #[lemma]
     fn produces_trans_at(
         a: Ghost<Self>,
         ab: Ghost<Seq<<I::Item as Model>::Ty>>,
@@ -337,7 +350,6 @@ where
     }
 }
 
-#[thrust_macros::context]
 impl<I, P> Iterator for Filter<I, P>
 where
     I: Iterator,
@@ -351,15 +363,17 @@ where
         let this = self;
         let mut skipped: Vec<I::Item> = Vec::new();
         loop {
-            thrust_macros::invariant!(
-                |this: &mut Filter<I, P>, skipped: Vec<I::Item>, self: FnParam<&mut Filter<I, P>>|
-                    !this == !self.at_entry()
-                        && Filter::<I, P>::reinitialize()
-                        && Filter::<I, P>::pre_all((*this).0, (*this).1)
-                        && I::invariant((*this).0)
-                        && (*this).1 == (*self.at_entry()).1
-                        && I::produces((*self.at_entry()).0, skipped, (*this).0)
-            );
+            thrust_macros::invariant!(|
+                this: &mut Filter<I, P>,
+                skipped: Vec<I::Item>,
+                self: FnParam<&mut Filter<I, P>>
+            |
+                !this == !self.at_entry()
+                && Filter::<I, P>::reinitialize()
+                && Filter::<I, P>::pre_all((*this).0, (*this).1)
+                && I::invariant((*this).0)
+                && (*this).1 == (*self.at_entry()).1
+                && I::produces((*self.at_entry()).0, skipped, (*this).0));
             let before = thrust_macros::ghost!(|this: &mut Filter<I, P>| -> Filter<I, P> { *this });
             let Some(x) = this.iter.next() else {
                 break;
@@ -375,26 +389,23 @@ where
         None
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
-        Self::reinitialize()
-            && I::invariant(self.0)
-            && Self::pre_all(self.0, self.1)
+        Self::reinitialize() && I::invariant(self.0) && Self::pre_all(self.0, self.1)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
-        exists(|s: Seq<<I::Item as Model>::Ty>|
-            Self::produces_at(self, visited, o, s))
+        exists(|s: Seq<<I::Item as Model>::Ty>| Self::produces_at(self, visited, o, s))
     }
 
     // The inner iterator produced the rest, then completed.
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).1 == (!self).1
-            && exists(|s: Seq<<I::Item as Model>::Ty>| exists(|mid: <I as Model>::Ty|
-                I::produces((*self).0, s, mid)
-                    && I::completed(Mut::new(mid, (!self).0))))
+        && exists(|s: Seq<<I::Item as Model>::Ty>|
+            exists(|mid: <I as Model>::Ty|
+                I::produces((*self).0, s, mid) && I::completed(Mut::new(mid, (!self).0))))
     }
 
     fn produces_trans(
@@ -407,16 +418,20 @@ where
         let ga = thrust_macros::ghost!(|a: &Self| -> Self { *a });
         let gb = thrust_macros::ghost!(|b: &Self| -> Self { *b });
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
-        let gab = thrust_macros::ghost!(|ab: Seq<<I::Item as Model>::Ty>| -> Seq<<I::Item as Model>::Ty> { ab });
-        let gbc = thrust_macros::ghost!(|bc: Seq<<I::Item as Model>::Ty>| -> Seq<<I::Item as Model>::Ty> { bc });
+        let gab = thrust_macros::ghost!(|
+            ab: Seq<<I::Item as Model>::Ty>
+        | -> Seq<<I::Item as Model>::Ty> { ab });
+        let gbc = thrust_macros::ghost!(|
+            bc: Seq<<I::Item as Model>::Ty>
+        | -> Seq<<I::Item as Model>::Ty> { bc });
         Self::produces_trans_at(ga, gab, gb, gbc, gc);
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
     }
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn others<T: Model + PartialEq + Copy>(a: &[T], k: &T) {
     let m = Map::new(Filter::new(SliceIter { raw: a, pos: 0 }, |x: &&T| **x != *k), |x: &T| *x);
 }

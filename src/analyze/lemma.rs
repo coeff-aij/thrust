@@ -344,7 +344,12 @@ impl<'tcx> Checker<'tcx> {
         // The branch `use_lemma!` takes and the markers `ghost!` and `choose!` expand to are model
         // operations wherever they are defined: `std.rs` compiled as a source file
         // (THRUST_NO_INJECT_STD) defines its own, which its laws' proofs use.
-        let model_operation = (injected_std && analyze::is_ignored(self.tcx, def_id))
+        let model_operation = (injected_std
+            && analyze::annot::has_thrust_attr(
+                self.tcx,
+                def_id,
+                &analyze::annot::model_operation_path(),
+            ))
             || Some(def_id) == self.proof_branch;
         let marker = self.markers.contains(&Some(def_id));
         spec.iter()

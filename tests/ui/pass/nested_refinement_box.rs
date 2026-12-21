@@ -1,14 +1,15 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-#[thrust_macros::param(n: { v: i32 | v >= 0 })]
-#[thrust_macros::ret(Box<{ v: i32 | v >= 0 }>)]
+use thrust_macros::{param, ret};
+#[param(n: { v: i32 | v >= 0 })]
+#[ret(Box<{ v: i32 | v >= 0 }>)]
 fn make(n: i32) -> Box<i32> {
     Box::new(n)
 }
 
-#[thrust_macros::param(x: Box<{ v: i32 | v >= 0 }>)]
-#[thrust_macros::ret(Box<{ v: i32 | v >= 0 }>)]
+#[param(x: Box<{ v: i32 | v >= 0 }>)]
+#[ret(Box<{ v: i32 | v >= 0 }>)]
 fn identity(mut x: Box<i32>) -> Box<i32> {
     *x = 1;
     x

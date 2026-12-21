@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=conversions
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions
 
 // The twin of `pass/int_range_conversions_bound.rs`: a `u8` may be 255.
 #[thrust::callable]

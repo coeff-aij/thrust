@@ -2,8 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(result >= 1)]
+use thrust_macros::{ensures, requires};
+#[requires(n >= 0)]
+#[ensures(result >= 1)]
 fn apply(n: i64, f: impl Fn(i64) -> i64) -> i64 {
     if n >= 0 {
         n

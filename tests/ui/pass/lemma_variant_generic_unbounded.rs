@@ -3,10 +3,11 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A lemma generic over a type without a `Model` bound of its own, whose variant does not read it.
-#[thrust_macros::lemma]
+use thrust_macros::{ensures, lemma, requires};
+#[lemma]
 #[thrust_macros::variant(n)]
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(n >= 0)]
+#[requires(n >= 0)]
+#[ensures(n >= 0)]
 fn f<T: Copy>(x: T, n: i64) {
     if n > 0 {
         f(x, n - 1);

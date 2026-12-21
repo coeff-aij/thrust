@@ -5,9 +5,9 @@
 // change nothing, and `use_lemma!(<X as Helper>::h(x))` runs it nowhere: with `loop {}` as its body,
 // any contract it states would hold.
 
-#[thrust_macros::context]
+use thrust_macros::lemma;
 trait Helper {
-    #[thrust_macros::lemma]
+    #[lemma]
     #[thrust_macros::requires(x == 0)]
     #[thrust_macros::ensures(x == 0)]
     fn h(x: i64) {}
@@ -15,7 +15,6 @@ trait Helper {
 
 struct X;
 
-#[thrust_macros::context]
 impl Helper for X {
     #[thrust_macros::requires(x == 0)]
     #[thrust_macros::ensures(x == 0)]

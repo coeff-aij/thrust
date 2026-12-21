@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::invariant;
 use thrust_models::Model;
 struct Range {
     start: i64,
@@ -39,7 +40,7 @@ impl Iterator for FixedFilter {
     fn next(&mut self) -> Option<Self::Item> {
         let it = &mut self.iter;
         while let Some(item) = it.next() {
-            thrust_macros::invariant!(|it: &mut Range| (*it).end <= 10);
+            invariant!(|it: &mut Range| (*it).end <= 10);
             if item >= 10 {
                 return Some(item);
             }

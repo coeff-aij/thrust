@@ -237,7 +237,24 @@ fn tidy_term<V>(t: chc::Term<V>) -> chc::Term<V> {
             Term::Tuple(mut ts) if i < ts.len() => ts.swap_remove(i),
             t => Term::TupleProj(Box::new(t), i),
         },
-        t => t,
+        t @ (Term::Null
+        | Term::ForallDefault(..)
+        | Term::Var(..)
+        | Term::Bool(..)
+        | Term::Int(..)
+        | Term::String(..)
+        | Term::Box(..)
+        | Term::BoxCurrent(..)
+        | Term::ArrayEmpty(..)
+        | Term::SeqEmpty(..)
+        | Term::DatatypeCtor(..)
+        | Term::DatatypeDiscr(..)
+        | Term::DatatypeSelector(..)
+        | Term::UserDefinedFn(..)
+        | Term::ForallFn(..)
+        | Term::IntToBitVec { .. }
+        | Term::UserQuantifiedVar(..)
+        | Term::ArrayLambda(..)) => t,
     }
 }
 

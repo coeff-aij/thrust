@@ -2,15 +2,15 @@
 
 // Rejected, not Unsat. An `assume!` with `produces` in it states a relation the inferred one need
 // not be: the solver could choose `produces` to make it false and `main`'s assertion unreachable.
+use thrust_macros::{context, ensures, predicate};
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -24,7 +24,7 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Range {
     type Item = isize;
 

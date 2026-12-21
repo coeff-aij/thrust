@@ -9,7 +9,6 @@ impl Model for Guard {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Drop for Guard {
     #[thrust_macros::requires(self.0 == 0)] //~ ERROR: a `Drop::drop` takes no `requires` or `ensures`
     fn drop(&mut self) {}

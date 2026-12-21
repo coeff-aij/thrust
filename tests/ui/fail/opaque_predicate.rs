@@ -5,15 +5,16 @@
 // read its definition, so `big(x)` does not give `x > 10`.
 
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::{ensures, predicate, requires};
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 
     #[thrust::reveal]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(big(result))]
+    #[requires(true)]
+    #[ensures(big(result))]
     pub fn make() -> i64 {
         11
     }

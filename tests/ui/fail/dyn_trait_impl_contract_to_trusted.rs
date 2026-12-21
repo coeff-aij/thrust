@@ -16,7 +16,6 @@ impl Model for S {
     type Ty = ();
 }
 
-#[thrust_macros::context]
 impl Call for S {
     #[thrust_macros::requires(*x < 10)]
     #[thrust_macros::ensures(true)]

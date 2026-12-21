@@ -4,14 +4,15 @@
 // The twin of `pass/closure_trusted_pre_predicate.rs`: the `pre!` stated through the predicate
 // does not hold at the call.
 
-#[thrust_macros::predicate]
+use thrust_macros::{ensures, predicate, requires};
+#[predicate]
 fn pre_at<G: Fn(i32)>(g: G, x: i32) -> bool {
     thrust_macros::pre!(g(x))
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(pre_at(f, x))]
-#[thrust_macros::ensures(true)]
+#[requires(pre_at(f, x))]
+#[ensures(true)]
 fn apply_pre<F: Fn(i32)>(f: F, x: i32) {
     f(x)
 }

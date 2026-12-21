@@ -6,6 +6,7 @@
 // `clone` runs it at `Wrapper`, whose `deref` requires a positive field, so `W::clone` at
 // `Wrapper` is checked as an instance of its generic contract, as a direct call is: `Wrapper(0)`
 // panics.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Deref;
 
@@ -29,8 +30,8 @@ impl Deref for Wrapper {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires((*w).0 > 0)]
-#[thrust_macros::ensures(*result == (*w).0)]
+#[requires((*w).0 > 0)]
+#[ensures(*result == (*w).0)]
 fn _extern_spec_wrapper_deref(w: &Wrapper) -> &u64 {
     <Wrapper as Deref>::deref(w)
 }

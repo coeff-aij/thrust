@@ -416,10 +416,15 @@ fn a_part_of_several_functions_spans_each() {
 
 /// A part declares only what its assertions use: the part of `bad`, which has no sequence, is
 /// refuted by `z3`, and the part of `count`, whose loop's sequence datatypes no assertion uses,
-/// declares none of them, so `z3` reads it too.
+/// declares none of them, so `z3` reads it too. `count` is left out of the selection: it is still
+/// analyzed, but not checked as an entry, which would make its loop's sequences used.
 #[test]
 fn a_part_without_sequences_declares_none() {
-    let output = run("sequence_and_not.rs", Some("2"));
+    let output = run_with(
+        "sequence_and_not.rs",
+        Some("2"),
+        &[("THRUST_VERIFY_ONLY", "bad")],
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("error: verification error: Unsat"),
@@ -547,7 +552,8 @@ fn the_parts_of_one_function_tell_apart() {
 }
 
 /// The variables of a written invariant at the loop's exit, which no longer hold a variable of
-/// the program there, are named by the variables they held at the loop's head.
+/// the program there, are named by the variables they held at the loop's head. The solver may
+/// pick any failing values, so only the names are compared.
 #[test]
 fn the_variables_of_an_invariant_keep_their_names_after_the_loop() {
     let output = run_with(
@@ -558,14 +564,14 @@ fn the_variables_of_an_invariant_keep_their_names_after_the_loop() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let exit = stderr
         .lines()
-        .filter(|l| l.contains("where it fails:"))
-        .find(|l| l.contains("result = "))
+        .filter_map(|l| l.trim().strip_prefix("= note: where it fails: "))
+        .find(|values| values.starts_with("result = "))
         .unwrap_or_default();
-    assert_eq!(
-        exit.trim(),
-        "= note: where it fails: result = 1, n = 1, i = 1",
-        "{stderr}"
-    );
+    let names: Vec<_> = exit
+        .split(", ")
+        .filter_map(|value| value.split(" = ").next())
+        .collect();
+    assert_eq!(names, ["result", "n", "i"], "{stderr}");
     assert!(
         stderr.contains(
             "c1: (i = n ∧ 0 <= i ∧ 2 * result = i * (i + 1)) ==> 2 * result = n * (n - 1)"

@@ -17,6 +17,7 @@ mod lemma;
 mod loop_label;
 mod pre_post;
 mod rty;
+mod scope_binders;
 mod spec;
 
 use fn_outer_item::FnOuterItem;
@@ -219,7 +220,9 @@ pub fn assume(input: TokenStream) -> TokenStream {
 /// contract, and its parameters have exactly the types of the outer variables of their names. A
 /// parameter written `mut` may be changed by the body, and `ensures` names its final value as `x`
 /// and its entry value as `old!(x)`; any other parameter keeps its value. `return`, `?` and a
-/// `break` that leave the block are errors. See [`mod@block_contract`].
+/// `break` that leave the block are errors. The attributes written on the call
+/// (`#[thrust::trusted]`, `#[thrust_macros::ensures(..)]`, ...) apply to the block as to a
+/// function. See [`mod@block_contract`].
 #[proc_macro]
 pub fn block_contract(input: TokenStream) -> TokenStream {
     block_contract::expand(input)
@@ -241,6 +244,8 @@ pub fn _assume_with_context(input: TokenStream) -> TokenStream {
 /// SMT-LIB2 string. In a trait, `#[thrust_macros::predicate(derived)]` without a body declares a
 /// predicate an impl may leave undefined: its meaning there is the least fixpoint of what the
 /// impl's own bodies conclude of it (the trait's laws and contracts), which the solver infers.
+/// `#[thrust_macros::predicate(inline)]` names a formula: each call in a specification stands for
+/// the body at the call's arguments, so the query is the one with the body written out.
 #[proc_macro_attribute]
 pub fn predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
     spec::expand_predicate(attr, item)
@@ -250,8 +255,8 @@ pub fn predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// expression of the specification language. It may call itself, at its own type arguments,
 /// when it carries a [`macro@variant`].
 #[proc_macro_attribute]
-pub fn logic(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    spec::expand_logic(item)
+pub fn logic(attr: TokenStream, item: TokenStream) -> TokenStream {
+    spec::expand_logic(attr, item)
 }
 
 /// The termination measure of a recursive `#[logic]` function or `#[lemma]`: an integer
@@ -283,6 +288,14 @@ pub fn use_lemma(input: TokenStream) -> TokenStream {
     lemma::expand_use_lemma(input)
 }
 
+/// Context-carrying counterpart of `use_lemma!`, emitted by `#[thrust_macros::context]` for a use
+/// whose arguments hold a `ghost!` or `choose!`. Not intended to be written by hand.
+#[doc(hidden)]
+#[proc_macro]
+pub fn _use_lemma_with_context(input: TokenStream) -> TokenStream {
+    lemma::expand_use_lemma_with_context(input)
+}
+
 /// Marks a trait function as a law: its `requires`/`ensures` are assumed of every
 /// implementation wherever the trait's predicates are used through a type parameter, and
 /// each implementation proves them with an empty body.
@@ -299,14 +312,84 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     apit::expand_names(attr, item)
 }
 
+use thrust_spec_syntax::closure_clauses::own_attribute_name;
+
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item.clone()) {
+        Ok(closure::Subject::Closure(closure)) => {
+            return closure::expand_attribute("requires", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("requires", attr, call)
+        }
+        Ok(closure::Subject::Other) => {
+            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
+                return closure::error(
+                    "`#[thrust_macros::requires]` applies to a function, a closure expression or a \
+                     `block_contract!`",
+                    Some(e),
+                );
+            }
+        }
+        Err(e) => return e.to_compile_error().into(),
+    }
     spec::expand_requires(attr, item)
 }
 
 #[proc_macro_attribute]
 pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item.clone()) {
+        Ok(closure::Subject::Closure(closure)) => {
+            return closure::expand_attribute("ensures", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(call)) => {
+            return block_contract::expand_attribute("ensures", attr, call)
+        }
+        Ok(closure::Subject::Other) => {
+            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
+                return closure::error(
+                    "`#[thrust_macros::ensures]` applies to a function, a closure expression or a \
+                     `block_contract!`",
+                    Some(e),
+                );
+            }
+        }
+        Err(e) => return e.to_compile_error().into(),
+    }
     spec::expand_ensures(attr, item)
+}
+
+/// `#[thrust_macros::captures(x: T)]` on a closure expression: the `captures(..)` clause of
+/// `closure!`, as an attribute (see [`mod@closure`]).
+#[proc_macro_attribute]
+pub fn captures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item) {
+        Ok(closure::Subject::Closure(closure)) => {
+            closure::expand_attribute("captures", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
+            "`#[thrust_macros::captures]` applies to a closure expression",
+            None,
+        ),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// `#[thrust_macros::closure_hist_inv(..)]` on a closure expression: the `hist_inv(..)` clause of
+/// `closure!`, as an attribute.
+#[proc_macro_attribute]
+pub fn closure_hist_inv(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item) {
+        Ok(closure::Subject::Closure(closure)) => {
+            closure::expand_attribute("closure_hist_inv", attr, closure)
+        }
+        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
+            "`#[thrust_macros::closure_hist_inv]` applies to a closure expression",
+            None,
+        ),
+        Err(e) => e.to_compile_error().into(),
+    }
 }
 
 #[proc_macro_attribute]
@@ -370,6 +453,90 @@ fn receiver_type(receiver: &syn::Receiver) -> syn::Type {
     }
 }
 
+/// `tokens` with the replacements `replace` makes, in every group too: at each position it is
+/// given the tokens of the group and the index, and returns the tokens that replace the tokens
+/// from there with how many it replaces, or `None` to keep the token (a group is then walked).
+/// A replacement is not walked again.
+fn map_tokens(
+    tokens: TokenStream2,
+    replace: &mut impl FnMut(&[TokenTree2], usize) -> Option<(TokenStream2, usize)>,
+) -> TokenStream2 {
+    let tokens: Vec<TokenTree2> = tokens.into_iter().collect();
+    let mut mapped = TokenStream2::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some((replacement, replaced)) = replace(&tokens, i) {
+            mapped.extend(replacement);
+            i += replaced.max(1);
+            continue;
+        }
+        match &tokens[i] {
+            TokenTree2::Group(group) => {
+                let mut inner =
+                    proc_macro2::Group::new(group.delimiter(), map_tokens(group.stream(), replace));
+                inner.set_span(group.span());
+                mapped.extend([TokenTree2::Group(inner)]);
+            }
+            token => mapped.extend([token.clone()]),
+        }
+        i += 1;
+    }
+    mapped
+}
+
+/// `tokens` with each `self` that is a value renamed to `to`: not a path's `self::` or `::self`
+/// (the module), nor a `self` after a single `.` (a field); a range's `..self` is the value. `self:` (a closure's parameter) and
+/// `f: self` are the value.
+fn rename_self_value(tokens: TokenStream2, to: &str) -> TokenStream2 {
+    map_tokens(tokens, &mut |tokens, i| {
+        let TokenTree2::Ident(ident) = &tokens[i] else {
+            return None;
+        };
+        let path_sep_after =
+            is_punct_at(tokens, Some(i + 1), ':') && is_punct_at(tokens, Some(i + 2), ':');
+        if ident != "self" || path_sep_after || after_access(tokens, i) {
+            return None;
+        }
+        Some((
+            TokenStream2::from(TokenTree2::Ident(syn::Ident::new(to, ident.span()))),
+            1,
+        ))
+    })
+}
+
+/// `tokens` with each `Self` replaced by `to`: `<to>::` before a path's rest, unless `to` is a
+/// single identifier, which a path continues from as it is; `to` elsewhere.
+fn replace_self_type(tokens: TokenStream2, to: &TokenStream2) -> TokenStream2 {
+    let is_ident = matches!(
+        to.clone().into_iter().collect::<Vec<_>>().as_slice(),
+        [TokenTree2::Ident(_)]
+    );
+    map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
+        TokenTree2::Ident(ident) if ident == "Self" => {
+            let before_path = is_punct_at(tokens, Some(i + 1), ':');
+            let replaced = match before_path && !is_ident {
+                true => quote::quote!(<#to>),
+                false => to.clone(),
+            };
+            Some((replaced, 1))
+        }
+        _ => None,
+    })
+}
+
+/// Whether the token at `i` of `tokens` is a punctuation `c`.
+fn is_punct_at(tokens: &[TokenTree2], i: Option<usize>, c: char) -> bool {
+    matches!(i.and_then(|i| tokens.get(i)), Some(TokenTree2::Punct(p)) if p.as_char() == c)
+}
+
+/// Whether the token at `i` of `tokens` follows a `.` or a `::`: a field, a method or a segment
+/// after the first of a path. The `.` must not end a `..`, after which a range's end follows.
+fn after_access(tokens: &[TokenTree2], i: usize) -> bool {
+    let before = |back: usize| i.checked_sub(back);
+    (is_punct_at(tokens, before(1), '.') && !is_punct_at(tokens, before(2), '.'))
+        || (is_punct_at(tokens, before(1), ':') && is_punct_at(tokens, before(2), ':'))
+}
+
 fn tokens_contain_ident<T>(tokens: &TokenStream2, target: T) -> bool
 where
     T: AsRef<str>,
@@ -380,4 +547,48 @@ where
         TokenTree2::Group(group) => tokens_contain_ident(&group.stream(), target),
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rename_self_value, replace_self_type};
+    use proc_macro2::TokenStream as TokenStream2;
+
+    fn tokens(text: &str) -> TokenStream2 {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn rename_self_value_renames_values_only() {
+        let cases = [
+            ("self . x", "self_ . x"),
+            ("self :: E :: A", "self :: E :: A"),
+            ("crate :: m :: self", "crate :: m :: self"),
+            ("0 .. self . len ()", "0 .. self_ . len ()"),
+            ("f (self)", "f (self_)"),
+            ("| self : u8 | self", "| self_ : u8 | self_"),
+        ];
+        for (input, expected) in cases {
+            let renamed = rename_self_value(tokens(input), "self_");
+            assert_eq!(renamed.to_string(), tokens(expected).to_string(), "{input}");
+        }
+    }
+
+    #[test]
+    fn replace_self_type_keeps_paths_well_formed() {
+        let cases = [
+            ("Self :: f", "S", "S :: f"),
+            ("Self :: f", "Vec < u8 >", "< Vec < u8 > > :: f"),
+            ("< Self as T > :: f", "S", "< S as T > :: f"),
+            ("Self { x }", "S", "S { x }"),
+        ];
+        for (input, to, expected) in cases {
+            let replaced = replace_self_type(tokens(input), &tokens(to));
+            assert_eq!(
+                replaced.to_string(),
+                tokens(expected).to_string(),
+                "{input} / {to}"
+            );
+        }
+    }
 }

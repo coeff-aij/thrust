@@ -2,8 +2,8 @@
 //!
 //! A specification is written inside an attribute or a macro call, where rustfmt leaves the text
 //! as it is. The regions formatted are the arguments of `#[thrust_macros::requires]`, `ensures`
-//! and `variant`, of `thrust_macros::invariant!`, `proof_assert!`, `assume!`, `ghost!` and
-//! `use_lemma!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
+//! and `variant`, of `thrust_macros::invariant!`, `partial_invariant!`, `proof_assert!`,
+//! `assume!`, `ghost!` and `use_lemma!`, the `requires(..)` and `ensures(..)` of a `block_contract!` (its block is code and stays), and the
 //! body of a `#[thrust_macros::predicate]` or `logic` function that is one expression. A bare
 //! name counts where the file imports it from `thrust_macros`.
 //!
@@ -11,25 +11,29 @@
 //! ([`print`]), at the width of rustfmt's default. `==>`, which is not Rust, is parsed as `>>=`,
 //! the operator of the same width that binds as loosely and also to the right.
 //!
-//! A region is kept as written, silently, where the printer does not lay it out: it holds a
-//! comment, a real `>>=` (which stands for `==>` while formatting), or an attribute on an
-//! expression; it is indented by tabs or ends with a trailing comma; a leaf the printer prints as
+//! A run of `//` comments on lines of their own stays before the token it stands before, on
+//! lines of its own ([`comments`]). A region is kept as written, silently, where the printer does
+//! not lay it out: it holds another comment or one where no line starts, a real `>>=` (which
+//! stands for `==>` while formatting), or an attribute on an expression; it is indented by tabs or ends with a trailing comma; a leaf the printer prints as
 //! written (a path, a literal, a macro call, a struct literal, a type) spans several lines; it
 //! holds a form the printer does not lay out (`match`, a range, a closure with generic
 //! parameters); or syn does not parse it. As with Prettier's `--debug-check`, the checks that the
 //! result differs from the text only in whitespace and the parentheses it adds run on request
 //! ([`format_source`] with `debug_check`, the command's `--debug-check`), and a region failing one
-//! is kept as written; the regions kept are reported, with the reason, then only. The tests run
+//! is kept as written (that its comments stay, in order, is checked on every run); the regions kept are reported, with the reason, then only. The tests run
 //! the checks over the ui test sources.
 //!
 //! The layout of binary operators, with the parentheses the printer adds around an operand, is
 //! stated in the documentation of [`print`]. The parentheses it adds are the only tokens it adds,
 //! and the token check accepts exactly those, in the places it allows.
 
+mod comments;
 mod print;
 
 use proc_macro2::{LineColumn, Spacing, TokenStream, TokenTree};
 use syn::visit::Visit;
+use thrust_spec_syntax::formula;
+use thrust_spec_syntax::names::{has_role, Role};
 
 /// The width of a line, rustfmt's default `max_width`.
 pub const WIDTH: usize = 100;
@@ -52,11 +56,6 @@ pub const CHECK_FAILED: &str = "debug check failed: ";
 
 /// Starts the reason of a region the printer broke, in any mode.
 pub const PRINTER_FAILED: &str = "printer failure: ";
-
-const SPEC_ATTRS: &[&str] = &["requires", "ensures", "variant"];
-const SPEC_MACROS: &[&str] = &["invariant", "proof_assert", "assume", "ghost", "use_lemma"];
-const SPEC_FNS: &[&str] = &["predicate", "logic"];
-const BLOCK_CONTRACT: &str = "block_contract";
 
 /// A formatted file and the regions kept as written.
 pub struct Formatted {
@@ -164,9 +163,6 @@ fn outermost(mut regions: Vec<Region>) -> Vec<Region> {
 
 fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option<String>, String> {
     let inner = &src[region.open + 1..region.close];
-    if inner.contains("//") || inner.contains("/*") {
-        return Err("it holds a comment".to_owned());
-    }
     if inner.contains([GROUP_OPEN_CHAR, GROUP_CLOSE_CHAR]) {
         return Err("it holds a character the printer marks its parentheses with".to_owned());
     }
@@ -187,16 +183,18 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
         return Err("it is indented by tabs".to_owned());
     }
 
-    let printer = print::Printer::new(inner);
-    let stand_in = inner.replace("==>", ">>=");
+    let printer = print::Printer::new(inner, comments::of(inner)?);
     let (open, close) = match region.kind {
         Kind::Args => ("(", ")"),
         Kind::Body => ("{", "}"),
     };
     let doc = match region.kind {
-        Kind::Args => printer.region_args(&stand_in, suffix)?,
-        Kind::Body => printer.region_body(&stand_in, suffix)?,
+        Kind::Args => printer.region_args(inner, suffix)?,
+        Kind::Body => printer.region_body(inner, suffix)?,
     };
+    if !printer.placed_every_comment() {
+        return Err("a comment stands where no line starts".to_owned());
+    }
     let rendered =
         print::render(pretty::RcDoc::text(prefix.to_owned()).append(doc.nest(indent as isize)));
     let formatted = rendered
@@ -208,10 +206,34 @@ fn format_region(src: &str, region: &Region, debug_check: bool) -> Result<Option
     if debug_check {
         check_formatting(inner, formatted, region.kind)?;
     }
+    // The parentheses the printer adds shift the token indexes, so they are left out here.
+    let (ungrouped, _) = split_markers(formatted)?;
+    if comments::by_token_index(&ungrouped) != comments::by_token_index(inner) {
+        return Err(format!("{PRINTER_FAILED}it moved a comment"));
+    }
     let formatted = formatted
         .replace(GROUP_OPEN_CHAR, "(")
         .replace(GROUP_CLOSE_CHAR, ")");
+    let lines_change = formatted.matches('\n').count() != inner.matches('\n').count();
+    if lines_change && annotation_counts_lines_of(src, line_start, line_end) {
+        return Err("a `//~` annotation of the ui tests counts the region's lines".to_owned());
+    }
     Ok((formatted != inner).then_some(formatted))
+}
+
+/// Whether a `//~` annotation of the ui tests stands outside the region but is read against its
+/// lines: on a line of the region (after its closing delimiter or before its opening one), or on
+/// the own-line `//~^` comments right after it. Laying the region out in another number of lines
+/// would move the annotation off the line its diagnostic is on.
+fn annotation_counts_lines_of(src: &str, line_start: usize, line_end: usize) -> bool {
+    if src[line_start..line_end].contains("//~") {
+        return true;
+    }
+    src[line_end..]
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim_start().starts_with("//"))
+        .any(|line| line.trim_start().starts_with("//~"))
 }
 
 /// The checks `--debug-check` runs on a formatted region `formatted`, in which the printer marks
@@ -258,7 +280,6 @@ fn split_markers(text: &str) -> Result<(String, Vec<(usize, usize)>), String> {
 /// markers, is exactly an operand (spaces apart) that is a chain of an operator binding tighter
 /// than the operator it is an operand of: the only place grouping parentheses may be added.
 fn grouping_is_sound(plain: &str, marked: &[(usize, usize)], kind: Kind) -> bool {
-    use syn::parse::Parser as _;
     struct Operands<'a> {
         lines: &'a LineIndex<'a>,
         grouped: Vec<(usize, usize)>,
@@ -267,7 +288,7 @@ fn grouping_is_sound(plain: &str, marked: &[(usize, usize)], kind: Kind) -> bool
         fn visit_expr_binary(&mut self, binary: &'ast syn::ExprBinary) {
             for operand in [&*binary.left, &*binary.right] {
                 let tighter = matches!(operand, syn::Expr::Binary(b)
-                    if print::binds_tighter(&b.op, &binary.op));
+                    if formula::binds_tighter(&b.op, &binary.op));
                 if tighter {
                     let span = syn::spanned::Spanned::span(operand);
                     self.grouped.push((
@@ -279,24 +300,20 @@ fn grouping_is_sound(plain: &str, marked: &[(usize, usize)], kind: Kind) -> bool
             syn::visit::visit_expr_binary(self, binary);
         }
     }
-    let stand_in = plain.replace("==>", ">>=");
-    let lines = LineIndex::new(&stand_in);
+    let lines = LineIndex::new(plain);
     let mut operands = Operands {
         lines: &lines,
         grouped: vec![],
     };
     match kind {
         Kind::Args => {
-            let Ok(args) =
-                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
-                    .parse_str(&stand_in)
-            else {
+            let Ok(args) = formula::parse_args_text(plain) else {
                 return false;
             };
             args.iter().for_each(|e| operands.visit_expr(e));
         }
         Kind::Body => {
-            let Ok(body) = syn::parse_str::<syn::Expr>(&stand_in) else {
+            let Ok(body) = formula::parse_text(plain) else {
                 return false;
             };
             operands.visit_expr(&body);
@@ -445,15 +462,13 @@ struct RegionFinder<'a> {
 }
 
 impl RegionFinder<'_> {
-    /// Whether `path` names one of `names` of `thrust_macros`.
-    fn names(&self, path: &syn::Path, names: &[&str]) -> bool {
+    /// Whether `path` names a name of `thrust_macros` that plays `role`.
+    fn names(&self, path: &syn::Path, role: Role) -> bool {
         let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
         match &segments[..] {
-            [krate, name] => krate == "thrust_macros" && names.contains(&name.as_str()),
+            [krate, name] => krate == "thrust_macros" && has_role(name, role),
             [name] => {
-                path.leading_colon.is_none()
-                    && names.contains(&name.as_str())
-                    && self.imported.contains(name)
+                path.leading_colon.is_none() && has_role(name, role) && self.imported.contains(name)
             }
             _ => false,
         }
@@ -468,7 +483,10 @@ impl RegionFinder<'_> {
     }
 
     fn spec_fn(&mut self, attrs: &[syn::Attribute], block: Option<&syn::Block>) {
-        if !attrs.iter().any(|a| self.names(a.path(), SPEC_FNS)) {
+        if !attrs
+            .iter()
+            .any(|a| self.names(a.path(), Role::FormattedFn))
+        {
             return;
         }
         let Some(block) = block else {
@@ -498,7 +516,7 @@ impl<'ast> Visit<'ast> for RegionFinder<'_> {
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
         if let syn::Meta::List(list) = &attr.meta {
             if let syn::MacroDelimiter::Paren(paren) = &list.delimiter {
-                if self.names(&list.path, SPEC_ATTRS) {
+                if self.names(&list.path, Role::FormattedAttr) {
                     self.push(paren.span, Kind::Args);
                 }
             }
@@ -509,9 +527,9 @@ impl<'ast> Visit<'ast> for RegionFinder<'_> {
         let syn::MacroDelimiter::Paren(paren) = &mac.delimiter else {
             return;
         };
-        if self.names(&mac.path, SPEC_MACROS) {
+        if self.names(&mac.path, Role::FormattedMacro) {
             self.push(paren.span, Kind::Args);
-        } else if self.names(&mac.path, &[BLOCK_CONTRACT]) {
+        } else if self.names(&mac.path, Role::BlockContractMacro) {
             self.block_contract(&mac.tokens);
         }
     }

@@ -2,21 +2,21 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// Without `THRUST_INT_RANGE`, a law variable of an unsigned type is non-negative, as its proof
+// Without `THRUST_CHECK_OVERFLOW`, a law variable of an unsigned type is non-negative, as its proof
 // assumes.
+use thrust_macros::{context, ensures, law, logic, requires};
 use thrust_models::model::Int;
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Ix: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::ix(*x) == Self::ix(*x) && *n >= 0)]
+    #[law]
+    #[ensures(Self::ix(*x) == Self::ix(*x) && *n >= 0)]
     fn nonneg(x: &Self, n: &usize);
 }
 
@@ -27,9 +27,8 @@ impl Model for A {
     type Ty = (Int,);
 }
 
-#[thrust_macros::context]
 impl Ix for A {
-    #[thrust_macros::logic]
+    #[logic]
     fn ix(self) -> Int {
         self.0
     }
@@ -37,9 +36,9 @@ impl Ix for A {
     fn nonneg(x: &A, n: &usize) {}
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::ix(*x) == 0)]
-#[thrust_macros::ensures(T::ix(*x) == 0)]
+#[context]
+#[requires(T::ix(*x) == 0)]
+#[ensures(T::ix(*x) == 0)]
 fn at_zero<T: Ix>(x: &T)
 where
     <T as Model>::Ty: Model<Ty = <T as Model>::Ty>,

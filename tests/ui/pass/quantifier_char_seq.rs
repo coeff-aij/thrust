@@ -6,10 +6,11 @@
 // whose elements' payloads are Unicode scalar values, as every value of its type is, so that
 // statement holds of it. (The `assume!` form of `quantifier_char_range.rs` over this type is not
 // decided by PCSat in 120 s.)
+use thrust_macros::ensures;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 
-#[thrust_macros::ensures(forall(|s: Seq<Option<char>>| forall(|i: Int| (0 <= i && i < s.len())
+#[ensures(forall(|s: Seq<Option<char>>| forall(|i: Int| (0 <= i && i < s.len())
     ==> match s[i] {
         Some(c) => c <= char::MAX,
         None => true,

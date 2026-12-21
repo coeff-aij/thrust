@@ -1,15 +1,16 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{context, ensures, requires};
+#[requires(true)]
+#[ensures(true)]
 #[thrust::trusted]
 fn rand() -> bool {
     unimplemented!()
 }
 
-#[thrust_macros::ensures(result == a)]
-#[thrust_macros::context]
+#[ensures(result == a)]
+#[context]
 fn keep_argument(a: i64) -> i64 {
     let mut v = a;
 

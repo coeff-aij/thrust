@@ -13,26 +13,54 @@ use syn::{
     parse_macro_input, punctuated::Punctuated, FnArg, GenericParam, Generics, WherePredicate,
 };
 
-use crate::{apit, fn_outer_item::FnOuterItem, FormulaFnTypeLowering};
+use thrust_spec_syntax::names::{has_role, Role};
 
-/// The error for `#[thrust::ignored]` together with a contract.
-pub(crate) const IGNORED_WITH_CONTRACT: &str = "`#[thrust::ignored]` cannot have a contract: an ignored function is invisible to Thrust and must not run; to trust a contract without checking the body, write `#[thrust::trusted]`";
+use crate::{apit, fn_outer_item::FnOuterItem, FormulaFnTypeLowering};
 
 pub fn expand_predicate(attr: TokenStream, item: TokenStream) -> TokenStream {
     let attr = TokenStream2::from(attr);
-    let derived = !attr.is_empty();
-    if derived && attr.to_string() != "derived" {
-        return syn::Error::new_spanned(attr, "expected `derived` or no argument")
-            .to_compile_error()
-            .into();
+    let form = match attr.to_string().as_str() {
+        "" => PredicateForm::Defined,
+        "derived" => PredicateForm::Derived,
+        "inline" => PredicateForm::Inline,
+        _ => {
+            return syn::Error::new_spanned(attr, "expected `derived`, `inline` or no argument")
+                .to_compile_error()
+                .into()
+        }
+    };
+    if form == PredicateForm::Inline {
+        // On an error the predicate is still declared, as one without `inline`, so that its
+        // calls type-check and the error is the only one reported.
+        let func = match syn::parse::<FnItemWithSignature>(item.clone()) {
+            Ok(func) => func,
+            Err(e) => return e.to_compile_error().into(),
+        };
+        if let Some(message) = inline_predicate_error(&func) {
+            let err = syn::Error::new_spanned(&func.sig().ident, message).to_compile_error();
+            let predicate = TokenStream2::from(expand_spec_fn(
+                item,
+                SpecFnKind::Predicate,
+                PredicateForm::Defined,
+            ));
+            return quote! { #err #predicate }.into();
+        }
     }
-    expand_spec_fn(item, SpecFnKind::Predicate, derived)
+    expand_spec_fn(item, SpecFnKind::Predicate, form)
 }
 
 /// Like a predicate, but the return type is any model type: the function is callable in the
 /// term position of a specification.
-pub fn expand_logic(item: TokenStream) -> TokenStream {
-    expand_spec_fn(item, SpecFnKind::Logic, false)
+pub fn expand_logic(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = TokenStream2::from(attr);
+    let logic = expand_spec_fn(item, SpecFnKind::Logic, PredicateForm::Defined);
+    if attr.is_empty() {
+        return logic;
+    }
+    // The function is still declared, so that its calls type-check and the error is the only one.
+    let err = syn::Error::new_spanned(attr, "`logic` takes no argument").to_compile_error();
+    let logic = TokenStream2::from(logic);
+    quote! { #err #logic }.into()
 }
 
 /// `#[variant(e)]` written above `#[logic]` or `#[lemma]` is moved below it, where that attribute
@@ -65,11 +93,71 @@ enum SpecFnKind {
     Logic,
 }
 
+/// The argument of `#[thrust_macros::predicate(..)]`.
+#[derive(Clone, Copy, PartialEq)]
+enum PredicateForm {
+    /// No argument: the predicate is defined by its body.
+    Defined,
+    /// `derived`: a trait predicate an impl may leave undefined.
+    Derived,
+    /// `inline`: each call in a formula stands for the body at the call's arguments.
+    Inline,
+}
+
 pub(crate) fn has_last_segment(attr: &syn::Attribute, name: &str) -> bool {
     attr.path()
         .segments
         .last()
         .is_some_and(|segment| segment.ident == name)
+}
+
+/// The lint levels of `attrs` that reach the generated companions of the item they are written
+/// on, which stand next to it rather than inside it: each `allow`, `warn`, `deny`, `forbid` or
+/// `expect` of a `thrust::` lint, an `expect` as `allow` (one `expect` copied to every companion
+/// would go unfulfilled in all but one). The levels of rustc's own lints stay on the item: the
+/// companions set some of those themselves (`unused_variables`), which a copied `forbid` would
+/// contradict.
+pub(crate) fn companion_lint_levels(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attrs
+        .iter()
+        .filter_map(|attr| thrust_lint_level(attr, true))
+        .collect()
+}
+
+/// The lint levels of `attrs` that a predicate or logic function, which the item it is written
+/// on is replaced by, keeps: those of `thrust::` lints, as written. The levels of rustc's lints
+/// are not kept, since the generated item sets some of those itself (`dead_code`), which a
+/// `forbid` would contradict.
+fn item_lint_levels(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attrs
+        .iter()
+        .filter_map(|attr| thrust_lint_level(attr, false))
+        .collect()
+}
+
+/// `attr` cut to its `thrust::` lints, if it is a lint level that names one; with
+/// `expect_as_allow`, an `expect` becomes an `allow`.
+fn thrust_lint_level(attr: &syn::Attribute, expect_as_allow: bool) -> Option<syn::Attribute> {
+    let level = attr.path().get_ident()?.to_string();
+    let level = match level.as_str() {
+        "expect" if expect_as_allow => format_ident!("allow"),
+        "allow" | "expect" | "warn" | "deny" | "forbid" => format_ident!("{}", level),
+        _ => return None,
+    };
+    let metas = attr
+        .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .ok()?;
+    let lints: Vec<&syn::Meta> = metas
+        .iter()
+        .filter(|meta| {
+            matches!(meta, syn::Meta::Path(path)
+                if path.segments.len() == 2 && path.segments[0].ident == "thrust")
+        })
+        .collect();
+    if lints.is_empty() {
+        return None;
+    }
+    Some(syn::parse_quote!(#[#level(#(#lints),*)]))
 }
 
 /// Removes the `#[thrust_macros::variant(e)]` attribute from `attrs`, returning `e`.
@@ -86,6 +174,23 @@ pub(crate) fn take_variant(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Optio
     Ok(variant)
 }
 
+/// Why `func` cannot be an inline predicate, if it cannot: its body is expanded at each call,
+/// so it needs a Rust body.
+fn inline_predicate_error(func: &FnItemWithSignature) -> Option<&'static str> {
+    let Some(block) = func.block() else {
+        return Some("an inline predicate needs a body");
+    };
+    if is_raw_smt2_body(block) {
+        return Some("an inline predicate's body is a Rust expression, not SMT-LIB2");
+    }
+    if func.attrs().iter().any(is_thrust_opaque) {
+        return Some(
+            "an inline predicate cannot be `#[thrust::opaque]`: its calls are replaced by its body",
+        );
+    }
+    None
+}
+
 /// Whether `attr` is `#[thrust::opaque]`.
 fn is_thrust_opaque(attr: &syn::Attribute) -> bool {
     let segments: Vec<String> = attr
@@ -97,9 +202,11 @@ fn is_thrust_opaque(attr: &syn::Attribute) -> bool {
     segments == ["thrust", "opaque"]
 }
 
-/// `derived` marks a trait predicate declared without a body as `#[thrust::derived]`.
-fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenStream {
+/// `derived` marks a trait predicate declared without a body as `#[thrust::derived]`, `inline`
+/// marks a predicate as `#[thrust::inline]`.
+fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, form: PredicateForm) -> TokenStream {
     let mut func = parse_macro_input!(item as FnItemWithSignature);
+    let derived = form == PredicateForm::Derived;
     if derived && func.block().is_some() {
         let err = syn::Error::new_spanned(
             &func.sig().ident,
@@ -108,9 +215,14 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
         .to_compile_error();
         return quote! { #err #func }.into();
     }
-    let marker = match (&kind, derived) {
-        (SpecFnKind::Predicate, false) => quote!(#[thrust::predicate]),
-        (SpecFnKind::Predicate, true) => quote!(#[thrust::predicate] #[thrust::derived]),
+    let marker = match (&kind, form) {
+        (SpecFnKind::Predicate, PredicateForm::Defined) => quote!(#[thrust::predicate]),
+        (SpecFnKind::Predicate, PredicateForm::Derived) => {
+            quote!(#[thrust::predicate] #[thrust::derived])
+        }
+        (SpecFnKind::Predicate, PredicateForm::Inline) => {
+            quote!(#[thrust::predicate] #[thrust::inline])
+        }
         (SpecFnKind::Logic, _) => quote!(#[thrust::logic]),
     };
     let variant = match take_variant(func.attrs_mut()) {
@@ -136,6 +248,8 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
         .filter(|a| is_thrust_opaque(a))
         .cloned()
         .collect();
+    let lint_levels = item_lint_levels(func.attrs());
+    let companion_lint_levels = companion_lint_levels(func.attrs());
     let outer_context = match extract_outer_context(&func) {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -178,6 +292,7 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
         FnItemWithSignature::TraitItemFn(_) => None,
     };
     let sig = quote! {
+        #(#lint_levels)*
         #[allow(dead_code)]
         #formula_fn_attr
         #marker
@@ -220,6 +335,7 @@ fn expand_spec_fn(item: TokenStream, kind: SpecFnKind, derived: bool) -> TokenSt
             #block
         }
 
+        #(#companion_lint_levels)*
         #[allow(dead_code, unused_variables, non_snake_case)]
         #[thrust::formula_fn]
         #[thrust::logic]
@@ -314,10 +430,8 @@ fn is_contract_attr(attr: &syn::Attribute) -> bool {
     let Some(last) = attr.path().segments.last() else {
         return false;
     };
-    matches!(
-        last.ident.to_string().as_str(),
-        "requires" | "ensures" | "_requires_ensures" | "variant"
-    )
+    let name = last.ident.to_string();
+    has_role(&name, Role::ClauseAttr) || name == "variant"
 }
 
 /// The identifiers `tokens` mention, for an argument that does not parse as formulas.
@@ -775,8 +889,10 @@ impl ExpandedTokens {
         let model_ty_params = self.type_lowering().lower_params(&self.sig.inputs);
         let extended_where = self.extended_where_clause();
         let req_expr = &self.req_expr;
+        let lint_levels = companion_lint_levels(self.func.attrs());
 
         quote! {
+            #(#lint_levels)*
             #[allow(unused_variables)]
             #[allow(non_snake_case)]
             #[thrust::formula_fn]
@@ -793,8 +909,10 @@ impl ExpandedTokens {
         let extended_where = self.extended_where_clause();
         let ret_model_ty = &self.type_lowering().lower_return_type(&self.sig.output);
         let ens_expr = &self.ens_expr;
+        let lint_levels = companion_lint_levels(self.func.attrs());
 
         quote! {
+            #(#lint_levels)*
             #[allow(unused_variables)]
             #[allow(non_snake_case)]
             #[thrust::formula_fn]
@@ -811,13 +929,6 @@ impl ExpandedTokens {
 
     fn expand(&self) -> TokenStream2 {
         let func = self.func.clone();
-        let ignored_path: syn::Path = syn::parse_quote!(thrust::ignored);
-        if func.attrs().iter().any(|attr| attr.path() == &ignored_path) {
-            let error =
-                syn::Error::new_spanned(func.sig(), IGNORED_WITH_CONTRACT).to_compile_error();
-            return quote! { #error #func };
-        }
-
         let requires_fn = self.requires_fn();
         let ensures_fn = self.ensures_fn();
 

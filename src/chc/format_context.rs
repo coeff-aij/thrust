@@ -10,7 +10,9 @@ use std::collections::{BTreeSet, HashMap};
 use num_bigint::BigInt;
 use rustc_index::IndexVec;
 
-use crate::chc::{self, hoice::HoiceDatatypeRenamer};
+use crate::chc::{
+    self, hoice::HoiceDatatypeRenamer, sexp::Sexp, walk_formula_ref, walk_term_ref, Visit,
+};
 
 /// What a symbol the query declares for a datatype stands for, to read the solver's answers.
 #[derive(Debug, Clone)]
@@ -32,6 +34,94 @@ pub enum DeclaredSymbol {
     Field(usize),
 }
 
+/// The names a query gives the unknowns it declares: `p<k>`, `k` the place of the unknown's
+/// declaration among them. A name depends on the query alone, not on the unknowns the rest of the
+/// crate made, as a crate's symbols are mangled from their own paths in rustc and the clones of a
+/// Why3 module are named within it in Creusot.
+#[derive(Debug, Clone, Default)]
+pub struct UnknownNames {
+    by_pred: HashMap<chc::PredVarId, String>,
+    by_name: HashMap<String, chc::PredVarId>,
+}
+
+impl UnknownNames {
+    /// The names of `preds`, the unknowns in the order the query declares them.
+    pub fn in_declaration_order(preds: impl IntoIterator<Item = chc::PredVarId>) -> Self {
+        let mut names = UnknownNames::default();
+        for p in preds {
+            let name = format!("p{}", names.by_pred.len());
+            names.by_name.insert(name.clone(), p);
+            names.by_pred.insert(p, name);
+        }
+        names
+    }
+
+    pub fn name(&self, p: chc::PredVarId) -> &str {
+        match self.by_pred.get(&p) {
+            Some(name) => name,
+            None => rustc_middle::bug!(
+                "the unknown {} is applied in the query but not declared there, as when only a \
+                 law applies it",
+                crate_name(p)
+            ),
+        }
+    }
+
+    /// `text`, written for a reader from the system (a comment of the query, made when the clause
+    /// was built, or `THRUST_PRETTY_OUTPUT`), with each unknown it names by its number in the
+    /// crate (`p<n>`) named as the query names it, or `p<n>@crate` when the query does not declare
+    /// it, so that a `p<k>` always means the query's unknown.
+    pub fn in_debug_text(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut word = String::new();
+        for c in text.chars().chain(std::iter::once('\n')) {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+                continue;
+            }
+            out.push_str(&self.word_in_debug_text(&word));
+            word.clear();
+            out.push(c);
+        }
+        out.pop();
+        out
+    }
+
+    fn word_in_debug_text(&self, word: &str) -> String {
+        let Some(index) = word
+            .strip_prefix('p')
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            return word.to_owned();
+        };
+        let p = chc::PredVarId::from_usize(index);
+        match self.by_pred.get(&p) {
+            Some(name) => name.clone(),
+            None => crate_name(p),
+        }
+    }
+
+    /// `answer`, a solver's answer to the query, with each unknown named as the system names it
+    /// ([`chc::PredVarId`]'s `Display`), which is how the answer is read.
+    pub fn in_system_names(&self, answer: &Sexp) -> Sexp {
+        match answer {
+            Sexp::Atom(a) => match self.by_name.get(a) {
+                Some(p) => Sexp::Atom(p.to_string()),
+                None => answer.clone(),
+            },
+            Sexp::List(items) => {
+                Sexp::List(items.iter().map(|s| self.in_system_names(s)).collect())
+            }
+        }
+    }
+}
+
+/// How a comment names an unknown by its number in the crate, apart from the query's own names.
+pub fn crate_name(p: chc::PredVarId) -> String {
+    format!("{p}@crate")
+}
+
 /// A context for formatting a CHC system.
 ///
 /// This subsumes a representational difference between [`chc::System`] and resulting SMT-LIB2.
@@ -50,6 +140,38 @@ pub struct FormatContext {
     builtin_sorts: HashMap<chc::DatatypeSymbol, chc::Sort>,
     /// Sizes of the consecutive groups in `datatypes`; see [`group_by_dependency`].
     datatype_group_sizes: Vec<usize>,
+    unknowns: UnknownNames,
+}
+
+/// Collects the sorts of the terms a walk enters, those the writer reads from them at print time
+/// included, and of the variables a formula binds.
+struct SortsOf<'s> {
+    var_sorts: &'s IndexVec<chc::TermVarIdx, chc::Sort>,
+    sorts: &'s mut BTreeSet<chc::Sort>,
+}
+
+impl<'a> Visit<'a, chc::TermVarIdx> for SortsOf<'_> {
+    fn visit_formula(&mut self, formula: &'a chc::Formula) {
+        if let chc::Formula::Exists(vars, _) | chc::Formula::Forall(vars, _) = formula {
+            self.sorts.extend(vars.iter().map(|(_, sort)| sort.clone()));
+        }
+        walk_formula_ref(self, formula);
+    }
+
+    fn visit_term(&mut self, t: &'a chc::Term) {
+        self.sorts.insert(t.sort(|v| self.var_sorts[*v].clone()));
+        // The writer synthesises `default_for(elem)` for an empty array at print time, so the
+        // sorts that term mentions have to be declared even though no clause spells it out.
+        // `default_for(elem)` is a temporary, not part of the constraint the walk borrows for
+        // `'a`, so its sorts are collected by a walk of its own.
+        if let chc::Term::ArrayEmpty(_, elem) = t {
+            term_sorts(self.var_sorts, &chc::Term::default_for(elem), self.sorts);
+        }
+        if let chc::Term::ArrayLambda(_, s, _) = t {
+            self.sorts.insert(s.clone());
+        }
+        walk_term_ref(self, t);
+    }
 }
 
 // FIXME: this is obviously ineffective and should be replaced
@@ -58,42 +180,7 @@ fn term_sorts(
     t: &chc::Term,
     sorts: &mut BTreeSet<chc::Sort>,
 ) {
-    sorts.insert(t.sort(|v| var_sorts[*v].clone()));
-    match t {
-        // The writer synthesises `default_for(elem)` for an empty array at print time, so the
-        // sorts that term mentions have to be declared even though no clause spells it out.
-        chc::Term::ArrayEmpty(_, elem) => {
-            term_sorts(var_sorts, &chc::Term::default_for(elem), sorts)
-        }
-        chc::Term::ArrayLambda(_, s, _) => {
-            sorts.insert(s.clone());
-        }
-        chc::Term::Null
-        | chc::Term::ForallDefault(_)
-        | chc::Term::Var(_)
-        | chc::Term::Bool(_)
-        | chc::Term::Int(_)
-        | chc::Term::String(_)
-        | chc::Term::Box(_)
-        | chc::Term::Mut(..)
-        | chc::Term::BoxCurrent(_)
-        | chc::Term::MutCurrent(_)
-        | chc::Term::MutFinal(_)
-        | chc::Term::App(..)
-        | chc::Term::SeqEmpty(_)
-        | chc::Term::Tuple(_)
-        | chc::Term::TupleProj(..)
-        | chc::Term::DatatypeCtor(..)
-        | chc::Term::DatatypeDiscr(..)
-        | chc::Term::DatatypeSelector(..)
-        | chc::Term::UserDefinedFn(..)
-        | chc::Term::ForallFn(..)
-        | chc::Term::IntToBitVec { .. }
-        | chc::Term::UserQuantifiedVar(..) => {}
-    }
-    for t in t.subterms() {
-        term_sorts(var_sorts, t, sorts);
-    }
+    SortsOf { var_sorts, sorts }.visit_term(t);
 }
 
 fn atom_sorts(
@@ -101,12 +188,7 @@ fn atom_sorts(
     a: &chc::Atom,
     sorts: &mut BTreeSet<chc::Sort>,
 ) {
-    if let Some(guard) = &a.guard {
-        formula_sorts(var_sorts, guard, sorts);
-    }
-    for a in &a.args {
-        term_sorts(var_sorts, a, sorts);
-    }
+    SortsOf { var_sorts, sorts }.visit_atom(a);
 }
 
 fn formula_sorts(
@@ -114,19 +196,7 @@ fn formula_sorts(
     formula: &chc::Formula,
     sorts: &mut BTreeSet<chc::Sort>,
 ) {
-    match formula {
-        chc::Formula::Atom(atom) => atom_sorts(var_sorts, atom, sorts),
-        chc::Formula::Exists(vars, _) | chc::Formula::Forall(vars, _) => {
-            sorts.extend(vars.iter().map(|(_, sort)| sort.clone()));
-        }
-        chc::Formula::Not(_)
-        | chc::Formula::And(_)
-        | chc::Formula::Or(_)
-        | chc::Formula::Implies(..) => {}
-    }
-    for formula in formula.subformulas() {
-        formula_sorts(var_sorts, formula, sorts);
-    }
+    SortsOf { var_sorts, sorts }.visit_formula(formula);
 }
 
 #[derive(Debug, Clone)]
@@ -142,7 +212,6 @@ impl<'a> std::fmt::Display for SortSymbol<'a> {
             chc::Sort::BitVec { width } => write!(f, "BitVec{}", width),
             chc::Sort::Bool => write!(f, "Bool"),
             chc::Sort::String => write!(f, "String"),
-            chc::Sort::Param(i) => write!(f, "T{}", i),
             chc::Sort::Box(s) => write!(f, "Box{}", SortSymbol::new(s).sorts()),
             chc::Sort::Mut(s) => write!(f, "Mut{}", SortSymbol::new(s).sorts()),
             chc::Sort::Seq(elem) => write!(f, "Seq{}", SortSymbol::new(elem).sorts()),
@@ -288,7 +357,14 @@ fn builtin_sort_datatype(s: chc::Sort) -> Option<chc::Datatype> {
                 }],
             }
         }
-        _ => return None,
+        chc::Sort::Int
+        | chc::Sort::BitVec { .. }
+        | chc::Sort::Bool
+        | chc::Sort::String
+        | chc::Sort::Array(..)
+        | chc::Sort::Seq(..)
+        | chc::Sort::Datatype(..)
+        | chc::Sort::Forall(..) => return None,
     };
     Some(d)
 }
@@ -569,7 +645,17 @@ impl FormatContext {
             datatypes,
             builtin_sorts,
             datatype_group_sizes,
+            unknowns: UnknownNames::default(),
         }
+    }
+
+    /// This context naming the unknowns as `unknowns` does.
+    pub fn with_unknowns(self, unknowns: UnknownNames) -> Self {
+        FormatContext { unknowns, ..self }
+    }
+
+    pub fn unknowns(&self) -> &UnknownNames {
+        &self.unknowns
     }
 
     /// Each symbol the query declares for a datatype, as the query writes it, with what it stands
@@ -614,7 +700,15 @@ impl FormatContext {
                     _ => DeclaredSymbol::Final,
                 }),
                 chc::Sort::Tuple(_) => (DeclaredSymbol::TupleCtor, DeclaredSymbol::Field),
-                _ => continue,
+                chc::Sort::Null
+                | chc::Sort::Int
+                | chc::Sort::BitVec { .. }
+                | chc::Sort::Bool
+                | chc::Sort::String
+                | chc::Sort::Array(..)
+                | chc::Sort::Seq(..)
+                | chc::Sort::Datatype(..)
+                | chc::Sort::Forall(..) => continue,
             };
             symbols.push((ctor.symbol.to_string(), ctor_meaning));
             for (i, selector) in ctor.selectors.iter().enumerate() {

@@ -2,27 +2,27 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::Model;
 struct P {
     v: i64,
 }
 
-impl thrust_models::Model for P {
+impl Model for P {
     type Ty = P;
 }
 
-#[thrust_macros::context]
 trait Tr {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool;
 
-    #[thrust_macros::requires(Self::ok(*self))]
-    #[thrust_macros::ensures(true)]
+    #[requires(Self::ok(*self))]
+    #[ensures(true)]
     fn use_it(&mut self) -> i64;
 }
 
-#[thrust_macros::context]
 impl Tr for P {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         true
     }
@@ -33,11 +33,11 @@ impl Tr for P {
     }
 }
 
-#[thrust_macros::requires(T::ok(*x))]
-#[thrust_macros::ensures(true)]
+#[requires(T::ok(*x))]
+#[ensures(true)]
 fn f<T>(x: &mut T) -> i64
 where
-    T: Tr + thrust_models::Model,
+    T: Tr + Model,
 {
     x.use_it()
 }

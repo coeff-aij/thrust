@@ -4,7 +4,7 @@ A `#[thrust_macros::predicate(derived)]` of a trait that an impl leaves out is a
 query, inferred like a loop invariant: every clause that mentions it is checked as with a written
 body, and a solution gives the program's safety whatever relation it picks. It is declared with
 no dependency on forall predicates, and a contract Thrust assumes without checking it against a
-body (trusted, ignored, unselected, an extern specification, an inherited law not checked for its
+body (trusted, unselected, an extern specification, an inherited law not checked for its
 impl) may not mention it or a predicate depending on it (`src/analyze/derived_pred.rs`). An
 analyzed function whose precondition mentions it, entered from unanalyzed code, must accept every
 argument there (D59). A generic impl may leave it out only under `THRUST_PER_INSTANCE_GENERICS=1`:
@@ -13,7 +13,7 @@ instance the crate uses. Fail twins and rejected files are in `../../fail/derive
 
 | file | what it shows | state |
 | --- | --- | --- |
-| `map_call.rs` | `creusot/weaker/map_call` with `Range::produces` left out; `main` assumes it through `Map::invariant` | verifies; the fail twin is refuted |
+| `map_call.rs` | `Map` over `Range` at a call site with a partial closure, with `Range::produces` left out; `main` assumes it through `Map::invariant` | verifies; the fail twin is refuted |
 | `take.rs` | `creusot/take` with `Range::produces` left out; `main` reads the first item of `Take<Range>` through it | verifies; the fail twins `take.rs` (a defect in `Take::produces`) and `take_value.rs` (an item `Range` never yields first) are refuted |
 | `try_fold.rs` | `creusot/try_fold` with `Range::produces` left out | verifies; the fail twin is refuted |
 | `checked_assumption.rs` | an analyzed function's `ensures` negates `produces`, and `main` assumes it | verifies |

@@ -1,8 +1,9 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
-//@rustc-env: THRUST_INT_RANGE=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_CHECK_OVERFLOW=conversions THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A logic function whose result is a recursive enum holding a `UIntN<64>`: no finite formula
 // checks its value's facts, so the definition is an error naming the type.
+use thrust_macros::{ensures, logic, requires};
 use thrust_models::model::UIntN;
 use thrust_models::Model;
 
@@ -16,14 +17,14 @@ impl Model for L {
     type Ty = Self;
 }
 
-#[thrust_macros::logic] //~ ERROR: cannot be checked
+#[logic] //~ ERROR: cannot be checked
 fn nil(n: usize) -> L {
     L::Nil
 }
 
 #[thrust::trusted]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == nil(n))]
+#[requires(true)]
+#[ensures(result == nil(n))]
 fn g(n: usize) -> L {
     unimplemented!()
 }

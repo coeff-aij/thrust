@@ -3,10 +3,11 @@
 
 // Rejected, not Unsat. `same` is verified generically under `T: ModelEq`, which Thrust assumes of
 // `T`; the instance at `&mut i64`, whose `==` does not read the final value its model has, fails it.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn same<T: PartialEq + Model>(a: Option<T>, b: Option<T>) -> bool {
     a == b
 }

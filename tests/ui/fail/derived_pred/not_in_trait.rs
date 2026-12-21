@@ -3,10 +3,11 @@
 
 // Rejected. `#[thrust_macros::predicate(derived)]` is for a trait's predicate.
 
-#[thrust_macros::predicate(derived)] //~ ERROR: `#[thrust_macros::predicate(derived)]` declares
+use thrust_macros::{predicate, requires};
+#[predicate(derived)] //~ ERROR: `#[thrust_macros::predicate(derived)]` declares
 fn q(x: isize) -> bool;
 
-#[thrust_macros::requires(q(x))]
+#[requires(q(x))]
 fn f(x: isize) {}
 
 fn main() {}

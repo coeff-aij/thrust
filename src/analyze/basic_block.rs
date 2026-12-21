@@ -130,7 +130,43 @@ pub fn formula_marker_call<'tcx>(
     let formula_def_id = formula_def_id
         .as_local()
         .expect("marker formula function must be local");
+    let generic_args = match marker {
+        FormulaMarker::Ghost => fill_ghost_value_hole(
+            ctx,
+            formula_def_id.to_def_id(),
+            generic_args,
+            marker_args.type_at(1),
+        ),
+        FormulaMarker::Choose | FormulaMarker::Assert | FormulaMarker::Assume => generic_args,
+    };
     Some((marker, formula_def_id, generic_args))
+}
+
+/// The name of the type parameter of a `ghost!` formula function that stands for a value type the
+/// `ghost!` leaves to inference (`thrust_macros::formula_fn_lifting::GHOST_VALUE_HOLE`).
+const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
+
+/// `generic_args` of the formula function `formula_def_id` of a `ghost!`, with the type parameter
+/// standing for a value type left to inference replaced by `value_ty`, the value type of the
+/// marker as rustc inferred it: the type `-> value_ty` would have written.
+fn fill_ghost_value_hole<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    formula_def_id: DefId,
+    generic_args: mir_ty::GenericArgsRef<'tcx>,
+    value_ty: mir_ty::Ty<'tcx>,
+) -> mir_ty::GenericArgsRef<'tcx> {
+    let tcx = ctx.tcx();
+    let Some(hole) = tcx
+        .generics_of(formula_def_id)
+        .own_params
+        .iter()
+        .find(|param| param.name.as_str() == GHOST_VALUE_HOLE)
+    else {
+        return generic_args;
+    };
+    let mut args = generic_args.to_vec();
+    args[hole.index as usize] = value_ty.into();
+    tcx.mk_args(&args)
 }
 
 /// The prefix of the name of a type parameter a formula function declares for a closure type its
@@ -546,6 +582,26 @@ pub fn names_binding(
     vdi.source_info.span.desugaring_kind().is_none()
         && binding.span.desugaring_kind().is_none()
         && binding.normalize_to_macro_rules() == name.normalize_to_macro_rules()
+}
+
+/// The opaque resolution, by forall sort, of each closure type parameter among the types of
+/// `local_decls` that drops resolve abstractly ([`analyze::Analyzer::params_resolved_at_drops`]),
+/// which a drop of a value holding one assumes of it.
+fn param_resolutions<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    type_builder: &TypeBuilder<'tcx>,
+    local_decls: &IndexVec<Local, mir::LocalDecl<'tcx>>,
+) -> HashMap<chc::ForallSortIdx, chc::Pred> {
+    let mut resolutions = HashMap::new();
+    for param in ctx.params_resolved_at_drops(type_builder, local_decls) {
+        let chc::Sort::Forall(idx) = type_builder.build(param.to_ty(ctx.tcx)).ty.to_sort() else {
+            continue;
+        };
+        resolutions
+            .entry(idx)
+            .or_insert_with(|| type_builder.closure_resolve_pred(param).into());
+    }
+    resolutions
 }
 
 /// Whether `elem` takes an element or a subslice out of a slice or an array by its position, as a
@@ -1493,7 +1549,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         ty: &rty::Type<Var>,
         term: &chc::Term<PlaceTypeVar>,
     ) {
-        if rty::int_range_mode() != rty::IntRange::All {
+        if rty::check_overflow_mode() != rty::IntRange::All {
             return;
         }
         let (signed, width) = match ty {
@@ -1509,22 +1565,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             no_overflow = term.clone().ge(chc::Term::int(min)).and(no_overflow);
         }
         self.assert_term(builder.clone(), no_overflow);
-    }
-
-    /// The result of an arithmetic operation of type `ty`. In the unsigned-fact check mode
-    /// ([`rty::check_uint_facts_mode`]) an unsigned result is required non-negative where it is
-    /// computed, instead of being assumed so.
-    fn arith_result(
-        &mut self,
-        builder: PlaceTypeBuilder,
-        ty: rty::Type<Var>,
-        term: chc::Term<PlaceTypeVar>,
-    ) -> PlaceType {
-        if matches!(ty, rty::Type::UInt(_)) && rty::check_uint_facts_mode() {
-            let nonnegative = term.clone().ge(chc::Term::int(0));
-            self.assert_term(builder.clone(), nonnegative);
-        }
-        builder.build(ty, term)
     }
 
     fn rvalue_type(&mut self, rvalue: Rvalue<'tcx>) -> PlaceType {
@@ -1571,7 +1611,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Add) => {
                         let result = lhs_term.add(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Sub) => {
                         let result = lhs_term.sub(rhs_term);
@@ -1592,13 +1632,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Mul) => {
                         let result = lhs_term.mul(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Div) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.div_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.div_trunc(rhs_term))
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Rem) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.rem_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.rem_trunc(rhs_term))
                     }
                     // On `bool` these are the non-short-circuiting connectives, and rustc
                     // builds the overflow guard of `/` and `%` out of one of them. On integers
@@ -1837,7 +1877,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // A `char` is its code point. The only cast to it is from `u8`, whose values are
                 // scalar values; the result keeps the operand's term, of which that is assumed, as
-                // of every `char` (`rty::Type::Char`): without `THRUST_INT_RANGE` the operand's
+                // of every `char` (`rty::Type::Char`): without `THRUST_CHECK_OVERFLOW` the operand's
                 // own upper bound is not.
                 if ty.is_char() {
                     let mut builder = PlaceTypeBuilder::default();
@@ -2415,6 +2455,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         def_ty.ty
                     }
                     None => {
+                        if self.ctx.trait_contract_promised(def_id) {
+                            self.ctx
+                                .bug_missed_trait_contract(self.call_span(def_id), def_id);
+                        }
                         tracing::debug!(?def_id, ?args, "using abstract trait method type");
                         self.abstract_callable_ty(def_id, args)
                     }
@@ -2451,10 +2495,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     analyze::is_unchecked_foreign_impl(self.tcx, def_id, resolved_def_id);
                 if unchecked_foreign_impl {
                     return self.unspecified_extern_ty(def_id, resolved_def_id, resolved_args);
-                }
-                // Nor is an ignored impl method's body checked against it.
-                if analyze::is_ignored_crate_fn(self.tcx, resolved_def_id) {
-                    analyze::fatal_ignored_call(self.tcx, resolved_def_id, resolved_args);
                 }
                 let def_ty = if resolved_def_id == def_id {
                     self.ctx
@@ -2516,9 +2556,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         caller_def_id: DefId,
     ) -> ! {
         self.tcx.dcx().fatal(format!(
-            "`{}`, called in `{}`, has no specification at these arguments: an extern spec that \
-             fixes a type or const argument or bounds an associated type covers only those \
-             instances, and a call at a type or const parameter is not one of them",
+            "`{}`, called in `{}`, has no specification at these arguments: its extern spec \
+             covers only the instances its tail call names (a fixed or repeated argument, as in \
+             `f::<T, T>`, which covers the calls whose two arguments are equal, or a bounded \
+             associated type), and this call is not one of them",
             self.tcx.def_path_str_with_args(def_id, args),
             self.tcx.def_path_str(caller_def_id),
         ))
@@ -2530,8 +2571,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// external function. This is how a panic reaches its entry points (`panic_fmt`,
     /// `assert_failed`, ...) and the constructors of its payload (`fmt::Arguments::new_v1`, ...),
     /// which only a panicking path calls. A call that may be on a path that does not panic, and a
-    /// function pointer made of the function, whose calls are under the same rule, stop the analysis
-    /// unless `THRUST_UNSPECIFIED_UNREACHABLE=1`, which only warns at them.
+    /// function pointer made of the function, whose calls are under the same rule, stop the
+    /// analysis.
     fn unspecified_extern_ty(
         &self,
         called: DefId,
@@ -2540,44 +2581,24 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     ) -> rty::Type<rty::Closed> {
         let name = self.tcx.def_path_str_with_args(def_id, args);
         let owner = self.tcx.def_path_str(self.type_builder.owner_fn_id());
-        // What the call is; the warning under `THRUST_UNSPECIFIED_UNREACHABLE=1` adds that it must
-        // be proven unreachable, the default error does not, since it stops instead.
         let subject = if !self.calls_here(called) {
-            Some((
-                format!(
-                    "thrust: no specification of `{name}`, of which `{owner}` makes a function pointer"
-                ),
-                "every call through it",
+            Some(format!(
+                "thrust: no specification of `{name}`, of which `{owner}` makes a function pointer"
             ))
         } else if !self.diverges(def_id) && !self.only_diverges_after() {
-            Some((
-                format!("thrust: no specification of `{name}`, which `{owner}` calls"),
-                "the call",
+            Some(format!(
+                "thrust: no specification of `{name}`, which `{owner}` calls"
             ))
         } else {
             None
         };
-        if let Some((subject, checked)) = subject {
+        if let Some(subject) = subject {
             let help = "to call it, give the call a contract: call it through a function marked \
                         `#[thrust::trusted]` with `requires` and `ensures`, or write a \
                         specification of it as Thrust's `std.rs` does (`#[thrust::extern_spec_fn]`)";
-            if !unspecified_unreachable() {
-                self.tcx
-                    .dcx()
-                    .struct_span_fatal(self.call_span(called), subject)
-                    .with_help(help)
-                    .with_note(format!(
-                        "with `THRUST_UNSPECIFIED_UNREACHABLE=1`, Thrust checks instead that \
-                         {checked} is unreachable"
-                    ))
-                    .emit();
-            }
             self.tcx
                 .dcx()
-                .struct_span_warn(
-                    self.call_span(called),
-                    format!("{subject}; {checked} must be proven unreachable"),
-                )
+                .struct_span_fatal(self.call_span(called), subject)
                 .with_help(help)
                 .emit();
         }
@@ -2588,8 +2609,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Whether every path from the current block ends in a call that does not return or in
     /// `Unreachable`, as the blocks that build a panic's payload do; a path that comes back to a
-    /// block already seen ends nowhere else. Whether [`Self::unspecified_extern_ty`] stops or warns
-    /// depends on it.
+    /// block already seen ends nowhere else. Whether [`Self::unspecified_extern_ty`] stops depends on
+    /// it.
     fn only_diverges_after(&self) -> bool {
         let mut visited = std::collections::HashSet::new();
         let mut pending = vec![self.basic_block];
@@ -2665,9 +2686,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> rty::Type<rty::Closed> {
         self.ctx
-            .record_assumed_total_method(self.type_builder.owner_fn_id(), def_id, args);
-        self.type_builder
-            .build_unspecified_method_type(def_id, args)
+            .unspecified_trait_method_ty_assumed_total(&self.type_builder, def_id, args)
             .into()
     }
 
@@ -2796,7 +2815,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let func_ty = if let Some((def_id, args)) = func.const_fn_def() {
             self.record_called_fn(def_id, args);
             let ty = self.callable_ty(def_id, args);
-            if analyze::candidate_atoms_enabled() {
+            if self.ctx.pass_options.wants_loop_heads() {
                 self.record_called_fn_ty(&ty);
             }
             ty.vacuous()
@@ -3067,7 +3086,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.reject_ghost_fn_items_in(generic_args);
         self.record_called_fn(def_id, generic_args);
         let ty = self.callable_ty(def_id, generic_args);
-        if analyze::candidate_atoms_enabled() {
+        if self.ctx.pass_options.wants_loop_heads() {
             self.record_called_fn_ty(&ty);
         }
         let fn_ty = match ty {
@@ -4525,6 +4544,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.register_enum_defs();
         let places = self.enum_places_to_expand();
         self.env.set_enum_places_to_expand(places);
+        let resolutions = param_resolutions(self.ctx, &self.type_builder, &self.local_decls);
+        self.env.set_param_resolutions(resolutions);
 
         let outer_fn_param_vars = self.bind_locals(&expected.as_ref().params);
         self.alloc_prophecies();
@@ -4659,16 +4680,6 @@ fn subst_singleton_params(
 fn call_result_direct() -> bool {
     matches!(
         std::env::var("THRUST_CALL_RESULT_DIRECT").as_deref(),
-        Ok("1")
-    )
-}
-
-/// Whether a call of an external function without a specification that is not on a panicking path
-/// is checked to be unreachable (`THRUST_UNSPECIFIED_UNREACHABLE=1`) rather than stopping the
-/// analysis.
-fn unspecified_unreachable() -> bool {
-    matches!(
-        std::env::var("THRUST_UNSPECIFIED_UNREACHABLE").as_deref(),
         Ok("1")
     )
 }

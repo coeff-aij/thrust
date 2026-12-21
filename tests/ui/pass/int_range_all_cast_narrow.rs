@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_INT_RANGE=all
+//@rustc-env: THRUST_CHECK_OVERFLOW=all
 
 // The twin of `fail/int_range_all_cast_narrow.rs`: half an `i32` has room for the increment.
 

@@ -11,6 +11,8 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, FnArg};
 
+use thrust_spec_syntax::names::{has_role, Role};
+
 use crate::fn_outer_item::FnOuterItem;
 use crate::spec::{
     extended_where_clause, generic_params_tokens, generic_turbofish, FnItemWithSignature,
@@ -224,7 +226,7 @@ fn is_contract_attr(attr: &syn::Attribute) -> bool {
     let segments = &attr.path().segments;
     let in_crate = segments.len() == 1 || segments[0].ident == "thrust_macros";
     let name = &segments.last().expect("attribute path").ident;
-    in_crate && (name == "requires" || name == "ensures" || name == "_requires_ensures")
+    in_crate && has_role(&name.to_string(), Role::ClauseAttr)
 }
 
 /// Parses the type expression in `tokens` and returns both the refined-type
@@ -465,8 +467,10 @@ fn build_formula_fn(
     let binder = &ann.refined_type.binder;
     let binder_ty = &ann.refined_type.binder_ty;
     let formula = crate::formula::wrap_expr(ann.refined_type.formula.clone());
+    let lint_levels = crate::spec::companion_lint_levels(func.attrs());
 
     quote! {
+        #(#lint_levels)*
         #[allow(unused_variables)]
         #[allow(non_snake_case)]
         #[thrust::formula_fn]

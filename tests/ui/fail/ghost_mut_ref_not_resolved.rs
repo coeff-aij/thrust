@@ -6,10 +6,11 @@
 // still writes through.
 // Fail twin: the value the borrow had when the ghost was taken.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(!x == *x)]
+use thrust_macros::{ensures, ghost, requires};
+#[requires(true)]
+#[ensures(!x == *x)]
 fn bump(x: &mut i64) {
-    let _g = thrust_macros::ghost!(|x: &mut i64| -> &mut i64 { x });
+    let _g = ghost!(|x: &mut i64| -> &mut i64 { x });
     *x += 1;
 }
 

@@ -3,10 +3,24 @@ use std::path::{Path, PathBuf};
 /// The wrappers that run a CoAR solver (PCSat, Spacer) in Docker.
 const COAR_WRAPPERS: [&str; 2] = ["tests/thrust-pcsat-wrapper", "tests/thrust-spacer-wrapper"];
 
+/// The spec-style lints denied in every test. `thrust::qualified_path` is not among them: many
+/// tests still write module-qualified paths (README).
+const SPEC_STYLE_DENIED: [&str; 3] = [
+    "thrust::negated_implication",
+    "thrust::noncanonical_bounds",
+    "thrust::repeated_formula",
+];
+
 fn main() {
     let mut config = ui_test::Config::rustc("tests/ui/");
     config.program.program = env!("CARGO_BIN_EXE_thrust-rustc").into();
     config.output_conflict_handling = ui_test::ignore_output_conflict;
+    // The spec-style lints the tests are kept clean of (README, "Specification style"); a test's
+    // own level, such as those of the `spec_style_*` tests, takes precedence.
+    for lint in SPEC_STYLE_DENIED {
+        config.program.args.push("-D".into());
+        config.program.args.push(lint.into());
+    }
     // One test per core starts one solver container per core; with the wrapper's two CPUs per
     // container that oversubscribes the machine and starves PCSat's wall-clock budgets. Eight
     // at a time keeps a sweep's verdicts equal to a single run's; THRUST_UI_THREADS overrides.

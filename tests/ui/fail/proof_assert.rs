@@ -1,18 +1,19 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-#[thrust_macros::requires(x >= 0 && y >= x)]
-#[thrust_macros::ensures(result >= 0)]
+use thrust_macros::{ensures, proof_assert, requires};
+#[requires(0 <= x && x <= y)]
+#[ensures(result >= 0)]
 fn diff(x: i64, y: i64) -> i64 {
-    thrust_macros::proof_assert!(|x: i64, y: i64| y - x >= 0);
+    proof_assert!(|x: i64, y: i64| y - x >= 0);
     y - x
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(!p == 3)]
+#[requires(true)]
+#[ensures(!p == 3)]
 fn set(p: &mut i64) {
     *p = 3;
-    thrust_macros::proof_assert!(|p: &mut i64| *p == 4);
+    proof_assert!(|p: &mut i64| *p == 4);
 }
 
 fn main() {

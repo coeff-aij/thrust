@@ -14,23 +14,17 @@ fn main() {
     let mut x = 0i64;
     let i = if rand() > 0 { 1i64 } else { 0i64 };
     let mut w = 0i64;
-    thrust_macros::block_contract!(
-        |mut x: i64| -> ()
-        requires(x == 0),
-        ensures(x == 1),
-        {
-            x = id(x + 1);
-        }
-    );
-    thrust_macros::block_contract!(
-        |x: i64, mut w: i64, i: i64| -> ()
-        requires(x == 1 && 0 <= i && i <= 1),
-        ensures(w == i + 1),
-        {
-            let y = id(x);
-            let z = id(y) + 1;
-            w = z + i;
-        }
-    );
+    #[thrust_macros::requires(x == 0)]
+    #[thrust_macros::ensures(x == 1)]
+    thrust_macros::block_contract!(|mut x: i64| -> () {
+        x = id(x + 1);
+    });
+    #[thrust_macros::requires(x == 1 && 0 <= i && i <= 1)]
+    #[thrust_macros::ensures(w == i + 1)]
+    thrust_macros::block_contract!(|x: i64, mut w: i64, i: i64| -> () {
+        let y = id(x);
+        let z = id(y) + 1;
+        w = z + i;
+    });
     assert!(w == i + 1);
 }

@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 // A generic adapter's predicates instantiated at a closure whose contract is left to
 // inference: the closure's precondition and postcondition unknowns appear in the
@@ -16,20 +17,19 @@ impl<F> Model for Apply<F> {
     type Ty = Apply<Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<F: Fn(i64) -> i64> Apply<F> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ready(self) -> bool {
         thrust_macros::pre!((self.func)(self.arg))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn gives(self, r: i64) -> bool {
         thrust_macros::post!((self.func)(self.arg), r)
     }
 
-    #[thrust_macros::requires(Self::ready(*self))]
-    #[thrust_macros::ensures(Self::gives(*self, result))]
+    #[requires(Self::ready(*self))]
+    #[ensures(Self::gives(*self, result))]
     fn run(&self) -> i64 {
         (self.func)(self.arg)
     }

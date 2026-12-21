@@ -11,11 +11,9 @@ fn rand() -> i64 {
 fn main() {
     let result: i64 = 5;
     let x = rand();
-    let y = thrust_macros::block_contract!(
-        |x: i64| -> i64
-        ensures(result == 5),
-        { x + 1 }
-    );
+    let y =
+        #[thrust_macros::ensures(result == 5)]
+        thrust_macros::block_contract!(|x: i64| -> i64 { x + 1 });
     assert!(y == x + 1);
     assert!(result == 5);
 }

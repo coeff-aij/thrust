@@ -2,6 +2,7 @@
 
 // Rejected, not Unsat. `W<J>::next` calls `j.enumerate()`, whose spec needs `J: IteratorSpec`,
 // and its impl does not state it. The error is at the impl, whose where-clause takes the bound.
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Good;
@@ -18,19 +19,18 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }
@@ -64,19 +64,18 @@ impl<J: Iterator<Item = i64> + Model> Iterator for W<J> { //~ ERROR: spec bound 
     }
 }
 
-#[thrust_macros::context]
 impl<J: Iterator<Item = i64> + Model> IteratorSpec for W<J> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         true
     }
@@ -93,9 +92,9 @@ impl<J: Iterator<Item = i64> + Model> IteratorSpec for W<J> {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(I::inv(*it))]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(I::inv(*it))]
+#[ensures(true)]
 fn step<I: IteratorSpec>(it: &mut I)
 where
     I::Item: Model,

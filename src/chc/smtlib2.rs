@@ -10,7 +10,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rustc_index::IndexVec;
 
-use crate::chc::{self, candidate_atoms::forall_preds_of, format_context::FormatContext};
+use crate::chc::{
+    self,
+    format_context::{self, FormatContext, UnknownNames},
+};
 
 /// An integer constant. SMT-LIB2 has no negative numerals.
 struct IntConst<'a>(&'a num_bigint::BigInt);
@@ -332,6 +335,7 @@ impl<'ctx, 'a> std::fmt::Display for Atom<'ctx, 'a> {
                     .unwrap();
                 format!("(_ is {})", self.ctx.datatype_ctor(&sort, ctor))
             }
+            chc::Pred::Var(p) => self.ctx.unknowns().name(*p).to_owned(),
             p => p.name().into_owned(),
         };
         if self.inner.args.is_empty() {
@@ -523,7 +527,7 @@ pub(crate) enum Comments {
 
 impl Comments {
     /// The level the current log configuration asks for. What `tracing::enabled!` answers on the
-    /// worker threads of [`chc::in_parallel`] varies between runs, so the level is decided once,
+    /// worker threads of [`chc::passes::in_parallel`] varies between runs, so the level is decided once,
     /// on the main thread, by [`chc::Config::from_env`], and passed to
     /// [`System::with_comments`].
     pub(crate) fn from_log_level() -> Self {
@@ -552,10 +556,11 @@ fn write_origin_entry(
     f: &mut std::fmt::Formatter<'_>,
     indent: usize,
     entry: &chc::debug::origin::Entry,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
-    write_comment(f, indent, entry.text())?;
+    write_comment(f, indent, unknowns.in_debug_text(entry.text()))?;
     for mapping in entry.mappings() {
-        write_comment(f, indent + 2, mapping)?;
+        write_comment(f, indent + 2, unknowns.in_debug_text(&mapping.to_string()))?;
     }
     Ok(())
 }
@@ -564,6 +569,7 @@ fn write_debug_info(
     f: &mut std::fmt::Formatter<'_>,
     debug_info: &chc::debug::DebugInfo,
     comments: Comments,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
     match comments {
         Comments::None => Ok(()),
@@ -572,13 +578,14 @@ fn write_debug_info(
             if line.is_empty() {
                 return Ok(());
             }
-            writeln!(f, ";{line}")
+            writeln!(f, ";{}", unknowns.in_debug_text(&line))
         }
         Comments::Full => {
             if debug_info.is_empty() {
                 return Ok(());
             }
-            writeln!(f, "{}", debug_info.display("; "))
+            let text = debug_info.display("; ").to_string();
+            writeln!(f, "{}", unknowns.in_debug_text(&text))
         }
     }
 }
@@ -586,22 +593,24 @@ fn write_debug_info(
 fn write_clause_origin(
     f: &mut std::fmt::Formatter<'_>,
     origin: &chc::debug::origin::ClauseOrigin,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
     if !origin.environment.is_empty() {
         write_comment(f, 0, "Γ")?;
         for entry in &origin.environment {
-            write_origin_entry(f, 2, entry)?;
+            write_origin_entry(f, 2, entry, unknowns)?;
         }
     }
     if !origin.body.is_empty() {
         write_comment(f, 0, "body:")?;
         for entry in &origin.body {
-            write_origin_entry(f, 2, entry)?;
+            write_origin_entry(f, 2, entry, unknowns)?;
         }
     }
-    write_comment(f, 0, format_args!("head: {}", origin.head.text()))?;
+    let head = format!("head: {}", origin.head.text());
+    write_comment(f, 0, unknowns.in_debug_text(&head))?;
     for mapping in origin.head.mappings() {
-        write_comment(f, 2, mapping)?;
+        write_comment(f, 2, unknowns.in_debug_text(&mapping.to_string()))?;
     }
     Ok(())
 }
@@ -1060,7 +1069,7 @@ impl<'ctx, 'a> std::fmt::Display for DepExistsPredVarDef<'ctx, 'a> {
         writeln!(
             f,
             "(declare-dep-exists-fun {} {} {} Bool)",
-            self.id,
+            self.ctx.unknowns().name(*self.id),
             List::closed(
                 self.dependencies
                     .iter()
@@ -1096,6 +1105,13 @@ pub struct System<'a> {
     ctx: FormatContext,
     inner: &'a chc::System,
     comments: Comments,
+    /// The clauses asserted, in order (see [`chc::passes::pruned_query`]).
+    emitted: Vec<chc::ClauseId>,
+    emitted_pred_vars: HashSet<chc::PredVarId>,
+    /// The unknowns declared ahead of the definitions, which apply them.
+    declared_early: Vec<chc::PredVarId>,
+    /// The other unknowns the clauses apply, declared after the definitions.
+    declared_late: Vec<chc::PredVarId>,
 }
 
 /// What each quantified variable `q$<n>` stands for: a binder of an annotation, with its source
@@ -1128,7 +1144,12 @@ impl<'a> std::fmt::Display for System<'a> {
             if !used_forall_sorts.contains(&forall_sort_def.idx) {
                 continue;
             }
-            write_debug_info(f, &forall_sort_def.debug_info, comments)?;
+            write_debug_info(
+                f,
+                &forall_sort_def.debug_info,
+                comments,
+                self.ctx.unknowns(),
+            )?;
             writeln!(f, "(declare-forall-sort {})\n", forall_sort_def.idx)?;
         }
         let used_forall_defaults = self.inner.used_forall_default_sorts();
@@ -1191,11 +1212,7 @@ impl<'a> std::fmt::Display for System<'a> {
         // The solver reads a `define-fun` against what precedes it, so the unknowns a
         // definition applies are declared ahead of the definitions.
         let dependencies = self.inner.compute_dependency();
-        let emitted = super::prune::emitted_clauses(self.inner);
-        let emitted_pred_vars =
-            super::prune::pred_vars_of(emitted.iter().map(|&id| &self.inner.clauses[id]));
-        let declared_early = self.inner.pred_vars_in_definitions();
-        for &p in &declared_early {
+        for &p in &self.declared_early {
             self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
         }
 
@@ -1212,26 +1229,27 @@ impl<'a> std::fmt::Display for System<'a> {
         }
 
         writeln!(f)?;
-        for p in self.inner.pred_vars.indices() {
-            if !declared_early.contains(&p) && emitted_pred_vars.contains(&p) {
-                self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
-            }
+        for &p in &self.declared_late {
+            self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
         }
-        for id in emitted {
+        for &id in &self.emitted {
             let clause = &self.inner.clauses[id];
             match comments {
                 Comments::None => {}
-                Comments::Origin => writeln!(f, "; {:?}{}", id, clause.debug_info.origin_line())?,
+                Comments::Origin => {
+                    let line = clause.debug_info.origin_line().to_string();
+                    writeln!(f, "; {:?}{}", id, self.ctx.unknowns().in_debug_text(&line))?
+                }
                 Comments::Full => {
                     writeln!(f, "; {:?}", id)?;
-                    write_debug_info(f, &clause.debug_info, comments)?;
-                    write_clause_origin(f, &clause.origin)?;
+                    write_debug_info(f, &clause.debug_info, comments, self.ctx.unknowns())?;
+                    write_clause_origin(f, &clause.origin, self.ctx.unknowns())?;
                 }
             }
             writeln!(f, "(assert {})\n", Clause::new(&self.ctx, clause))?;
         }
         for candidates in &self.inner.candidate_atoms {
-            if !emitted_pred_vars.contains(&candidates.pred) {
+            if !self.emitted_pred_vars.contains(&candidates.pred) {
                 continue;
             }
             self.fmt_candidate_atoms(f, candidates, &dependencies, comments)?;
@@ -1264,7 +1282,11 @@ impl<'a> System<'a> {
         comments: Comments,
     ) -> std::fmt::Result {
         let def = &self.inner.pred_vars[p];
-        write_debug_info(f, &def.debug_info, comments)?;
+        let name = self.ctx.unknowns().name(p);
+        if comments >= Comments::Origin {
+            writeln!(f, "; {name} = {}", format_context::crate_name(p))?;
+        }
+        write_debug_info(f, &def.debug_info, comments, self.ctx.unknowns())?;
         // To a dependency-aware solver a plain `declare-fun` means "every forall pred
         // declared before it", so an unknown whose computed set is empty is declared
         // with the explicit, empty list. Any other solver keeps the plain form for it.
@@ -1282,7 +1304,7 @@ impl<'a> System<'a> {
         writeln!(
             f,
             "(declare-fun {} {} Bool)\n",
-            p,
+            name,
             List::closed(def.sig.iter().map(|s| self.ctx.fmt_sort(s)))
         )
     }
@@ -1335,29 +1357,75 @@ impl<'a> System<'a> {
             writeln!(
                 f,
                 "; candidate atoms of {}, from contracts",
-                candidates.pred
+                self.ctx.unknowns().name(candidates.pred)
             )?;
         }
         writeln!(
             f,
             "(set-info :candidates ({} {} {}))\n",
-            candidates.pred,
+            self.ctx.unknowns().name(candidates.pred),
             params,
             List::closed(atoms),
         )
     }
 
-    pub fn new(inner: &'a chc::System, capabilities: chc::Capabilities) -> Self {
-        let ctx = FormatContext::from_system(inner, capabilities);
+    /// `inner` for a solver with `capabilities`, asserting the clauses `emitted`.
+    pub fn new(
+        inner: &'a chc::System,
+        capabilities: chc::Capabilities,
+        emitted: Vec<chc::ClauseId>,
+    ) -> Self {
+        let emitted_pred_vars =
+            chc::passes::pred_vars_of(emitted.iter().map(|&id| &inner.clauses[id]));
+        let declared_early = inner.pred_vars_in_definitions();
+        let declared_late: Vec<_> = inner
+            .pred_vars
+            .indices()
+            .filter(|p| !declared_early.contains(p) && emitted_pred_vars.contains(p))
+            .collect();
+        let unknowns = UnknownNames::in_declaration_order(
+            declared_early.iter().chain(&declared_late).copied(),
+        );
+        let ctx = FormatContext::from_system(inner, capabilities).with_unknowns(unknowns);
         Self {
             ctx,
             inner,
             comments: Comments::None,
+            emitted,
+            emitted_pred_vars,
+            declared_early,
+            declared_late,
         }
+    }
+
+    /// The names the query gives the system's unknowns, by which a solver's answer names them.
+    pub fn unknown_names(&self) -> &UnknownNames {
+        self.ctx.unknowns()
     }
 
     pub(crate) fn with_comments(mut self, comments: Comments) -> Self {
         self.comments = comments;
         self
     }
+}
+
+/// The forall predicates `formula` names, directly or through a user-defined predicate.
+fn forall_preds_of<'a>(
+    formula: &'a chc::Formula,
+    user_defined: &'a [chc::UserDefinedPredDef],
+) -> Vec<&'a chc::ForallPred> {
+    let mut preds = Vec::new();
+    for atom in formula.iter_atoms() {
+        preds.extend(atom.args.iter().flat_map(chc::Term::forall_fns));
+        match &atom.pred {
+            chc::Pred::ForallPred(p) => preds.push(p),
+            chc::Pred::UserDefined(sym) => {
+                for def in user_defined.iter().filter(|d| &d.symbol == sym) {
+                    preds.extend(def.dependencies.iter());
+                }
+            }
+            _ => {}
+        }
+    }
+    preds
 }

@@ -3,23 +3,26 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // `fail/logic_fn_seq_elem_facts_guard.rs` through the `:law` of an opaque declaration: it states
 // the facts of `g`'s value's elements under `x >= 0` too.
+use m::g;
+use thrust_macros::{ensures, logic};
 use thrust_models::model::{Seq, UInt};
 
 mod m {
+    use thrust_macros::logic;
     use super::{Seq, UInt};
-    #[thrust_macros::logic]
+    #[logic]
     #[thrust::opaque]
     pub fn g(s: Seq<UInt>, x: u64) -> Seq<UInt> {
         s.push(x)
     }
 }
 
-#[thrust_macros::logic]
+#[logic]
 fn h(x: u64) -> Seq<UInt> {
-    m::g(Seq::empty(), x - 1)
+    g(Seq::empty(), x - 1)
 }
 
-#[thrust_macros::ensures(h(x).len() >= 0)]
+#[ensures(h(x).len() >= 0)]
 fn use_h(x: u64) {}
 
 fn main() {}

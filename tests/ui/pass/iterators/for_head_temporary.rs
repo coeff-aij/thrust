@@ -4,6 +4,8 @@
 
 // The temporaries of an annotated `for` head live as long as the loop, as in rustc's lowering:
 // `make().iter()` borrows the vector `make` returns.
+use core::slice::Iter;
+use thrust_macros::{ensures, requires};
 use thrust_models::Ghost;
 fn make() -> Vec<i64> {
     let mut v = Vec::new();
@@ -11,12 +13,11 @@ fn make() -> Vec<i64> {
     v
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn f() {
     for x in make().iter() {
-        thrust_macros::invariant!(|iter: core::slice::Iter<'_, i64>, iter_old: Ghost<core::slice::Iter<'_, i64>>| true);
+        thrust_macros::invariant!(|iter: Iter<'_, i64>, iter_old: Ghost<Iter<'_, i64>>| true);
         let _ = x;
     }
 }

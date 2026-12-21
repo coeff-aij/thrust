@@ -13,6 +13,10 @@ Add a test as a pair of files sharing one name: `tests/ui/pass/<name>.rs` headed
 The `fail` file is the `pass` file with the verified property broken as narrowly as
 possible, so that the pair pins down both directions of the check.
 
+Format a new test's specifications with `cargo run -p thrust-spec-fmt -- <file>`: CI checks
+their layout, and `tests/ui.rs` denies three of the spec-style lints in every test (README,
+Specification style).
+
 Do not add tests merely to cover every changed code path or fixed bug. Add a test only
 when it protects behavior that could plausibly regress without an obviously incorrect
 code change. Similar implementations do not each need separate tests when one
@@ -37,6 +41,15 @@ change of their own.
 
 Fewer comments are better. A code comment means the code itself isn't self-explanatory
 and should be rewritten if possible.
+
+## Matches over `Term`, `Formula` and `Sort`
+
+A match whose job is to handle each node lists every variant, with no catch-all arm, so that a new
+variant needs a decision there: the one-level child primitives, visit walks, rewrites that rebuild a
+node, printers of a whole node, and the code that splits a sort into columns or declares the
+datatypes a sort needs. A match that asks about one or a few shapes, such as whether a node needs
+parentheses, ends in a catch-all whose default (`None`, `false`, unchanged, the generic branch) is
+evidently right.
 
 ## Panics on unsupported input
 
@@ -83,7 +96,8 @@ stays with the developer and is not delegated to the review:
     release pull request merges, so that `main` equals `develop`'s head after the merge. A fix or
     a rework comes back later as a new pull request into `develop`.
   - After the merge, `main` is tagged `release-<YYYY-MM-DD>.<n>` (`n` counts that day's releases from 1) and the run is recorded as the next
-    baseline. `main` is not run again for a comparison.
+    baseline. Only a merged release gets that number: a release pull request, its branch and the
+    run of a candidate are named by the `develop` commit they pin. `main` is not run again for a comparison.
 
 Without Docker (claude.ai/code), the CoAR runs go to the person who merges; say in the pull
 request which of them did not run.

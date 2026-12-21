@@ -11,6 +11,7 @@
 // The fail twin: the wrapped sum is claimed to be 2.
 #![feature(new_range_api)]
 
+use thrust_macros::{ensures, requires};
 #[path = "../../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -20,8 +21,8 @@ pub mod rustc_abi;
 #[path = "../../../../rustc_coroutine/thrust/mod.rs"]
 pub mod case_study;
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn add(a: u64, b: u64) {
     if a == u64::MAX && b == 2 {
         assert!(a.wrapping_add(b) == 2);

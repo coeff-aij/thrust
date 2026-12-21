@@ -3,8 +3,9 @@
 
 // Integer bitwise and shift operators in bodies, computed on bit-vectors of the operand width.
 
-#[thrust_macros::requires(i == 3)]
-#[thrust_macros::ensures(result == 7)]
+use thrust_macros::{ensures, requires};
+#[requires(i == 3)]
+#[ensures(result == 7)]
 fn ops(i: usize) -> u64 {
     let m: u64 = 1 << i;
     assert!(m == 8);

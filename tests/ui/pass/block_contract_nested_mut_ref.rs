@@ -8,14 +8,11 @@ fn main() {
     {
         let t = (&mut a, 0i64);
         let r = t.0;
-        thrust_macros::block_contract!(
-            |mut r: &mut i64| -> ()
-            requires(true),
-            ensures(!r == 5),
-            {
-                *r = 5;
-            }
-        );
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(!r == 5)]
+        thrust_macros::block_contract!(|mut r: &mut i64| -> () {
+            *r = 5;
+        });
     }
     assert!(a == 5);
 }

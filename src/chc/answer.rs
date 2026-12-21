@@ -21,7 +21,9 @@ pub struct Symbols {
 }
 
 impl Symbols {
-    /// The symbols of the query `system.smtlib2(capabilities)` writes.
+    /// The symbols of the query `system.smtlib2(capabilities)` writes, with its unknowns by the
+    /// system's names ([`PredVarId`]'s `Display`): an answer is read after
+    /// [`super::format_context::UnknownNames::in_system_names`] has renamed the query's.
     pub fn of(system: &System, capabilities: Capabilities) -> Self {
         let mut symbols = Symbols::new(
             system.declared_symbols(capabilities),

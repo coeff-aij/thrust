@@ -8,16 +8,14 @@ fn rand() -> i64 {
 }
 
 fn f(x: i64) -> i64 {
-    let y = thrust_macros::block_contract!( //~ ERROR: a path from `block_contract!` leaves the function before a `block_contract!` end marker
-        |x: i64| -> i64
-        ensures(result == x),
-        {
+    let y =
+        #[thrust_macros::ensures(result == x)]
+        thrust_macros::block_contract!(|x: i64| -> i64 {
             if x < 0 {
-                return 0;
+                return 0; //~ ERROR: a path of a `block_contract!` block returns from the function the block is written in
             }
             x
-        }
-    );
+        });
     y
 }
 

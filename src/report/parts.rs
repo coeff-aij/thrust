@@ -66,7 +66,7 @@ impl Part {
         tcx: TyCtxt<'_>,
         system: &chc::System,
         index: usize,
-        part: &chc::Part,
+        part: &chc::passes::Part,
         goals: Vec<String>,
     ) -> Self {
         Part {
@@ -218,17 +218,7 @@ fn lines(tcx: TyCtxt<'_>, span: Span) -> String {
 /// At most this many of the parts solved now are named.
 const SOLVED_SHOWN: usize = 5;
 
-/// What the parts of a split run are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Parts {
-    /// The classes of clauses that share an unknown (`THRUST_SPLIT`).
-    Classes,
-    /// The cone of each goal (`THRUST_SPLIT_GOALS`).
-    GoalCones,
-    /// The classes, with each goal of the functions marked `#[thrust::split_goals]` solved
-    /// apart in its cone.
-    GoalsApart,
-}
+pub use crate::chc::passes::Parts;
 
 /// The notes after the errors of the parts: how many were solved and which of them now, and the
 /// functions of a failing part whose clauses fall into more than one part, with why.
@@ -310,12 +300,12 @@ pub fn emit_notes(tcx: TyCtxt<'_>, parts: &[Part], kind: Parts) {
 pub fn emit_not_horn_note(
     tcx: TyCtxt<'_>,
     system: &chc::System,
-    why: chc::NotHorn,
+    why: chc::passes::NotHorn,
     asked_by: &str,
 ) {
     let instead = "the parts are the classes of clauses that share an unknown instead";
     let clause = match why {
-        chc::NotHorn::InLaw => {
+        chc::passes::NotHorn::InLaw => {
             tcx.dcx().note(format!(
                 "thrust: {asked_by}: an unknown is applied in a law, directly or through \
                  a predicate's definition, or raw SMT-LIB text names a definition that applies \
@@ -323,20 +313,20 @@ pub fn emit_not_horn_note(
             ));
             return;
         }
-        chc::NotHorn::RecursiveDefinition => {
+        chc::passes::NotHorn::RecursiveDefinition => {
             tcx.dcx().note(format!(
                 "thrust: {asked_by}: a predicate's definition that applies an unknown \
                  applies itself; {instead}"
             ));
             return;
         }
-        chc::NotHorn::Derived => {
+        chc::passes::NotHorn::Derived => {
             tcx.dcx().note(format!(
                 "thrust: {asked_by}: a derived predicate is an unknown; {instead}"
             ));
             return;
         }
-        chc::NotHorn::Clause(id) => id,
+        chc::passes::NotHorn::Clause(id) => id,
     };
     let message = format!(
         "thrust: {asked_by}: a constraint, with the predicates it applies read as \

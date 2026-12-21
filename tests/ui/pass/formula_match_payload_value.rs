@@ -5,8 +5,9 @@
 // A `match` of a non-Boolean type in an `ensures` is a value whose last arm reads a payload: it
 // is the fallback of the `ite`, taken where the earlier arm does not match, and its selector is
 // read only there.
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == match r {
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(result == match r {
     None => d,
     Some(x) => x + 1,
 })]

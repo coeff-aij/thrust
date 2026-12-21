@@ -1,12 +1,15 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=case_study::lemmas,split
-// The counting lemmas of thrust/lemmas.rs, which `layout()` (stage 7) and `univariant_biased` use
-// and the `layout.rs` root assumes. The code is the module tree under tests/rustc_coroutine/; this
-// file selects the lemmas and uses the permutation split as `layout()` does.
+//@rustc-env: THRUST_VERIFY_ONLY=split,case_study::index_lib::index_count::permutation_split,case_study::index_lib::index_count::absent,case_study::index_lib::index_count::count_below_zero,case_study::index_lib::index_count::count_below_succ,case_study::index_lib::index_count::distinct_all_at_most_once,case_study::index_lib::index_count::pigeonhole_count_below,case_study::index_lib::index_count::count_below_ge_total
+// The permutation split as `layout()` uses it (`split`), over the counting lemmas of
+// tests/lib/index_count.rs (`permutation_split` and the lemmas it calls), which `split` runs at its
+// instances and the root therefore checks too. The code is the module tree under
+// tests/rustc_coroutine/.
 #![feature(new_range_api)]
 
+use lemmas::{cnt_ge, distinct};
+use thrust_macros::{ensures, lemma, requires};
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -23,9 +26,9 @@ use rustc_index::IndexVec;
 use thrust_models::Ghost;
 
 // Of `n` distinct indices, at least `n - b` are at least `b`.
-#[thrust_macros::lemma]
-#[thrust_macros::requires(b <= n && lemmas::distinct::<u32>(s, n))]
-#[thrust_macros::ensures(lemmas::cnt_ge::<u32>(s, n, b) >= n - b)]
+#[lemma]
+#[requires(b <= n && distinct::<IndexVec<u32, u32>>(s, n))]
+#[ensures(cnt_ge::<IndexVec<u32, u32>>(s, n, b) >= n - b)]
 fn split(s: Ghost<IndexVec<u32, u32>>, n: usize, b: usize) {
     lemmas::permutation_split(s, n, b);
 }

@@ -1,7 +1,6 @@
 //@compile-flags: -C debug-assertions=off
-// An untyped parameter has no bound, so a blanket impl gives the extracted function a method the
-// inherent method of the same name shadows in place: the block would be verified as the call that
-// does not run (at run time `y == 1`).
+// A parameter without a type is refused: a type parameter without bounds would give the copy a
+// blanket impl's method that the inherent method of the same name shadows in place.
 trait K {
     fn k(&self) -> i64 {
         2
@@ -16,11 +15,9 @@ impl S {
 }
 fn main() {
     let s = S;
-    let y = thrust_macros::block_contract!(
-        |s| -> i64
-        requires(true),
-        ensures(result == 2),
-        { s.k() } //~ ERROR: the extracted function would call a different method
-    );
+    let y =
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == 2)]
+        thrust_macros::block_contract!(|s| -> i64 { s.k() }); //~ ERROR: a parameter has its variable's type written
     assert!(y == 2);
 }

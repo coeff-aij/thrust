@@ -11,6 +11,7 @@ use crate::analyze::selection::ItemPath;
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
+use crate::rty;
 use crate::rty::ClauseBuilderExt as _;
 
 /// An implementation of local crate analysis.
@@ -37,6 +38,8 @@ pub struct Analyzer<'tcx, 'ctx> {
 }
 
 const TRUSTED_ATTR: &str = "#[thrust::trusted]";
+const UNREACHABLE_ATTR: &str = "#[thrust::unreachable]";
+const DERIVED_DEBUG_FMT: &str = "a derived `Debug::fmt`, taken as #[thrust::unreachable]";
 const OUTSIDE_SELECTION: &str = "outside THRUST_VERIFY_ONLY, its written contract assumed";
 
 /// What is done with the body of a closure in a function whose body is not analyzed, which
@@ -45,7 +48,6 @@ fn enclosed(enclosing: Option<analyze::BodyCheck>) -> analyze::BodyCheck {
     use analyze::BodyCheck;
     match enclosing {
         Some(BodyCheck::Trusted(_)) => BodyCheck::Trusted("in a trusted function"),
-        Some(BodyCheck::Ignored(_)) => BodyCheck::Ignored("in an ignored function"),
         Some(BodyCheck::Unselected(_)) => {
             BodyCheck::Unselected("in a function outside THRUST_VERIFY_ONLY")
         }
@@ -90,14 +92,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // Prioritize trait method specs so that they are always available when refining trait impl
         // functions; see the partialeq_impl.rs case.
         let mut keys = self.tcx.mir_keys(()).clone();
-        // Refinement order decides how predicate variables are numbered, so collect these
-        // in the order `mir_keys` yields them rather than in a hash order.
+        // Refinement order decides the order of the unknowns and the forall sorts, so these are
+        // collected, and the keys left, in the order `mir_keys` yields them: a swap removal would
+        // move the last item, from the injected `std.rs`, into each hole.
         let mut trait_method_spec_keys = Vec::new();
         let mut impl_methods_with_own_contract = Vec::new();
         let mut local_spec_targets = Vec::new();
         for local_def_id in self.tcx.mir_keys(()) {
             if !self.tcx.def_kind(*local_def_id).is_fn_like() {
-                keys.swap_remove(local_def_id);
+                keys.shift_remove(local_def_id);
                 continue;
             }
             self.ctx.collect_lemma_variant(*local_def_id);
@@ -105,20 +108,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             if analyzer.is_annotated_as_extern_spec_fn() {
                 let target_def_id = analyzer.extern_spec_fn_target_def_id();
                 if let Some(local_target_def_id) = target_def_id.as_local() {
-                    keys.swap_remove(&local_target_def_id);
-                    if self.tcx.def_kind(self.tcx.parent(target_def_id))
-                        == (rustc_hir::def::DefKind::Impl { of_trait: true })
-                    {
+                    if analyze::is_annotated_as_unreachable(self.tcx, target_def_id) {
+                        self.tcx.dcx().span_fatal(
+                            self.tcx.def_span(local_target_def_id),
+                            analyze::local_def::UNREACHABLE_WITH_CONTRACT_ERROR,
+                        );
+                    }
+                    keys.shift_remove(&local_target_def_id);
+                    if analyze::is_trait_impl_method(self.tcx, target_def_id) {
                         impl_methods_with_own_contract.push(target_def_id);
                     }
                     local_spec_targets.push(local_target_def_id);
                     // The spec is the target's contract; a trusted target's body is not
                     // checked against it.
-                    if analyze::annot::has_thrust_attr(
-                        self.tcx,
-                        target_def_id,
-                        &analyze::annot::trusted_path(),
-                    ) {
+                    if analyze::is_trusted(self.tcx, target_def_id) {
                         self.skip_analysis.insert(local_target_def_id);
                         self.trusted.insert(local_target_def_id);
                         self.body_checks.record(
@@ -134,36 +137,34 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     rustc_hir::def::DefKind::AssocFn
                 ) {
                     trait_method_spec_keys.push(*local_def_id);
-                    keys.swap_remove(local_def_id);
+                    keys.shift_remove(local_def_id);
                 }
             }
             if analyzer.is_crate_destructor() {
                 check_destructor_annotations(self.tcx, &analyzer, *local_def_id);
             }
-            if analyzer.is_annotated_as_ignored() && analyzer.has_contract_annotation() {
-                self.tcx.dcx().span_err(
-                    self.tcx.def_span(*local_def_id),
-                    "`#[thrust::ignored]` cannot have a contract: an ignored function is invisible \
-                     to Thrust and must not run; to trust a contract without checking the body, \
-                     write `#[thrust::trusted]`",
-                );
-            }
-            let ignored = if analyzer.is_annotated_as_ignored() {
-                Some("#[thrust::ignored]")
-            } else if analyzer.is_ignored_derive() {
-                Some("a derived method")
-            } else {
-                None
-            };
-            if let Some(reason) = ignored {
-                self.skip_analysis.insert(*local_def_id);
-                self.body_checks
-                    .record(*local_def_id, analyze::BodyCheck::Ignored(reason));
-                keys.swap_remove(local_def_id);
+            // An unreachable method of a trait impl has its own contract, as one written under
+            // `thrust_macros::context`.
+            if analyzer.is_taken_as_unreachable()
+                && analyze::is_trait_impl_method(self.tcx, local_def_id.to_def_id())
+            {
+                impl_methods_with_own_contract.push(local_def_id.to_def_id());
             }
             let is_predicate = analyzer.is_annotated_as_predicate();
             let is_formula_fn = analyzer.is_annotated_as_formula_fn();
-            if is_predicate || is_formula_fn {
+            let is_model_operation = analyze::annot::has_thrust_attr(
+                self.tcx,
+                local_def_id.to_def_id(),
+                &analyze::annot::model_operation_path(),
+            );
+            if is_model_operation && analyze::std_injected() && !analyzer.is_injected_std() {
+                self.tcx.dcx().span_err(
+                    self.tcx.def_span(*local_def_id),
+                    "`#[thrust::def::model_operation]` marks an operation on models of Thrust's \
+                     `std.rs`, which is injected; a function of the crate cannot be one",
+                );
+            }
+            if is_predicate || is_formula_fn || is_model_operation {
                 if is_formula_fn {
                     self.ctx.register_formula_fn(*local_def_id);
                 }
@@ -175,7 +176,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.skip_analysis.insert(*local_def_id);
                 self.body_checks
                     .record(*local_def_id, analyze::BodyCheck::Specification);
-                keys.swap_remove(local_def_id);
+                keys.shift_remove(local_def_id);
             }
         }
         for def_id in impl_methods_with_own_contract {
@@ -278,8 +279,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let outside_selection = self.is_outside_selection(local_def_id);
         let per_instance_requested = self.ctx.per_instance_generics();
         let mut analyzer = self.ctx.local_def_analyzer(local_def_id);
-        // A function a `block_contract!` block is extracted into has one call, its region: its
-        // untyped and block-declared generic parameters stand for the types the outer variables
+        // A function a `block_contract!` block is copied into has one call, at the block: its
+        // block-declared generic parameters stand for the closure types the outer variables
         // have, so it is analyzed at that instance and never over its type parameters.
         let is_extracted_block =
             analyze::selection::is_extracted_block(self.tcx, analyzer.owner_fn_id);
@@ -294,15 +295,34 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let is_checked = analyzer.is_fully_annotated()
                 || (is_law_impl
                     && (analyzer.is_injected_std() || !analyzer.expected_ty().has_pred_var()));
-            assert!(
-                is_checked,
-                "`#[thrust::trusted]` needs both `requires` and `ensures` (or `#[thrust::callable]`), or the contract of the trait law it defines, on `{}`",
-                self.tcx.def_path_str(local_def_id)
-            );
+            if !is_checked {
+                self.tcx
+                    .dcx()
+                    .struct_span_fatal(
+                        self.tcx.def_span(local_def_id),
+                        format!(
+                            "`#[thrust::trusted]` needs both `requires` and `ensures` (or `#[thrust::callable]`), or the contract of the trait law it defines, on `{}`",
+                            self.tcx.def_path_str(local_def_id)
+                        ),
+                    )
+                    .with_help(
+                        "a trusted body is not analyzed, so its contract is taken as given: \
+                         add `#[thrust_macros::requires(..)]` and `#[thrust_macros::ensures(..)]`, \
+                         or `#[thrust::callable]` for `requires(true)` and `ensures(true)`",
+                    )
+                    .emit();
+            }
             self.skip_analysis.insert(local_def_id);
             self.trusted.insert(local_def_id);
+            let reason = if analyzer.is_annotated_as_unreachable() {
+                UNREACHABLE_ATTR
+            } else if analyzer.is_taken_as_unreachable() {
+                DERIVED_DEBUG_FMT
+            } else {
+                TRUSTED_ATTR
+            };
             self.body_checks
-                .record(local_def_id, analyze::BodyCheck::Trusted(TRUSTED_ATTR));
+                .record(local_def_id, analyze::BodyCheck::Trusted(reason));
         }
 
         let is_injected_std = analyzer.is_injected_std();
@@ -436,8 +456,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // root), and a call would take the contract with nothing checking the body against it.
             if trusted_derive {
                 let expected = analyzer.expected_ty();
-                self.ctx
-                    .register_generic_def(owner_fn_id, local_def_id, Some(expected));
+                self.ctx.register_generic_def(
+                    owner_fn_id,
+                    local_def_id,
+                    None,
+                    Some(expected),
+                    false,
+                );
             } else if owner_fn_id.as_local().is_none_or(|def_id| {
                 self.skip_analysis.contains(&def_id) || !self.tcx.is_mir_available(def_id)
             }) {
@@ -471,9 +496,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 // also verified once over the type parameters, as in any other crate, so that a
                 // generic function no call reaches is still checked against it.
                 let too = per_instance_too && !analyzer.is_crate_destructor();
-                let expected = expected.unwrap_or_else(|| analyzer.expected_ty());
-                self.ctx
-                    .register_generic_def(owner_fn_id, local_def_id, Some(expected));
+                // An extern spec's contract is the target's, stated over the target's parameters.
+                let expected =
+                    expected.unwrap_or_else(|| analyzer.read_at_target_params().expected_ty());
+                self.ctx.register_generic_def(
+                    owner_fn_id,
+                    local_def_id,
+                    owner_fn_id_args,
+                    Some(expected),
+                    targets_ghost_consts,
+                );
                 if too {
                     self.ctx.analyze_per_instance_too(owner_fn_id);
                 }
@@ -1165,13 +1197,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         self.analyze_local_defs();
         self.fix_entered_preconditions();
+        // The compatibility mode with Creusot, Verus and Prusti, which check every function.
+        if std::env::var_os("THRUST_CHECK_UNCALLED_FNS").is_some() {
+            self.fix_unnamed_fn_preconditions();
+        }
         self.check_instance_laws();
         self.ctx.emit_pending_pred_instances();
         self.ctx.emit_pending_laws();
         self.ctx.emit_fn_mut_instance_obligations();
         self.ctx.check_reused_instances();
         self.ctx.check_derived_predicates();
-        self.check_ignored_not_run();
         self.check_invariants_not_assumed_unanalyzed();
         self.assert_callable_entry();
     }
@@ -1357,15 +1392,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// Checks that no function Thrust verifies can run an ignored one
-    /// ([`analyze::Analyzer::stop_ignored_reached`]): the roots are the fn-like defs whose bodies
-    /// are analyzed, monomorphic ones as instances and generic ones through their instances.
-    fn check_ignored_not_run(&self) {
-        let (roots, generic) = self.walk_roots();
-        self.ctx
-            .stop_ignored_reached(roots, generic, |def_id| self.crate_mode(def_id));
-    }
-
     /// Checks that no code Thrust does not analyze runs crate code that relies on a type's
     /// invariant ([`analyze::Analyzer::stop_invariant_assumed_unanalyzed`]).
     fn check_invariants_not_assumed_unanalyzed(&mut self) {
@@ -1413,7 +1439,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .requires_monomorphization(self.tcx)
             });
         // A trusted function and the entry function are roots too: a trusted body may run
-        // verified code, which may not run an ignored function, though no verified caller exists.
+        // verified code, though no verified caller exists.
         let trusted = self
             .trusted
             .iter()
@@ -1436,21 +1462,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         (roots, instances(trusted.collect()), generic)
     }
 
-    /// The mode of a crate function on the ignored walk ([`analyze::Mode`]).
-    fn crate_mode(&self, def_id: rustc_span::def_id::DefId) -> Option<analyze::Mode> {
-        let local = def_id.as_local()?;
+    /// Whether `def_id` is a crate function whose instances are verified code on the walks over
+    /// what the crate can run: not trusted, and analyzed or a derived method, which is not trusted
+    /// by the user since it relies on the fields' impls.
+    fn is_verified_code(&self, def_id: rustc_span::def_id::DefId) -> bool {
+        let Some(local) = def_id.as_local() else {
+            return false;
+        };
         if self.trusted.contains(&local) {
-            return Some(analyze::Mode::Trusted);
+            return false;
         }
-        // A derived impl is not trusted by the user: its methods rely on the fields' impls.
         let derived = self
             .tcx
             .impl_of_assoc(def_id)
             .is_some_and(|impl_did| self.tcx.is_automatically_derived(impl_did));
-        if derived {
-            return Some(analyze::Mode::Verified);
-        }
-        self.is_analyzed(def_id).then_some(analyze::Mode::Verified)
+        derived || self.is_analyzed(def_id)
     }
 
     /// Whether `def_id` is a fn-like def of the crate whose body Thrust analyzes.
@@ -1495,8 +1521,29 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             tracing::debug!(%callee, %from, "entered from code Thrust does not analyze");
             let receiver = through_vtable
                 .then(|| self.ctx.receiver_invariant(*callee))
-                .flatten();
-            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, receiver);
+                .flatten()
+                .map(|receiver| {
+                    let receiver_idx = rty::FunctionParamIdx::from_usize(0);
+                    (receiver_idx, receiver.map_free_var(|var| match var {}))
+                });
+            let assumed: Vec<_> = receiver.into_iter().collect();
+            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, &assumed);
+            self.ctx.extend_clauses(clauses);
+        }
+    }
+
+    /// Fixes the precondition of each function that no other code of the crate names
+    /// ([`Self::unnamed_entries`]): it is checked for every argument of which its parameters'
+    /// type invariants hold, as a written `requires(true)` or `#[thrust::callable]` has it.
+    fn fix_unnamed_fn_preconditions(&mut self) {
+        for def_id in self.unnamed_entries() {
+            let instance = mir_ty::Instance::mono(self.tcx, def_id);
+            let Some(fn_ty) = self.ctx.entered_inferred_fn_ty(instance) else {
+                continue;
+            };
+            tracing::debug!(%instance, "named by no other code of the crate");
+            let invariants = self.ctx.required_type_invariants(def_id.expect_local());
+            let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, &invariants);
             self.ctx.extend_clauses(clauses);
         }
     }
@@ -1567,11 +1614,87 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // calls cover, as a generic one is; it is a root only for the paths no analyzed call
         // leads into.
         let (roots, trusted_roots, generic) = self.walk_roots_with_trusted_apart();
-        let roots = self.ctx.walk_roots(roots, generic, |def_id| {
-            self.crate_mode(def_id) == Some(analyze::Mode::Verified)
-        });
+        let roots = self
+            .ctx
+            .walk_roots(roots, generic, |def_id| self.is_verified_code(def_id));
         self.ctx
             .unanalyzed_entries(roots, trusted_roots, |def_id| self.is_analyzed(def_id))
+    }
+
+    /// The crate functions that no other code of the crate names and whose precondition is
+    /// inferred, checked as entries ([`Self::fix_unnamed_fn_preconditions`]) when
+    /// `THRUST_CHECK_UNCALLED_FNS` is set: Creusot, Verus and Prusti check every function, one
+    /// without a `requires` for every argument, and the precondition of such a function would
+    /// otherwise be derived by no clause, its body left unchecked. Only a plain function or an inherent method without type or const parameters,
+    /// its own or its impl's, is one. A closure is not fixed (the module documentation of
+    /// [`analyze::unanalyzed_entry`]). A generic function is left out as a limit of scope, not
+    /// of the scan, which sees its calls: the entry is built at the function's one instance
+    /// (`Instance::mono`), which a generic function has not, and in a crate with an `Invariant`
+    /// impl generic bodies are analyzed per instance only, while Creusot, Prusti and Verus check
+    /// it once over its type parameters. A trait method or a trait impl's method is left out: a
+    /// call resolved to it through the trait does not name it. The entry function is required of
+    /// every argument already ([`Self::assert_callable_entry`]). A function outside
+    /// `THRUST_VERIFY_ONLY`, one Thrust does not analyze, and a lemma variant's wrapper, which
+    /// carries a specification, are not entries.
+    fn unnamed_entries(&self) -> Vec<rustc_span::def_id::DefId> {
+        let mentioned = self.fns_mentioned_by_others();
+        let entry_fn = self.tcx.entry_fn(()).map(|(def_id, _)| def_id);
+        let wrapper_path = analyze::annot::lemma_variant_wrapper_path();
+        self.tcx
+            .mir_keys(())
+            .iter()
+            .copied()
+            .filter(|local| !self.is_outside_selection(*local))
+            .map(LocalDefId::to_def_id)
+            .filter(|def_id| {
+                self.is_analyzed(*def_id)
+                    && !self.tcx.is_closure_like(*def_id)
+                    && Some(*def_id) != entry_fn
+                    && !mentioned.contains(def_id)
+                    && !self.is_trait_or_trait_impl_method(*def_id)
+                    && !self
+                        .tcx
+                        .generics_of(*def_id)
+                        .requires_monomorphization(self.tcx)
+                    && !analyze::annot::has_thrust_attr(self.tcx, *def_id, &wrapper_path)
+            })
+            .collect()
+    }
+
+    /// Whether `def_id` is a trait's method or a method of a trait impl.
+    fn is_trait_or_trait_impl_method(&self, def_id: rustc_span::def_id::DefId) -> bool {
+        self.tcx.trait_of_assoc(def_id).is_some()
+            || self
+                .tcx
+                .impl_of_assoc(def_id)
+                .is_some_and(|impl_did| self.tcx.trait_id_of_impl(impl_did).is_some())
+    }
+
+    /// The crate functions whose function item the MIR of another function, closure, constant or
+    /// static of the crate names: called, reified into a function pointer, or passed as a value.
+    /// A function's own body and its closures do not count, so a function that only calls itself
+    /// is named by no other code.
+    fn fns_mentioned_by_others(&self) -> HashSet<rustc_span::def_id::DefId> {
+        use rustc_middle::mir::visit::Visitor as _;
+        let mut mentioned = HashSet::new();
+        for &local in self.tcx.mir_keys(()) {
+            let def_id = local.to_def_id();
+            let body = if self.tcx.def_kind(def_id).is_fn_like() {
+                if !self.tcx.is_mir_available(def_id) {
+                    continue;
+                }
+                self.tcx.optimized_mir(def_id)
+            } else if self.tcx.hir_body_const_context(local).is_some() {
+                self.tcx.mir_for_ctfe(def_id)
+            } else {
+                continue;
+            };
+            let mut named = NamedFnItems::default();
+            named.visit_body(body);
+            let root = self.tcx.typeck_root_def_id(def_id);
+            mentioned.extend(named.0.into_iter().filter(|callee| *callee != root));
+        }
+        mentioned
     }
 
     /// Records every `#[thrust::law]` function declared in a local trait.
@@ -1626,21 +1749,21 @@ pub(super) fn defined_by_parent_impl(
 
 /// A `Drop::drop` of the crate is verified once under `requires(true)` and its postcondition
 /// inferred (D57): Rust runs it wherever a value is dropped, also in code Thrust does not
-/// analyze. So it takes no written contract, and is neither trusted nor ignored.
+/// analyze. So it takes no written contract, and is not trusted.
 fn check_destructor_annotations<'tcx>(
     tcx: TyCtxt<'tcx>,
     analyzer: &analyze::local_def::Analyzer<'tcx, '_>,
     local_def_id: LocalDefId,
 ) {
     let span = tcx.def_span(local_def_id);
-    if analyzer.has_contract_annotation() {
+    if analyzer.has_contract_annotation() && !analyzer.is_annotated_as_unreachable() {
         tcx.dcx().span_err(span, DESTRUCTOR_CONTRACT_ERROR);
     }
-    if analyzer.is_annotated_as_trusted() || analyzer.is_annotated_as_ignored() {
+    if analyzer.is_annotated_as_trusted() {
         tcx.dcx().span_err(
             span,
-            "a `Drop::drop` cannot be `#[thrust::trusted]` or `#[thrust::ignored]`: Rust runs \
-             it wherever a value is dropped, so Thrust verifies it",
+            "a `Drop::drop` cannot be `#[thrust::trusted]` or `#[thrust::unreachable]`: Rust \
+             runs it wherever a value is dropped, so Thrust verifies it",
         );
     }
 }
@@ -1668,7 +1791,9 @@ fn has_type_or_const_args(args: mir_ty::GenericArgsRef<'_>) -> bool {
 /// arguments (a trait method, an impl of one, a closure; for a function that takes them, a fixed
 /// const argument is a premise of the contract instead), or bounds an associated type the target
 /// leaves free (`R: IntoSliceIdx<I, [T], Output = usize>` where the target has `R:
-/// IntoSliceIdx<I, [T]>`). The spec `requires`/`ensures` generate for a function repeats its
+/// IntoSliceIdx<I, [T]>`), or passes its tail call's arguments in a way that does not bind to the
+/// target's own parameters (a spec parameter repeated, `f::<T, T>`: its contract holds for `A = B`
+/// only). The spec `requires`/`ensures` generate for a function repeats its
 /// bounds, so it covers all of it.
 fn is_narrower_local_spec<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -1693,6 +1818,18 @@ fn is_narrower_local_spec<'tcx>(
     if fixes_an_arg {
         return true;
     }
+    let identity = mir_ty::GenericArgs::identity_for_item(tcx, target);
+    if analyze::extern_spec::bind_spec_args_of_target(
+        tcx,
+        local_def_id,
+        target_args,
+        identity,
+        target_takes_ghost_consts,
+    )
+    .is_none()
+    {
+        return true;
+    }
     let target_projections: Vec<_> = tcx
         .predicates_of(target)
         .instantiate(tcx, target_args)
@@ -1706,4 +1843,31 @@ fn is_narrower_local_spec<'tcx>(
         .iter()
         .filter(|(clause, _)| clause.as_projection_clause().is_some())
         .any(|(clause, _)| !target_projections.contains(&tcx.erase_regions(*clause)))
+}
+
+/// The local function items a MIR body names, in the types of its locals and of its constants.
+#[derive(Default)]
+struct NamedFnItems(HashSet<rustc_span::def_id::DefId>);
+
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for NamedFnItems {
+    fn visit_ty(&mut self, ty: mir_ty::Ty<'tcx>, _: rustc_middle::mir::visit::TyContext) {
+        for arg in ty.walk() {
+            if let Some(mir_ty::FnDef(def_id, _)) = arg.as_type().map(|ty| *ty.kind()) {
+                if def_id.is_local() {
+                    self.0.insert(def_id);
+                }
+            }
+        }
+    }
+
+    fn visit_const_operand(
+        &mut self,
+        constant: &rustc_middle::mir::ConstOperand<'tcx>,
+        location: rustc_middle::mir::Location,
+    ) {
+        self.visit_ty(
+            constant.const_.ty(),
+            rustc_middle::mir::visit::TyContext::Location(location),
+        );
+    }
 }

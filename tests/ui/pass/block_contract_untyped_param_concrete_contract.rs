@@ -5,17 +5,13 @@
 // verified at that closure type and its `ensures` may rely on the closure's own contract.
 fn main() {
     let n = 5i64;
-    let f = thrust_macros::closure!(
-        requires(true),
-        ensures(result == x + 1),
-        |x: i64| -> i64 { x + 1 },
-    );
-    let y = thrust_macros::block_contract!(
-        <F: Fn(i64) -> i64>
-        |n: i64, f: F| -> i64
-        requires(n == 5),
-        ensures(result == 6),
-        { f(n) }
-    );
+    let f =
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == x + 1)]
+        |x: i64| -> i64 { x + 1 };
+    let y =
+        #[thrust_macros::requires(n == 5)]
+        #[thrust_macros::ensures(result == 6)]
+        thrust_macros::block_contract!(<F: Fn(i64) -> i64> |n: i64, f: F| -> i64 { f(n) });
     assert!(y == 6);
 }

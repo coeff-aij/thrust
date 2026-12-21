@@ -6,14 +6,11 @@ fn main() {
     let mut a = 1i64;
     let mut y = 0i64;
     let p = (&mut a, 0i64);
-    thrust_macros::block_contract!(
-        |mut y: i64| -> ()
-        requires(y == 0),
-        ensures(y == 1),
-        {
-            y += 1;
-        }
-    );
+    #[thrust_macros::requires(y == 0)]
+    #[thrust_macros::ensures(y == 1)]
+    thrust_macros::block_contract!(|mut y: i64| -> () {
+        y += 1;
+    });
     *p.0 = 2;
     assert!(y == 1 && a == 1);
 }

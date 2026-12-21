@@ -1,13 +1,14 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::{exists, model::Mut};
 
 // A closure that mutates a capture receives its upvars behind a `Mut`. The precondition names
 // their current value, so `pre!` takes the closure by value; the postcondition still relates the
 // two states, and a by-value receiver cannot name the final one, so it is bound existentially.
-#[thrust_macros::requires(thrust_macros::pre!(f()))]
-#[thrust_macros::ensures(exists(|g| thrust_macros::post!(Mut::new(f, g)(), result)))]
+#[requires(thrust_macros::pre!(f()))]
+#[ensures(exists(|g| thrust_macros::post!(Mut::new(f, g)(), result)))]
 fn call<F: FnMut() -> i64>(mut f: F) -> i64 {
     f()
 }

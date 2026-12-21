@@ -5,14 +5,14 @@
 // Over two `TrustedRandomAccess` iterators, `Zip::next` answers `None` once the shorter one is
 // out, without taking an item from the longer one: the closure, which never returns on 2, is not
 // run.
-#[thrust_macros::requires((*a).len() == 1 && (*a)[0] == 2 && (*b).len() == 0)]
-#[thrust_macros::ensures(true)]
+use thrust_macros::{ensures, requires};
+#[requires((*a).len() == 1 && (*a)[0] == 2 && (*b).len() == 0)]
+#[ensures(true)]
 fn first(a: &[u64], b: &[u64]) {
-    let f = thrust_macros::closure!(
-        requires(true),
-        ensures(*w != 2),
-        |w: &u64| -> u64 { if *w == 2 { loop {} } *w },
-    );
+    let f =
+        #[requires(true)]
+        #[ensures(*w != 2)]
+        |w: &u64| -> u64 { if *w == 2 { loop {} } *w };
     let mut z = std::iter::zip(a.iter().map(f), b.iter());
     let r = z.next();
     assert!(r.is_none());
