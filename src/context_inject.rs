@@ -17,7 +17,9 @@
 //!   clause attributes counts as a `closure!`).
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
-//! `Model` bounds to it.
+//! `Model` bounds to it. A nested `fn` is reached only through the function around it, whose
+//! attribute the expander applies to the nested items as well, so a `for` loop in a nested `fn`
+//! gives the attribute to the outermost function.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -463,6 +465,18 @@ mod tests {
         ));
         assert!(gets_context(
             "impl S { fn m(&self) { let f = #[ensures(true)] |x: &Self| 0; } }"
+        ));
+    }
+
+    #[test]
+    fn for_loop_in_a_nested_fn_gives_the_context_to_the_outermost_function() {
+        // The injection sees only top-level items, and the expander applies the attribute to the
+        // items nested in the function, so a nested `fn` can be annotated only through it.
+        assert!(gets_context(
+            "fn g(n: i64) { fn h(n: i64) { for _ in 0..n {} } h(n); }"
+        ));
+        assert!(gets_context(
+            "fn g(n: i64) { let f = || { for _ in 0..n {} }; }"
         ));
     }
 
