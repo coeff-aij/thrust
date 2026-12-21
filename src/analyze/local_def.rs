@@ -1954,9 +1954,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let formula_def_id = formula_def_id
                 .as_local()
                 .expect("invariant formula function must be local");
-            let header = Self::loop_header_of(&self.body, bb).unwrap_or_else(|| {
-                panic!("no enclosing loop header for invariant marker at {bb:?}")
-            });
+            let header = match Self::loop_header_of(&self.body, bb) {
+                Some(header) => header,
+                // A `for` loop whose body never reaches the loop head again (it always panics or
+                // returns) is no loop in the MIR: there is no head for the history to hold at.
+                None if marker == InvariantMarker::ForLoopHistory => continue,
+                None => panic!("no enclosing loop header for invariant marker at {bb:?}"),
+            };
             loop_invariants
                 .entry(header)
                 .or_default()

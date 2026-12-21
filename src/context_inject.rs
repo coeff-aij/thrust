@@ -8,8 +8,8 @@
 //! An item needs the attribute when
 //! - it is an `impl` or `trait` with a method carrying a specification attribute (the attribute
 //!   stamps the enclosing header on its methods), or with a method that needs it;
-//! - it is a function whose body has a `for` loop opening with `invariant!` or
-//!   `partial_invariant!`, a `block_contract!` (in a generic function or a method, or with an
+//! - it is a function whose body has a `for` loop (which the attribute desugars with the iterator's
+//!   history ghosts, annotated or not), a `block_contract!` (in a generic function or a method, or with an
 //!   attribute written on the call), or a specification macro whose tokens name a
 //!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`, or a
 //!   `closure!` in a function with such generics that leaves a type of its closure to inference,
@@ -17,7 +17,9 @@
 //!   clause attributes counts as a `closure!`).
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
-//! `Model` bounds to it.
+//! `Model` bounds to it. A nested `fn` is reached only through the function around it, whose
+//! attribute the expander applies to the nested items as well, so a `for` loop in a nested `fn`
+//! gives the attribute to the outermost function.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -400,13 +402,9 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
-        let opening = expr.body.stmts.first().and_then(|stmt| match stmt {
-            syn::Stmt::Macro(stmt) => Some(&stmt.mac),
-            _ => None,
-        });
-        if opening.is_some_and(|mac| has_role(&Self::macro_name(mac), Role::LoopInvariantMacro)) {
-            self.found = true;
-        }
+        // Every `for` loop needs the context: it keeps the iterator's history ghosts, as Creusot's
+        // desugaring does for a loop, whether or not the loop is annotated.
+        self.found = true;
         syn::visit::visit_expr_for_loop(self, expr);
     }
 }
@@ -468,6 +466,27 @@ mod tests {
         assert!(gets_context(
             "impl S { fn m(&self) { let f = #[ensures(true)] |x: &Self| 0; } }"
         ));
+    }
+
+    #[test]
+    fn for_loop_in_a_nested_fn_gives_the_context_to_the_outermost_function() {
+        // The injection sees only top-level items, and the expander applies the attribute to the
+        // items nested in the function, so a nested `fn` can be annotated only through it.
+        assert!(gets_context(
+            "fn g(n: i64) { fn h(n: i64) { for _ in 0..n {} } h(n); }"
+        ));
+        assert!(gets_context(
+            "fn g(n: i64) { let f = || { for _ in 0..n {} }; }"
+        ));
+    }
+
+    #[test]
+    fn for_loop_with_or_without_an_invariant() {
+        assert!(gets_context("fn g(n: i64) { for _ in 0..n {} }"));
+        assert!(gets_context(
+            "fn g(n: i64) { for _ in 0..n { thrust_macros::invariant!(|iter: i64| true); } }"
+        ));
+        assert!(!gets_context("fn g(n: i64) { let _ = n; }"));
     }
 
     #[test]
