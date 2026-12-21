@@ -6,7 +6,7 @@
 //! written in the program's own source are linted: a span from a macro's expansion or in the
 //! injected `std.rs` is skipped, as clippy's `nonminimal_bool` skips expansions.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rustc_errors::{Applicability, SuggestionStyle};
 use rustc_hir::def::{DefKind, Res};
@@ -16,7 +16,9 @@ use rustc_lint::{LateContext, LateLintPass, LintContext, LintStore};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{LocalDefId, LocalModDefId};
 use rustc_span::hygiene::{ExpnData, ExpnId, ExpnKind, MacroKind};
-use rustc_span::{FileName, InnerSpan, Span};
+use rustc_span::{BytePos, FileName, InnerSpan, Pos, Span};
+
+use thrust_spec_syntax::findings::{negated_implications, Implication};
 
 use crate::analyze::annot;
 
@@ -83,6 +85,18 @@ struct SpecStyle {
     formulas: HashMap<Vec<String>, Vec<(Span, LocalModDefId)>>,
     /// The sites of each module-qualified path, by module and path.
     paths: HashMap<(LocalModDefId, String), Vec<Span>>,
+    /// The specifications, each with the source it is written in.
+    specs: Vec<WrittenSpec>,
+}
+
+/// A specification item and the source text it stands for: the attribute or macro call that
+/// generated it, or the body of a predicate or logic function. The judgement of how it is written
+/// is made on that text by `thrust_spec_syntax::findings`; HIR only says what is a specification,
+/// where it stands in the lint levels and whether it is the program's own.
+struct WrittenSpec {
+    hir_id: HirId,
+    item: SpecItem,
+    sites: Vec<Span>,
 }
 
 rustc_session::impl_lint_pass!(SpecStyle => [
@@ -107,9 +121,9 @@ impl<'tcx> LateLintPass<'tcx> for SpecStyle {
         };
         let mut visitor = SpecVisitor {
             cx,
-            item,
             module: cx.tcx.parent_module_from_def_id(def_id),
             style: self,
+            written: None,
         };
         visitor.record_macro_paths(def_id);
         if let Some(generics) = cx.tcx.hir_get_generics(def_id) {
@@ -117,15 +131,92 @@ impl<'tcx> LateLintPass<'tcx> for SpecStyle {
         }
         visitor.visit_fn_decl(decl);
         visitor.visit_body(body);
+        // Where a `context` rewrote the specification (an `invariant!` in a method) no call site
+        // is written, and the source the body's expressions stand for is all there is.
+        let mut sites = annotation_call_sites(cx.tcx, def_id);
+        sites.extend(visitor.written);
+        sites.push(body.value.span);
+        let hir_id = cx.tcx.local_def_id_to_hir_id(def_id);
+        let sites = sites.into_iter().filter(|s| is_written(cx, *s)).collect();
+        self.specs.push(WrittenSpec {
+            hir_id,
+            item,
+            sites,
+        });
     }
 
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
+        self.report_negated_implications(cx);
         self.report_repeated_formulas(cx);
         self.report_qualified_paths(cx);
     }
 }
 
 impl SpecStyle {
+    /// The implications the specifications write as negated disjunctions. Each is found in the
+    /// source of the file it stands in and belongs to the specification whose source is the
+    /// narrowest that holds it (a `context` call site holds several), whose lint level applies.
+    fn report_negated_implications(&mut self, cx: &LateContext<'_>) {
+        let source_map = cx.sess().source_map();
+        let mut by_file: HashMap<BytePos, Vec<Implication>> = HashMap::new();
+        // Where each implication is, by file and bytes: the narrowest site that holds it.
+        let mut owned: BTreeMap<(BytePos, usize, usize), (u32, usize)> = BTreeMap::new();
+        for (index, spec) in self.specs.iter().enumerate() {
+            for site in &spec.sites {
+                let file = source_map.lookup_source_file(site.lo());
+                let implications = by_file.entry(file.start_pos).or_insert_with(|| {
+                    let src = file.src.as_deref().map_or("", String::as_str);
+                    negated_implications(src).unwrap_or_default()
+                });
+                let offset = |pos: BytePos| (pos - file.start_pos).to_usize();
+                let (lo, hi) = (offset(site.lo()), offset(site.hi()));
+                let width = (hi - lo) as u32;
+                for found in implications
+                    .iter()
+                    .filter(|i| lo <= i.replace.start && i.replace.end <= hi)
+                {
+                    let key = (file.start_pos, found.replace.start, found.replace.end);
+                    let narrower = owned.get(&key).is_none_or(|(w, _)| width < *w);
+                    if narrower {
+                        owned.insert(key, (width, index));
+                    }
+                }
+            }
+        }
+        for ((start_pos, lo, hi), (_, index)) in owned {
+            let found = by_file[&start_pos]
+                .iter()
+                .find(|i| i.replace == (lo..hi))
+                .expect("an owned implication was found in its file");
+            let span = Span::with_root_ctxt(
+                start_pos + BytePos::from_usize(lo),
+                start_pos + BytePos::from_usize(hi),
+            );
+            let spec = &self.specs[index];
+            let (suggestion, applicability) = match spec.item {
+                SpecItem::Formula => (found.formula(), Applicability::MachineApplicable),
+                SpecItem::ItemBody => (found.call(), Applicability::MaybeIncorrect),
+            };
+            cx.tcx
+                .node_span_lint(NEGATED_IMPLICATION, spec.hir_id, span, |diag| {
+                    diag.primary_message("a negated disjunct written as an implication");
+                    let help = match spec.item {
+                        SpecItem::Formula => format!("write `{suggestion}`"),
+                        SpecItem::ItemBody => format!(
+                            "a predicate or logic body cannot use `==>`; write `{suggestion}` with `thrust_models::implies`"
+                        ),
+                    };
+                    diag.span_suggestion_with_style(
+                        span,
+                        help,
+                        suggestion,
+                        applicability,
+                        SuggestionStyle::HideCodeInline,
+                    );
+                });
+        }
+    }
+
     fn report_repeated_formulas(&mut self, cx: &LateContext<'_>) {
         let mut groups: Vec<(usize, Vec<(Span, LocalModDefId)>)> =
             std::mem::take(&mut self.formulas)
@@ -221,11 +312,21 @@ impl SpecItem {
     }
 }
 
+/// Whether `span` is text the program's own source holds.
+fn is_written(cx: &LateContext<'_>, span: Span) -> bool {
+    if span.from_expansion() || span.is_empty() {
+        return false;
+    }
+    let file = cx.sess().source_map().lookup_source_file(span.lo());
+    !matches!(&file.name, FileName::Custom(name) if name == crate::INJECTED_STD_FILE_NAME)
+}
+
 struct SpecVisitor<'a, 'tcx> {
     cx: &'a LateContext<'tcx>,
-    item: SpecItem,
     module: LocalModDefId,
     style: &'a mut SpecStyle,
+    /// The smallest span that holds every expression of the body written in the source.
+    written: Option<Span>,
 }
 
 impl<'tcx> Visitor<'tcx> for SpecVisitor<'_, 'tcx> {
@@ -236,7 +337,9 @@ impl<'tcx> Visitor<'tcx> for SpecVisitor<'_, 'tcx> {
     }
 
     fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-        self.check_negated_implication(expr);
+        if self.written(expr.span) {
+            self.written = Some(self.written.map_or(expr.span, |w| w.to(expr.span)));
+        }
         self.check_bounds(expr);
         self.record_formula(expr);
         intravisit::walk_expr(self, expr);
@@ -251,11 +354,7 @@ impl<'tcx> Visitor<'tcx> for SpecVisitor<'_, 'tcx> {
 impl<'tcx> SpecVisitor<'_, 'tcx> {
     /// Whether `span` is text the program's own source holds.
     fn written(&self, span: Span) -> bool {
-        if span.from_expansion() || span.is_empty() {
-            return false;
-        }
-        let file = self.cx.sess().source_map().lookup_source_file(span.lo());
-        !matches!(&file.name, FileName::Custom(name) if name == crate::INJECTED_STD_FILE_NAME)
+        is_written(self.cx, span)
     }
 
     fn snippet(&self, span: Span) -> Option<String> {
@@ -360,175 +459,6 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
             // Any other parent (a statement, a block, an item) ends an operator chain.
             _ => None,
         }
-    }
-
-    /// `!a || b` and `!a || !b || c`: the longest prefix of negated disjuncts of a maximal `||`
-    /// chain, followed by at least one disjunct, is `a && b ==> c`.
-    fn check_negated_implication(&mut self, expr: &'tcx Expr<'tcx>) {
-        let Some(rewrite) = self.implication_rewrite(expr) else {
-            return;
-        };
-        self.cx.span_lint(NEGATED_IMPLICATION, rewrite.span, |diag| {
-            diag.primary_message("a negated disjunct written as an implication");
-            let help = match self.item {
-                SpecItem::Formula => format!("write `{}`", rewrite.suggestion),
-                SpecItem::ItemBody => format!(
-                    "a predicate or logic body cannot use `==>`; write `{}` with `thrust_models::implies`",
-                    rewrite.suggestion
-                ),
-            };
-            diag.span_suggestion_with_style(
-                rewrite.span,
-                help,
-                rewrite.suggestion,
-                rewrite.applicability,
-                SuggestionStyle::HideCodeInline,
-            );
-        });
-    }
-
-    /// Whether `expr` is a disjunction written in parentheses inside a disjunction that is
-    /// itself reported, whose suggestion covers it.
-    fn inside_reported_disjunction(&self, expr: &'tcx Expr<'tcx>) -> bool {
-        let mut outer = expr;
-        while let Some(parent) = self
-            .parent_expr(outer)
-            .filter(|p| is_binary(p, BinOpKind::Or))
-        {
-            let is_top = !self.inside_chain(parent, BinOpKind::Or);
-            if is_top && self.implication_rewrite(parent).is_some() {
-                return true;
-            }
-            outer = parent;
-        }
-        false
-    }
-
-    /// The implication that `expr` is written as a disjunction of, if it is one.
-    fn implication_rewrite(&self, expr: &'tcx Expr<'tcx>) -> Option<Rewrite> {
-        if !is_binary(expr, BinOpKind::Or)
-            || self.inside_chain(expr, BinOpKind::Or)
-            || self.inside_reported_disjunction(expr)
-        {
-            return None;
-        }
-        let disjuncts = self.flatten(expr, BinOpKind::Or);
-        let negated: Vec<&Expr<'_>> = disjuncts
-            .iter()
-            .map_while(|d| match d.kind {
-                ExprKind::Unary(UnOp::Not, inner) => Some(inner),
-                _ => None,
-            })
-            .take_while(|inner| self.negation_written(inner))
-            .collect();
-        if negated.is_empty() || negated.len() == disjuncts.len() {
-            return None;
-        }
-        let rest = &disjuncts[negated.len()..];
-        let lhs = negated
-            .iter()
-            .map(|e| self.conjunct_text(e))
-            .collect::<Option<Vec<_>>>()?;
-        let chain = self.chain_span(&disjuncts, "||")?;
-        let rhs = self.snippet(self.chain_span(rest, "||")?)?;
-        // Where the formula macro's parentheses stand for the chain's, the chain is written
-        // without parentheses of its own and is a whole formula.
-        let span = self.source_span(expr)?;
-        let whole = self.snippet(span)?;
-        let chain_text = self.snippet(chain)?;
-        let parenthesized = is_parenthesized(&whole);
-        let inside = if parenthesized {
-            &whole[1..whole.len() - 1]
-        } else {
-            &whole[..]
-        };
-        if inside.trim() != chain_text {
-            return None;
-        }
-        let (suggestion, applicability) = match self.item {
-            SpecItem::Formula => {
-                let implication = format!("{} ==> {rhs}", lhs.join(" && "));
-                let wrap = self.implication_needs_parens(expr, parenthesized);
-                (wrap_if(wrap, implication), Applicability::MachineApplicable)
-            }
-            // A call needs no parentheses around it, nor around an argument.
-            SpecItem::ItemBody => {
-                let premise = match &lhs[..] {
-                    [one] => unparenthesized(one),
-                    _ => lhs.join(" && "),
-                };
-                let call = format!("implies({premise}, {})", unparenthesized(&rhs));
-                (call, Applicability::MaybeIncorrect)
-            }
-        };
-        Some(Rewrite {
-            span,
-            suggestion,
-            applicability,
-        })
-    }
-
-    /// Whether `expr`, rewritten as an implication, needs parentheses where it stands. It needs
-    /// none as an argument of a call written in the source, a closure's or a block's value, or a
-    /// whole contract formula, which the contract macros join by `&&` in parentheses of their
-    /// own; `written_parens` says the author parenthesized the disjunction. The calls a formula
-    /// macro writes (`implies` for a `==>`) take operators' operands.
-    fn implication_needs_parens(&self, expr: &Expr<'_>, written_parens: bool) -> bool {
-        match self.cx.tcx.parent_hir_node(expr.hir_id) {
-            // The `&&` that joins the formulas of a contract has the span of the macro's
-            // parentheses, and so does a `&&` written as the whole formula; only the written one
-            // has `&&` written between its operands.
-            Node::Expr(parent) if parent.span.from_expansion() => match parent.kind {
-                ExprKind::Binary(op, l, r) if op.node == BinOpKind::And => {
-                    // Parentheses the author wrote stay in a `&&` chain whose operands are not
-                    // all written (an `old!` operand): without them `==>` would take the
-                    // whole chain before it as its premise.
-                    written_parens || self.chain_span(&[l, r], "&&").is_some()
-                }
-                // A call the author wrote keeps its callee's span, though the macro gives the
-                // call another; `implies` of a `==>` has no written callee.
-                ExprKind::Call(callee, args) if self.written(callee.span) => {
-                    !args.iter().any(|a| a.hir_id == expr.hir_id)
-                }
-                _ => true,
-            },
-            Node::Expr(parent) => match parent.kind {
-                ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args, _) => {
-                    !args.iter().any(|a| a.hir_id == expr.hir_id)
-                }
-                ExprKind::Closure(_) => false,
-                // Under any other operator or expression, keeping the parentheses is safe.
-                _ => true,
-            },
-            Node::Block(_) => false,
-            // A statement, a `let` or another node: parentheses are safe where unsure.
-            _ => true,
-        }
-    }
-
-    /// Whether the `!` whose operand is `inner` is written as `!` followed by `inner`'s text. A
-    /// formula macro's rewriting (`old!(x)`) can leave an operand a span that is not its text.
-    fn negation_written(&self, inner: &Expr<'_>) -> bool {
-        let Node::Expr(not) = self.cx.tcx.parent_hir_node(inner.hir_id) else {
-            return false;
-        };
-        let (Some(not_span), Some(inner_span)) = (self.source_span(not), self.source_span(inner))
-        else {
-            return false;
-        };
-        let bang = self.snippet(not_span.until(inner_span));
-        bang.is_some_and(|b| b.trim() == "!") && not_span.hi() == inner_span.hi()
-    }
-
-    /// The text of `expr` as a conjunct: its parentheses dropped where `&&` binds looser than
-    /// what they enclose.
-    fn conjunct_text(&self, expr: &Expr<'_>) -> Option<String> {
-        let text = self.snippet(expr.span)?;
-        let keep = is_binary(expr, BinOpKind::Or) || text.contains("==>");
-        if is_parenthesized(&text) && !keep {
-            return Some(text[1..text.len() - 1].trim().to_owned());
-        }
-        Some(text)
     }
 
     /// In a maximal `&&` chain, two adjacent comparisons that bound one operand, `lo <= x` and
@@ -665,42 +595,11 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     }
 
     /// Records the module-qualified paths of the annotation macros that generated the
-    /// specification `def_id`, such as `thrust_macros::requires`. They are gone from HIR; the
-    /// marker attribute the macro put on the item names its expansion, and the macros it was
-    /// expanded inside (the other attributes on the same item, a `context` around it, the
-    /// function an `invariant!` is written in) are the expansion's ancestors.
+    /// specification `def_id`, such as `thrust_macros::requires`.
     fn record_macro_paths(&mut self, def_id: LocalDefId) {
-        let tcx = self.cx.tcx;
-        let markers = [
-            annot::formula_fn_path(),
-            annot::predicate_path(),
-            annot::logic_path(),
-        ];
-        let spans: Vec<Span> = markers
-            .iter()
-            .flat_map(|path| tcx.get_attrs_by_path(def_id.to_def_id(), path))
-            .map(|attr| attr.span())
-            .collect();
-        for span in spans {
-            let mut expn = span.ctxt().outer_expn();
-            while expn != ExpnId::root() {
-                let data = expn.expn_data();
-                if self.is_thrust_annotation_macro(&data) {
-                    self.record_macro_path(data.call_site);
-                }
-                expn = data.parent;
-            }
+        for call_site in annotation_call_sites(self.cx.tcx, def_id) {
+            self.record_macro_path(call_site);
         }
-    }
-
-    /// Whether `data` is the expansion of an attribute or function-like macro of `thrust_macros`,
-    /// not of a macro the specification happens to be written inside (`#[tracing::instrument]`).
-    fn is_thrust_annotation_macro(&self, data: &ExpnData) -> bool {
-        let ExpnKind::Macro(MacroKind::Attr | MacroKind::Bang, _) = data.kind else {
-            return false;
-        };
-        data.macro_def_id
-            .is_some_and(|def_id| self.cx.tcx.crate_name(def_id.krate).as_str() == "thrust_macros")
     }
 
     /// Records the path of the macro invoked at `call_site` (`#[a::b(..)]`, `a::b!(..)`) where
@@ -769,19 +668,52 @@ impl<'tcx> SpecVisitor<'_, 'tcx> {
     }
 }
 
+/// Where the annotation macros that generated the specification `def_id` are invoked, innermost
+/// first. They are gone from HIR; the marker attribute the macro put on the item names its
+/// expansion, and the macros it was expanded inside (the other attributes on the same item, a
+/// `context` around it, the function an `invariant!` is written in) are the expansion's
+/// ancestors.
+fn annotation_call_sites(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Vec<Span> {
+    let markers = [
+        annot::formula_fn_path(),
+        annot::predicate_path(),
+        annot::logic_path(),
+    ];
+    let spans: Vec<Span> = markers
+        .iter()
+        .flat_map(|path| tcx.get_attrs_by_path(def_id.to_def_id(), path))
+        .map(|attr| attr.span())
+        .collect();
+    let mut sites = vec![];
+    for span in spans {
+        let mut expn = span.ctxt().outer_expn();
+        while expn != ExpnId::root() {
+            let data = expn.expn_data();
+            if is_thrust_annotation_macro(tcx, &data) {
+                sites.push(data.call_site);
+            }
+            expn = data.parent;
+        }
+    }
+    sites
+}
+
+/// Whether `data` is the expansion of an attribute or function-like macro of `thrust_macros`,
+/// not of a macro the specification happens to be written inside (`#[tracing::instrument]`).
+fn is_thrust_annotation_macro(tcx: TyCtxt<'_>, data: &ExpnData) -> bool {
+    let ExpnKind::Macro(MacroKind::Attr | MacroKind::Bang, _) = data.kind else {
+        return false;
+    };
+    data.macro_def_id
+        .is_some_and(|def_id| tcx.crate_name(def_id.krate).as_str() == "thrust_macros")
+}
+
 struct Comparison {
     less: String,
     less_constant: bool,
     op: &'static str,
     greater: String,
     greater_constant: bool,
-}
-
-/// What `implication_rewrite` suggests for a disjunction.
-struct Rewrite {
-    span: Span,
-    suggestion: String,
-    applicability: Applicability,
 }
 
 fn is_binary(expr: &Expr<'_>, kind: BinOpKind) -> bool {
@@ -831,22 +763,6 @@ fn is_parenthesized(text: &str) -> bool {
         }
     }
     false
-}
-
-/// `text` without the parentheses around it, if it is one parenthesized expression.
-fn unparenthesized(text: &str) -> String {
-    match is_parenthesized(text) {
-        true => text[1..text.len() - 1].trim().to_owned(),
-        false => text.to_owned(),
-    }
-}
-
-fn wrap_if(wrap: bool, text: String) -> String {
-    if wrap {
-        format!("({text})")
-    } else {
-        text
-    }
 }
 
 /// `text` without whitespace, to compare two spellings of one expression.
