@@ -2,7 +2,7 @@
 
 use crate::edits::{collect_edits, LINT_CODES};
 use anyhow::{bail, Context, Result};
-use rustfix::{CodeFix, Replacement, Solution, Suggestion};
+use rustfix::{CodeFix, Error, Replacement, Solution, Suggestion};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,7 +65,8 @@ impl Compilation {
 }
 
 /// The text of `source` with the edits applied from the last to the first. An edit that overlaps
-/// one applied before it is skipped: the compilation of the next round suggests it again.
+/// one applied before it is skipped: the compilation of the next round suggests it again. Any
+/// other error of rustfix (a range outside the text) is returned.
 pub fn apply_to_text(source: &str, edits: &[Replacement]) -> Result<Option<String>> {
     let mut fix = CodeFix::new(source);
     for edit in edits.iter().rev() {
@@ -73,11 +74,15 @@ pub fn apply_to_text(source: &str, edits: &[Replacement]) -> Result<Option<Strin
             message: String::new(),
             replacements: vec![edit.clone()],
         };
-        let _ = fix.apply(&Suggestion {
+        let applied = fix.apply(&Suggestion {
             message: String::new(),
             snippets: vec![],
             solutions: vec![solution],
         });
+        match applied {
+            Err(Error::AlreadyReplaced | Error::MaybeAlreadyReplaced(_)) | Ok(()) => {}
+            Err(other) => return Err(other.into()),
+        }
     }
     Ok(fix.modified().then(|| fix.finish()).transpose()?)
 }

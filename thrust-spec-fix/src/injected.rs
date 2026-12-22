@@ -132,5 +132,9 @@ mod tests {
             .1
             .trim_end_matches(']');
         assert!(driver.contains(&format!("\"{mark}\"")));
+        // the two forms `original_column` removes: before an item with a space after it, and at
+        // the end of a line after a space
+        assert!(driver.contains(r##"concat!("#[thrust_macros::context", injected_mark!(), "] ")"##));
+        assert!(driver.contains(r#"format!(" {}", ATTRIBUTE.trim_end())"#));
     }
 }
