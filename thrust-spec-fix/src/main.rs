@@ -17,11 +17,6 @@ use thrust_spec_fix::rounds::Compilation;
 const USAGE: &str =
     "usage: thrust-spec-fix [--list] [--source-dir DIR]... <thrust-rustc> <rustc arguments...>";
 
-struct Arguments {
-    list_only: bool,
-    compilation: Compilation,
-}
-
 fn real_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     let path = path.as_ref();
     std::fs::canonicalize(path).with_context(|| format!("cannot resolve {}", path.display()))
@@ -29,18 +24,15 @@ fn real_path(path: impl AsRef<Path>) -> Result<PathBuf> {
 
 /// The directory of the last `.rs` file among the rustc arguments.
 fn directory_of_root(rustc_arguments: &[String]) -> Result<PathBuf> {
-    let Some(root) = rustc_arguments
-        .iter()
-        .rev()
-        .find(|argument| argument.ends_with(".rs"))
-    else {
+    let Some(root) = rustc_arguments.iter().rev().find(|a| a.ends_with(".rs")) else {
         bail!("no root .rs file among the arguments; give --source-dir");
     };
     let root = real_path(root)?;
     Ok(root.parent().map(Path::to_path_buf).unwrap_or(root))
 }
 
-fn parse_arguments(mut arguments: Vec<String>) -> Result<Arguments> {
+/// Whether to only list the edits, and the compilation to fix.
+fn parse_arguments(mut arguments: Vec<String>) -> Result<(bool, Compilation)> {
     let mut list_only = false;
     let mut source_dirs = Vec::new();
     while arguments
@@ -61,35 +53,37 @@ fn parse_arguments(mut arguments: Vec<String>) -> Result<Arguments> {
     if source_dirs.is_empty() {
         source_dirs.push(directory_of_root(&arguments[1..])?);
     }
-    Ok(Arguments {
+    let command = arguments;
+    Ok((
         list_only,
-        compilation: Compilation {
-            command: arguments,
+        Compilation {
+            command,
             source_dirs,
         },
-    })
+    ))
 }
 
 fn run() -> Result<()> {
-    let Arguments {
-        list_only,
-        compilation,
-    } = parse_arguments(std::env::args().skip(1).collect())?;
+    let (list_only, compilation) = parse_arguments(std::env::args().skip(1).collect())?;
     if !list_only {
         return compilation.apply();
     }
-    for edit in compilation.list_edits()? {
-        println!("{edit}");
+    for edit in compilation.edits()? {
+        let (file, range) = (&edit.snippet.file_name, &edit.snippet.range);
+        println!(
+            "{file}:{}-{} {:?}",
+            range.start, range.end, edit.replacement
+        );
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
+    run().map_or_else(
+        |error| {
             eprintln!("{error:#}");
             ExitCode::FAILURE
-        }
-    }
+        },
+        |()| ExitCode::SUCCESS,
+    )
 }

@@ -1,9 +1,9 @@
 //! Compiles the crate with the lints on and applies the suggestions in rounds.
 
-use crate::apply::apply_edits;
 use crate::edits::{collect_edits, LINT_CODES};
 use anyhow::{bail, Context, Result};
-use rustfix::Replacement;
+use rustfix::{CodeFix, Replacement, Solution, Suggestion};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,32 +23,19 @@ pub struct Compilation {
 }
 
 impl Compilation {
-    /// The command with the JSON output and the two lints turned on.
-    fn lint_command(&self) -> Command {
-        let mut command = Command::new(&self.command[0]);
-        command.arg("--error-format=json");
-        command.args(LINT_CODES.map(|code| format!("-W{code}")));
-        command.args(&self.command[1..]);
-        command.env("THRUST_SOLVER", answer_sat());
-        command
-    }
-
     /// The edits of the lints; fails if the compilation does not succeed.
-    fn edits(&self) -> Result<Vec<Replacement>> {
-        let output = self
-            .lint_command()
+    pub fn edits(&self) -> Result<Vec<Replacement>> {
+        let output = Command::new(&self.command[0])
+            .arg("--error-format=json")
+            .args(LINT_CODES.map(|code| format!("-W{code}")))
+            .args(&self.command[1..])
+            .env("THRUST_SOLVER", answer_sat())
             .output()
             .with_context(|| format!("cannot run {}", self.command[0]))?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
-            let tail: String = stderr
-                .chars()
-                .rev()
-                .take(2000)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
+            let skipped = stderr.chars().count().saturating_sub(2000);
+            let tail: String = stderr.chars().skip(skipped).collect();
             bail!(
                 "the compilation exited with {}; edits of earlier rounds stay applied, none was \
                  made in this one\n{tail}",
@@ -58,25 +45,15 @@ impl Compilation {
         collect_edits(&stderr, &self.source_dirs)
     }
 
-    /// The edits of the first round, as `file:start-end replacement` lines.
-    pub fn list_edits(&self) -> Result<Vec<String>> {
-        Ok(self.edits()?.iter().map(describe).collect())
-    }
-
-    /// Applies rounds of edits; whether a compilation brought none within `MAX_ROUNDS`.
-    fn apply_in_rounds(&self) -> Result<bool> {
+    /// Rewrites the sources until a compilation brings no suggestion.
+    pub fn apply(&self) -> Result<()> {
         for _ in 0..MAX_ROUNDS {
             let edits = self.edits()?;
             if edits.is_empty() {
-                return Ok(true);
+                return Ok(());
             }
             apply_edits(&edits)?;
         }
-        Ok(false)
-    }
-
-    /// After `MAX_ROUNDS` rounds one more compilation must bring no suggestion.
-    fn check_no_suggestions_remain(&self) -> Result<()> {
         if !self.edits()?.is_empty() {
             bail!(
                 "suggestions remain after {MAX_ROUNDS} rounds; the edits of those rounds stay \
@@ -85,27 +62,92 @@ impl Compilation {
         }
         Ok(())
     }
-
-    /// Rewrites the sources until a compilation brings no suggestion.
-    pub fn apply(&self) -> Result<()> {
-        if self.apply_in_rounds()? {
-            return Ok(());
-        }
-        self.check_no_suggestions_remain()
-    }
 }
 
-fn describe(edit: &Replacement) -> String {
-    let snippet = &edit.snippet;
-    format!(
-        "{}:{}-{} {:?}",
-        snippet.file_name, snippet.range.start, snippet.range.end, edit.replacement
-    )
+/// The text of `source` with the edits applied from the last to the first. An edit that overlaps
+/// one applied before it is skipped: the compilation of the next round suggests it again.
+pub fn apply_to_text(source: &str, edits: &[Replacement]) -> Result<Option<String>> {
+    let mut fix = CodeFix::new(source);
+    for edit in edits.iter().rev() {
+        let solution = Solution {
+            message: String::new(),
+            replacements: vec![edit.clone()],
+        };
+        let _ = fix.apply(&Suggestion {
+            message: String::new(),
+            snippets: vec![],
+            solutions: vec![solution],
+        });
+    }
+    Ok(fix.modified().then(|| fix.finish()).transpose()?)
+}
+
+/// Replaces the file by `data` through a temporary file in its directory.
+fn rewrite(file: &Path, data: &str) -> Result<()> {
+    let mut out = tempfile::NamedTempFile::new_in(file.parent().unwrap_or(Path::new(".")))?;
+    out.write_all(data.as_bytes())?;
+    out.persist(file)?;
+    Ok(())
+}
+
+/// Applies the edits, sorted by file and range, to their files.
+pub fn apply_edits(edits: &[Replacement]) -> Result<()> {
+    for file_edits in edits.chunk_by(|a, b| a.snippet.file_name == b.snippet.file_name) {
+        let file = Path::new(&file_edits[0].snippet.file_name);
+        if let Some(fixed) = apply_to_text(&std::fs::read_to_string(file)?, file_edits)? {
+            rewrite(file, &fixed)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustfix::{LinePosition, LineRange, Snippet};
+
+    fn edit(start: usize, end: usize, text: &str) -> Replacement {
+        let position = LinePosition { line: 1, column: 1 };
+        Replacement {
+            snippet: Snippet {
+                file_name: "a.rs".into(),
+                line_range: LineRange {
+                    start: position,
+                    end: position,
+                },
+                range: start..end,
+            },
+            replacement: text.into(),
+        }
+    }
+
+    #[test]
+    fn edits_apply_from_the_end() {
+        let edits = [edit(0, 1, "X"), edit(3, 5, "YY")];
+        assert_eq!(apply_to_text("abcdef", &edits).unwrap().unwrap(), "XbcYYf");
+    }
+
+    #[test]
+    fn overlapping_edit_is_skipped() {
+        let edits = [edit(1, 4, "X"), edit(2, 3, "Y")];
+        assert_eq!(apply_to_text("abcdef", &edits).unwrap().unwrap(), "abYdef");
+    }
+
+    #[test]
+    fn no_edit_leaves_the_file_unwritten() {
+        assert_eq!(apply_to_text("abc", &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn edits_are_written_to_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::canonicalize(dir.path()).unwrap().join("a.rs");
+        std::fs::write(&file, "abcdef").unwrap();
+        let mut replacement = edit(0, 1, "X");
+        replacement.snippet.file_name = file.to_string_lossy().into_owned();
+        apply_edits(&[replacement]).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xbcdef");
+    }
 
     /// A compilation whose compiler is a shell script with the body `script`.
     fn compilation(script: &str) -> (tempfile::TempDir, Compilation) {
