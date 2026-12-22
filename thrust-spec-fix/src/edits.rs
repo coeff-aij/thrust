@@ -1,0 +1,206 @@
+//! The edits the spec-style lints suggest in a compiler's JSON diagnostics.
+
+use crate::injected::original_span;
+use anyhow::Result;
+use rustfix::diagnostics::{Applicability, DiagnosticSpan};
+use rustfix::{LinePosition, LineRange, Replacement, Snippet};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+pub const LINT_CODES: [&str; 2] = ["thrust::negated_implication", "thrust::noncanonical_bounds"];
+
+/// The diagnostics among the lines of the compiler's stderr; other lines are skipped.
+fn parse_diagnostics(stderr: &str) -> impl Iterator<Item = Value> + '_ {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|diagnostic| diagnostic["$message_type"] == "diagnostic")
+}
+
+/// The real path of `file` if it is a real file under one of the source directories.
+fn real_file_inside(file: &str, source_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let path = std::fs::canonicalize(file).ok()?;
+    let inside = path.is_file() && source_dirs.iter().any(|dir| path.starts_with(dir));
+    inside.then_some(path)
+}
+
+/// The edit a span suggests, placed in the file it was compiled from.
+fn replacement_of(span: &DiagnosticSpan, file: &Path, text: &str) -> Result<Replacement> {
+    let range = original_span(span, &std::fs::read_to_string(file)?)?;
+    let position = |line, column| LinePosition { line, column };
+    Ok(Replacement {
+        snippet: Snippet {
+            file_name: file.to_string_lossy().into_owned(),
+            line_range: LineRange {
+                start: position(span.line_start, span.column_start),
+                end: position(span.line_end, span.column_end),
+            },
+            range,
+        },
+        replacement: text.to_string(),
+    })
+}
+
+/// The edits a spec-lint diagnostic offers: the machine-applicable suggestions of its children
+/// that are in a real file under a source directory and not from a macro expansion.
+fn lint_edits(diagnostic: &Value, source_dirs: &[PathBuf]) -> Result<Vec<Replacement>> {
+    let is_lint = diagnostic["code"]["code"]
+        .as_str()
+        .is_some_and(|code| LINT_CODES.contains(&code));
+    if !is_lint {
+        return Ok(vec![]);
+    }
+    let mut edits = Vec::new();
+    let children = diagnostic["children"].as_array().into_iter().flatten();
+    // rustfix's `DiagnosticSpan` hides the macro expansion, so it is read from the JSON.
+    for span in children.flat_map(|child| child["spans"].as_array().into_iter().flatten()) {
+        if !span["expansion"].is_null() {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_value::<DiagnosticSpan>(span.clone()) else {
+            continue;
+        };
+        let Some(text) = &parsed.suggested_replacement else {
+            continue;
+        };
+        let applicable = parsed.suggestion_applicability == Some(Applicability::MachineApplicable);
+        if !applicable {
+            continue;
+        }
+        let Some(file) = real_file_inside(&parsed.file_name, source_dirs) else {
+            continue;
+        };
+        edits.push(replacement_of(&parsed, &file, text)?);
+    }
+    Ok(edits)
+}
+
+/// The edits of all the diagnostics, without duplicates, in the order of file, range, text.
+pub fn collect_edits(stderr: &str, source_dirs: &[PathBuf]) -> Result<Vec<Replacement>> {
+    let mut edits = Vec::new();
+    for diagnostic in parse_diagnostics(stderr) {
+        edits.extend(lint_edits(&diagnostic, source_dirs)?);
+    }
+    edits.sort_by_cached_key(|edit| {
+        let snippet = &edit.snippet;
+        let range = &snippet.range;
+        (
+            snippet.file_name.clone(),
+            range.start,
+            range.end,
+            edit.replacement.clone(),
+        )
+    });
+    edits.dedup();
+    Ok(edits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        file: PathBuf,
+    }
+
+    fn fixture(content: &str) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::canonicalize(dir.path()).unwrap().join("a.rs");
+        std::fs::write(&file, content).unwrap();
+        Fixture { dir, file }
+    }
+
+    impl Fixture {
+        fn source_dirs(&self) -> Vec<PathBuf> {
+            vec![std::fs::canonicalize(self.dir.path()).unwrap()]
+        }
+
+        /// The edits of one diagnostic with a suggestion of bytes 1..2 of the file `file_name`.
+        fn edits(&self, diagnostic: serde_json::Value) -> Vec<Replacement> {
+            lint_edits(&diagnostic, &self.source_dirs()).unwrap()
+        }
+    }
+
+    fn diagnostic(
+        code: Option<&str>,
+        file: &Path,
+        expansion: bool,
+        applicability: &str,
+    ) -> serde_json::Value {
+        json!({
+            "$message_type": "diagnostic",
+            "code": code.map(|code| json!({"code": code, "explanation": null})),
+            "children": [{"spans": [{
+                "file_name": file,
+                "byte_start": 1, "byte_end": 2,
+                "line_start": 1, "line_end": 1, "column_start": 2, "column_end": 3,
+                "is_primary": true, "label": null, "text": [],
+                "suggested_replacement": "r",
+                "suggestion_applicability": applicability,
+                "expansion": expansion.then(|| json!({})),
+            }]}],
+        })
+    }
+
+    #[test]
+    fn lint_suggestion_is_taken() {
+        let fixture = fixture("abc");
+        for code in LINT_CODES {
+            let edits = fixture.edits(diagnostic(
+                Some(code),
+                &fixture.file,
+                false,
+                "MachineApplicable",
+            ));
+            assert_eq!(edits.len(), 1);
+            assert_eq!(edits[0].snippet.range, 1..2);
+            assert_eq!(edits[0].replacement, "r");
+        }
+    }
+
+    #[test]
+    fn other_lint_is_left_untouched() {
+        let fixture = fixture("abc");
+        for code in [Some("unused_mut"), Some("unused_parens"), None] {
+            assert!(fixture
+                .edits(diagnostic(code, &fixture.file, false, "MachineApplicable"))
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn unsafe_spans_are_left_untouched() {
+        let fixture = fixture("abc");
+        let lint = Some("thrust::noncanonical_bounds");
+        assert!(fixture
+            .edits(diagnostic(lint, &fixture.file, true, "MachineApplicable"))
+            .is_empty());
+        let missing = Path::new("/nonexistent/std.rs");
+        assert!(fixture
+            .edits(diagnostic(lint, missing, false, "MachineApplicable"))
+            .is_empty());
+        assert!(fixture
+            .edits(diagnostic(lint, &fixture.file, false, "MaybeIncorrect"))
+            .is_empty());
+    }
+
+    #[test]
+    fn file_outside_the_source_directories_is_left_untouched() {
+        let source = fixture("abc");
+        let elsewhere = fixture("abc");
+        let lint = Some("thrust::negated_implication");
+        let diagnostic = diagnostic(lint, &elsewhere.file, false, "MachineApplicable");
+        assert!(source.edits(diagnostic).is_empty());
+    }
+
+    #[test]
+    fn malformed_and_non_diagnostic_lines_are_skipped() {
+        let good = json!({"$message_type": "diagnostic", "level": "warning"}).to_string();
+        let artifact = json!({"$message_type": "artifact"}).to_string();
+        let stderr = ["plain text", "{not json", &artifact, &good].join("\n");
+        assert_eq!(parse_diagnostics(&stderr).count(), 1);
+    }
+}

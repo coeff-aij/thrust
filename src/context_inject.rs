@@ -95,7 +95,7 @@ macro_rules! injected_mark {
 }
 
 /// The text that marks an inserted attribute as the driver's, not the user's: the spec-style
-/// lints skip it, and `scripts/apply_spec_style_fixes.py` subtracts it from the columns of the
+/// lints skip it, and `thrust-spec-fix` subtracts it from the columns of the
 /// diagnostics of its line.
 pub const INJECTED_MARK: &str = injected_mark!();
 
