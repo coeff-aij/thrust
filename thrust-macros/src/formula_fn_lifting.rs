@@ -15,7 +15,7 @@ use syn::{
     FnArg, GenericParam, Signature, WherePredicate,
 };
 
-use crate::{fn_outer_item::FnOuterItem, FormulaFnTypeLowering};
+use crate::{fn_outer_item::FnOuterItem, spec::generic_argument, FormulaFnTypeLowering};
 
 /// The context a formula is written in: the host function's signature and, for a method,
 /// its `impl`/`trait` header.
@@ -506,11 +506,7 @@ pub(crate) fn redeclare_generics(context: Option<&EnclosingContext>) -> Redeclar
         .flat_map(EnclosingContext::generic_params)
     {
         params.push(param.to_token_stream());
-        match param {
-            GenericParam::Type(tp) => arguments.push(tp.ident.to_token_stream()),
-            GenericParam::Const(cp) => arguments.push(cp.ident.to_token_stream()),
-            GenericParam::Lifetime(_) => {}
-        }
+        arguments.extend(generic_argument(param));
     }
     let wheres = context
         .into_iter()
@@ -581,10 +577,14 @@ pub(crate) fn finish_synthetic_self(
         return;
     };
     let trait_ident = &item_trait.ident;
-    let (_, ty_generics, _) = item_trait.generics.split_for_impl();
+    let generics = &item_trait.generics;
+    let lifetimes = generics
+        .lifetimes()
+        .map(|param| param.lifetime.to_token_stream());
+    let arguments = lifetimes.chain(generics.params.iter().filter_map(generic_argument));
     redeclared
         .wheres
-        .push(syn::parse_quote!(#synth: #trait_ident #ty_generics));
+        .push(syn::parse_quote!(#synth: #trait_ident<#(#arguments),*>));
     redeclared.arguments.push(quote!(Self));
     // Rewriting `Self` to the synthetic generic can yield predicates that
     // duplicate the synthetic generic's own `Model` bounds; drop the dups.
