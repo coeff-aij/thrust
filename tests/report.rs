@@ -973,3 +973,15 @@ fn a_function_line_lists_the_functions_its_body_calls() {
         assert!(line.ends_with(&calls), "{name}: {line}");
     }
 }
+
+/// The range of an unsigned difference is an obligation of its own kind, not a mere statement.
+#[test]
+fn an_underflow_is_an_overflow_check() {
+    let output = report("underflow.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuted: overflow check in `previous`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
+}
