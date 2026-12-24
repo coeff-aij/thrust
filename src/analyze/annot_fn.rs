@@ -1282,18 +1282,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
         chc::Formula<rty::FunctionParamIdx>,
     ) {
-        let [closure] = args else {
-            panic!("exists takes exactly 1 argument");
-        };
-        let rustc_hir::ExprKind::Closure(closure) = closure.kind else {
-            panic!("exists argument must be a closure");
-        };
         let QuantifiedBody {
             vars,
             facts,
             fact_vars,
             body,
-        } = self.to_formula_with_quantified_vars(self.tcx.hir_body(closure.body));
+        } = self.to_formula_with_quantified_vars(self.closure_arg_body("exists", args));
         // `exists x. (exists f. facts) && body`: the variables of the facts are bound inside, so
         // `vars` stay the written binders that a `witness` and `exists_over_payload` match.
         let body = match facts {
@@ -3522,7 +3516,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 facts,
                 fact_vars,
                 body,
-            } = self.to_formula_with_quantified_vars(self.closure_arg_body(args));
+            } = self.to_formula_with_quantified_vars(self.closure_arg_body("forall", args));
             // `forall x. (exists f. facts) => body` is `forall x f. facts => body`.
             let body = match facts {
                 Some(facts) => facts.implies(body),
@@ -3543,14 +3537,18 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         Some(formula)
     }
 
-    /// The body of the closure that is the only argument of a call.
-    fn closure_arg_body(&self, args: &'tcx [rustc_hir::Expr<'tcx>]) -> &'tcx rustc_hir::Body<'tcx> {
+    /// The body of the closure that is the only argument of a call of `callee`.
+    fn closure_arg_body(
+        &self,
+        callee: &str,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> &'tcx rustc_hir::Body<'tcx> {
         let [rustc_hir::Expr {
             kind: rustc_hir::ExprKind::Closure(closure),
             ..
         }] = args
         else {
-            panic!("the argument must be a closure");
+            panic!("the argument of {callee} must be a closure");
         };
         self.tcx.hir_body(closure.body)
     }
@@ -3567,7 +3565,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let is = |item: Option<DefId>| item == Some(def_id);
         let term = if is(self.def_ids.array_model_from_fn()) {
             let (var, index_sort, body) =
-                self.to_term_with_quantified_var(self.closure_arg_body(args));
+                self.to_term_with_quantified_var(self.closure_arg_body("Array::from_fn", args));
             chc::Term::ArrayLambda(var, index_sort, Box::new(body))
         } else if is(self.def_ids.int_lit()) || is(self.def_ids.fn_param_at_entry()) {
             let [value] = self.arg_terms(args);
