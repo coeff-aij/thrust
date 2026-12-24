@@ -111,7 +111,7 @@
   },
   "scripts": {
     "compile": "tsc -p .",
-    "test": "npm run compile && node --test out/test/",
+    "test": "npm run compile && node --test \"out/test/*.test.js\"",
     "test:host": "npm run compile && node out/host-test/run.js",
     "package": "npx --yes @vscode/vsce@2.24.0 package --skip-license"
   },
