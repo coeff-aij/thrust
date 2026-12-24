@@ -238,7 +238,8 @@ where
                 ==> thrust_macros::pre!(fs[s.len()](accs[s.len()], x)))
             && try_fold_chain::<I, B, F>(*old!(iter), old!(init), old!(f), gs, *iter, gaccs, gfs)
             && gaccs[gs.len()] == accum
-            && gfs[gs.len()] == f);
+            && gfs[gs.len()] == f
+        );
         let gx = thrust_macros::ghost!(|x: <I as Iterator>::Item| -> <I as Iterator>::Item { x });
         accum = f(accum, x)?;
         try_fold_chain_push::<I, B, F>();

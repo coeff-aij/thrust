@@ -114,7 +114,8 @@ where
         thrust_macros::invariant!(
             I::invariant(it)
             && forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
-                thrust_macros::pre!(c(x))));
+                thrust_macros::pre!(c(x)))
+        );
         if p(x) {
             return Some(x);
         }

@@ -36,7 +36,8 @@ fn extend_desugared<T: Model, I: IteratorSpec<Item = T>>(vec: &mut Vec<T>, mut i
             && *vec == old_vec.concat(produced)
             && !vec == !old!(vec)
             && old_vec == *old!(vec)
-            && old_iter == old!(iterator));
+            && old_iter == old!(iterator)
+        );
         let x = thrust_macros::ghost!(|element: T| -> T { element });
         vec.push(element);
         produced = thrust_macros::ghost!(|| -> Seq<<T as Model>::Ty> { produced.push(x) });

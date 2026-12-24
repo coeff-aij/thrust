@@ -131,7 +131,8 @@ where
                 x: <<I as Iterator>::Item as Model>::Ty,
                 r: isize
             |
-                (a >= 0 && thrust_macros::post!(Mut::new(c, d)(a, x), r)) ==> r >= 0));
+                (a >= 0 && thrust_macros::post!(Mut::new(c, d)(a, x), r)) ==> r >= 0)
+        );
         acc = f(acc, x);
     }
     acc
