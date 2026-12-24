@@ -1597,7 +1597,7 @@ where
     W: chc::Var,
 {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.all_facts = true;
+    cx.stated = StatedFacts::All;
     cx.array_facts = true;
     cx.generic = generic;
     let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
@@ -1608,15 +1608,15 @@ where
 }
 
 /// The facts of the parts of a value of `ty` that stand for a type parameter, as [`premise_formula`]
-/// states them given `generic`, to assume of a value of a run. Those of an enum that recurs in its
-/// own payload are left out inside it.
+/// states them given `generic`, to assume of a value of a run: those that its binding goes without.
+/// Those of an enum that recurs in its own payload are left out inside it.
 pub fn facts_at_params<FV: chc::Var>(
     ty: &Type<FV>,
     generic: Type<Closed>,
     defs: &dyn EnumDefProvider,
 ) -> Refinement<FV> {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.all_facts = true;
+    cx.stated = StatedFacts::BeyondBinding;
     cx.generic = Some(generic);
     RefinedType::unrefined(ty.clone()).facts(&mut cx)
 }
@@ -1765,10 +1765,7 @@ struct FactsCx<'a> {
     seq_depth: usize,
     /// Whether only the facts of `char`s are stated, of no integer.
     chars_only: bool,
-    /// Whether the facts that a binding goes without are stated too, as in a premise
-    /// ([`premise_formula`]): those of the integers in an enum's payload when
-    /// [`check_overflow_mode`] is off, and the length of an array inside an element of a sequence.
-    all_facts: bool,
+    stated: StatedFacts,
     /// Whether the facts of the elements of a model `Array` are stated: in a premise only, since
     /// nothing checks those of an array a term makes.
     array_facts: bool,
@@ -1785,6 +1782,18 @@ struct FactsCx<'a> {
     unsupported: Option<Type<Closed>>,
 }
 
+/// Which facts of a type a traversal states. A binding of a run is assumed to have all but those of
+/// the integers in an enum's payload when [`check_overflow_mode`] is off, and the length of an array
+/// inside an element of a sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatedFacts {
+    OfBinding,
+    /// As a premise states them ([`premise_formula`]).
+    All,
+    /// Those a binding goes without.
+    BeyondBinding,
+}
+
 /// An enum type a traversal is in the payloads of, with [`FactsCx::generic`] there.
 type EnumPosition = (EnumType<Closed>, Option<Type<Closed>>);
 
@@ -1796,7 +1805,7 @@ impl<'a> FactsCx<'a> {
             enclosing: Vec::new(),
             seq_depth: 0,
             chars_only: false,
-            all_facts: false,
+            stated: StatedFacts::OfBinding,
             array_facts: false,
             generic: None,
             seq_elems: SeqElems::With,
@@ -1813,14 +1822,23 @@ impl<'a> FactsCx<'a> {
 
     /// Whether the facts of the integers in the payloads of enums are stated.
     fn states_payload_ints(&self) -> bool {
-        self.all_facts || check_overflow_mode() != IntRange::Off
+        self.stated != StatedFacts::OfBinding || check_overflow_mode() != IntRange::Off
     }
 
-    /// Whether the facts of the integers at the position are stated: outside enum payloads, and in
-    /// them with [`Self::states_payload_ints`], unless only those of `char`s are. Those of a `char`
-    /// are stated everywhere.
+    /// Whether a fact is stated that a binding is assumed to have (`of_binding`) or goes without.
+    fn states(&self, of_binding: bool) -> bool {
+        match self.stated {
+            StatedFacts::OfBinding => of_binding,
+            StatedFacts::All => true,
+            StatedFacts::BeyondBinding => !of_binding,
+        }
+    }
+
+    /// Whether the facts of the integers at the position are stated, unless only those of `char`s
+    /// are. A binding has them outside enum payloads, and with [`check_overflow_mode`] in them.
     fn states_int_facts(&self) -> bool {
-        !self.chars_only && (self.states_payload_ints() || self.enclosing.is_empty())
+        let of_binding = check_overflow_mode() != IntRange::Off || self.enclosing.is_empty();
+        !self.chars_only && self.states(of_binding)
     }
 
     /// `states` with `generic` as [`Self::generic`].
@@ -1844,7 +1862,8 @@ impl<'a> FactsCx<'a> {
     /// Whether the payloads of the enum type `ty` have facts that the traversal states.
     fn states_facts_of_payloads(&self, ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
         if self.states_payload_ints() {
-            has_facts_within(ty, defs, &mut Vec::new(), self.all_facts, false)
+            let all_facts = self.stated != StatedFacts::OfBinding;
+            has_facts_within(ty, defs, &mut Vec::new(), all_facts, false)
         } else {
             holds_char(ty, defs, &mut Vec::new())
         }
@@ -1864,14 +1883,14 @@ pub fn type_fact_checks(
 }
 
 /// [`type_fact_checks`] of a value that a formula alone describes (a `choose!`), with all its facts
-/// ([`FactsCx::all_facts`]): rustc's types make the payloads and the elements of any other value
+/// ([`StatedFacts::All`]): rustc's types make the payloads and the elements of any other value
 /// made from a term ones that have them.
 pub fn chosen_value_checks(
     ty: &Type<Closed>,
     defs: &dyn EnumDefProvider,
 ) -> Result<Refinement<Closed>, Type<Closed>> {
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
-    cx.all_facts = true;
+    cx.stated = StatedFacts::All;
     fact_checks(ty, cx)
 }
 
@@ -2334,7 +2353,7 @@ pub(super) fn has_range_facts(
 }
 
 /// [`has_range_facts`], with those a binding goes without when `all_facts` is set
-/// ([`FactsCx::all_facts`]), whose enums are registered; `in_elem` is set of a value inside an
+/// ([`StatedFacts`]), whose enums are registered; `in_elem` is set of a value inside an
 /// element of a sequence.
 fn has_facts_within(
     ty: &Type<Closed>,
@@ -3477,7 +3496,7 @@ impl<FV> RefinedType<FV> {
                     formula.push_conj(atom.into());
                 }
             }
-            Type::Char if cx.skips_outside_elems() => {}
+            Type::Char if cx.skips_outside_elems() || !cx.states(true) => {}
             Type::Char => {
                 formula.push_conj(
                     char_code_point_formula(chc::Term::var(RefinedTypeVar::Value)).into(),
@@ -3489,7 +3508,7 @@ impl<FV> RefinedType<FV> {
                 let states_len = !cx.chars_only
                     && !cx.skips_outside_elems()
                     && cx.generic.is_none()
-                    && (cx.all_facts || cx.seq_depth == 0);
+                    && cx.states(cx.seq_depth == 0);
                 if let Some(len) = fixed_len.filter(|_| states_len) {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());

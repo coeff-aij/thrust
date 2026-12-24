@@ -2922,22 +2922,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         (func_ty, expected_args)
     }
 
-    /// States of the result and the arguments of a call of `def_id` the facts of the parts that
-    /// stand for a type parameter, in the payloads of enums too, where the `ensures` speaks only of
-    /// values that have them: a run's values do, and a binding does not say so without
-    /// `THRUST_CHECK_OVERFLOW`.
+    /// States of the result and the arguments of a call of `def_id` the facts that their bindings
+    /// go without of the parts that stand for a type parameter, where the `ensures` speaks only of
+    /// values that have them: a run's values do.
     fn state_facts_at_params(
         &self,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         func_ty: &mut rty::FunctionType,
     ) {
-        let owner_fn_id = self.type_builder.owner_fn_id();
-        if self.tcx.is_closure_like(def_id)
-            || !self
-                .ctx
-                .ensures_restricts_binders(def_id, generic_args, owner_fn_id)
-        {
+        if self.tcx.is_closure_like(def_id) {
             return;
         }
         let sig = self.tcx.fn_sig(def_id).instantiate_identity().skip_binder();
@@ -2956,7 +2950,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 param.subst_value_var(|| chc::Term::var(rty::RefinedTypeVar::Free(idx))),
             );
         }
-        func_ty.ret.refinement.push_conj(stated);
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        if !stated.is_top()
+            && self
+                .ctx
+                .ensures_restricts_binders(def_id, generic_args, owner_fn_id)
+        {
+            func_ty.ret.refinement.push_conj(stated);
+        }
     }
 
     /// Checks the function pointers among the captures `captures` of a closure value built here
