@@ -18,10 +18,14 @@ pub(super) fn constraint_line(tcx: TyCtxt<'_>, c: &Constraint) -> String {
     format!("{:?} {}{at}: {}", c.id, c.kind, c.formula)
 }
 
+/// At most this many of the functions whose inferred contracts are not shown are named.
+const INFERRED_SHOWN: usize = 5;
+
 pub(super) struct Human<'a, 'tcx> {
     pub(super) tcx: TyCtxt<'tcx>,
     pub(super) items: Items,
     pub(super) names: &'a Names,
+    /// The solution, or why there is none.
     pub(super) solution: Result<Solution, String>,
     /// Whether the parts are solved on their own (`THRUST_SPLIT`), each refuted part with a
     /// refutation of its own.
@@ -55,16 +59,16 @@ impl Human<'_, '_> {
     fn solution(&self, site: &Site, lines: &mut Vec<String>) -> Option<&Solution> {
         let solution = match &self.solution {
             Ok(solution) => match solution.unsolved(site) {
-                Some(why) => Err(why),
+                Some(why) => Err(why.to_owned()),
                 None => Ok(solution),
             },
-            Err(why) => Err(why.as_str()),
+            Err(why) => Err(format!("no solution: {why}")),
         };
         match solution {
             Ok(solution) => Some(solution),
             Err(why) => {
                 if self.items.solution || self.items.inferred {
-                    lines.push(why.to_owned());
+                    lines.push(why);
                 }
                 None
             }
@@ -316,6 +320,29 @@ impl Human<'_, '_> {
             }
         }
         diag.emit();
+    }
+
+    /// Without a solution, a contract or an invariant inferred has nothing to show unless its
+    /// template was asked for: names the functions that have one, and why it is not shown.
+    pub(super) fn inferred_not_shown(&self, entries: &[Entry<'_>]) {
+        let asked = self.items.solution || self.items.inferred;
+        let (Err(why), true, false) = (&self.solution, asked, self.items.template) else {
+            return;
+        };
+        let inferred: Vec<String> = entries
+            .iter()
+            .filter(|e| e.contract.is_some() || e.loops.values().any(|(site, _)| site.is_some()))
+            .map(|e| format!("`{}`", e.name))
+            .collect();
+        let shown = &inferred[..inferred.len().min(INFERRED_SHOWN)];
+        let functions = match inferred.len() - shown.len() {
+            0 if shown.is_empty() => return,
+            0 => shown.join(", "),
+            more => format!("{} and {more} more", shown.join(", ")),
+        };
+        self.tcx.dcx().note(format!(
+            "thrust: what the solver inferred for {functions} is not shown: {why}"
+        ));
     }
 
     pub(super) fn emit(&self, entries: &[Entry<'_>]) {
