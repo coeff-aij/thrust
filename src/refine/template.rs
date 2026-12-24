@@ -163,6 +163,9 @@ pub struct TypeBuilder<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
     /// The structs whose fields are being built, outermost first.
     structs_in_progress: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
+    /// Whether a type parameter and a projection of one are built as `!`
+    /// ([`Self::erasing_params`]).
+    erases_params: bool,
 }
 
 // TODO: Fold `TypeBuilder::closure_trait_ret` into `closure_trait_call` so that one function
@@ -345,7 +348,15 @@ impl<'tcx> TypeBuilder<'tcx> {
             system,
             enum_defs,
             structs_in_progress: Default::default(),
+            erases_params: false,
         }
+    }
+
+    /// This builder with `!` for each type parameter and each projection of one: the type around
+    /// them, to compare with an instance of it. It declares no sort for them.
+    pub fn erasing_params(mut self) -> Self {
+        self.erases_params = true;
+        self
     }
 
     pub fn owner_fn_id(&self) -> DefId {
@@ -437,6 +448,9 @@ impl<'tcx> TypeBuilder<'tcx> {
     }
 
     fn translate_param_type(&self, ty: &mir_ty::ParamTy) -> rty::Type<rty::Closed> {
+        if self.erases_params {
+            return rty::Type::never();
+        }
         // FIXME:
         // `__ThrustSelf` is currently treated as a distinct `ParamTy` from `Self`,
         // which can lead to cache/key mismatches (e.g. in `TypeParamMap`).
@@ -493,6 +507,9 @@ impl<'tcx> TypeBuilder<'tcx> {
                 );
                 return self.build_ty(normalized);
             }
+        }
+        if self.erases_params {
+            return rty::Type::never();
         }
 
         // `<T as Model>::Ty` that rustc cannot normalize because `T` contains a

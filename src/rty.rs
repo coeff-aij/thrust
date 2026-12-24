@@ -1580,11 +1580,11 @@ where
 /// Creusot the invariant of a lemma's parameter. A binding of a run is assumed to have fewer
 /// ([`RefinedType::formula_with`]), which weakens only what is known of it.
 ///
-/// `generic` is given for a formula that a proof shows at type parameters: `ty` as that proof reads
-/// it. The premise then states only the facts of the values that stand for one of a type parameter,
-/// of which the proof assumes nothing; the rest of the type reads alike in both. The existentials
-/// are variables `fresh` makes, as in [`int_range_type_formula`]. An error names an enum whose
-/// facts no finite formula states.
+/// `generic` is given for a formula that a proof shows at type parameters: `ty` before they are
+/// instantiated, with `!` for them (`TypeBuilder::erasing_params`). The premise then states only
+/// the facts of the values that stand for one of a type parameter, of which the proof assumes
+/// nothing; the rest of the type reads alike in both. The existentials are variables `fresh` makes,
+/// as in [`int_range_type_formula`]. An error names an enum whose facts no finite formula states.
 pub fn premise_formula<FV, W>(
     ty: &Type<FV>,
     generic: Option<Type<Closed>>,
@@ -1747,7 +1747,7 @@ const ENUM_NESTING_LIMIT: usize = 8;
 struct FactsCx<'a> {
     use_: FactsUse,
     defs: Option<&'a dyn EnumDefProvider>,
-    enclosing: Vec<EnumType<Closed>>,
+    enclosing: Vec<EnumPosition>,
     seq_depth: usize,
     /// Whether only the facts of `char`s are stated, of no integer.
     chars_only: bool,
@@ -1758,15 +1758,21 @@ struct FactsCx<'a> {
     /// Whether the facts of the elements of a model `Array` are stated: in a premise only, since
     /// nothing checks those of an array a term makes.
     array_facts: bool,
-    /// The type at the position before its type parameters were instantiated, when only the facts
+    /// The type at the position before its type parameters are instantiated, when only the facts
     /// of what stands for a type parameter are stated ([`premise_formula`]); none inside such a
     /// part.
     generic: Option<Type<Closed>>,
     /// Which facts are stated, of the elements of sequences and of the rest.
     seq_elems: SeqElems,
+    /// The enum types met again in their own payloads with [`Self::generic`] set: what the payloads
+    /// there state decides whether the facts of the occurrence inside are missing.
+    recurring: Vec<EnumPosition>,
     /// An enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
 }
+
+/// An enum type a traversal is in the payloads of, with [`FactsCx::generic`] there.
+type EnumPosition = (EnumType<Closed>, Option<Type<Closed>>);
 
 impl<'a> FactsCx<'a> {
     fn new(use_: FactsUse, defs: Option<&'a dyn EnumDefProvider>) -> Self {
@@ -1780,6 +1786,7 @@ impl<'a> FactsCx<'a> {
             array_facts: false,
             generic: None,
             seq_elems: SeqElems::With,
+            recurring: Vec::new(),
             unsupported: None,
         }
     }
@@ -2167,13 +2174,19 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     if !cx.payload_facts && !cx.states_facts_of_payloads(&enum_ty, defs) {
         return Refinement::top();
     }
-    if cx.enclosing.contains(ty) || cx.enclosing.len() >= ENUM_NESTING_LIMIT {
+    let position = (ty.clone(), cx.generic.clone());
+    let recurs = cx.enclosing.contains(&position);
+    if recurs && cx.generic.is_some() {
+        cx.recurring.push(position);
+        return Refinement::top();
+    }
+    if recurs || cx.enclosing.len() >= ENUM_NESTING_LIMIT {
         if cx.states_facts_of_payloads(&enum_ty, defs) {
             cx.unsupported.get_or_insert(enum_ty);
         }
         return Refinement::top();
     }
-    cx.enclosing.push(ty.clone());
+    cx.enclosing.push(position.clone());
     let mut facts = Refinement::top();
     let generic = match &cx.generic {
         Some(Type::Enum(generic)) => Some(generic.variants(defs)),
@@ -2188,6 +2201,9 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         facts.push_conj(variant_facts);
     }
     cx.enclosing.pop();
+    if !facts.is_top() && cx.recurring.contains(&position) {
+        cx.unsupported.get_or_insert(enum_ty);
+    }
     facts
 }
 

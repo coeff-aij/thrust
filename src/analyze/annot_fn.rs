@@ -1055,7 +1055,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .unwrap_or(instantiated)
     }
 
-    /// The type `ty` at the formula's own type parameters, as a proof for any of them reads it.
+    /// The type `ty` before the formula's type parameters are instantiated, with `!` for them.
     fn uninstantiated_ty(&self, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
         let root = self.tcx.typeck_root_def_id(self.local_def_id.to_def_id());
         let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, root);
@@ -1065,6 +1065,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .unwrap_or(ty);
         self.analyzer
             .type_builder(self.def_ids.clone(), root)
+            .erasing_params()
             .build(ty)
             .strip_refinement()
     }
