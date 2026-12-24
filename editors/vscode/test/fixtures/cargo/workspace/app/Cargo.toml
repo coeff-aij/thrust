@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+arith = { path = "../arith" }
+
+[features]
+# A function Thrust panics on, for the captured crash.
+crash = []

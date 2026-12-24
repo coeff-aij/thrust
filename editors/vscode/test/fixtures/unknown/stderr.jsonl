@@ -1,0 +1,3 @@
+{"$message_type":"diagnostic","message":"verification error: Timeout(2s)","code":null,"level":"error","spans":[],"children":[],"rendered":"error: verification error: Timeout(2s)\n\n"}
+{"$message_type":"diagnostic","message":"thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on its own and see which is not decided","code":null,"level":"note","spans":[],"children":[],"rendered":"note: thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on its own and see which is not decided\n\n"}
+{"$message_type":"diagnostic","message":"aborting due to 1 previous error","code":null,"level":"error","spans":[],"children":[],"rendered":"error: aborting due to 1 previous error\n\n"}
