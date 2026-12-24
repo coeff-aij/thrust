@@ -14,3 +14,8 @@ fn main() {
     let _ = arith::Pair;
     assert!(shrink(2) == 1);
 }
+
+#[cfg(feature = "crash")]
+fn area(r: f64) -> f64 {
+    r * 2.0
+}

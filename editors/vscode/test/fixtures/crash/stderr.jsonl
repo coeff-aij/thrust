@@ -1,0 +1,4 @@
+
+thread 'rustc' (1249773) panicked at src/refine/template.rs:1133:21:
+not implemented: unsupported type: f64
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

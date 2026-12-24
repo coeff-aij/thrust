@@ -2,12 +2,13 @@
 // real checks of test/fixtures/cargo/workspace captured by test/capture-cargo.sh.
 
 import * as assert from "assert";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { test } from "node:test";
 import * as cargo from "../src/cargo";
+import * as format from "../src/format";
 import * as report from "../src/report";
 
 const here = path.join(__dirname, "..", "..");
@@ -37,7 +38,8 @@ function target(pkg: string, kind: string): cargo.Target {
 
 function crates(name: string, only?: cargo.Target): cargo.CrateRun[] {
   const dir = path.join(fixtures, name);
-  return cargo.crateRuns(fs.readFileSync(path.join(dir, "stdout.jsonl"), "utf8"), metadata, path.join(dir, "reports"), only);
+  const read = (file: string) => fs.readFileSync(path.join(dir, file), "utf8");
+  return cargo.crateRuns(read("stdout.jsonl"), read("stderr"), metadata, path.join(dir, "reports"), only);
 }
 
 function find(runs: cargo.CrateRun[], name: string, kind = name === "app" ? "bin" : "lib"): cargo.CrateRun {
@@ -87,6 +89,7 @@ test("invocation: the workspace, or one target whose crate the wrapper gives THR
     RUSTC_WRAPPER: "",
     RUSTC_WORKSPACE_WRAPPER: "",
     CARGO_TARGET_DIR: "/workspace/target/thrust",
+    CARGO_TERM_COLOR: "never",
     THRUST_VSCODE_COMMAND: "rustup\x1frun\x1ftc\x1fthrust-rustc",
     THRUST_VSCODE_ARGS: "-Awarnings",
     THRUST_VSCODE_THRUST_ID: cargo.commandIdentity(["rustup", "run", "tc", "thrust-rustc"], "/workspace"),
@@ -241,11 +244,11 @@ test("wrapper: THRUST_VERIFY_ONLY for the selected crate only, not the package's
 test("a check of the workspace: a report per crate, the verdict and the functions of each; a crate using another compiles", () => {
   const runs = crates("check");
   assert.deepStrictEqual(
-    runs.map((r) => [r.target.name, r.target.kind, r.compiled]).sort(),
+    runs.map((r) => [r.target.name, r.target.kind, r.failure === undefined]).sort(),
     [["app", "bin", false], ["arith", "lib", true], ["both", "bin", true], ["both", "lib", true]],
   );
   const arith = find(runs, "arith");
-  const parsed = report.parseReport(arith.report);
+  const parsed = format.parseReport(arith.report);
   assert.strictEqual(parsed.header?.root, "/workspace");
   assert.strictEqual(cargo.crateOutcome(arith, parsed).verdict, "safe");
   assert.deepStrictEqual(
@@ -254,7 +257,7 @@ test("a check of the workspace: a report per crate, the verdict and the function
   );
   // `app` uses `arith`, whose metadata Thrust wrote as it verified; `app` is refuted.
   const app = find(runs, "app");
-  const appReport = report.parseReport(app.report);
+  const appReport = format.parseReport(app.report);
   assert.strictEqual(cargo.crateOutcome(app, appReport).verdict, "unsafe");
   const results = report.functionResults(appReport);
   assert.deepStrictEqual(results.map((r) => [r.fn, r.status]), [["dec", "unknown"], ["shrink", "fail"], ["main", "unknown"]]);
@@ -266,7 +269,7 @@ test("a check of the workspace: a report per crate, the verdict and the function
 
 test("a split check: every function of each crate with its part's verdict", () => {
   const runs = crates("check-split");
-  const arith = report.functionResults(report.parseReport(find(runs, "arith").report));
+  const arith = report.functionResults(format.parseReport(find(runs, "arith").report));
   assert.deepStrictEqual(
     arith.map((r) => [r.fn, r.status, r.span?.line]),
     [
@@ -277,7 +280,7 @@ test("a split check: every function of each crate with its part's verdict", () =
       ["ops::dec", "pass", 3],
     ],
   );
-  const app = report.functionResults(report.parseReport(find(runs, "app").report));
+  const app = report.functionResults(format.parseReport(find(runs, "app").report));
   assert.deepStrictEqual(app.map((r) => [r.fn, r.status]), [["dec", "pass"], ["shrink", "fail"], ["main", "fail"]]);
 });
 
@@ -296,11 +299,11 @@ test("a second check: the crates that passed are fresh and keep their reports", 
   assert.deepStrictEqual(freshness("check-again"), [["arith", "lib", true], ["both", "bin", true], ["both", "lib", true]]);
   const runs = crates("check-again");
   assert.deepStrictEqual(
-    report.functionResults(report.parseReport(find(runs, "arith").report)).map((r) => r.status),
+    report.functionResults(format.parseReport(find(runs, "arith").report)).map((r) => r.status),
     ["pass", "pass", "pass", "pass", "pass"],
   );
   // The refuted crate wrote no metadata, so it is checked again.
-  assert.strictEqual(cargo.crateOutcome(find(runs, "app"), report.parseReport(find(runs, "app").report)).verdict, "unsafe");
+  assert.strictEqual(cargo.crateOutcome(find(runs, "app"), format.parseReport(find(runs, "app").report)).verdict, "unsafe");
 });
 
 test("a check after runs of one function: only the crates checked under a selection run again", () => {
@@ -312,7 +315,7 @@ test("a check after runs of one function: only the crates checked under a select
 test("a check of one function: its status from the lines it spans, the reports of the other crates not read", () => {
   const runs = crates("only", target("arith", "lib"));
   assert.deepStrictEqual(runs.map((r) => r.target.name), ["arith"]);
-  const parsed = report.parseReport(runs[0].report);
+  const parsed = format.parseReport(runs[0].report);
   const status = report.statusWithin(parsed, "arith/src/lib.rs", { name: "scale", line: 22, fnLine: 23, endLine: 25 });
   assert.deepStrictEqual([status?.fn, status?.status], ["<Pair as Scale>::scale", "pass"]);
   // Of the whole workspace's messages, only the checked target's report is read.
@@ -324,21 +327,60 @@ test("a check of one function: its status from the lines it spans, the reports o
 test("a check of a binary's function: the package's library checked whole, without an error", () => {
   const bin = target("both", "bin");
   const runs = crates("only-bin", bin);
-  assert.deepStrictEqual(runs.map((r) => [r.target.kind, r.compiled, r.diagnostics.length]).sort(), [["bin", true, 0], ["lib", true, 0]]);
+  assert.deepStrictEqual(runs.map((r) => [r.target.kind, r.failure === undefined, r.diagnostics.length]).sort(), [["bin", true, 0], ["lib", true, 0]]);
   const binRun = runs.find((r) => r.target === bin);
   assert.ok(binRun);
-  const status = report.statusWithin(report.parseReport(binRun.report), "both/src/main.rs", { name: "helper", line: 1, fnLine: 1, endLine: 3 });
+  const status = report.statusWithin(format.parseReport(binRun.report), "both/src/main.rs", { name: "helper", line: 1, fnLine: 1, endLine: 3 });
   assert.deepStrictEqual([status?.fn, status?.status], ["helper", "pass"]);
 });
 
 test("crate outcome: a crate cargo did not compile for an error other than a refutation is an error, whatever its report", () => {
   const arith = find(crates("check"), "arith");
   const selectsNothing: report.RustcDiagnostic = { message: "`THRUST_VERIFY_ONLY` entry `f` selects no function", level: "error", spans: [], children: [] };
-  const failed = { ...arith, compiled: false, diagnostics: [selectsNothing] };
-  assert.deepStrictEqual(cargo.crateOutcome(failed, report.parseReport(arith.report)), { verdict: "error", detail: selectsNothing.message });
+  const failed = { ...arith, failure: "cargo did not compile it", diagnostics: [selectsNothing] };
+  assert.deepStrictEqual(cargo.crateOutcome(failed, format.parseReport(arith.report)), { verdict: "error", detail: selectsNothing.message });
   // A refuted crate is not compiled either, and stays unsafe.
   const app = find(crates("check"), "app");
-  assert.strictEqual(cargo.crateOutcome(app, report.parseReport(app.report)).verdict, "unsafe");
+  assert.strictEqual(cargo.crateOutcome(app, format.parseReport(app.report)).verdict, "unsafe");
+});
+
+test("a crate Thrust panics on, or whose compiler is killed, is an error, though cargo has no message of it", () => {
+  const app = find(crates("check-crash"), "app");
+  assert.strictEqual(app.report, "");
+  assert.deepStrictEqual(app.diagnostics, []);
+  const crashed = cargo.crateOutcome(app, format.parseReport(app.report));
+  assert.strictEqual(crashed.verdict, "error");
+  assert.match(crashed.detail, /^no verdict in the report, exit status 101: panicked at src\/\S+: not implemented: unsupported type: f64$/);
+  const read = (file: string) => fs.readFileSync(path.join(fixtures, "check-crash", file), "utf8");
+  const failureOf = (stderr: string) => cargo.crateRuns(read("stdout.jsonl"), stderr, metadata, "/nonexistent").map((r) => [r.target.name, r.target.kind, r.failure]);
+  const stderr = read("stderr").replace("exit status: 101", "exit status: 137");
+  const killed = stderr.slice(stderr.indexOf("error: could not compile"));
+  const others = [["arith", "lib", undefined], ["both", "lib", undefined], ["both", "bin", undefined]];
+  assert.deepStrictEqual(failureOf(killed).sort(), [...others, ["app", "bin", "exit status 137 (killed by signal 9)"]].sort());
+  // Of two crashes, the output does not tell whose the panic is.
+  const two = failureOf(`${read("stderr")}\n${killed.replace(/`app` \(bin "app"\)/, "`both` (lib)")}`);
+  assert.deepStrictEqual(two.sort(), [others[0], others[2], ["both", "lib", "exit status 137 (killed by signal 9)"], ["app", "bin", "exit status 101"]].sort());
+});
+
+test("a target behind features that are off is not one a check was to reach", () => {
+  const json = JSON.parse(fs.readFileSync(path.join(fixtures, "metadata.json"), "utf8"));
+  const both = json.packages.find((p: { name: string }) => p.name === "both");
+  both.targets.find((t: { kind: string[] }) => t.kind[0] === "bin")["required-features"] = ["cli"];
+  const gated = cargo.parseMetadata(JSON.stringify(json));
+  const asked = (names: (t: cargo.Target) => boolean) =>
+    cargo.askedTargets(gated, gated.targets.filter(names).map((t) => ({ target: t, report: "", diagnostics: [], failure: undefined }))).map((t) => `${t.name} ${t.kind}`);
+  assert.deepStrictEqual(asked(() => true), ["arith lib", "app bin", "both lib", "both bin"]);
+  assert.deepStrictEqual(asked((t) => !t.featureGated), ["arith lib", "app bin", "both lib"]);
+  // A crate cargo did not reach is still one it was to.
+  assert.deepStrictEqual(asked(() => false), ["arith lib", "app bin", "both lib"]);
+});
+
+test("wrapper: a command that is not found is named with its setting", () => {
+  withScratch((dir) => {
+    const env = { PATH: process.env.PATH ?? "", THRUST_VSCODE_COMMAND: "no-such-thrust-rustc", FAKE_RUSTC_OUT: "" };
+    const ran = spawnSync("sh", [wrapper, "-vV"], { env, cwd: dir, encoding: "utf8" });
+    assert.deepStrictEqual([ran.status, ran.stderr], [127, "error: `no-such-thrust-rustc` was not found; set thrust.command to its path\n"]);
+  });
 });
 
 test("run: the fake cargo's reports and messages, read per crate", async () => {
@@ -357,9 +399,8 @@ test("run: the fake cargo's reports and messages, read per crate", async () => {
 
 test("crate outcome: a crate not compiled whose report is sat is an error", () => {
   const arith = find(crates("check"), "arith");
-  const outcome = cargo.crateOutcome({ ...arith, compiled: false }, report.parseReport(arith.report));
-  assert.deepStrictEqual(outcome.verdict, "error");
-  assert.match(outcome.detail, /did not compile the crate, though its report is sat/);
+  const outcome = cargo.crateOutcome({ ...arith, failure: "cargo did not compile it" }, format.parseReport(arith.report));
+  assert.deepStrictEqual(outcome, { verdict: "error", detail: "the report is sat, but the run failed: cargo did not compile it" });
 });
 
 test("crate runs: a build script's error is a run of its own; targets are told apart by their package", () => {
@@ -370,7 +411,7 @@ test("crate runs: a build script's error is a run of its own; targets are told a
     { reason: "compiler-message", manifest_path: "/workspace/app/Cargo.toml", target: buildScript, message },
     { reason: "compiler-artifact", manifest_path: "/elsewhere/Cargo.toml", target: other },
   ].map((m) => JSON.stringify(m)).join("\n");
-  const runs = cargo.crateRuns(stdout, metadata, "/nonexistent");
+  const runs = cargo.crateRuns(stdout, "", metadata, "/nonexistent");
   assert.deepStrictEqual(
     runs.map((r) => [r.target.package, r.target.kind, r.target.manifestPath, r.diagnostics.length]),
     [["app", "custom-build", "/workspace/app/Cargo.toml", 1], ["app", "bin", "/elsewhere/Cargo.toml", 0]],

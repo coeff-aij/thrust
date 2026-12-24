@@ -4,11 +4,14 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { Outcome, Report, RustcDiagnostic, verdictOf } from "./report";
+import { Report } from "./format";
+import { failureOf, Outcome, panicOf, RustcDiagnostic, statusText, verdictOf } from "./report";
 import { Command, execute, readIfPresent, RunConfig, thrustEnv } from "./runner";
 
 /// The separator of the words of a list passed to the wrapper in one variable.
 const SEPARATOR = "\x1f";
+
+const CARGO_SETTING = "thrust.cargoCommand";
 
 export interface CargoConfig extends RunConfig {
   /// The program running cargo and its leading arguments.
@@ -29,6 +32,8 @@ export interface Target {
   srcPath: string;
   /// The package's Cargo.toml, which cargo's messages name.
   manifestPath: string;
+  /// Whether it has `required-features`, without which cargo leaves it out.
+  featureGated: boolean;
 }
 
 export interface Metadata {
@@ -66,10 +71,12 @@ interface MessageTarget {
   kind: string[];
   crate_types: string[];
   src_path: string;
+  "required-features"?: string[];
 }
 
 function targetFrom(pkg: string, manifestPath: string, t: MessageTarget): Target {
-  return { package: pkg, name: t.name, kind: t.kind[0], crateType: t.crate_types[0], srcPath: t.src_path, manifestPath };
+  const featureGated = (t["required-features"] ?? []).length > 0;
+  return { package: pkg, name: t.name, kind: t.kind[0], crateType: t.crate_types[0], srcPath: t.src_path, manifestPath, featureGated };
 }
 
 /// The target `file` belongs to: the one whose root file it is, else the one whose root's
@@ -127,6 +134,8 @@ export function cargoInvocation(
     RUSTC_WRAPPER: "",
     RUSTC_WORKSPACE_WRAPPER: "",
     CARGO_TARGET_DIR: thrustTargetDir(metadata),
+    // Its output is read for the crates whose compiler crashed.
+    CARGO_TERM_COLOR: "never",
     THRUST_VSCODE_COMMAND: config.command.join(SEPARATOR),
     THRUST_VSCODE_ARGS: config.extraArgs.join(SEPARATOR),
     THRUST_VSCODE_THRUST_ID: commandIdentity(config.command, metadata.workspaceRoot),
@@ -147,7 +156,8 @@ export function cargoInvocation(
     args.push("--workspace", "--keep-going");
   }
   // Thrust writes its report to standard output, which the wrapper keeps, only without a file.
-  return { program, args, env, unset: ["THRUST_REPORT_FILE"], cwd: metadata.workspaceRoot, reportDir: reportDir(metadata) };
+  const unset = ["THRUST_REPORT_FILE"];
+  return { program, setting: CARGO_SETTING, args, env, unset, cwd: metadata.workspaceRoot, reportDir: reportDir(metadata) };
 }
 
 /// What tells builds of the Thrust command apart beyond the binary Thrust records (the one that
@@ -200,8 +210,9 @@ export interface CrateRun {
   target: Target;
   report: string;
   diagnostics: RustcDiagnostic[];
-  /// Whether cargo compiled it (a `compiler-artifact`), so that it passed rustc and Thrust.
-  compiled: boolean;
+  /// How its compiler failed; undefined when cargo compiled it (a `compiler-artifact`), so that
+  /// it passed rustc and Thrust.
+  failure: string | undefined;
 }
 
 interface CargoMessage {
@@ -215,20 +226,33 @@ interface CargoMessage {
 /// from `reports`, the report of its run: of every crate, or of `only` when the check was of
 /// that target, as the others' reports are of their runs as dependencies. A crate that is not a lib
 /// or bin target of the workspace (a build script, a dependency) is one too, under its own
-/// target.
-export function crateRuns(stdout: string, metadata: Metadata, reports: string, only?: Target): CrateRun[] {
+/// target. cargo has no message of a crate whose compiler crashed or was killed: those of the
+/// workspace are the ones its standard error says it could not compile.
+export function crateRuns(stdout: string, stderr: string, metadata: Metadata, reports: string, only?: Target): CrateRun[] {
   const runs = new Map<string, CrateRun>();
+  const runOf = (target: Target): CrateRun => {
+    const run = runs.get(targetKey(target)) ?? { target, report: "", diagnostics: [], failure: "cargo did not compile it" };
+    runs.set(targetKey(target), run);
+    return run;
+  };
   for (const message of cargoMessages(stdout)) {
     if (!message.target || (message.reason !== "compiler-message" && message.reason !== "compiler-artifact")) {
       continue;
     }
-    const target = findTarget(metadata, message.manifest_path, message.target);
-    const run = runs.get(targetKey(target)) ?? { target, report: "", diagnostics: [], compiled: false };
-    runs.set(targetKey(target), run);
+    const run = runOf(findTarget(metadata, message.manifest_path, message.target));
     if (message.reason === "compiler-artifact") {
-      run.compiled = true;
+      run.failure = undefined;
     } else if (message.message) {
       run.diagnostics.push(message.message);
+    }
+  }
+  const crashed = crashes(stderr);
+  // The compilers' own output is not told apart by crate.
+  const panic = crashed.length === 1 ? panicOf(stderr.split("\n")) : undefined;
+  for (const { name, status } of crashed) {
+    const target = metadata.targets.find((t) => `${t.package} ${t.kind === "bin" ? `bin "${t.name}"` : "lib"}` === name);
+    if (target) {
+      runOf(target).failure = `${status}${panic === undefined ? "" : `: ${panic}`}`;
     }
   }
   for (const run of runs.values()) {
@@ -239,24 +263,26 @@ export function crateRuns(stdout: string, metadata: Metadata, reports: string, o
   return [...runs.values()];
 }
 
-const NOT_A_CRATE_ERROR = /^(verification error: |aborting due to )/;
+/// The crates cargo's standard error says it could not compile though their compiler gave no
+/// error, as `<package> <lib|bin "name">`, with how it ended.
+function crashes(stderr: string): { name: string; status: string }[] {
+  const pattern = /^error: could not compile `([^`]+)` \(([^)]+)\)\n\nCaused by:\n.* \(([^()]+)\)$/gm;
+  return [...stderr.matchAll(pattern)].map(([, pkg, target, status]) => {
+    const exit = /^exit status: (\d+)$/.exec(status);
+    return { name: `${pkg} ${target}`, status: exit ? statusText(Number(exit[1])) : status };
+  });
+}
 
-/// The outcome of a crate: an error when cargo did not compile it for an error other than a
-/// refutation (a compile error, a `THRUST_VERIFY_ONLY` entry selecting nothing), whatever its
-/// report says, or when it did not compile it though its report is `sat`; otherwise the
-/// report's.
+/// The outcome of a crate the check went through.
 export function crateOutcome(run: CrateRun, report: Report): Outcome {
-  if (run.compiled) {
-    return verdictOf(null, report, run.diagnostics);
-  }
-  const error = run.diagnostics.find((d) => d.level === "error" && !NOT_A_CRATE_ERROR.test(d.message));
-  if (error) {
-    return { verdict: "error", detail: error.message };
-  }
-  if (report.verdict?.verdict === "sat") {
-    return { verdict: "error", detail: "cargo did not compile the crate, though its report is sat" };
-  }
-  return verdictOf(null, report, run.diagnostics);
+  return verdictOf(run.failure, report, run.diagnostics);
+}
+
+/// The targets a check of the workspace was to check: all, but one behind `required-features`
+/// that cargo left out, without a word on it.
+export function askedTargets(metadata: Metadata, crates: CrateRun[]): Target[] {
+  const reached = new Set(crates.map((c) => targetKey(c.target)));
+  return metadata.targets.filter((t) => !t.featureGated || reached.has(targetKey(t)));
 }
 
 /// The workspace's target a message is of, by its package's manifest, name and kind; another
@@ -293,6 +319,7 @@ function cargoMessages(stdout: string): CargoMessage[] {
 export interface CargoResult {
   invocation: CargoInvocation;
   exitCode: number | null;
+  signal: string | null;
   /// cargo's own output: progress, and errors that are not a crate's.
   stderr: string;
   crates: CrateRun[];
@@ -304,10 +331,11 @@ export interface CargoResult {
 /// Reads the workspace's metadata with `cargo metadata`, from the directory `dir`.
 export async function metadataOf(dir: string, cargo: string[], signal?: AbortSignal): Promise<Metadata> {
   const [program, ...leading] = cargo;
-  const command: Command = { program, args: [...leading, "metadata", "--no-deps", "--format-version", "1"], env: {}, cwd: dir };
+  const args = [...leading, "metadata", "--no-deps", "--format-version", "1"];
+  const command: Command = { program, setting: CARGO_SETTING, args, env: {}, cwd: dir };
   const outcome = await execute(command, 60, signal);
   if (outcome.exitCode !== 0) {
-    throw new Error(`cargo metadata failed (exit ${outcome.exitCode}): ${outcome.stderr.trim()}`);
+    throw new Error(`cargo metadata failed, ${failureOf(outcome.exitCode, outcome.signal, outcome.stderr.trim().split("\n"))}`);
   }
   return parseMetadata(outcome.stdout);
 }
@@ -327,8 +355,9 @@ export async function runCargo(
   return {
     invocation: inv,
     exitCode: outcome.exitCode,
+    signal: outcome.signal,
     stderr: outcome.stderr,
-    crates: crateRuns(outcome.stdout, metadata, inv.reportDir, only?.target),
+    crates: crateRuns(outcome.stdout, outcome.stderr, metadata, inv.reportDir, only?.target),
     timedOut: outcome.timedOut,
     cancelled: outcome.cancelled,
     durationMs: Date.now() - started,

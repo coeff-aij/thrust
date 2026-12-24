@@ -1,5 +1,5 @@
 {"kind":"report","version":4,"root":".","columns":{"base":1,"unit":"char","end":"exclusive"}}
-{"kind":"verdict","verdict":"sat","refutations":"one per query","message":null,"functions":null,"z3_answer":null}
+{"kind":"verdict","verdict":"sat","refutations":"one per query","message":null,"functions":null,"z3_answer":null,"no_failure":null}
 {"kind":"function","fn":"positive","span":{"file":"uncalled.rs","line":1,"column":1,"end_line":3,"end_column":2},"body":"checked","reason":null,"parts":null,"verdict":"sat","entered":false,"calls":[{"fn":"core::panicking::panic","span":null}]}
 {"kind":"function","fn":"main","span":{"file":"uncalled.rs","line":5,"column":1,"end_line":5,"end_column":13},"body":"checked","reason":null,"parts":null,"verdict":"sat","entered":true,"calls":[]}
 {"kind":"site","fn":"positive","site":"contract","span":{"file":"uncalled.rs","line":1,"column":1,"end_line":1,"end_column":20},"over":"x: int, result: ()","template":"fn positive(x: {int | positive.pre(x)}) -> {() | positive.post(x)}","preds":[{"name":"positive.pre","args":["x"]},{"name":"positive.post","args":["x"]}],"solution":null,"inferred":"fn positive(x: {int | positive.pre(x)}) -> {() | positive.post(x)}"}

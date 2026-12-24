@@ -23,6 +23,8 @@ export interface RunConfig {
 /// A program to run.
 export interface Command {
   program: string;
+  /// The setting that names the program.
+  setting: string;
   args: string[];
   /// The variables the run sets on top of the inherited environment.
   env: Record<string, string>;
@@ -38,6 +40,7 @@ export interface Invocation extends Command {
 export interface RunResult {
   invocation: Invocation;
   exitCode: number | null;
+  signal: string | null;
   stderr: string;
   report: string;
   timedOut: boolean;
@@ -77,7 +80,7 @@ export function invocation(file: string, config: RunConfig, scratch: string, sel
     env.THRUST_VERIFY_ONLY = selection;
   }
   const args = [...leading, ...config.extraArgs, "--error-format=json", "--out-dir", scratch, path.basename(file)];
-  return { program, args, env, cwd: path.dirname(file), reportFile };
+  return { program, setting: "thrust.command", args, env, cwd: path.dirname(file), reportFile };
 }
 
 /// Runs Thrust on `file`, or on the functions `selection` names; `signal` stops it (a newer run
@@ -91,6 +94,7 @@ export async function run(file: string, config: RunConfig, signal?: AbortSignal,
     return {
       invocation: inv,
       exitCode: outcome.exitCode,
+      signal: outcome.signal,
       stderr: outcome.stderr,
       timedOut: outcome.timedOut,
       cancelled: outcome.cancelled,
@@ -103,7 +107,9 @@ export async function run(file: string, config: RunConfig, signal?: AbortSignal,
 }
 
 export interface Execution {
+  /// Null when a signal stopped the program, or when it could not be started.
   exitCode: number | null;
+  signal: string | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
@@ -143,16 +149,24 @@ export function execute(command: Command, timeoutSecs: number, signal?: AbortSig
       stop();
     };
     signal?.addEventListener("abort", onAbort);
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
-    const finish = (exitCode: number | null, extra = "") => {
+    // Decoded by the stream, which keeps a character split between two chunks.
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    const finish = (exitCode: number | null, by: string | null, extra = "") => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      resolve({ exitCode, stdout, stderr: stderr + extra, timedOut, cancelled });
+      resolve({ exitCode, signal: by, stdout, stderr: stderr + extra, timedOut, cancelled });
     };
-    child.on("error", (err) => finish(null, `${err.message}\n`));
-    child.on("close", (code) => finish(code));
+    child.on("error", (err: NodeJS.ErrnoException) => finish(null, null, `${notStarted(command, err)}\n`));
+    child.on("close", (code, by) => finish(code, by));
   });
+}
+
+/// Why a program did not start; bin/thrust-rustc-cargo says the same of a compiler not found.
+function notStarted(command: Command, err: NodeJS.ErrnoException): string {
+  return err.code === "ENOENT" && fs.existsSync(command.cwd)
+    ? `error: \`${command.program}\` was not found; set ${command.setting} to its path`
+    : `error: ${err.message}`;
 }
 
 function environment(command: Command): NodeJS.ProcessEnv {

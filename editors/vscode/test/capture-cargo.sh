@@ -1,6 +1,6 @@
 #!/bin/sh
-# Captures the outputs the cargo tests read: for each case, cargo's JSON messages, its exit status
-# and the crates' reports of one `cargo check` of test/fixtures/cargo/workspace through
+# Captures the outputs the cargo tests read: for each case, cargo's JSON messages, its standard
+# error but its progress, its exit status and the crates' reports of one `cargo check` of test/fixtures/cargo/workspace through
 # bin/thrust-rustc-cargo with z3, and the workspace's `cargo metadata`. The cases run one after
 # the other on one target directory and one report directory, as the extension's checks do, so
 # a crate cargo finds fresh keeps its report; each case's `reports` is that directory after it.
@@ -56,7 +56,9 @@ capture() {
     --manifest-path "$workspace/Cargo.toml" "$@" > "$out/stdout.jsonl" 2> "$scratch/stderr" ||
     status=$?
   cp "$scratch"/reports/*.jsonl "$out/reports/"
-  anonymize "$out/stdout.jsonl" "$out"/reports/*.jsonl
+  grep -Ev '^ +(Checking|Compiling|Finished|Blocking)|^warning: unrecognized options' "$scratch/stderr" > "$out/stderr" || :
+  anonymize "$out/stdout.jsonl" "$out/stderr" "$out"/reports/*.jsonl
+  sed -i "s|${wrapper%/bin/*}|/extension|g" "$out/stderr"
   echo "$status" > "$out/exit"
   echo "$case_name: exit $status, reports: $(ls "$out/reports" | tr '\n' ' ')"
 }
@@ -71,3 +73,4 @@ capture check-split THRUST_SPLIT=2 THRUST_CACHE_DIR="$scratch/cache" -- --worksp
 capture only THRUST_VSCODE_VERIFY_ONLY=Pair::scale THRUST_VSCODE_VERIFY_CRATE=arith.lib -- -p arith --lib
 capture only-bin THRUST_VSCODE_VERIFY_ONLY=helper THRUST_VSCODE_VERIFY_CRATE=both.bin -- -p both --bin both
 capture check-after-only -- --workspace --keep-going
+capture check-crash -- --workspace --keep-going --features app/crash

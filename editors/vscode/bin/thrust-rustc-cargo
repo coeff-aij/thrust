@@ -38,6 +38,10 @@ run() {
   # shellcheck disable=SC2086
   set -- $THRUST_VSCODE_COMMAND "$@" ${THRUST_VSCODE_ARGS:-}
   unset IFS
+  if ! command -v "$1" > /dev/null; then
+    echo "error: \`$1\` was not found; set thrust.command to its path" >&2
+    exit 127
+  fi
   "$@"
 }
 

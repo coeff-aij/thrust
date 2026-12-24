@@ -4,18 +4,19 @@ import * as assert from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import { test } from "node:test";
+import * as format from "../src/format";
 import * as report from "../src/report";
 
 const fixtures = path.join(__dirname, "..", "..", "test", "fixtures");
 const cases = [
   "safe", "safe-split", "unsafe", "split", "unknown", "unknown-split", "contracts", "precondition",
   "only-main", "only-main-split", "only-trusted", "only-trusted-split", "only-twin-split",
-  "only-nested", "only-nested-split",
+  "only-nested", "only-nested-split", "eliminated", "no-run", "no-failure", "no-failure-split",
 ];
 
 interface Case {
   text: string;
-  report: report.Report;
+  report: format.Report;
   diagnostics: report.RustcDiagnostic[];
   other: string[];
   exit: number;
@@ -26,11 +27,11 @@ function load(name: string): Case {
   const reportFile = path.join(dir, "report.jsonl");
   const text = fs.existsSync(reportFile) ? fs.readFileSync(reportFile, "utf8") : "";
   const { diagnostics, other } = report.parseDiagnostics(fs.readFileSync(path.join(dir, "stderr.jsonl"), "utf8"));
-  return { text, report: report.parseReport(text), diagnostics, other, exit: Number(fs.readFileSync(path.join(dir, "exit"), "utf8")) };
+  return { text, report: format.parseReport(text), diagnostics, other, exit: Number(fs.readFileSync(path.join(dir, "exit"), "utf8")) };
 }
 
 function outcome(c: Case): report.Outcome {
-  return report.verdictOf(c.exit, c.report, c.diagnostics);
+  return report.verdictOf(report.failureOf(c.exit, null, c.other), c.report, c.diagnostics);
 }
 
 function findingsOf(c: Case): report.Finding[] {
@@ -49,31 +50,97 @@ test("every line of every captured report is of a known kind, after a header of 
   }
 });
 
+/// The fields of `value` that its shape does not name, by their place (`failure.run[].span.file`).
+function unknownFields(value: unknown, shape: format.Shape, at: string): string[] {
+  if (typeof shape === "string" || value === null || value === undefined) {
+    return [];
+  }
+  if ("nullable" in shape || "optional" in shape) {
+    return unknownFields(value, "nullable" in shape ? shape.nullable : shape.optional, at);
+  }
+  if ("list" in shape) {
+    return (value as unknown[]).flatMap((item) => unknownFields(item, shape.list, `${at}[]`));
+  }
+  return Object.entries(value).flatMap(([name, field]) =>
+    name in shape.fields ? unknownFields(field, shape.fields[name], `${at}.${name}`) : [`${at}.${name}`],
+  );
+}
+
+test("the extension knows every field of the captured reports", () => {
+  // tests/report.rs of the repository compares the captured reports' fields with Thrust's.
+  for (const name of cases) {
+    for (const line of load(name).text.trim().split("\n")) {
+      const { kind, ...fields } = JSON.parse(line);
+      assert.deepStrictEqual(unknownFields(fields, format.LINES[kind as keyof typeof format.LINES], kind), [], name);
+    }
+  }
+});
+
 test("a report without a header or of another version is refused", () => {
   const unsafe = load("unsafe").text.split("\n");
-  const headless = report.parseReport(unsafe.slice(1).join("\n"));
-  assert.match(report.refusal(headless) ?? "", /no header line/);
-  const o = report.verdictOf(1, headless, []);
+  const headless = format.parseReport(unsafe.slice(1).join("\n"));
+  assert.match(format.refusal(headless) ?? "", /no header line/);
+  const o = report.verdictOf("exit status 1", headless, []);
   assert.strictEqual(o.verdict, "error");
   assert.deepStrictEqual(report.findings(headless, [], o, fallback).map((f) => f.location), [fallback]);
   assert.deepStrictEqual(report.hints(headless), []);
-  const older = report.parseReport([unsafe[0].replace('"version":4', '"version":3'), ...unsafe.slice(1)].join("\n"));
-  assert.match(report.verdictOf(1, older, []).detail, /version 3; this extension reads version 4/);
+  const older = format.parseReport([unsafe[0].replace('"version":4', '"version":3'), ...unsafe.slice(1)].join("\n"));
+  assert.match(report.verdictOf("exit status 1", older, []).detail, /version 3; this extension reads version 4/);
   // Columns counted otherwise than the extension counts them.
-  const utf8 = report.parseReport([unsafe[0].replace('"unit":"char"', '"unit":"utf-8"'), ...unsafe.slice(1)].join("\n"));
-  assert.match(report.verdictOf(1, utf8, []).detail, /counts columns as \{"base":1,"unit":"utf-8","end":"exclusive"\}/);
+  const utf8 = format.parseReport([unsafe[0].replace('"unit":"char"', '"unit":"utf-8"'), ...unsafe.slice(1)].join("\n"));
+  assert.match(report.verdictOf("exit status 1", utf8, []).detail, /counts columns as \{"base":1,"unit":"utf-8","end":"exclusive"\}/);
   assert.deepStrictEqual(report.hints(utf8), []);
   // No report at all (the run stopped before writing one) is not a refusal.
-  assert.strictEqual(report.refusal(report.parseReport("")), undefined);
+  assert.strictEqual(format.refusal(format.parseReport("")), undefined);
 });
 
-test("the verdict line decides the verdict, whatever the exit status", () => {
-  const header = load("safe").text.split("\n")[0];
-  const verdict = (v: string) =>
-    report.verdictOf(0, report.parseReport(`${header}\n{"kind":"verdict","verdict":"${v}","refutations":"one per query","message":null}`), []).verdict;
-  assert.deepStrictEqual(["sat", "unsat", "timeout", "unknown", "error"].map(verdict), ["safe", "unsafe", "unknown", "unknown", "error"]);
+test("the verdict line decides the verdict; safe only of a run that ended with success and a report read whole", () => {
+  const [header, line] = load("safe").text.split("\n");
+  const of = (v: string, failure: string | undefined, more = "") =>
+    report.verdictOf(failure, format.parseReport(`${header}\n${line.replace('"verdict":"sat"', `"verdict":"${v}"`)}\n${more}`), []);
+  const verdicts = (failure: string | undefined) => ["sat", "unsat", "timeout", "unknown", "error", "new"].map((v) => of(v, failure).verdict);
+  assert.deepStrictEqual(verdicts(undefined), ["safe", "unsafe", "unknown", "unknown", "error", "error"]);
+  assert.deepStrictEqual(verdicts("exit status 101"), ["error", "unsafe", "unknown", "unknown", "error", "error"]);
+  assert.strictEqual(of("sat", "exit status 101").detail, "the report is sat, but the run failed: exit status 101");
+  // A line cut short, or of a kind this extension does not know: a refutation stays one.
+  for (const more of ['{"kind":"function","fn":"f', '{"kind":"new"}']) {
+    assert.strictEqual(of("sat", undefined, more).verdict, "error", more);
+    assert.strictEqual(of("unsat", "exit status 1", more).verdict, "unsafe", more);
+  }
   // A header without a verdict: the run stopped after the report began.
-  assert.deepStrictEqual(report.verdictOf(101, report.parseReport(header), []), { verdict: "error", detail: "no verdict in the report, exit status 101" });
+  assert.deepStrictEqual(report.verdictOf("exit status 101", format.parseReport(header), []), { verdict: "error", detail: "no verdict in the report, exit status 101" });
+});
+
+test("a report without a field, or with one of another type, is refused, whatever the line", () => {
+  const all = `${load("safe").text}${load("split").text}`.trim().split("\n");
+  const lines = new Map(all.map((l) => [JSON.parse(l).kind as string, l]));
+  assert.deepStrictEqual([...lines.keys()].sort(), Object.keys(format.LINES).sort());
+  const whole = [...lines.values()];
+  assert.strictEqual(format.refusal(format.parseReport(whole.join("\n"))), undefined);
+  for (const [kind, line] of lines) {
+    for (const field of Object.keys(JSON.parse(line)).filter((f) => f !== "kind" && f !== "assumes")) {
+      for (const change of [undefined, { other: 1 }]) {
+        const changed = JSON.stringify({ ...JSON.parse(line), [field]: change });
+        const parsed = format.parseReport(whole.map((l) => (l === line ? changed : l)).join("\n"));
+        const o = report.verdictOf(undefined, parsed, []);
+        assert.strictEqual(o.verdict, "error", `${kind}.${field}`);
+        assert.ok(field === "version" || field === "columns" || o.detail.includes(`\`${kind}.${field}`), `${kind}.${field}: ${o.detail}`);
+        assert.deepStrictEqual([report.functionResults(parsed), report.hints(parsed)], [[], []], `${kind}.${field}`);
+      }
+    }
+  }
+  // Within a list: the span of a run's step.
+  const step = lines.get("failure")?.replace(/("run":\[\{.*?"span":\{)"file"/, '$1"path"') ?? "";
+  assert.deepStrictEqual(format.parseReport(step).misfits, ["failure.run[].span.file"]);
+});
+
+test("how a run ended: its status or signal, with its panic, its error or its last line", () => {
+  const crashed = ["warning: x", "thread 'rustc' (17) panicked at src/refine/template.rs:1133:21:", "not implemented: unsupported type: f64", "note: run with `RUST_BACKTRACE=1`"];
+  assert.strictEqual(report.failureOf(0, null, crashed), undefined);
+  assert.strictEqual(report.failureOf(101, null, crashed), "exit status 101: panicked at src/refine/template.rs:1133:21: not implemented: unsupported type: f64");
+  assert.strictEqual(report.failureOf(null, "SIGKILL", []), "killed by SIGKILL");
+  assert.strictEqual(report.failureOf(137, null, ["Killed"]), "exit status 137 (killed by signal 9): Killed");
+  assert.strictEqual(report.failureOf(101, null, ["Checking x", "error: a", "because b"]), "exit status 101: error: a\nbecause b");
 });
 
 test("locationOf: a range keeps its end, a zero-width span its start only", () => {
@@ -199,9 +266,80 @@ test("split: a refuted part without a refutation is an error at its functions", 
     findings.map((f) => [f.location, f.severity, f.message.split("\n")[0]]),
     [
       [{ file: "unsafe.rs", line: 9, column: 1, endLine: 9, endColumn: 27 }, "error", "refuted: ensures in `count_to`, part 2 (`count_to`)"],
-      [{ file: "unsafe.rs", line: 3, column: 1 }, "error", "Thrust: unsat in part 1 (`withdraw`); no refutation"],
+      [{ file: "unsafe.rs", line: 3, column: 1 }, "error", "Thrust: unsat in part 1 (`withdraw`); no failing obligation to show"],
     ],
   );
+});
+
+const NO_REFUTATION = "the solver gives no refutation, and `z3`, asked in its place, does not read the query (it has forall sorts or sequences)";
+
+test("an obligation without a refutation: why it has no run, and that it is found by elimination, as the report says", () => {
+  for (const [name, elimination] of [["eliminated", true], ["no-run", false]] as const) {
+    const c = load(name);
+    const [failure, ...rest] = findingsOf(c);
+    assert.deepStrictEqual(rest, [], name);
+    const lines = failure.message.split("\n");
+    assert.strictEqual(lines[0], "refuted: assertion in `main`");
+    assert.deepStrictEqual(lines.slice(2), [
+      ...(elimination ? ["found by elimination: the solver satisfies every other obligation on its own, and does not decide this one"] : []),
+      `no values or run to show: ${NO_REFUTATION}`,
+    ]);
+    const [main] = report.functionResults(c.report);
+    assert.deepStrictEqual([main.status, main.message], ["fail", `refuted: assertion${elimination ? ", found by elimination" : ""}`], name);
+  }
+});
+
+test("a refuted query, or part, without a failing obligation: the report's reason, and no other function blamed", () => {
+  const reason = `no failing obligation to show: ${NO_REFUTATION}; on its own the solver satisfies every obligation, against its \`unsat\` of them together`;
+  const whole = load("no-failure");
+  assert.deepStrictEqual(outcome(whole), { verdict: "unsafe", detail: `refuted; ${reason}` });
+  assert.deepStrictEqual(findingsOf(whole).map((f) => [f.location, f.severity, f.message]), [[fallback, "error", `Thrust: unsafe (refuted; ${reason})`]]);
+  assert.deepStrictEqual(report.functionResults(whole.report).map((f) => [f.status, f.message]), [["unknown", `checked (unsat): ${reason}`]]);
+  const split = load("no-failure-split");
+  assert.deepStrictEqual(
+    findingsOf(split).map((f) => [f.location, f.severity, f.message]),
+    [[{ file: "goals.rs", line: 1, column: 1 }, "error", `Thrust: unsat in part 1 (\`main\`); ${reason}`]],
+  );
+  assert.deepStrictEqual(report.functionResults(split.report).map((f) => [f.status, f.message]), [["unknown", `checked in part 1 (unsat): ${reason}`]]);
+});
+
+test("crash: a panic of Thrust is an error with its place and message", () => {
+  const c = load("crash");
+  const o = outcome(c);
+  assert.strictEqual(o.verdict, "error");
+  assert.match(o.detail, /^no verdict in the report, exit status 101: panicked at src\/\S+: not implemented: unsupported type: f64$/);
+  // A warning of rustc's does not take its place.
+  const warning = { message: "unused variable", level: "warning", children: [], spans: [{ file_name: "crash.rs", line_start: 1, line_end: 1, column_start: 1, column_end: 2, is_primary: true, label: null }] };
+  assert.deepStrictEqual(report.findings(c.report, [warning], o, fallback).map((f) => [f.source, f.severity]), [["rustc", "warning"], ["thrust", "error"]]);
+});
+
+function judged(verdict: report.Verdict, functions: report.FunctionResult[], checked = true): report.Judged {
+  return { label: "crate", checked, outcome: { verdict, detail: verdict }, functions };
+}
+
+test("the verdict of a run: safe only when it ended with success and everything asked about is", () => {
+  const passed = report.functionResults(load("safe").report);
+  const failed: report.Outcome = { verdict: "error", detail: "cargo failed" };
+  const verdict = (all: report.Judged[], failure?: report.Outcome) => report.runOutcome(all, failure).verdict;
+  const safe = judged("safe", passed);
+  assert.strictEqual(verdict([safe, judged("safe", [])]), "safe");
+  assert.strictEqual(verdict([safe], failed), "error");
+  assert.strictEqual(verdict([safe, judged("unknown", [], false)]), "unknown");
+  assert.strictEqual(verdict([safe, judged("unknown", [], false)], failed), "error");
+  assert.strictEqual(verdict([safe, judged("unknown", [])], failed), "unknown");
+  assert.strictEqual(verdict([judged("error", []), judged("unsafe", passed)], failed), "unsafe");
+  assert.strictEqual(verdict([]), "unknown");
+  // No function verified: none in the report, or none entered.
+  assert.strictEqual(verdict([judged("safe", [])]), "unknown");
+  assert.strictEqual(verdict([judged("safe", report.functionResults(load("uncalled").report).slice(0, 1))]), "unknown");
+});
+
+test("how many functions a run verified, and why it did not the others", () => {
+  const uncalled = report.functionResults(load("uncalled").report);
+  assert.strictEqual(report.coverage(uncalled), "1 of 2 functions verified, 1 never entered");
+  assert.strictEqual(report.coverage(report.functionResults(load("safe").report)), "3 functions verified");
+  assert.strictEqual(report.coverage(report.functionResults(load("only-trusted").report)), "2 of 3 functions verified, 1 trusted");
+  assert.strictEqual(report.runOutcome([judged("safe", uncalled)], undefined).detail, "safe; 1 of 2 functions verified, 1 never entered");
 });
 
 test("unknown: a timeout of the whole query is read from the verdict line, with the solver's message, and shown at its functions", () => {
@@ -278,7 +416,7 @@ test("precondition: a refuted requires at the call, with the callee's annotation
 
 test("hints: the steps of one line grouped by unknown, a step without named arguments as its fact", () => {
   const span = { file: "a.rs", line: 4, column: 1, end_line: 4, end_column: 9 };
-  const step = (pred: string, args: [string, string][], fact: string): report.Step => ({
+  const step = (pred: string, args: [string, string][], fact: string): format.Step => ({
     depth: 0,
     fact,
     via: "c1",
@@ -287,7 +425,7 @@ test("hints: the steps of one line grouped by unknown, a step without named argu
     pred,
     args: args.map(([name, value]) => ({ name, value })),
   });
-  const failure: report.Failure = {
+  const failure: format.Failure = {
     part: null,
     constraint: "c0",
     fn: "main",
@@ -296,6 +434,8 @@ test("hints: the steps of one line grouped by unknown, a step without named argu
     premises: [],
     conclusion: "false",
     run_by_z3: false,
+    no_run: null,
+    by_elimination: false,
     run: [
       step("main.price#1", [["p", "100"]], "main.price#1(p = 100)"),
       step("price.pre", [["units", "10"]], "price.pre(units = 10)"),
@@ -307,7 +447,7 @@ test("hints: the steps of one line grouped by unknown, a step without named argu
     annotation: [],
     assumes: [],
   };
-  const parsed: report.Report = { ...load("unsafe").report, failures: [failure], sites: [] };
+  const parsed: format.Report = { ...load("unsafe").report, failures: [failure], sites: [] };
   const [hint, ...rest] = report.hints(parsed);
   assert.deepStrictEqual(rest, []);
   assert.strictEqual(hint.label, "p = 100; units = 10; main.bb0");
@@ -392,13 +532,13 @@ test("functions whose body is not checked are shown with the reason, never passi
 test("functions: a refutation belongs to the innermost function holding it, a closure's also to the one around", () => {
   const split = load("split").text;
   // `count_to`'s refutation placed in a nested function `count_to::inner` on its lines 10-11.
-  const nested = '{"kind":"function","fn":"count_to::inner","span":{"file":"unsafe.rs","line":10,"column":5,"end_line":11,"end_column":6},"body":"checked","reason":null,"parts":[2],"verdict":"unsat"}';
+  const nested = '{"kind":"function","fn":"count_to::inner","span":{"file":"unsafe.rs","line":10,"column":5,"end_line":11,"end_column":6},"body":"checked","reason":null,"parts":[2],"verdict":"unsat","entered":true,"calls":[]}';
   const moved = split.replace(/("kind":"failure","part":2,"constraint":"c\d+","fn":"count_to","span":)\{[^}]*\}/, '$1{"file":"unsafe.rs","line":10,"column":9,"end_line":10,"end_column":12}');
-  const withNested = report.parseReport(`${moved}\n${nested}`);
+  const withNested = format.parseReport(`${moved}\n${nested}`);
   const byName = new Map(report.functionResults(withNested).map((r) => [r.fn, r.status]));
   assert.strictEqual(byName.get("count_to::inner"), "fail");
   assert.strictEqual(byName.get("count_to"), "unknown");
-  const closure = report.parseReport(`${moved}\n${nested.replace("count_to::inner", "count_to::{closure#0}")}`);
+  const closure = format.parseReport(`${moved}\n${nested.replace("count_to::inner", "count_to::{closure#0}")}`);
   const byClosure = new Map(report.functionResults(closure).map((r) => [r.fn, r.status]));
   assert.strictEqual(byClosure.get("count_to::{closure#0}"), "fail");
   assert.strictEqual(byClosure.get("count_to"), "fail");
@@ -407,11 +547,11 @@ test("functions: a refutation belongs to the innermost function holding it, a cl
 test("functions: a refutation whose span no function holds is its named function's; a split run's message names the part", () => {
   const split = load("split").text;
   const elsewhere = split.replace(/("kind":"failure","part":1,"constraint":"c\d+","fn":"withdraw","span":)\{[^}]*\}/, '$1{"file":"<std>","line":1,"column":1,"end_line":1,"end_column":2}');
-  const byName = new Map(report.functionResults(report.parseReport(elsewhere)).map((r) => [r.fn, r.status]));
+  const byName = new Map(report.functionResults(format.parseReport(elsewhere)).map((r) => [r.fn, r.status]));
   assert.strictEqual(byName.get("withdraw"), "fail");
   // Another function of a refuted part, without a refutation of its own.
-  const shared = report.parseReport(
-    split.replace('{"kind":"function","fn":"main"', '{"kind":"function","fn":"other","span":{"file":"unsafe.rs","line":30,"column":1,"end_line":31,"end_column":2},"body":"checked","reason":null,"parts":[1],"verdict":"unsat"}\n{"kind":"function","fn":"main"'),
+  const shared = format.parseReport(
+    split.replace('{"kind":"function","fn":"main"', '{"kind":"function","fn":"other","span":{"file":"unsafe.rs","line":30,"column":1,"end_line":31,"end_column":2},"body":"checked","reason":null,"parts":[1],"verdict":"unsat","entered":true,"calls":[]}\n{"kind":"function","fn":"main"'),
   );
   const other = report.functionResults(shared).find((r) => r.fn === "other");
   assert.strictEqual(other?.status, "unknown");
@@ -426,7 +566,7 @@ test("the status of one function: the function line of its name at its fn line",
   assert.strictEqual(report.statusWithin(load("only-main").report, "safe.rs", at("main", 15, 15, 20))?.status, "pass");
   assert.strictEqual(report.statusWithin(load("only-main").report, "safe.rs", at("count_to", 5, 7, 13))?.status, "not_checked");
   assert.strictEqual(report.statusWithin(load("unsafe").report, "unsafe.rs", at("main", 19, 19, 24))?.status, "unknown");
-  assert.strictEqual(report.statusWithin(report.parseReport(""), "a.rs", at("f", 1, 1, 2)), undefined);
+  assert.strictEqual(report.statusWithin(format.parseReport(""), "a.rs", at("f", 1, 1, 2)), undefined);
 });
 
 test("the status of one function without its function line is undecided, never passing", () => {

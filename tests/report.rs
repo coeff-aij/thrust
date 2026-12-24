@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Output};
 
 fn report(fixture: &str, items: &str) -> Output {
@@ -1247,5 +1248,79 @@ fn the_option_showing_failures_is_named_until_it_is_set() {
             named,
             "{items}: {stderr}"
         );
+    }
+}
+
+/// The keys of a report's objects, by the object's place in its line (`failure.run[].span`).
+type Keys = BTreeMap<String, BTreeSet<String>>;
+
+/// Adds the keys of each object in `value`, which is at the place `at`.
+fn add_keys(at: &str, value: &serde_json::Value, keys: &mut Keys) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                add_keys(&format!("{at}[]"), item, keys);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            let own = keys.entry(at.to_owned()).or_default();
+            own.extend(fields.keys().cloned());
+            for (name, field) in fields {
+                add_keys(&format!("{at}.{name}"), field, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The version a JSON report gives and the keys of its objects.
+fn format_of(report: &str) -> (serde_json::Value, Keys) {
+    let mut keys = Keys::new();
+    let mut version = serde_json::Value::Null;
+    for line in report.lines() {
+        let line: serde_json::Value = serde_json::from_str(line).unwrap();
+        let kind = line["kind"].as_str().unwrap().to_owned();
+        if kind == "report" {
+            version = line["version"].clone();
+        }
+        add_keys(&kind, &line, &mut keys);
+    }
+    (version, keys)
+}
+
+/// The reports `editors/vscode` keeps for its tests have the fields Thrust writes, so that those
+/// tests check the format of this Thrust.
+#[test]
+fn the_extension_s_captured_reports_have_this_format() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("editors/vscode/test/fixtures");
+    // Together every kind of line `THRUST_REPORT=1` writes.
+    for (program, case, split) in [("safe.rs", "safe", "0"), ("unsafe.rs", "split", "2")] {
+        let output = report_with(
+            fixtures.join(program).to_str().unwrap(),
+            "1",
+            &[("THRUST_REPORT_FORMAT", "json"), ("THRUST_SPLIT", split)],
+        );
+        let captured = std::fs::read_to_string(fixtures.join(case).join("report.jsonl")).unwrap();
+        let (version, keys) = format_of(&String::from_utf8_lossy(&output.stdout));
+        let (captured_version, captured_keys) = format_of(&captured);
+        let help = "the report's format changed: capture the reports again with \
+                    editors/vscode/test/capture.sh and capture-cargo.sh, run the extension's tests \
+                    and change editors/vscode/src/format.ts as they say";
+        assert_eq!(version, captured_version, "{case}: {help}");
+        // An object only one of the two runs has (a value of the solver's) tells nothing; one of
+        // a new field is in the keys of the object holding it.
+        let lines = |keys: &Keys| -> Vec<String> {
+            keys.keys()
+                .filter(|at| !at.contains('.'))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(lines(&keys), lines(&captured_keys), "{case}: {help}");
+        for (at, own) in &keys {
+            if let Some(captured) = captured_keys.get(at) {
+                assert_eq!(own, captured, "{case}: `{at}`: {help}");
+            }
+        }
     }
 }

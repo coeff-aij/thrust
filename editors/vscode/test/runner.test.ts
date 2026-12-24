@@ -1,9 +1,11 @@
 // The runner: what it executes, and a run of a stand-in that replays a captured case.
 
 import * as assert from "assert";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { test } from "node:test";
-import { invocation, run, RunConfig } from "../src/runner";
+import { execute, invocation, run, RunConfig } from "../src/runner";
 
 const fixtures = path.join(__dirname, "..", "..", "test", "fixtures");
 const fake = path.join(__dirname, "..", "..", "test", "fake-thrust.js");
@@ -58,7 +60,23 @@ test("run: stopped at the time limit", async () => {
 test("run: a command that does not exist is an exit without status", async () => {
   const result = await run(path.join(fixtures, "safe.rs"), config(["/nonexistent/thrust-rustc"]));
   assert.strictEqual(result.exitCode, null);
-  assert.match(result.stderr, /ENOENT/);
+  assert.strictEqual(result.stderr, "error: `/nonexistent/thrust-rustc` was not found; set thrust.command to its path\n");
+});
+
+test("execute: a program not found names its setting, a directory not there does not; the signal that stopped one", async () => {
+  const command = { program: "/nonexistent/cargo", setting: "thrust.cargoCommand", args: [], env: {}, cwd: fixtures };
+  assert.strictEqual((await execute(command, 5)).stderr, "error: `/nonexistent/cargo` was not found; set thrust.cargoCommand to its path\n");
+  assert.match((await execute({ ...command, program: process.execPath, cwd: "/nonexistent" }, 5)).stderr, /^error: spawn .*ENOENT\n$/);
+  const killed = await execute({ ...command, program: process.execPath, args: ["-e", "process.kill(process.pid, 'SIGKILL')"] }, 5);
+  assert.deepStrictEqual([killed.exitCode, killed.signal], [null, "SIGKILL"]);
+});
+
+test("execute: a character written in two pieces is read whole", async () => {
+  const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "thrust-runner-")), "pieces.js");
+  fs.writeFileSync(script, 'const b = Buffer.from("∧"); process.stdout.write(b.subarray(0, 1)); setTimeout(() => process.stdout.write(b.subarray(1)), 100);');
+  const command = { program: process.execPath, setting: "", args: [script], env: {}, cwd: fixtures };
+  assert.strictEqual((await execute(command, 5)).stdout, "∧");
+  fs.rmSync(path.dirname(script), { recursive: true });
 });
 
 test("invocation: a selection sets THRUST_VERIFY_ONLY", () => {

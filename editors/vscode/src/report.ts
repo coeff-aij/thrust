@@ -1,24 +1,9 @@
-// Reading one Thrust run: the JSON lines of its report (THRUST_REPORT_FORMAT=json), the rustc
-// diagnostics on its standard error (--error-format=json) and its exit status. Nothing here
-// depends on VS Code, so the tests run under plain node.
+// What one Thrust run says: its report (read by format.ts), the rustc diagnostics on its standard
+// error (--error-format=json) and how it ended, as a verdict, diagnostics, hints and the status of
+// each function. Nothing here depends on VS Code, so the tests run under plain node.
 
 import * as path from "path";
-
-/// The version of the report this file reads, the `version` of its first line.
-export const REPORT_VERSION = 4;
-
-/// How the spans' columns count, as the header states it; the only convention this file reads.
-export const COLUMNS: Columns = { base: 1, unit: "char", end: "exclusive" };
-
-/// A span as the report writes it: 1-based lines and columns in characters, `end_column` after
-/// the last character, the file relative to the report's root.
-export interface Range {
-  file: string;
-  line: number;
-  column: number;
-  end_line: number;
-  end_column: number;
-}
+import { Failure, FunctionLine, Part, parseObject, Premise, Range, refusal, Report, Site, Step, Value, VerdictLine } from "./format";
 
 /// A position for the editor: a file, a 1-based line and a 1-based column in characters, and the
 /// end (exclusive) when the span has a width.
@@ -28,154 +13,6 @@ export interface Location {
   column: number;
   endLine?: number;
   endColumn?: number;
-}
-
-export interface FnSpan {
-  fn: string;
-  span: Range;
-}
-
-/// How a span's columns count: from `base`, in `unit`, `end_column` after the last (`exclusive`).
-export interface Columns {
-  base: number;
-  unit: string;
-  end: string;
-}
-
-/// The first line: the format's version, the directory relative files are in, how columns count.
-export interface Header {
-  version: number;
-  root: string;
-  columns: Columns;
-}
-
-export interface VerdictLine {
-  /// `sat`, `unsat`, `timeout`, `unknown` or `error`.
-  verdict: string;
-  /// `one per query` or `one per part`: how many obligations a failure is refuted at.
-  refutations: string;
-  /// What the solver answered when it is neither `sat` nor `unsat` (`Timeout(30s)`), for a
-  /// query solved in parts the first such part's (`part 1: Timeout(30s)`); null otherwise.
-  message: string | null;
-  /// Of a whole query without an answer, the functions its clauses come from.
-  functions: FnSpan[] | null;
-  /// What z3 answered for the query the solver refuted, when asked (`sat`: they disagree).
-  z3_answer: string | null;
-}
-
-export interface Part {
-  id: number;
-  clauses: number;
-  functions: FnSpan[];
-  /// Where each goal the part checks is (`file:line:col`, with ` (function)` after one at no code
-  /// of a body), when the goals are solved apart (THRUST_SPLIT_GOALS); empty otherwise.
-  goals: string[];
-  verdict: string;
-  /// What the solver answered for the part when it is neither `sat` nor `unsat`; null otherwise.
-  message: string | null;
-  cached: boolean;
-  z3_answer: string | null;
-}
-
-/// What the analysis did with the body of a function of the crate.
-export interface FunctionLine {
-  fn: string;
-  /// The whole function, from its `fn` line.
-  span: Range;
-  /// `checked`, `trusted`, `unselected` or `not_analyzed`.
-  body: string;
-  /// Why the body is not checked.
-  reason: string | null;
-  /// Of a checked body when split, the parts its clauses are in.
-  parts: number[] | null;
-  /// Of a checked body, the verdict of the query or of its parts.
-  verdict: string | null;
-  /// Of a checked body, whether anything analyzed enters it: `false` when no obligation in it was
-  /// decided.
-  entered: boolean | null;
-  /// The `assume!`s in a checked body, left out when there is none.
-  assumes?: Range[];
-  /// The functions the body can make run, each with its definition unless outside the crate.
-  calls: Callee[];
-}
-
-export interface Callee {
-  fn: string;
-  span: Range | null;
-}
-
-/// A premise of a constraint, at the code it was made at when the clause tells it.
-export interface Premise {
-  text: string;
-  span: Range | null;
-}
-
-export interface Step {
-  depth: number;
-  fact: string;
-  via: string | null;
-  obligation: string | null;
-  span: Range | null;
-  /// The fact's unknown, and the arguments the program names with their values.
-  pred: string;
-  args: Value[];
-}
-
-export interface Value {
-  name: string;
-  value: string;
-}
-
-export interface Failure {
-  part: number | null;
-  constraint: string;
-  fn: string | null;
-  span: Range | null;
-  obligation: string | null;
-  premises: Premise[] | null;
-  conclusion: string | null;
-  run: Step[];
-  /// Whether the run is z3's, asked of a query the solver refuted without one.
-  run_by_z3: boolean;
-  truncated: boolean;
-  values: Value[];
-  inferred: string[];
-  /// The written annotations the refuted obligation checks.
-  annotation: Range[];
-  /// The functions whose written `ensures` the run assumes at a call, at that annotation.
-  assumes: FnSpan[];
-}
-
-export interface Site {
-  fn: string;
-  site: string;
-  span: Range;
-  over: string;
-  template: string;
-  solution: string[] | null;
-  inferred: string | null;
-}
-
-export interface Constraint {
-  id: string;
-  fn: string;
-  loop: Range | null;
-  span: Range | null;
-  obligation: string;
-  premises: Premise[];
-  conclusion: string;
-}
-
-export interface Report {
-  header?: Header;
-  verdict?: VerdictLine;
-  parts: Part[];
-  functions: FunctionLine[];
-  failures: Failure[];
-  sites: Site[];
-  constraints: Constraint[];
-  /// Lines that are not a JSON object of a known kind.
-  unparsed: string[];
 }
 
 export interface RustcSpan {
@@ -243,88 +80,6 @@ function headOf(range: Range): Location {
   return { file: range.file, line: range.line, column: range.column };
 }
 
-/// Reads the report's JSON lines.
-export function parseReport(text: string): Report {
-  const report: Report = { parts: [], functions: [], failures: [], sites: [], constraints: [], unparsed: [] };
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") {
-      continue;
-    }
-    const object = parseObject(line);
-    if (!addLine(report, object)) {
-      report.unparsed.push(line);
-    }
-  }
-  return report;
-}
-
-function parseObject(line: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(line);
-    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function addLine(report: Report, object: Record<string, unknown> | undefined): boolean {
-  switch (object?.kind) {
-    case "report":
-      report.header = object as unknown as Header;
-      return true;
-    case "verdict":
-      report.verdict = object as unknown as VerdictLine;
-      return true;
-    case "part":
-      report.parts.push(object as unknown as Part);
-      return true;
-    case "function":
-      report.functions.push(object as unknown as FunctionLine);
-      return true;
-    case "failure":
-      report.failures.push(object as unknown as Failure);
-      return true;
-    case "site":
-      report.sites.push(object as unknown as Site);
-      return true;
-    case "constraint":
-      report.constraints.push(object as unknown as Constraint);
-      return true;
-    default:
-      return false;
-  }
-}
-
-/// Why the report cannot be read, if it cannot: it has lines but no header (a Thrust before the
-/// header), a version other than the one read here, or columns counted otherwise. An empty
-/// report (a run that stopped before writing one) is no refusal.
-export function refusal(report: Report): string | undefined {
-  if (report.header) {
-    return headerRefusal(report.header);
-  }
-  const lines =
-    report.parts.length +
-    report.functions.length +
-    report.failures.length +
-    report.sites.length +
-    report.constraints.length +
-    report.unparsed.length;
-  return lines > 0 || report.verdict
-    ? `the report has no header line (a Thrust older than report version ${REPORT_VERSION})`
-    : undefined;
-}
-
-function headerRefusal(header: Header): string | undefined {
-  if (header.version !== REPORT_VERSION) {
-    return `the report is of version ${header.version}; this extension reads version ${REPORT_VERSION}`;
-  }
-  const columns = header.columns;
-  if (columns?.base !== COLUMNS.base || columns.unit !== COLUMNS.unit || columns.end !== COLUMNS.end) {
-    return `the report counts columns as ${JSON.stringify(columns)}; this extension reads ${JSON.stringify(COLUMNS)}`;
-  }
-  return undefined;
-}
-
 /// The directory the report's files are relative to: its root, against the run's directory.
 export function reportRoot(report: Report, cwd: string): string {
   return path.resolve(cwd, report.header?.root ?? ".");
@@ -357,20 +112,137 @@ const VERDICTS: Record<string, Verdict> = {
   error: "error",
 };
 
-/// The verdict of a run, from the report's `verdict` line. A run without one stopped before
-/// verification (a compile error, a crash) and is an error, described by rustc's first error.
-export function verdictOf(exitCode: number | null, report: Report, diagnostics: RustcDiagnostic[]): Outcome {
+/// rustc's errors for a refuted obligation or a query without an answer, which the report tells.
+const VERIFICATION_ERROR = /^(verification error: |aborting due to )/;
+
+/// The verdict of the run of a file or a crate. `failure` says how a run without success ended
+/// (`failureOf`). `safe` takes a run that ended with success and a report read whole whose verdict
+/// is `sat`; an error of rustc's own, a crash or an unreadable report is an `error`, but a
+/// refutation the report gives stays one.
+export function verdictOf(failure: string | undefined, report: Report, diagnostics: RustcDiagnostic[]): Outcome {
   const refused = refusal(report);
   if (refused) {
     return { verdict: "error", detail: refused };
   }
+  const errors = diagnostics.filter((d) => d.level === "error").map((d) => d.message);
+  const error = errors.find((message) => !VERIFICATION_ERROR.test(message));
   if (!report.verdict) {
-    const firstError = diagnostics.find((d) => d.level === "error");
-    return { verdict: "error", detail: firstError?.message ?? `no verdict in the report, exit status ${exitCode}` };
+    return { verdict: "error", detail: error ?? errors[0] ?? `no verdict in the report, ${failure ?? "though the run ended with success"}` };
   }
   const verdict = VERDICTS[report.verdict.verdict] ?? "error";
+  if (verdict !== "unsafe" && error !== undefined) {
+    return { verdict: "error", detail: error };
+  }
+  if (verdict === "safe" && failure !== undefined) {
+    return { verdict: "error", detail: `the report is sat, but the run failed: ${failure}` };
+  }
+  if (verdict === "safe" && report.unparsed.length > 0) {
+    return { verdict: "error", detail: `the report is sat, but has lines this extension cannot read (${truncate(report.unparsed[0])})` };
+  }
   const detail = partsDetail(report.parts, report.verdict) ?? queryDetail(report.verdict, report.failures.length);
   return { verdict, detail: detail + z3Detail(report) };
+}
+
+/// How a run that did not end with success ended: its exit status or signal, and what `output`,
+/// its lines other than diagnostics, says of it (`outputError`). Undefined with success.
+export function failureOf(exitCode: number | null, signal: string | null, output: string[]): string | undefined {
+  if (exitCode === 0) {
+    return undefined;
+  }
+  const said = outputError(output);
+  if (exitCode === null && signal === null) {
+    return said?.replace(/^error: /, "") ?? "it was not started";
+  }
+  return `${statusText(exitCode, signal)}${said === undefined ? "" : `: ${said}`}`;
+}
+
+/// An exit status or a signal in words; a shell gives a program killed by signal n as 128 + n.
+export function statusText(exitCode: number | null, signal: string | null = null): string {
+  if (exitCode === null) {
+    return signal === null ? "not started" : `killed by ${signal}`;
+  }
+  return exitCode > 128 ? `exit status ${exitCode} (killed by signal ${exitCode - 128})` : `exit status ${exitCode}`;
+}
+
+const OUTPUT_LIMIT = 500;
+
+/// What a program's output says of its failure: a panic's place and message, else the text from
+/// the first line that starts with `error`, else the last line.
+export function outputError(output: string[]): string | undefined {
+  const panic = panicOf(output);
+  if (panic !== undefined) {
+    return panic;
+  }
+  const error = output.findIndex((line) => line.startsWith("error"));
+  const text = (error < 0 ? output.slice(-1) : output.slice(error)).join("\n");
+  return text === "" ? undefined : truncate(text, OUTPUT_LIMIT);
+}
+
+/// The panic of a compiler in its output (`thread 'rustc' (17) panicked at src/x.rs:3:5:` and the
+/// message on the next line).
+export function panicOf(output: string[]): string | undefined {
+  const at = output.findIndex((line) => /^thread .* panicked at /.test(line));
+  return at < 0 ? undefined : [output[at].replace(/^thread .* panicked at /, "panicked at "), output[at + 1] ?? ""].join(" ").trim();
+}
+
+/// A file or a crate of a run, as the verdict of the run counts it.
+export interface Judged {
+  label: string;
+  /// Whether the run reached it.
+  checked: boolean;
+  outcome: Outcome;
+  functions: FunctionResult[];
+}
+
+/// The verdict of a run over all it was asked to check: the worst of theirs. `safe` takes all of
+/// them to be, some function verified, and the run to have ended with success; `failure` is the
+/// outcome of one that did not, which decides where no checked one tells why.
+export function runOutcome(all: Judged[], failure: Outcome | undefined): Outcome {
+  const lines = all.map((j) => {
+    const text = `${j.outcome.detail}${j.functions.length > 0 ? `; ${coverage(j.functions)}` : ""}`;
+    return all.length === 1 ? text : `${j.label}: ${j.outcome.verdict} (${text})`;
+  });
+  const detail = lines.join("\n");
+  const has = (verdict: Verdict) => all.some((j) => j.checked && j.outcome.verdict === verdict);
+  const worst = (["unsafe", "error", "unknown"] as const).find(has);
+  if (worst) {
+    return { verdict: worst, detail };
+  }
+  if (failure) {
+    return { verdict: failure.verdict, detail: `${failure.detail}\n${detail}`.trim() };
+  }
+  if (all.some((j) => j.outcome.verdict !== "safe")) {
+    return { verdict: "unknown", detail };
+  }
+  if (!all.some((j) => verifies(j.functions))) {
+    return { verdict: "unknown", detail: `no function was verified\n${detail}`.trim() };
+  }
+  return { verdict: "safe", detail };
+}
+
+/// Whether some function passed.
+export function verifies(functions: FunctionResult[]): boolean {
+  return functions.some((f) => f.status === "pass");
+}
+
+/// How many functions passed, and how many were not checked for which reason (`1 of 2 functions
+/// verified, 1 never entered`).
+export function coverage(functions: FunctionResult[]): string {
+  const passed = functions.filter((f) => f.status === "pass").length;
+  const noun = functions.length === 1 ? "function" : "functions";
+  const count = passed === functions.length ? `${passed}` : `${passed} of ${functions.length}`;
+  return [`${count} ${noun} verified`, notChecked(functions)].filter((text) => text !== "").join(", ");
+}
+
+/// How many functions were not checked, by what keeps them from it (`1 never entered, 2 trusted`).
+export function notChecked(functions: FunctionResult[]): string {
+  const kinds = new Map<string, number>();
+  for (const f of functions) {
+    if (f.notChecked !== undefined) {
+      kinds.set(f.notChecked, (kinds.get(f.notChecked) ?? 0) + 1);
+    }
+  }
+  return [...kinds].map(([kind, n]) => `${n} ${kind}`).join(", ");
 }
 
 /// What z3 answered where the solver refuted, when it disagrees or gave no run.
@@ -383,7 +255,12 @@ function queryDetail(line: VerdictLine, failures: number): string {
   if (line.verdict !== "unsat") {
     return `the solver answered ${line.message ?? line.verdict}`;
   }
-  return failures > 0 ? `refuted, ${line.refutations}; other obligations may fail too` : "refuted, without a refutation to show";
+  return failures > 0 ? `refuted, ${line.refutations}; other obligations may fail too` : `refuted; ${noFailureText(line.no_failure)}`;
+}
+
+/// Why a refuted query or part shows no failing obligation, as Thrust's own note words it.
+function noFailureText(why: string | null): string {
+  return `no failing obligation to show${why === null ? "" : `: ${why}`}`;
 }
 
 function partsDetail(parts: Part[], line: VerdictLine): string | undefined {
@@ -399,14 +276,13 @@ function partsDetail(parts: Part[], line: VerdictLine): string | undefined {
   return `${parts.length} ${noun}: ${count("sat")} sat, ${count("unsat")} unsat${others}; ${cached} from the cache`;
 }
 
-const VERIFICATION_ERROR = /^verification error: /;
-
 /// The diagnostics of a run: a refuted obligation at its span, with the annotation it checks, the
 /// written contracts it assumes and the run reaching it as related information; a part that is
 /// not `sat` and has no refutation at the start of each of its functions; rustc's own diagnostics
 /// that have a span. rustc's `verification error` is left out when the report is read, as the
-/// report places the same failure with more. `fallback` takes what has no span (a query without
-/// an answer when not split, a report that cannot be read).
+/// report places the same failure with more. Where none of these tells an outcome other than
+/// `safe` (a crash, a report that cannot be read), the outcome is one of its own at `fallback`,
+/// which also takes what has no span.
 export function findings(report: Report, diagnostics: RustcDiagnostic[], outcome: Outcome, fallback: Location): Finding[] {
   const readable = report.verdict !== undefined && refusal(report) === undefined;
   const result = readable ? reportFindings(report, fallback) : [];
@@ -419,7 +295,8 @@ export function findings(report: Report, diagnostics: RustcDiagnostic[], outcome
       result.push(finding);
     }
   }
-  if (result.length === 0 && outcome.verdict !== "safe") {
+  const told = result.some((f) => f.source === "thrust" || (outcome.verdict === "error" && f.severity === "error"));
+  if (!told && outcome.verdict !== "safe") {
     result.push({
       location: fallback,
       severity: outcome.verdict === "unknown" ? "warning" : "error",
@@ -459,6 +336,13 @@ function failureFinding(failure: Failure, part: Part | undefined, sites: Site[],
   }
   if (failure.conclusion !== null) {
     lines.push(`${failure.constraint}: ${formatConstraint(failure.premises ?? [], failure.conclusion)}`);
+  }
+  if (failure.by_elimination) {
+    // As Thrust's own note words it.
+    lines.push("found by elimination: the solver satisfies every other obligation on its own, and does not decide this one");
+  }
+  if (failure.no_run !== null) {
+    lines.push(`no values or run to show: ${failure.no_run}`);
   }
   if (failure.run_by_z3) {
     lines.push("the run is z3's, as the solver refuted the query without one");
@@ -519,7 +403,8 @@ function inferredRelated(failure: Failure, sites: Site[]): Related[] {
 /// gave none), at the start of each of its functions.
 function partFindings(part: Part): Finding[] {
   const severity = part.verdict === "unsat" ? ("error" as const) : ("warning" as const);
-  const message = `Thrust: ${part.message ?? part.verdict} in ${partName(part)}; no refutation`;
+  const why = part.verdict === "unsat" ? noFailureText(part.no_failure) : "no refutation";
+  const message = `Thrust: ${part.message ?? part.verdict} in ${partName(part)}; ${why}`;
   const goals = part.goals.flatMap((goal) => goalLocation(goal) ?? []);
   const locations = goals.length > 0 ? goals : part.functions.map((f) => headOf(f.span));
   return locations.map((location) => ({ location, severity, message, related: [], source: "thrust" as const }));
@@ -659,8 +544,8 @@ export function formatConstraint(premises: Premise[], conclusion: string): strin
   return premises.length === 0 ? conclusion : `(${premises.map((p) => p.text).join(" ∧ ")}) ==> ${conclusion}`;
 }
 
-function truncate(text: string): string {
-  return text.length <= LABEL_LIMIT ? text : `${text.slice(0, LABEL_LIMIT - 1)}…`;
+function truncate(text: string, limit = LABEL_LIMIT): string {
+  return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
 
 /// The location with its file resolved against `base`.
@@ -685,11 +570,11 @@ export function utf16Column(text: string, column: number): number {
   return Array.from(text).slice(0, Math.max(column - 1, 0)).join("").length + 1;
 }
 
-/// What a run says of one function: `pass` when its body was checked and its query or parts are
-/// `sat`, `fail` when an obligation of it is refuted, `unknown` when its body was checked without
-/// either (no answer, or a refutation elsewhere), `not_checked` when its body was not checked
-/// (trusted, outside the selection, not analyzed), with the reason, or nothing analyzed enters it,
-/// so that no obligation in it was decided.
+/// What a run says of one function: `pass` when its body was checked, something analyzed enters it
+/// and its query or parts are `sat`, `fail` when an obligation of it is refuted, `unknown` when its
+/// body was checked without either (no answer, or a refutation elsewhere), `not_checked` when its
+/// body was not checked (trusted, outside the selection, not analyzed), with the reason, or
+/// nothing analyzed enters it, so that no obligation in it was decided.
 export type Status = "pass" | "fail" | "unknown" | "not_checked";
 
 export interface FunctionResult {
@@ -700,14 +585,16 @@ export interface FunctionResult {
   status: Status;
   /// Why, in one line.
   message: string;
+  /// What a function not checked counts as (`never entered`, `trusted`, `not analyzed`).
+  notChecked?: string;
   /// The refutations of its obligations.
   failures: Failure[];
 }
 
 /// The status of each function of the report's `function` lines, in their order. A function
-/// passes only when its body is `checked` with the verdict `sat`; a refutation is its own when
-/// its span lies in the function and in no other function inside it, a closure's counting for the
-/// functions around it too.
+/// passes only when its body is `checked` and entered, with the verdict `sat`; a refutation is its
+/// own when its span lies in the function and in no other function inside it, a closure's counting
+/// for the functions around it too.
 export function functionResults(report: Report): FunctionResult[] {
   if (refusal(report) || !report.verdict) {
     return [];
@@ -754,16 +641,17 @@ function functionResult(report: Report, f: FunctionLine, failures: Failure[], re
   }
   if (f.body !== "checked") {
     const body = f.body.replace(/_/g, " ");
-    return { ...result, status: "not_checked", message: f.reason ? `${body}: ${f.reason}` : body };
+    return { ...result, status: "not_checked", notChecked: body, message: f.reason ? `${body}: ${f.reason}` : body };
   }
   const where = f.parts ? ` in ${f.parts.length === 1 ? "part" : "parts"} ${f.parts.join(", ")}` : "";
   if (f.verdict === "sat" && refutedInside) {
     return { ...result, status: "unknown", message: `checked${where} (sat), but a function defined inside it is refuted` };
   }
-  if (f.verdict === "sat" && f.entered === false) {
-    return { ...result, status: "not_checked", message: "never entered: nothing analyzed runs it, so no obligation in it was decided" };
+  if (f.entered === false) {
+    const message = "never entered: nothing analyzed runs it, so no obligation in it was decided";
+    return { ...result, status: "not_checked", notChecked: "never entered", message };
   }
-  if (f.verdict === "sat") {
+  if (f.verdict === "sat" && f.entered === true) {
     const assumes = f.assumes?.length ?? 0;
     const unchecked = assumes > 0 ? `, with ${assumes} \`assume!\` taken unchecked` : "";
     return { ...result, status: "pass", message: `checked${where} (sat)${unchecked}` };
@@ -772,14 +660,16 @@ function functionResult(report: Report, f: FunctionLine, failures: Failure[], re
 }
 
 function unknownWhy(report: Report, f: FunctionLine): string {
-  if (f.verdict === "unsat") {
-    return f.parts ? ": refuted at another function of its part" : ": refuted at another function; split the run (THRUST_SPLIT) to decide each";
+  const parts = report.parts.filter((p) => f.parts?.includes(p.id));
+  const queries = f.parts ? parts : [report.verdict];
+  if (f.verdict !== "unsat") {
+    const answered = queries.flatMap((q) => q?.message ?? []);
+    return answered.length > 0 ? `: ${answered.join(", ")}` : "";
   }
-  const messages = f.parts
-    ? report.parts.filter((p) => f.parts?.includes(p.id) && p.message).map((p) => p.message)
-    : [report.verdict?.message];
-  const answered = messages.filter((m) => !!m);
-  return answered.length > 0 ? `: ${answered.join(", ")}` : "";
+  if (!report.failures.some((x) => f.parts === null || (x.part !== null && f.parts.includes(x.part)))) {
+    return `: ${noFailureText(queries.flatMap((q) => q?.no_failure ?? [])[0] ?? null)}`;
+  }
+  return f.parts ? ": refuted at another function of its part" : ": refuted at another function; split the run (THRUST_SPLIT) to decide each";
 }
 
 function contains(outer: Range, inner: Range): boolean {
@@ -794,9 +684,11 @@ function size(range: Range): number {
   return (range.end_line - range.line) * 100000 + (range.end_column - range.column);
 }
 
-function failureLine(failure: Failure): string {
+/// A refutation in one line, for its function's status.
+export function failureLine(failure: Failure): string {
   const values = failure.values.length > 0 ? ` with ${formatValues(failure.values)}` : "";
-  return `refuted: ${failure.obligation ?? "obligation"}${values}`;
+  const elimination = failure.by_elimination ? ", found by elimination" : "";
+  return `refuted: ${failure.obligation ?? "obligation"}${values}${elimination}`;
 }
 
 /// A function's place in its file, as the extension reads it from the text: its name, the lines

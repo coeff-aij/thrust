@@ -2,7 +2,7 @@
 // Usage: node fake-cargo.js <case directory> <the arguments the runner adds...>
 // `metadata` prints the case's workspace metadata (../metadata.json); anything else empties
 // THRUST_VSCODE_REPORT_DIR, as the wrapper removes the report of each crate it runs and a check
-// runs every crate, copies the case's reports there and prints its messages. With FAKE_WORKSPACE set,
+// runs every crate, copies the case's reports there and prints its messages and standard error. With FAKE_WORKSPACE set,
 // /workspace is replaced by it, and with FAKE_LOG set each call appends its arguments there.
 // With FAKE_HOLD set, a check waits until that file exists before it answers.
 const fs = require("fs");
@@ -35,4 +35,7 @@ for (const name of fs.existsSync(reports) ? fs.readdirSync(reports) : []) {
   fs.writeFileSync(path.join(reportDir, name), read(path.join(reports, name)));
 }
 process.stdout.write(read(path.join(dir, "stdout.jsonl")));
+if (fs.existsSync(path.join(dir, "stderr"))) {
+  process.stderr.write(read(path.join(dir, "stderr")));
+}
 process.exitCode = Number(fs.readFileSync(path.join(dir, "exit"), "utf8"));

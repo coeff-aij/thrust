@@ -133,8 +133,67 @@ test("a crate the run does not reach is skipped with its functions, not left pas
   assert.strictEqual(stateOf(states, "#app/bin/app"), "skipped");
   assert.strictEqual(stateOf(states, "#app/bin/app::shrink"), "skipped");
   assert.strictEqual(stateOf(states, "#both/lib/both"), "skipped");
-  // The run's diagnostics replace those of the workspace's last run.
-  assert.deepStrictEqual(t.diagnostics(), []);
+  // The refutation of the last run is gone, which its crate says; the others had none.
+  const gone = "app/src/main.rs:1 Thrust: unknown (no result: cargo did not reach this crate (a crate it depends on failed?))";
+  assert.deepStrictEqual(t.diagnostics(), [gone]);
+  assert.strictEqual(vscode.__state.status.text, `$(question) Thrust: unknown, 4 unselected · ${path.basename(t.workspace)}`);
+  // As long as it is not checked.
+  await t.thrust.verify(t.document("arith/src/lib.rs"));
+  assert.deepStrictEqual(t.diagnostics(), [gone]);
+  t.replay("check");
+  await t.thrust.verify(t.document("arith/src/lib.rs"));
+  assert.deepStrictEqual(t.diagnostics(), ["app/src/main.rs:9 refuted: ensures in `shrink`"]);
+});
+
+test("a crate Thrust panics on makes the workspace an error, not safe, and is told in place of its last refutation", async () => {
+  const t = session();
+  await t.thrust.verify(t.document("app/src/main.rs"));
+  t.replay("check-crash");
+  await t.thrust.verify(t.document("app/src/main.rs"));
+  assert.strictEqual(vscode.__state.status.text, `$(warning) Thrust: error, 1 never entered · ${path.basename(t.workspace)}`);
+  const [diagnostic, ...rest] = t.diagnostics();
+  assert.deepStrictEqual(rest, []);
+  assert.match(diagnostic, /^app\/src\/main.rs:1 Thrust: error \(no verdict in the report, exit status 101: panicked at \S+: not implemented: unsupported type: f64\)$/);
+  assert.strictEqual(stateOf(t.states(), "#app/bin/app"), "errored");
+  assert.strictEqual(stateOf(t.states(), "#arith/lib/arith"), "passed");
+});
+
+test("a run whose cargo fails without a word on a crate is an error with cargo's reason, though every crate is safe", async () => {
+  const t = session();
+  const failed = path.join(t.workspace, "failed");
+  fs.cpSync(path.join(fixtures, "check"), failed, { recursive: true });
+  const only = (kind: string) => fs.readFileSync(path.join(fixtures, "check", "stdout.jsonl"), "utf8").split("\n").filter((l) => l.includes(kind)).join("\n");
+  // The three crates that compiled; the workspace without `app`.
+  fs.writeFileSync(path.join(failed, "stdout.jsonl"), only('"compiler-artifact"'));
+  fs.writeFileSync(path.join(failed, "stderr"), "    Checking x\nerror: failed to run custom build command for `x`\n");
+  const metadata = JSON.parse(fs.readFileSync(path.join(fixtures, "metadata.json"), "utf8"));
+  metadata.packages = metadata.packages.filter((p: { name: string }) => p.name !== "app");
+  fs.writeFileSync(path.join(t.workspace, "metadata.json"), JSON.stringify(metadata));
+  t.replay(failed);
+  await t.thrust.verify(t.document("arith/src/lib.rs"));
+  assert.match(vscode.__state.status.text, /^\$\(warning\) Thrust: error/);
+  assert.match(vscode.__state.status.tooltip, /: cargo failed, exit status 101: error: failed to run custom build command for `x`\n/);
+  fs.writeFileSync(path.join(failed, "exit"), "0\n");
+  await t.thrust.verify(t.document("arith/src/lib.rs"));
+  assert.strictEqual(vscode.__state.status.text, `$(pass) Thrust: safe, 1 never entered · ${path.basename(t.workspace)}`);
+  // `both`'s library has one function, which nothing enters.
+  assert.strictEqual(stateOf(t.states(), "#both/lib/both"), "skipped");
+  assert.strictEqual(stateOf(t.states(), "#both/bin/both"), "passed");
+});
+
+test("a workspace without thrust-rustc says that it was not found, and what to set", async () => {
+  const t = session();
+  const missing = path.join(t.workspace, "missing");
+  fs.mkdirSync(missing);
+  fs.writeFileSync(path.join(missing, "stdout.jsonl"), "");
+  fs.writeFileSync(path.join(missing, "exit"), "101\n");
+  const said = "error: `thrust-rustc` was not found; set thrust.command to its path";
+  fs.writeFileSync(path.join(missing, "stderr"), `error: process didn't exit successfully: \`thrust-rustc-cargo -vV\` (exit status: 127)\n--- stderr\n${said}\n`);
+  fs.copyFileSync(path.join(fixtures, "metadata.json"), path.join(t.workspace, "metadata.json"));
+  t.replay(missing);
+  await t.thrust.verify(t.document("app/src/main.rs"));
+  assert.match(vscode.__state.status.text, /^\$\(warning\) Thrust: error · /);
+  assert.ok(vscode.__state.status.tooltip.includes(said), vscode.__state.status.tooltip);
 });
 
 test("a run of one function updates its item, found by its lines, and only the diagnostics on its lines", async () => {
@@ -234,6 +293,32 @@ test("saving a file and starting a run invalidate the results they make outdated
   assert.deepStrictEqual(vscode.__state.invalidated.map((id: string) => id.split(t.workspace).join("")), ["#arith/lib/arith::<Pair as Scale>::scale"]);
 });
 
+test("a file saved and not verified marks the diagnostics, the hints and the status bar outdated until the next run", async () => {
+  const t = session();
+  const s = vscode.__state;
+  const main = t.document("app/src/main.rs") as { uri: { fsPath: string }; lineCount: number };
+  const shown = () => ({
+    status: s.status.text.replace(path.basename(t.workspace), "ws"),
+    sources: s.diagnostics.get(main.uri.fsPath).map((d: { source: string }) => d.source),
+    hints: s.providers.hints.provideInlayHints(main, new vscode.Range(0, 0, main.lineCount, 0)).map((h: { label: string }) => h.label.startsWith("outdated: ")),
+  });
+  await t.thrust.verify(main);
+  const fresh = shown();
+  assert.deepStrictEqual([fresh.status, fresh.sources], ["$(error) Thrust: unsafe, 1 never entered · ws", ["thrust"]]);
+  assert.ok(fresh.hints.length > 0 && fresh.hints.every((outdated: boolean) => !outdated));
+  s.config.verifyOnSave = false;
+  // Twice: marked once.
+  s.onSave(t.document("arith/src/ops.rs"));
+  s.onSave(t.document("arith/src/ops.rs"));
+  assert.deepStrictEqual(shown(), {
+    status: "$(history) Thrust: unsafe, 1 never entered · ws (outdated)",
+    sources: ["thrust (outdated)"],
+    hints: fresh.hints.map(() => true),
+  });
+  await t.thrust.verify(main);
+  assert.deepStrictEqual(shown(), fresh);
+});
+
 test("a run stopped from the Testing view errs its items, left invalidated", async () => {
   const t = session();
   await t.thrust.verify(t.document("app/src/main.rs"));
@@ -271,7 +356,7 @@ test("a function's run shows the function's status in the status bar, not the cr
   t.replay("only");
   // The replayed check selected `Pair::scale`: `inc`'s body was not checked, though the crate is sat.
   await t.thrust.verify(t.document("arith/src/lib.rs"), t.lens("arith/src/lib.rs", "inc"));
-  assert.strictEqual(vscode.__state.status.text, "$(question) Thrust: unknown");
+  assert.strictEqual(vscode.__state.status.text, "$(question) Thrust: unknown · inc");
   assert.strictEqual(t.states().get("#arith/lib/arith::inc")?.state, "skipped");
   let inc: { description?: string } | undefined;
   vscode.__state.controller.items.forEach((root: { children: { forEach(f: (c: { label: string; description?: string }) => void): void } }) =>
@@ -279,7 +364,7 @@ test("a function's run shows the function's status in the status bar, not the cr
   );
   assert.strictEqual(inc?.description, "unselected: outside THRUST_VERIFY_ONLY, its written contract assumed");
   await t.thrust.verify(t.document("arith/src/lib.rs"), t.lens("arith/src/lib.rs", "scale"));
-  assert.strictEqual(vscode.__state.status.text, "$(pass) Thrust: safe");
+  assert.strictEqual(vscode.__state.status.text, "$(pass) Thrust: safe · Pair::scale");
 });
 
 test("running all items from the Testing view checks the workspace once", async () => {
@@ -383,4 +468,93 @@ test("a function's run whose report can be read replaces rustc's diagnostics in 
   t.replay("only");
   await t.thrust.verify(t.document("arith/src/lib.rs"), t.lens("arith/src/lib.rs", "scale"));
   assert.deepStrictEqual(t.diagnostics(), []);
+});
+
+/// A case of its own in the session's folder: `source`'s report with `change` applied.
+function changedCase(folder: string, source: string, change: (report: string) => string, exit = "0"): string {
+  const dir = path.join(folder, "case");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "report.jsonl"), change(fs.readFileSync(path.join(here, "test", "fixtures", source, "report.jsonl"), "utf8")));
+  fs.writeFileSync(path.join(dir, "stderr.jsonl"), "");
+  fs.writeFileSync(path.join(dir, "exit"), `${exit}\n`);
+  return dir;
+}
+
+const lastStates = () => vscode.__state.runs[vscode.__state.runs.length - 1].states.map((x: State) => [path.basename(x.id), x.state]);
+
+test("a function nothing enters is counted beside the verdict, and a file with no function verified is not passed", async () => {
+  const t = fileSession("uncalled.rs");
+  const document = vscode.__document(path.join(t.folder, "uncalled.rs"));
+  t.replay("uncalled");
+  await t.thrust.verify(document);
+  assert.strictEqual(vscode.__state.status.text, "$(pass) Thrust: safe, 1 never entered · uncalled.rs");
+  assert.match(vscode.__state.status.tooltip, /the solver answered sat; 1 of 2 functions verified, 1 never entered/);
+  assert.deepStrictEqual(lastStates(), [["uncalled.rs::positive", "skipped"], ["uncalled.rs::main", "passed"], ["uncalled.rs", "passed"]]);
+  t.replay(changedCase(t.folder, "uncalled", (text) => text.replace(/^.*"kind":"function","fn":"main".*\n/m, "")));
+  await t.thrust.verify(document);
+  assert.strictEqual(vscode.__state.status.text, "$(question) Thrust: unknown, 1 never entered · uncalled.rs");
+  assert.match(vscode.__state.status.tooltip, /no function was verified/);
+  assert.deepStrictEqual(lastStates(), [["uncalled.rs::positive", "skipped"], ["uncalled.rs", "skipped"]]);
+});
+
+test("a report without a field the extension reads is an error that names it, and nothing passes", async () => {
+  const t = fileSession("uncalled.rs");
+  const document = vscode.__document(path.join(t.folder, "uncalled.rs"));
+  t.replay(changedCase(t.folder, "uncalled", (text) => text.replace(/"entered":/g, '"in_query":')));
+  await t.thrust.verify(document);
+  assert.strictEqual(vscode.__state.status.text, "$(warning) Thrust: error · uncalled.rs");
+  assert.match(vscode.__state.status.tooltip, /the report has no `function.entered` as this extension reads it/);
+  assert.deepStrictEqual(lastStates(), [["uncalled.rs", "errored"]]);
+  t.replay(changedCase(t.folder, "unknown-split", (text) => text.replace(/"goals":\[\],/g, ""), "1"));
+  await t.thrust.verify(document);
+  assert.match(vscode.__state.status.tooltip, /the report has no `part.goals`/);
+});
+
+test("an exception while a result is shown ends the run and is told in the status bar", async () => {
+  const t = fileSession("safe.rs");
+  t.replay("safe");
+  const create = vscode.__state.controller.createTestItem;
+  vscode.__state.controller.createTestItem = () => {
+    throw new Error("no item");
+  };
+  const document = vscode.__document(path.join(t.folder, "safe.rs"));
+  assert.strictEqual(await t.thrust.verify(document), "no item");
+  assert.strictEqual(vscode.__state.status.text, "$(warning) Thrust: error · safe.rs");
+  assert.ok(vscode.__state.runs.every((run: { ended: boolean }) => run.ended));
+  vscode.__state.controller.createTestItem = create;
+  assert.strictEqual(await t.thrust.verify(document), undefined);
+  assert.strictEqual(vscode.__state.status.text, "$(pass) Thrust: safe · safe.rs");
+});
+
+test("a run of all items from the Testing view ends when a file of one is gone", async () => {
+  const t = fileSession("safe.rs");
+  t.replay("safe");
+  const file = path.join(t.folder, "safe.rs");
+  await t.thrust.verify(vscode.__document(file));
+  fs.rmSync(file);
+  vscode.__state.documents.clear();
+  await vscode.__state.profile(new vscode.TestRunRequest(undefined), { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) });
+  const run = vscode.__state.runs[vscode.__state.runs.length - 1];
+  assert.ok(run.ended);
+  assert.deepStrictEqual(run.states.map((x: State) => x.state), ["started", "errored"]);
+});
+
+test("a file without thrust-rustc says that it was not found, and what to set", async () => {
+  const t = fileSession("safe.rs");
+  vscode.__state.config = { command: ["no-such-thrust-rustc"] };
+  await t.thrust.verify(vscode.__document(path.join(t.folder, "safe.rs")));
+  assert.strictEqual(vscode.__state.status.text, "$(warning) Thrust: error · safe.rs");
+  assert.match(vscode.__state.status.tooltip, /`no-such-thrust-rustc` was not found; set thrust.command to its path/);
+});
+
+test("activation leaves an executable wrapper as it is, and does not fail where its mode cannot be changed", () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "thrust-extension-"));
+  const activate = () => extension.activate({ subscriptions: [], asAbsolutePath: () => path.join(folder, "wrapper") });
+  activate();
+  fs.writeFileSync(path.join(folder, "wrapper"), "", { mode: 0o644 });
+  activate();
+  assert.strictEqual(fs.statSync(path.join(folder, "wrapper")).mode & 0o777, 0o755);
+  fs.chmodSync(path.join(folder, "wrapper"), 0o700);
+  activate();
+  assert.strictEqual(fs.statSync(path.join(folder, "wrapper")).mode & 0o777, 0o700);
 });

@@ -2,7 +2,7 @@
 // directory and a copy of the fixture files as the workspace folder. Without a display it needs a
 // virtual one: `xvfb-run -a npm run test:host`.
 //
-// VS Code is downloaded to .vscode-test, or is the one VSCODE_EXECUTABLE names
+// VS Code is downloaded to .vscode-test at the version below, or is the one VSCODE_EXECUTABLE names
 // (`/usr/share/code/code`). Thrust is replayed from the captured fixtures, or is the
 // `thrust-rustc` THRUST_RUSTC names, run through rustup.
 
@@ -10,6 +10,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { runTests } from "@vscode/test-electron";
+
+/// The version downloaded, so that a new release does not change what a commit is tested with.
+const VSCODE_VERSION = "1.151.1";
 
 const here = path.join(__dirname, "..", "..");
 
@@ -22,6 +25,7 @@ async function main(): Promise<void> {
   }
   try {
     await runTests({
+      version: VSCODE_VERSION,
       vscodeExecutablePath: process.env.VSCODE_EXECUTABLE,
       extensionDevelopmentPath: here,
       extensionTestsPath: path.join(__dirname, "suite.js"),

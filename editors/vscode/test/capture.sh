@@ -30,6 +30,19 @@ capture() {
   echo "$case_name: exit $status"
 }
 
+# solver <file> <answer>: writes a stand-in solver that refutes a query of several goals without a
+# refutation, and of a goal alone answers <answer> to the one over 70707 and `sat` to the others.
+solver() {
+  cat > "$1" <<EOF
+#!/bin/sh
+for file; do :; done
+if [ "\$(grep -c ' false)))\$' "\$file")" -gt 1 ]; then echo unsat
+elif grep -q 70707 "\$file"; then echo $2
+else echo sat; fi
+EOF
+  chmod +x "$1"
+}
+
 thrust="$*"
 capture safe safe.rs
 capture safe-split safe.rs THRUST_SPLIT=2 THRUST_CACHE_DIR="$scratch/cache"
@@ -49,3 +62,11 @@ capture only-trusted-split trusted.rs THRUST_VERIFY_ONLY=bad THRUST_SPLIT=2
 capture only-twin-split trusted.rs THRUST_VERIFY_ONLY=twin THRUST_SPLIT=2
 capture only-nested nested.rs THRUST_VERIFY_ONLY=outer
 capture only-nested-split nested.rs THRUST_VERIFY_ONLY=outer THRUST_SPLIT=2
+solver "$scratch/undecided" unknown
+solver "$scratch/refutes" unsat
+solver "$scratch/satisfies" sat
+capture eliminated goals.rs THRUST_SOLVER="$scratch/undecided"
+capture no-run goals.rs THRUST_SOLVER="$scratch/refutes"
+capture no-failure goals.rs THRUST_SOLVER="$scratch/satisfies"
+capture no-failure-split goals.rs THRUST_SOLVER="$scratch/satisfies" THRUST_SPLIT=2
+capture crash crash.rs

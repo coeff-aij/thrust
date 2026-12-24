@@ -8,14 +8,14 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import * as cargo from "./cargo";
+import * as format from "./format";
 import * as items from "./items";
 import * as report from "./report";
 import { run, RunConfig } from "./runner";
 
 export function activate(context: vscode.ExtensionContext): void {
   const wrapper = context.asAbsolutePath(path.join("bin", "thrust-rustc-cargo"));
-  // cargo runs it as RUSTC; an installed package need not keep its mode.
-  fs.chmodSync(wrapper, 0o755);
+  makeExecutable(wrapper);
   const thrust = new Thrust(wrapper);
   context.subscriptions.push(
     thrust,
@@ -49,6 +49,20 @@ export function activate(context: vscode.ExtensionContext): void {
 
 export function deactivate(): void {}
 
+/// cargo runs the wrapper as RUSTC; an installed package need not keep its mode. Where it cannot
+/// be changed, single files still run, and a run of a workspace fails with cargo's reason.
+function makeExecutable(file: string): void {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+  } catch {
+    try {
+      fs.chmodSync(file, 0o755);
+    } catch {
+      // Installed read-only.
+    }
+  }
+}
+
 function settings(document: vscode.TextDocument): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration("thrust", document.uri);
 }
@@ -73,20 +87,22 @@ function runConfig(document: vscode.TextDocument): cargo.CargoConfig {
 }
 
 /// What one crate, or the one file, of a run left, ready to show.
-interface Unit {
+interface Unit extends report.Judged {
   /// The Testing view's item of the crate or the file.
   id: string;
-  label: string;
   /// The file the unit's item and findings without a place are at.
   file: string;
-  /// Whether the run checked it; a crate of the workspace cargo did not reach was not.
-  checked: boolean;
-  report: report.Report;
+  report: format.Report;
   diagnostics: report.RustcDiagnostic[];
-  outcome: report.Outcome;
   /// The directories the report's files and rustc's are relative to.
   root: string;
   cwd: string;
+}
+
+/// What a run left: its crates or its file, and its own outcome when it did not end with success.
+interface Run {
+  units: Unit[];
+  failure: report.Outcome | undefined;
 }
 
 /// A run of one function only: its lines, and the path `THRUST_VERIFY_ONLY` names it by.
@@ -104,6 +120,11 @@ function keyOf(place: Place): string {
   return place.kind === "cargo" ? place.metadata.workspaceRoot : place.file;
 }
 
+/// What the status bar calls a place's run: the file, or the workspace's directory.
+function nameOf(place: Place): string {
+  return path.basename(keyOf(place));
+}
+
 const UNSAVED = "save the file first: Thrust checks it as saved";
 
 class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.CodeLensProvider, vscode.Disposable {
@@ -117,6 +138,8 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
   private readonly shown = new Map<string, report.Hint[]>();
   /// By run key: the files its runs put diagnostics or hints in, which its next full run clears.
   private readonly published = new Map<string, Set<string>>();
+  /// The key of the run the status bar shows.
+  private statusKey: string | undefined;
   /// The run in progress, by run key.
   private readonly running = new Map<string, AbortController>();
   /// The Testing view's items of crates and files, with their run's key; the others are
@@ -148,13 +171,14 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
   /// of its crate or workspace has unsaved changes, since Thrust checks the files as saved, and
   /// discards its result when one changed meanwhile; it returns why it did not show a result.
   async verify(document: vscode.TextDocument, fn?: items.FnItem, testRun?: vscode.TestRun, token?: vscode.CancellationToken): Promise<string | undefined> {
-    const config = runConfig(document);
+    let config: cargo.CargoConfig;
     let place: Place;
     try {
+      config = runConfig(document);
       place = await placeOf(document, config);
     } catch (err) {
-      this.showStatus("error", String(err), path.basename(document.uri.fsPath));
-      return String(err);
+      this.showStatus(undefined, path.basename(document.uri.fsPath), { verdict: "error", detail: messageOf(err) });
+      return messageOf(err);
     }
     const domain = domainOf(place);
     const dirty = rustDocuments(domain).find((d) => d.isDirty);
@@ -169,42 +193,45 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     const controller = new AbortController();
     this.running.set(key, controller);
     const cancelling = token?.onCancellationRequested(() => controller.abort());
-    const scope = fn ? scopeOf(document, place, fn) : undefined;
-    this.invalidate(key, scope);
-    this.status.text = `$(sync~spin) Thrust: verifying${scope ? ` ${scope.selection}` : ""}`;
-    this.status.tooltip = path.basename(document.uri.fsPath);
-    let units: Unit[] | undefined;
+    let name = nameOf(place);
+    // Without a result to show: why, in the status bar unless a newer run has it.
+    const without = (outcome: report.Outcome): string => {
+      if (this.running.get(key) === controller) {
+        this.showStatus(key, name, outcome);
+      }
+      return outcome.detail;
+    };
     try {
-      units =
+      const scope = fn ? scopeOf(document, place, fn) : undefined;
+      name = scope?.selection ?? name;
+      this.invalidate(key, scope);
+      this.statusKey = key;
+      this.status.text = `$(sync~spin) Thrust: verifying ${name}`;
+      this.status.tooltip = document.uri.fsPath;
+      const result =
         place.kind === "cargo"
           ? await this.runCargo(place, config, scope, controller.signal)
           : await this.runFile(place.file, config, scope, controller.signal);
+      if (!result) {
+        return without({ verdict: "unknown", detail: "stopped" });
+      }
+      // A document opened during the run counts only when it has unsaved changes.
+      const changed = rustDocuments(domain).find((d) =>
+        versions.has(d.uri.fsPath) ? versions.get(d.uri.fsPath) !== d.version : d.isDirty,
+      );
+      if (changed) {
+        return without({ verdict: "unknown", detail: `${path.basename(changed.uri.fsPath)} changed during the run; its result is not shown` });
+      }
+      this.show(key, name, result, scope, testRun);
+      return undefined;
     } catch (err) {
-      this.showStatus("error", String(err), path.basename(document.uri.fsPath));
-      return String(err);
+      return without({ verdict: "error", detail: messageOf(err) });
     } finally {
       cancelling?.dispose();
       if (this.running.get(key) === controller) {
         this.running.delete(key);
       }
     }
-    if (!units) {
-      if (!this.running.has(key)) {
-        this.showStatus("unknown", "stopped", path.basename(document.uri.fsPath));
-      }
-      return "stopped";
-    }
-    // A document opened during the run counts only when it has unsaved changes.
-    const changed = rustDocuments(domain).find((d) =>
-      versions.has(d.uri.fsPath) ? versions.get(d.uri.fsPath) !== d.version : d.isDirty,
-    );
-    if (changed) {
-      const why = `${path.basename(changed.uri.fsPath)} changed during the run; its result is not shown`;
-      this.showStatus("unknown", why, path.basename(document.uri.fsPath));
-      return why;
-    }
-    this.show(key, units, scope, testRun);
-    return undefined;
   }
 
   /// Marks the results of the items a run of `key` decides as outdated: the whole key's, or the
@@ -230,46 +257,67 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     }
   }
 
-  /// Marks the results a saved file makes outdated: those of every crate of a cargo workspace
-  /// holding it (a crate may use another), and of a file run on its own whose directory holds it
-  /// (a module of it).
+  /// Marks the results a saved file makes outdated, in the Testing view, on the diagnostics and
+  /// hints, and in the status bar unless a run is in progress: those of every crate of a cargo
+  /// workspace holding it (a crate may use another), and of a file run on its own whose directory
+  /// holds it (a module of it).
   invalidateFile(file: string): void {
+    const outdates = (key: string | undefined) =>
+      key !== undefined && (key === file || isInside(file, key.endsWith(".rs") ? path.dirname(key) : key));
     const outdated: vscode.TestItem[] = [];
     this.tests.items.forEach((root) => {
-      const key = this.unitKeys.get(root) ?? "";
-      const dir = key.endsWith(".rs") ? path.dirname(key) : key;
-      if (key === file || isInside(file, dir)) {
+      if (outdates(this.unitKeys.get(root))) {
         outdated.push(root);
       }
     });
     if (outdated.length > 0) {
       this.tests.invalidateTestResults(outdated);
     }
+    for (const [key, files] of this.published) {
+      if (outdates(key)) {
+        files.forEach((f) => this.markOutdated(f));
+      }
+    }
+    this.hintsChanged.fire();
+    if (outdates(this.statusKey) && !this.running.has(this.statusKey ?? "") && !this.status.text.startsWith(OUTDATED_ICON)) {
+      this.status.text = `${OUTDATED_ICON} ${this.status.text.replace(/^\$\([^)]*\) /, "")} (outdated)`;
+      this.status.tooltip = `${path.basename(file)} was saved after this run.\n${this.status.tooltip}`;
+    }
   }
 
-  private async runFile(file: string, config: RunConfig, scope: Scope | undefined, signal: AbortSignal): Promise<Unit[] | undefined> {
+  /// Marks the diagnostics and hints shown in `file` as of a run before the last save.
+  private markOutdated(file: string): void {
+    const uri = vscode.Uri.file(file);
+    this.diagnostics.set(uri, (this.diagnostics.get(uri) ?? []).map(outdatedDiagnostic));
+    this.shown.set(file, (this.shown.get(file) ?? []).map(outdatedHint));
+  }
+
+  private async runFile(file: string, config: RunConfig, scope: Scope | undefined, signal: AbortSignal): Promise<Run | undefined> {
     const result = await run(file, config, signal, scope?.selection);
     if (result.cancelled) {
       return undefined;
     }
     const inv = result.invocation;
     this.log(inv, result);
-    const parsed = report.parseReport(result.report);
-    const { diagnostics } = report.parseDiagnostics(result.stderr);
-    const outcome = result.timedOut ? stopped() : report.verdictOf(result.exitCode, parsed, diagnostics);
+    const parsed = format.parseReport(result.report);
+    const { diagnostics, other } = report.parseDiagnostics(result.stderr);
+    const failure = report.failureOf(result.exitCode, result.signal, other);
+    const outcome = result.timedOut ? stopped() : report.verdictOf(failure, parsed, diagnostics);
     const root = report.reportRoot(parsed, inv.cwd);
-    return [{ id: file, label: path.basename(file), file, checked: true, report: parsed, diagnostics, outcome, root, cwd: inv.cwd }];
+    const functions = report.functionResults(parsed);
+    const unit: Unit = { id: file, label: path.basename(file), file, checked: true, report: parsed, diagnostics, outcome, functions, root, cwd: inv.cwd };
+    return { units: [unit], failure: failure === undefined ? undefined : { verdict: "error", detail: failure } };
   }
 
-  /// The crates of a check: for the workspace, every lib and bin target, those cargo did not
-  /// reach unchecked; for one function, its target; and the other crates that failed on the way
-  /// (a build script, a dependency).
+  /// The crates of a check: for the workspace, every lib and bin target it was to check, those
+  /// cargo did not reach unchecked; for one function, its target; and the other crates that
+  /// failed on the way (a build script, a dependency).
   private async runCargo(
     place: { metadata: cargo.Metadata; target: cargo.Target },
     config: cargo.CargoConfig,
     scope: Scope | undefined,
     signal: AbortSignal,
-  ): Promise<Unit[] | undefined> {
+  ): Promise<Run | undefined> {
     const only = scope ? { target: place.target, selection: scope.selection } : undefined;
     const result = await cargo.runCargo(place.metadata, config, this.wrapper, only, signal);
     if (result.cancelled) {
@@ -278,57 +326,65 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     this.log(result.invocation, result);
     const cwd = place.metadata.workspaceRoot;
     const unitOf = (target: cargo.Target, crate: cargo.CrateRun | undefined): Unit => {
-      const parsed = report.parseReport(crate?.report ?? "");
-      const outcome = !crate ? unreached() : result.timedOut ? stopped() : cargo.crateOutcome(crate, parsed);
+      const parsed = format.parseReport(crate?.report ?? "");
+      // Of a run stopped at the time limit, a crate checked before keeps its result.
+      const cut = result.timedOut && (!crate || (crate.failure !== undefined && !parsed.verdict));
+      const outcome = cut ? stopped() : crate ? cargo.crateOutcome(crate, parsed) : unreached();
       const id = `${cwd}#${target.package}/${target.kind}/${target.name}`;
       const label = `${target.package} (${target.kind === "bin" ? `bin ${target.name}` : target.kind})`;
       const diagnostics = crate?.diagnostics ?? [];
-      return { id, label, file: target.srcPath, checked: crate !== undefined, report: parsed, diagnostics, outcome, root: report.reportRoot(parsed, cwd), cwd };
+      const functions = report.functionResults(parsed);
+      const root = report.reportRoot(parsed, cwd);
+      return { id, label, file: target.srcPath, checked: crate !== undefined, report: parsed, diagnostics, outcome, functions, root, cwd };
     };
     const key = cargo.targetKey;
     const failedElsewhere = (selected: cargo.Target[]) =>
-      result.crates.filter((c) => !selected.some((t) => key(t) === key(c.target)) && c.diagnostics.some((d) => d.level === "error"));
-    if (only) {
-      const own = result.crates.find((c) => key(c.target) === key(only.target));
-      return [unitOf(only.target, own), ...failedElsewhere([only.target]).map((c) => unitOf(c.target, c))];
-    }
-    const targets = place.metadata.targets;
-    const units = targets.map((t) => unitOf(t, result.crates.find((c) => key(c.target) === key(t))));
-    return [...units, ...failedElsewhere(targets).map((c) => unitOf(c.target, c))];
+      result.crates.filter((c) => c.failure !== undefined && !selected.some((t) => key(t) === key(c.target)));
+    const asked = only ? [only.target] : cargo.askedTargets(place.metadata, result.crates);
+    const units = asked.map((t) => unitOf(t, result.crates.find((c) => key(c.target) === key(t))));
+    const failed = report.failureOf(result.exitCode, result.signal, result.stderr.split("\n").filter((l) => l.trim() !== ""));
+    const failure = result.timedOut ? stopped() : failed === undefined ? undefined : ({ verdict: "error", detail: `cargo failed, ${failed}` } as const);
+    return { units: [...units, ...failedElsewhere(asked).map((c) => unitOf(c.target, c))], failure };
   }
 
   private log(
     command: { cwd: string; env: Record<string, string>; program: string; args: string[] },
-    result: { exitCode: number | null; timedOut: boolean; durationMs: number; stderr: string },
+    result: { exitCode: number | null; signal: string | null; timedOut: boolean; durationMs: number; stderr: string },
   ): void {
     const vars = Object.entries(command.env)
       .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
       .join(" ");
     this.output.appendLine(`$ cd ${command.cwd} && ${vars} ${command.program} ${command.args.join(" ")}`);
-    this.output.appendLine(`exit ${result.exitCode}${result.timedOut ? " (stopped at the time limit)" : ""}, ${result.durationMs} ms`);
+    const ended = report.statusText(result.exitCode, result.signal);
+    this.output.appendLine(`${ended}${result.timedOut ? " (stopped at the time limit)" : ""}, ${result.durationMs} ms`);
     if (result.stderr.trim() !== "") {
       this.output.appendLine(result.stderr.trimEnd());
     }
   }
 
-  private show(key: string, units: Unit[], scope: Scope | undefined, testRun: vscode.TestRun | undefined): void {
-    const checked = units.filter((u) => u.checked);
-    const findings = checked.flatMap(unitFindings);
-    const hints = checked.flatMap((u) => report.hints(u.report).map((h) => ({ ...h, location: report.resolveLocation(h.location, u.root) })));
+  /// Shows a run's result. Its verdict is `report.runOutcome`'s, and for a run of one function
+  /// that function's. A crate the run did not reach tells so where its earlier findings go.
+  private show(key: string, name: string, { units, failure }: Run, scope: Scope | undefined, testRun: vscode.TestRun | undefined): void {
+    const findings = units.filter((u) => u.checked || (!scope && this.hasFindings(key, u))).flatMap(unitFindings);
+    const hints = units.flatMap((u) => report.hints(u.report).map((h) => ({ ...h, location: report.resolveLocation(h.location, u.root) })));
     if (scope) {
       this.publishScoped(key, findings, hints, scope, readable(units[0]) ? path.dirname(units[0].file) : undefined);
     } else {
       this.publish(key, findings, hints);
     }
     const scoped = this.showTests(key, units, scope, testRun);
-    if (scope && scoped) {
-      this.showStatus(functionVerdict(scoped.status, units[0].outcome.verdict), scoped.message, scope.selection);
-      return;
+    const outcome = report.runOutcome(units, failure);
+    if (scoped) {
+      this.showStatus(key, name, functionOutcome(scoped, outcome));
+    } else {
+      this.showStatus(key, name, outcome, report.notChecked(units.flatMap((u) => u.functions)));
     }
-    const verdict = overallVerdict(checked.map((u) => u.outcome.verdict));
-    const detail =
-      units.length === 1 ? units[0].outcome.detail : units.map((u) => `${u.label}: ${u.outcome.verdict} (${u.outcome.detail})`).join("\n");
-    this.showStatus(verdict, detail || "no crate was checked", checked.map((u) => u.label).join(", "));
+  }
+
+  /// Whether the key's last runs left diagnostics in the unit's files.
+  private hasFindings(key: string, unit: Unit): boolean {
+    const files = [...(this.published.get(key) ?? [])].filter((file) => isInside(file, path.dirname(unit.file)));
+    return files.some((file) => (this.diagnostics.get(vscode.Uri.file(file)) ?? []).length > 0);
   }
 
   /// Replaces the diagnostics and hints of the key's last runs with the run's.
@@ -363,7 +419,7 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     const files = this.published.get(key) ?? new Set<string>();
     for (const file of crateDir === undefined ? [] : [...files].filter((f) => isInside(f, crateDir))) {
       const uri = vscode.Uri.file(file);
-      this.diagnostics.set(uri, (this.diagnostics.get(uri) ?? []).filter((d) => d.source !== "rustc"));
+      this.diagnostics.set(uri, (this.diagnostics.get(uri) ?? []).filter((d) => !d.source?.startsWith("rustc")));
     }
     const lines = new Lines();
     const grouped = byFile(added);
@@ -375,8 +431,8 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
       const old = (this.diagnostics.get(uri) ?? []).filter(
         (d) => !(replaces && inScope({ file, line: d.range.start.line + 1, column: 1 })),
       );
-      const fresh = list.map((f) => toDiagnostic(f, lines)).filter((d) => !old.some((o) => sameDiagnostic(o, d)));
-      this.diagnostics.set(uri, [...old, ...fresh]);
+      const fresh = list.map((f) => toDiagnostic(f, lines));
+      this.diagnostics.set(uri, [...old.filter((o) => !fresh.some((d) => sameDiagnostic(o, d))), ...fresh]);
       files.add(file);
     }
     if (replaces) {
@@ -389,10 +445,12 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     this.hintsChanged.fire();
   }
 
-  private showStatus(verdict: report.Verdict, detail: string, what: string): void {
-    const icon = { safe: "$(pass)", unsafe: "$(error)", unknown: "$(question)", error: "$(warning)" }[verdict];
-    this.status.text = `${icon} Thrust: ${verdict}`;
-    this.status.tooltip = `${what}: ${detail}\nClick for the output of the run.`;
+  /// The status bar: the verdict of `what`, with a `note` on it, and the detail on hover.
+  private showStatus(key: string | undefined, what: string, outcome: report.Outcome, note = ""): void {
+    const icon = { safe: "$(pass)", unsafe: "$(error)", unknown: "$(question)", error: "$(warning)" }[outcome.verdict];
+    this.statusKey = key;
+    this.status.text = `${icon} Thrust: ${outcome.verdict}${note === "" ? "" : `, ${note}`} · ${what}`;
+    this.status.tooltip = `${what}: ${outcome.detail}\nClick for the output of the run.`;
   }
 
   /// The Testing view: an item per crate or file with its verdict, and under it an item per
@@ -406,13 +464,23 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     testRun: vscode.TestRun | undefined,
   ): report.FunctionResult | undefined {
     const target = testRun ?? this.tests.createTestRun(new vscode.TestRunRequest(), "Thrust", false);
+    try {
+      return this.showUnits(key, units, scope, target);
+    } finally {
+      if (!testRun) {
+        target.end();
+      }
+    }
+  }
+
+  private showUnits(key: string, units: Unit[], scope: Scope | undefined, target: vscode.TestRun): report.FunctionResult | undefined {
     let scoped: report.FunctionResult | undefined;
     for (const unit of units) {
       const unitItem = this.unitItem(key, unit);
       if (scope && unit === units[0]) {
         scoped = this.showScoped(unit, unitItem, scope, target);
       } else if (!unit.checked) {
-        target.skipped(unitItem);
+        setState(target, unitItem, "not_checked", [new vscode.TestMessage(unit.outcome.detail)]);
         unitItem.children.forEach((child) => target.skipped(child));
       } else if (scope) {
         setState(target, unitItem, "unknown", [new vscode.TestMessage(unit.outcome.detail)]);
@@ -420,19 +488,17 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
         this.showUnit(unit, unitItem, target);
       }
     }
-    if (!testRun) {
-      target.end();
-    }
     return scoped;
   }
 
   private showUnit(unit: Unit, unitItem: vscode.TestItem, testRun: vscode.TestRun): void {
-    const results = report.functionResults(unit.report);
-    const ids = itemIds(unit, results);
-    const items = results.map((r, k) => this.fnItem(unit, r, ids[k]));
+    const ids = itemIds(unit, unit.functions);
+    const items = unit.functions.map((r, k) => this.fnItem(unit, r, ids[k]));
     unitItem.children.replace(items);
-    results.forEach((result, k) => setState(testRun, items[k], result.status, resultMessages(result, unit)));
-    setState(testRun, unitItem, unitStatus(unit.outcome.verdict), [new vscode.TestMessage(unit.outcome.detail)]);
+    unit.functions.forEach((result, k) => setState(testRun, items[k], result.status, resultMessages(result, unit)));
+    const status = unitStatus(unit);
+    const why = status === "not_checked" ? "no function was verified" : unit.outcome.detail;
+    setState(testRun, unitItem, status, [new vscode.TestMessage(why)]);
   }
 
   /// The function's item: the one of the report's function line for it, by its id (created if
@@ -470,7 +536,7 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
 
   /// The item of a function line of the report, by the id the unit's results give it.
   private ownItem(unit: Unit, unitItem: vscode.TestItem, own: report.FunctionResult): vscode.TestItem {
-    const results = report.functionResults(unit.report);
+    const results = unit.functions;
     const k = results.findIndex((r) => r.fn === own.fn && r.span?.file === own.span?.file && r.span?.line === own.span?.line);
     const id = itemIds(unit, results)[k] ?? `${unit.id}::${own.fn}`;
     const item = unitItem.children.get(id) ?? this.fnItem(unit, own, id);
@@ -503,22 +569,25 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     for (const item of requested) {
       testRun.started(item);
     }
-    for (const item of requested) {
-      if (token.isCancellationRequested) {
-        break;
+    try {
+      for (const item of requested) {
+        if (token.isCancellationRequested) {
+          break;
+        }
+        const key = this.unitKeys.get(item);
+        const parentKey = item.parent ? this.unitKeys.get(item.parent) : undefined;
+        const covered = key !== undefined ? done.has(key) : parentKey !== undefined && wholeKeys.has(parentKey);
+        if (covered) {
+          continue;
+        }
+        if (key !== undefined) {
+          done.add(key);
+        }
+        await this.runItem(item, key === undefined, testRun, token);
       }
-      const key = this.unitKeys.get(item);
-      const parentKey = item.parent ? this.unitKeys.get(item.parent) : undefined;
-      const covered = key !== undefined ? done.has(key) : parentKey !== undefined && wholeKeys.has(parentKey);
-      if (covered) {
-        continue;
-      }
-      if (key !== undefined) {
-        done.add(key);
-      }
-      await this.runItem(item, key === undefined, testRun, token);
+    } finally {
+      testRun.end();
     }
-    testRun.end();
   }
 
   /// Runs an item: a function's by the function of the file at its line, as the code lens does.
@@ -526,7 +595,13 @@ class Thrust implements vscode.InlayHintsProvider, vscode.HoverProvider, vscode.
     if (!item.uri) {
       return;
     }
-    const document = await vscode.workspace.openTextDocument(item.uri);
+    let document: vscode.TextDocument;
+    try {
+      document = await vscode.workspace.openTextDocument(item.uri);
+    } catch (err) {
+      testRun.errored(item, new vscode.TestMessage(messageOf(err)));
+      return;
+    }
     const line = (item.range?.start.line ?? 0) + 1;
     const fn = isFunction ? items.functionsIn(document.getText()).find((f) => f.line <= line && line <= f.endLine) : undefined;
     if (isFunction && !fn) {
@@ -610,16 +685,16 @@ function scopeOf(document: vscode.TextDocument, place: Place, fn: items.FnItem):
   return { file, fn, selection: items.selectionPath(modulePath, fn) };
 }
 
-/// The verdict of a function's run in the status bar: its status's, an error when the run gave
-/// no report to read.
-function functionVerdict(status: report.Status, crate: report.Verdict): report.Verdict {
-  if (status === "pass") {
-    return "safe";
+/// The outcome of a function's run in the status bar: its status's, or the run's when that is an
+/// error the function does not tell (no report to read, a run that failed).
+function functionOutcome(fn: report.FunctionResult, run: report.Outcome): report.Outcome {
+  if (fn.status === "fail") {
+    return { verdict: "unsafe", detail: fn.message };
   }
-  if (status === "fail") {
-    return "unsafe";
+  if (run.verdict === "error") {
+    return run;
   }
-  return crate === "error" ? "error" : "unknown";
+  return { verdict: fn.status === "pass" ? "safe" : "unknown", detail: fn.message };
 }
 
 /// The directory whose Rust files a run of the place reads: the workspace's, or the file's.
@@ -640,7 +715,7 @@ function isInside(file: string, dir: string): boolean {
 
 /// Whether the unit's report can be read: it has a verdict, of a version this extension reads.
 function readable(unit: Unit): boolean {
-  return unit.report.verdict !== undefined && report.refusal(unit.report) === undefined;
+  return unit.report.verdict !== undefined && format.refusal(unit.report) === undefined;
 }
 
 /// The child of `unitItem` whose range starts on the lines of the scope's function.
@@ -670,6 +745,21 @@ function byFile(findings: report.Finding[]): Map<string, report.Finding[]> {
   return grouped;
 }
 
+const OUTDATED_ICON = "$(history)";
+const OUTDATED = "outdated: ";
+
+/// The diagnostic marked, once, as of a run before the last save.
+function outdatedDiagnostic(d: vscode.Diagnostic): vscode.Diagnostic {
+  const marked = new vscode.Diagnostic(d.range, d.message, d.severity);
+  marked.relatedInformation = d.relatedInformation;
+  marked.source = d.source?.endsWith("(outdated)") ? d.source : `${d.source} (outdated)`;
+  return marked;
+}
+
+function outdatedHint(hint: report.Hint): report.Hint {
+  return hint.label.startsWith(OUTDATED) ? hint : { ...hint, label: `${OUTDATED}${hint.label}`, tooltip: `${OUTDATED}${hint.tooltip}` };
+}
+
 function sameDiagnostic(a: vscode.Diagnostic, b: vscode.Diagnostic): boolean {
   return a.message === b.message && a.range.start.line === b.range.start.line && a.range.start.character === b.range.start.character;
 }
@@ -679,10 +769,14 @@ function stopped(): report.Outcome {
 }
 
 function unreached(): report.Outcome {
-  return { verdict: "unknown", detail: "not checked: cargo did not reach this crate (a crate it depends on failed?)" };
+  return { verdict: "unknown", detail: "no result: cargo did not reach this crate (a crate it depends on failed?)" };
 }
 
-function spanOf(file: string, fn: items.FnItem): report.Range {
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function spanOf(file: string, fn: items.FnItem): format.Range {
   return { file, line: fn.line, column: 1, end_line: fn.endLine, end_column: 1 };
 }
 
@@ -697,7 +791,7 @@ function itemIds(unit: Unit, results: report.FunctionResult[]): string[] {
   });
 }
 
-function setRange(item: vscode.TestItem, span: report.Range | null): void {
+function setRange(item: vscode.TestItem, span: format.Range | null): void {
   if (span) {
     item.range = new vscode.Range(span.line - 1, 0, span.end_line - 1, 0);
   }
@@ -713,15 +807,13 @@ function unitFindings(unit: Unit): report.Finding[] {
     .map((f) => (fs.existsSync(f.location.file) ? f : atStart(f, unit.file)));
 }
 
-/// The verdict of several crates: unsafe when one is, then error, then unknown; error when no
-/// crate was checked.
-function overallVerdict(verdicts: report.Verdict[]): report.Verdict {
-  const order: report.Verdict[] = ["unsafe", "error", "unknown"];
-  return order.find((v) => verdicts.includes(v)) ?? (verdicts.length > 0 ? "safe" : "error");
-}
-
-function unitStatus(verdict: report.Verdict): report.Status {
-  return verdict === "safe" ? "pass" : verdict === "unsafe" ? "fail" : "unknown";
+/// The status of a crate's or a file's item: its verdict's, but one no function of which was
+/// verified is not checked rather than passing.
+function unitStatus(unit: Unit): report.Status {
+  if (unit.outcome.verdict === "safe") {
+    return report.verifies(unit.functions) ? "pass" : "not_checked";
+  }
+  return unit.outcome.verdict === "unsafe" ? "fail" : "unknown";
 }
 
 /// A passing function passes, a failing one fails, one whose body was not checked is skipped with
@@ -749,8 +841,7 @@ function resultMessages(result: report.FunctionResult, unit: Unit): vscode.TestM
       return [];
     }
     const resolved = report.resolveLocation(location, unit.root);
-    const values = failure.values.length > 0 ? ` with ${report.formatValues(failure.values)}` : "";
-    const message = new vscode.TestMessage(`refuted: ${failure.obligation ?? "obligation"}${values}`);
+    const message = new vscode.TestMessage(report.failureLine(failure));
     message.location = new vscode.Location(vscode.Uri.file(resolved.file), toRange(resolved, lines));
     return [message];
   });

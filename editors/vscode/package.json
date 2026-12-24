@@ -13,6 +13,12 @@
   "engines": {
     "vscode": "^1.85.0"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Thrust runs the programs its settings name, which a workspace can set."
+    }
+  },
   "categories": [
     "Programming Languages",
     "Linters"
