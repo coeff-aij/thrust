@@ -763,15 +763,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         {
             return false;
         }
-        // The laws are typed under one of the impl's functions, or under the impl itself when it
-        // has none: its laws are assumed at type parameters all the same.
-        let owner = self
-            .tcx
-            .associated_item_def_ids(impl_def_id)
-            .iter()
-            .copied()
-            .find(|id| self.tcx.def_kind(*id).is_fn_like())
-            .unwrap_or(impl_def_id);
         if self
             .selection
             .as_ref()
@@ -797,7 +788,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ?args,
             "inherited law checked at impl"
         );
-        if !self.check_law_body(law_local, law_def_id, args, args, owner) {
+        // Typed under the impl itself: a law is used wherever the impl is, and what an item's own
+        // `where` says of the impl's parameters need not hold there.
+        if !self.check_law_body(law_local, law_def_id, args, args, impl_def_id) {
             self.report_unchecked_inherited_law(law_def_id, impl_def_id, "no contract");
             return false;
         }
