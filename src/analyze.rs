@@ -3638,7 +3638,7 @@ impl<'tcx> Analyzer<'tcx> {
             }
             let mut answer = chc::Answer::of(Err(chc::CheckSatError::Unsat));
             if solver.asks_z3_to_refute(requests) {
-                part.refute_by_z3(&mut answer, options);
+                part.explain_refutation(&solver, &mut answer, options);
             }
             answer
         });
