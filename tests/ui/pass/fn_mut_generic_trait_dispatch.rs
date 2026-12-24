@@ -2,10 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `S::apply` is `FnMut`-bounded and verified at each concrete closure (D34). `conc`'s closure is
-// such an instance; `gen3` reaches `apply` only through `Ap` at `T`, and `caller` runs `gen3` at
-// `S`, an instance analyzed nowhere but through `S::apply`'s analysis over `F`, which is therefore
-// emitted: it holds, as `Ap::apply` requires the closure's precondition at 1.
+// `S::apply` is `FnMut`-bounded and verified once over `F`; `conc`'s closure and `gen3`'s call at
+// `S` (`gen3` reaches `apply` only through `Ap` at `T`, and `caller` runs it at `S`) use its
+// contract as instantiated: it holds, as `Ap::apply` requires the closure's precondition at 1.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 trait Ap {

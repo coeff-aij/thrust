@@ -1,8 +1,11 @@
-//@error-in-other-file: polymorphically recursive function
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `g` is analyzed at each instance a call reaches, and its own call `g(&mut f, ..)` reaches it at
-// another closure type, so the analysis stops there.
+// `g` calls itself at `&mut F`, a type larger than `F` at every level, as a polymorphically
+// recursive function does. It is verified once over `F`, so no instance is analyzed and the check
+// terminates; the call `f(1)` has no precondition to rely on, which the solver refutes. The test
+// pins that termination, not the verdict.
 
 #[thrust::callable]
 fn g<F: FnMut(i32) -> i32>(mut f: F, n: i32) -> i32 {

@@ -2,9 +2,13 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// As `pass/fn_mut_generic_recursion_deeper_fixed_type.rs`: `g` calls itself at the fixed type
-// the opaque type `wrapped` returns, deeper than the entry instance's, and the false assertion after the call is found.
+// As `pass/fn_mut_generic_recursion_deeper_fixed_type.rs`: `g` calls itself at the fixed type the opaque type `wrapped` returns,
+// and the false assertion after the call is found.
 
+use thrust_macros::requires;
+use thrust_models::{forall, model::Closure};
+
+#[requires(forall(|c: Closure<F>| thrust_macros::pre!(c(1))))]
 #[thrust::callable]
 fn g<F: FnMut(i32) -> i32>(mut f: F, n: i32) -> i32 {
     if n <= 0 {

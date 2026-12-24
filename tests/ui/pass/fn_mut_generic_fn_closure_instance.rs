@@ -2,11 +2,14 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `g` is verified at each closure it is called with, since its contract does not relate the
-// closure's states by `hist_inv!` (D34). `caller1`'s `FnMut` closure is such an instance, so `g`
-// gets no analysis over `F`; `caller`'s closure, of kind `Fn` with a written contract, is
-// analyzed at its own instance, where the closure's precondition holds of 1.
+// A generic function whose contract states the precondition of `F` at its call is verified once
+// over `F`; each caller establishes that precondition of its closure. `caller1`'s `FnMut` closure
+// has none, and `caller`'s closure, of kind `Fn` with a written contract, needs `x > 0` at 1.
 
+use thrust_models::{forall, model::Closure};
+use thrust_macros::requires;
+
+#[requires(forall(|c: Closure<F>| thrust_macros::pre!(c(1))))]
 #[thrust::callable]
 fn g<F: FnMut(i32) -> i32>(mut f: F) -> i32 {
     f(1)

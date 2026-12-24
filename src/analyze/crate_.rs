@@ -543,10 +543,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // Inherited laws first: with them after the bodies, the `skip_take` query (the same clauses
         // in another order) is not answered by the solver within 300 s, where it answers in 8 s.
         self.analyze_inherited_laws();
-        // A def with an `FnMut`-bounded type parameter is decided after every other body has
-        // been analyzed, because the call sites that instantiate it are found by analyzing
-        // those bodies.
-        let mut fn_mut_generic_defs = Vec::new();
         for local_def_id in self.tcx.mir_keys(()) {
             if self.is_trait_law(*local_def_id) {
                 // A law's default body over `Self` would be checked with the law itself among
@@ -560,48 +556,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 );
                 continue;
             }
-            if self.has_fn_mut_bounded_param(*local_def_id) {
-                fn_mut_generic_defs.push(*local_def_id);
-                continue;
-            }
             self.analyze_placeholder(*local_def_id);
-        }
-        // A def is skipped (D34) when a concrete instantiation has analyzed its body and no
-        // instance has used its generic analysis instead: an instance that reuses it through
-        // `Analyzer::reuse_fn_mut_generic` (a `hist_inv!`-specified def), or any instance the
-        // analysis did not analyze at its arguments (`Analyzer::record_fn_mut_generic_reused`,
-        // with the impls of a trait method reached at a type parameter). Analyzing a def may add
-        // one for a def skipped before, which is then analyzed too.
-        let mut pending = fn_mut_generic_defs;
-        while !pending.is_empty() {
-            let mut skipped = Vec::new();
-            for local_def_id in pending {
-                if self.ctx.has_concrete_instance(local_def_id)
-                    && !self.ctx.has_reused_instance(local_def_id)
-                {
-                    // The placeholder analysis would check the body against a closure contract
-                    // that is a free forall predicate, which no clause relates to the concrete
-                    // closures of this crate. An `FnMut` closure's state changes between calls,
-                    // so a body obligation relating the contract at two states (a preservation
-                    // conjunct of an adapter invariant) need not be inductive for an arbitrary
-                    // contract even when it is for every concrete one; creusot-std guards it
-                    // by `hist_inv!` for that reason. Each concrete instantiation has checked the
-                    // body against its own closure contract instead.
-                    skipped.push(local_def_id);
-                    continue;
-                }
-                self.analyze_placeholder(local_def_id);
-            }
-            pending = skipped
-                .into_iter()
-                .filter(|local_def_id| {
-                    let reused = self.ctx.has_reused_instance(*local_def_id);
-                    if !reused {
-                        tracing::debug!(?local_def_id, "verified per concrete instantiation");
-                    }
-                    reused
-                })
-                .collect();
         }
     }
 
@@ -997,14 +952,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .run(&expected);
     }
 
-    /// Whether a type parameter in scope of `local_def_id` (its own or an enclosing item's) is
-    /// bounded by `FnMut`. `Fn` and `FnOnce` bounds do not count: their closure state does not
-    /// change between calls, and such defs keep their generic verification.
-    fn has_fn_mut_bounded_param(&self, local_def_id: LocalDefId) -> bool {
-        self.tcx.def_kind(local_def_id).is_fn_like()
-            && !analyze::fn_mut_bounded_params(self.tcx, local_def_id.to_def_id()).is_empty()
-    }
-
     /// Whether `local_def_id` has a const parameter, its own or an enclosing item's.
     fn has_const_param(&self, local_def_id: LocalDefId) -> bool {
         let generics = self.tcx.generics_of(local_def_id);
@@ -1186,8 +1133,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         analyze::lemma::check_proof_branches(self.tcx, proof_branch, forall_marker, |def_id| {
             !self.skip_analysis.contains(&def_id)
         });
-        let keys: Vec<_> = self.tcx.mir_keys(()).iter().copied().collect();
-        self.ctx.record_hist_inv_specified_params(keys.into_iter());
+        self.ctx.record_params_resolved_at_drops();
         self.ctx.set_trusted_bodies(self.trusted.clone());
         if self.ctx.per_instance_generics() {
             self.ctx.per_instance_law_impls = analyze::derived_pred::per_instance_law_impls(

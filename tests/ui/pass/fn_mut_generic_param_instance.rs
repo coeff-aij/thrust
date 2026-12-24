@@ -2,9 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `S::apply` is `FnMut`-bounded and verified at each concrete closure (D34). `conc`'s closure is
-// such an instance; `gen` reaches `apply` at its own type parameter `G`, an instance analyzed
-// nowhere but through `apply`'s analysis over `F`, which is therefore emitted: it holds, as both
+// `S::apply` is `FnMut`-bounded and verified once over `F`; `conc`'s closure and `gen`, which
+// reaches `apply` at its own type parameter `G`, use its contract as instantiated: it holds, as both
 // contracts require the closure's precondition at 1.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
