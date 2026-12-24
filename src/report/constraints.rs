@@ -430,13 +430,13 @@ fn candidate_names(
         let head = origin.head.mappings().iter();
         candidates.extend(
             head.filter(|mapping| mapping.var().is_none())
-                .map(|mapping| (mapping.chc_var(), "result".to_owned(), NameKind::Program)),
+                .filter_map(|mapping| mapping.chc_var())
+                .map(|v| (v, "result".to_owned(), NameKind::Program)),
         );
     }
     for entry in entries {
         for mapping in entry.mappings() {
-            let v = mapping.chc_var();
-            let Some(var) = mapping.var() else {
+            let (Some(var), Some(v)) = (mapping.var(), mapping.chc_var()) else {
                 continue;
             };
             let param = var.downcast_ref::<FunctionParamIdx>();

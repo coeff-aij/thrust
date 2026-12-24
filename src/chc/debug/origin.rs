@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::chc::{Sort, TermVarIdx, Var};
+use crate::chc::{Sort, Term, TermVarIdx, Var};
 use crate::pretty::PrettyDisplayExt;
 use crate::rty::{self, ExistentialVarIdx};
 
@@ -20,9 +20,31 @@ pub struct Entry {
 #[derive(Debug, Clone)]
 pub struct VarMapping {
     source: String,
-    chc_var: TermVarIdx,
+    /// The variable of the clause mapped to, or the term a pass wrote for it.
+    term: Term,
     /// The variable of the analysis mapped, when it is one (not the value `ν`).
     var: Option<super::ErasedVar>,
+}
+
+impl ClauseOrigin {
+    /// Replaces the term of each mapping by what `f` makes of it, and leaves out the mappings it
+    /// makes nothing of.
+    pub fn rewrite_mapped_terms(&mut self, mut f: impl FnMut(Term) -> Option<Term>) {
+        let entries = self
+            .environment
+            .iter_mut()
+            .chain(&mut self.body)
+            .chain([&mut self.head]);
+        for entry in entries {
+            entry.mappings = std::mem::take(&mut entry.mappings)
+                .into_iter()
+                .filter_map(|mapping| {
+                    let term = f(mapping.term)?;
+                    Some(VarMapping { term, ..mapping })
+                })
+                .collect();
+        }
+    }
 }
 
 impl Entry {
@@ -69,7 +91,7 @@ impl Entry {
     pub fn add_var_mapping<V: Var>(&mut self, variable: V, chc_var: TermVarIdx) {
         self.mappings.push(VarMapping {
             source: format!("{variable:?}"),
-            chc_var,
+            term: Term::var(chc_var),
             var: Some(super::ErasedVar::new(variable)),
         });
     }
@@ -83,7 +105,7 @@ impl Entry {
     ) {
         self.mappings.push(VarMapping {
             source: format!("{variable:?}"),
-            chc_var,
+            term: Term::var(chc_var),
             var: Some(described),
         });
     }
@@ -91,7 +113,7 @@ impl Entry {
     pub fn add_value_var_mapping(&mut self, chc_var: TermVarIdx) {
         self.mappings.push(VarMapping {
             source: "ν".to_owned(),
-            chc_var,
+            term: Term::var(chc_var),
             var: None,
         });
     }
@@ -103,7 +125,7 @@ impl Entry {
     ) {
         self.mappings.push(VarMapping {
             source: variable.to_string(),
-            chc_var,
+            term: Term::var(chc_var),
             var: Some(super::ErasedVar::new(variable)),
         });
     }
@@ -118,8 +140,9 @@ impl Entry {
 }
 
 impl VarMapping {
-    pub fn chc_var(&self) -> TermVarIdx {
-        self.chc_var
+    /// The variable of the clause mapped to, unless a pass wrote a term for it.
+    pub fn chc_var(&self) -> Option<TermVarIdx> {
+        self.term.as_var().copied()
     }
 
     /// The variable of the analysis mapped, for the code that knows its type.
@@ -130,6 +153,6 @@ impl VarMapping {
 
 impl fmt::Display for VarMapping {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} -> {}", self.source, self.chc_var)
+        write!(f, "{} -> {}", self.source, self.term.display())
     }
 }

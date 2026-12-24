@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use super::defined_vars::{equality_sides, simplify_term, Definitions};
 use super::*;
 
 /// At most this many instances of one contract conjunct, and candidate atoms of one loop head.
@@ -360,28 +361,6 @@ pub(super) fn rewrite_atoms(
     rewritten
 }
 
-fn simplify_term(term: Term) -> Term {
-    match term {
-        Term::MutCurrent(t) => match *t {
-            Term::Mut(current, _) => *current,
-            t => Term::MutCurrent(Box::new(t)),
-        },
-        Term::MutFinal(t) => match *t {
-            Term::Mut(_, final_) => *final_,
-            t => Term::MutFinal(Box::new(t)),
-        },
-        Term::BoxCurrent(t) => match *t {
-            Term::Box(inner) => *inner,
-            t => Term::BoxCurrent(Box::new(t)),
-        },
-        Term::TupleProj(t, i) => match *t {
-            Term::Tuple(mut ts) => ts.swap_remove(i),
-            t => Term::TupleProj(Box::new(t), i),
-        },
-        t => t,
-    }
-}
-
 impl System {
     /// Adds to each declared predicate variable the atoms of its entry clauses
     /// ([`entry_atoms`]). Run on the unboxed system.
@@ -503,38 +482,16 @@ fn single_definition(system: &System, pred: PredVarId) -> Option<&Clause> {
 const MAX_RESOLVED_SIZE: usize = 256;
 
 fn entry_atoms_from(facts: Vec<Formula>, head: Vec<Term>) -> Vec<Formula> {
-    let mut defs = Definitions::default();
-    let mut pending: std::collections::VecDeque<Formula> = facts.into();
-    let mut kept = Vec::new();
-    while let Some(fact) = pending.pop_front() {
-        let Some((lhs, rhs)) = equality_sides(&fact) else {
-            kept.push(fact);
-            continue;
-        };
-        let (Some(lhs), Some(rhs)) = (defs.resolve(lhs), defs.resolve(rhs)) else {
-            continue;
-        };
-        match (lhs, rhs) {
-            (Term::Mut(a, b), Term::Mut(c, d)) => {
-                pending.push_back(Formula::Atom(a.equal_to(*c)));
-                pending.push_back(Formula::Atom(b.equal_to(*d)));
-            }
-            (Term::Tuple(xs), Term::Tuple(ys)) if xs.len() == ys.len() => {
-                pending.extend(
-                    xs.into_iter()
-                        .zip(ys)
-                        .map(|(x, y)| Formula::Atom(x.equal_to(y))),
-                );
-            }
-            (Term::Var(x), t) | (t, Term::Var(x)) if !t.fv().any(|v| *v == x) => {
-                defs.define(x, t);
-            }
-            (lhs, rhs) => kept.push(Formula::Atom(lhs.equal_to(rhs))),
-        }
-    }
+    let (mut defs, kept) = Definitions::of(facts);
     let head: Vec<Term> = head
-        .iter()
-        .map(|h| defs.resolve(h).unwrap_or_else(|| h.clone()))
+        .into_iter()
+        .map(|h| {
+            if defs.resolves_within(MAX_RESOLVED_SIZE, &h) {
+                defs.resolve(h)
+            } else {
+                h
+            }
+        })
         .collect();
 
     let mut mapping: HashMap<TermVarIdx, Term> = HashMap::new();
@@ -554,82 +511,20 @@ fn entry_atoms_from(facts: Vec<Formula>, head: Vec<Term>) -> Vec<Formula> {
             out.push(Formula::Atom(at.equal_to(h)));
         }
     }
-    for fact in kept {
-        let Some(fact) = defs.resolve_formula(&fact) else {
+    for mut fact in kept {
+        if !fact
+            .fv()
+            .all(|v| defs.resolves_within(MAX_RESOLVED_SIZE, &Term::var(*v)))
+        {
             continue;
-        };
+        }
+        defs.visit_formula(&mut fact);
         if fact.fv().all(|v| mapping.contains_key(v)) {
             let fact = fact.subst_var(|v| mapping[&v].clone());
             out.push(map_formula_terms(fact, &mut simplify_term));
         }
     }
     out
-}
-
-/// Variables defined by equalities of an entry clause, `x = t` with `x` not occurring in `t` once
-/// the variables of `t` are resolved, so that resolution terminates.
-#[derive(Default)]
-struct Definitions {
-    defs: HashMap<TermVarIdx, Term>,
-}
-
-impl Definitions {
-    fn define(&mut self, x: TermVarIdx, t: Term) {
-        self.defs.insert(x, t);
-    }
-
-    /// `t` with every defined variable replaced by its resolved definition, simplified, or
-    /// `None` if the result would exceed [`MAX_RESOLVED_SIZE`].
-    fn resolve(&self, t: &Term) -> Option<Term> {
-        let mut budget = MAX_RESOLVED_SIZE;
-        self.resolve_within(t, &mut budget)
-    }
-
-    fn resolve_within(&self, t: &Term, budget: &mut usize) -> Option<Term> {
-        *budget = budget.checked_sub(1)?;
-        if let Term::Var(x) = t {
-            return match self.defs.get(x) {
-                Some(def) => self.resolve_within(def, budget),
-                None => Some(t.clone()),
-            };
-        }
-        let mut failed = false;
-        let mut children = |c: &Term, budget: &mut usize| -> Term {
-            self.resolve_within(c, budget).unwrap_or_else(|| {
-                failed = true;
-                Term::Null
-            })
-        };
-        let term = t.clone().map_subterms(|c| children(&c, budget));
-        if failed {
-            return None;
-        }
-        Some(simplify_term(term))
-    }
-
-    fn resolve_formula(&self, f: &Formula) -> Option<Formula> {
-        let mut failed = false;
-        let resolved = f.clone().subst_var(|v| {
-            self.resolve(&Term::Var(v)).unwrap_or_else(|| {
-                failed = true;
-                Term::Var(v)
-            })
-        });
-        if failed {
-            return None;
-        }
-        Some(map_formula_terms(resolved, &mut simplify_term))
-    }
-}
-
-fn equality_sides(f: &Formula) -> Option<(&Term, &Term)> {
-    let Formula::Atom(atom) = f else {
-        return None;
-    };
-    if atom.guard.is_some() || atom.pred != Pred::Known(KnownPred::EQUAL) || atom.args.len() != 2 {
-        return None;
-    }
-    Some((&atom.args[0], &atom.args[1]))
 }
 
 /// Reads the head argument `h` as the term `at` over the argument positions: a variable is
