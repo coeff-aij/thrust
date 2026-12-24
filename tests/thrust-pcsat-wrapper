@@ -1,5 +1,12 @@
 #!/bin/bash
 
+# COAR_ANSWER, if set, is the answer to every query, and no solver runs: a test then checks what
+# Thrust does up to the query and with the answer, on a machine without the CoAR image (CI).
+if [[ -n ${COAR_ANSWER:-} ]]; then
+    echo "$COAR_ANSWER"
+    exit
+fi
+
 COAR_IMAGE=${COAR_IMAGE:-coar:latest}
 
 # COAR_CONFIG_DIR, if set, is a host directory mounted read-only at /config in the container, and

@@ -13,6 +13,7 @@ const SPEC_STYLE_DENIED: [&str; 3] = [
 
 fn main() {
     reject_unsorted_tests();
+    check_representative_tests_exist();
     let mut config = ui_test::Config::rustc("tests/ui/");
     config.program.program = env!("CARGO_BIN_EXE_thrust-rustc").into();
     config.output_conflict_handling = ui_test::ignore_output_conflict;
@@ -60,9 +61,22 @@ fn main() {
     // A test with a line starting with `// slow: <reason>` is slow or has no answer yet;
     // THRUST_UI_SLOW=1 runs them. The reason names the default tests that cover the same feature.
     if !env_flag("THRUST_UI_SLOW") {
-        let skipped = slow_tests(Path::new("tests/ui"));
+        let skipped = tests_marked(Path::new("tests/ui"), "// slow:");
         println!(
             "skipping the {} tests marked `// slow:` (THRUST_UI_SLOW=1 runs them)",
+            skipped.len()
+        );
+        config
+            .skip_files
+            .extend(skipped.iter().map(|path| path.display().to_string()));
+    }
+    // With COAR_ANSWER set, the wrappers answer every query so, and no solver runs. A test with a
+    // line starting with `// needs solver: <reason>` does not pass with one answer to all of its
+    // queries.
+    if std::env::var_os("COAR_ANSWER").is_some() {
+        let skipped = tests_marked(Path::new("tests/ui"), "// needs solver:");
+        println!(
+            "COAR_ANSWER is set: skipping the {} tests marked `// needs solver:`",
             skipped.len()
         );
         config
@@ -99,10 +113,25 @@ fn reject_unsorted_tests() {
     );
 }
 
+/// Fails when `tests/ui/representative.txt`, the tests CI runs on a pull request, names a file
+/// that is not there: the run would leave it out without a word.
+fn check_representative_tests_exist() {
+    let list = std::fs::read_to_string("tests/ui/representative.txt").unwrap();
+    let missing: Vec<&str> = list.lines().filter(|p| !Path::new(p).is_file()).collect();
+    assert!(
+        missing.is_empty(),
+        "tests/ui/representative.txt names files that do not exist: {missing:?}"
+    );
+}
+
 /// What decides a verdict besides the query and the solver command that Thrust's cache already
 /// keys on: the CoAR image's content (not its tag, which moves), the solver configuration, and
-/// the Z3 version.
+/// the Z3 version. A run that solves nothing (`COAR_ANSWER`) must not fill the cache.
 fn verdict_cache_salt(skip_coar: bool) -> String {
+    assert!(
+        std::env::var_os("COAR_ANSWER").is_none(),
+        "THRUST_UI_CACHE_DIR keeps solvers' verdicts, and with COAR_ANSWER no solver runs"
+    );
     let z3 = command_output("z3", &["--version"]);
     if skip_coar {
         return format!("z3: {z3}");
@@ -167,20 +196,20 @@ fn case_study_tests() -> Vec<PathBuf> {
         "tests/ui/pass/rustc_coroutine",
         "tests/ui/fail/rustc_coroutine",
     ] {
-        tests.extend(tests_where(Path::new(dir), |_| true));
+        tests.extend(tests_where(Path::new(dir), &|_| true));
     }
     tests
 }
 
-/// The test files under `dir` that have a line starting with `// slow:`.
-fn slow_tests(dir: &Path) -> Vec<PathBuf> {
-    tests_where(dir, |source| {
-        source.lines().any(|line| line.starts_with("// slow:"))
+/// The test files under `dir` that have a line starting with `marker`.
+fn tests_marked(dir: &Path, marker: &str) -> Vec<PathBuf> {
+    tests_where(dir, &|source| {
+        source.lines().any(|line| line.starts_with(marker))
     })
 }
 
 /// The test files under `dir` whose source satisfies `wanted`.
-fn tests_where(dir: &Path, wanted: fn(&str) -> bool) -> Vec<PathBuf> {
+fn tests_where(dir: &Path, wanted: &dyn Fn(&str) -> bool) -> Vec<PathBuf> {
     let mut tests = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -197,7 +226,7 @@ fn tests_where(dir: &Path, wanted: fn(&str) -> bool) -> Vec<PathBuf> {
 
 /// The test files under `dir` whose header sets `THRUST_SOLVER` to a CoAR wrapper.
 fn coar_tests(dir: &Path) -> Vec<PathBuf> {
-    tests_where(dir, names_coar_wrapper)
+    tests_where(dir, &names_coar_wrapper)
 }
 
 fn names_coar_wrapper(source: &str) -> bool {

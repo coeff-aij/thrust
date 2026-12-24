@@ -66,9 +66,9 @@ jobs:
           find tests/rustc_coroutine tests/ui -name '*.rs'
           ! -path tests/ui/fail/closures/closure_attribute_misuse.rs -print0
           | xargs -0 target/debug/thrust-spec-fmt --check
-  # The ui tests that name a CoAR wrapper need the CoAR image built from fptprove, which CI does
-  # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides. The job takes 9-15
-  # minutes on a hosted runner, so its limit leaves room above that.
+  # The tests other than the ui tests, and the representative ui tests (tests/ui/README.md). CI
+  # does not have the CoAR image, so with COAR_ANSWER the queries for CoAR get the answer the test
+  # expects; Z3 runs.
   test:
     runs-on: ubuntu-latest
     permissions:
@@ -79,7 +79,37 @@ jobs:
       - uses: ./.github/actions/setup-z3
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test
+      - run: cargo test -- --skip tests/ui/
+      - run: cargo test --test ui -- $(grep '^tests/ui/pass/' tests/ui/representative.txt)
         env:
-          THRUST_UI_SKIP_COAR: 1
+          COAR_ANSWER: sat
+      - run: cargo test --test ui -- $(grep '^tests/ui/fail/' tests/ui/representative.txt)
+        env:
+          COAR_ANSWER: unsat
       - run: cargo test -p thrust-spec-syntax
+  # After a merge, every ui test but the case study's.
+  all-ui-tests:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [pass, fail]
+        directories: ['[a-g]*', '[!a-g]*']
+        include:
+          - side: pass
+            answer: sat
+          - side: fail
+            answer: unsat
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-z3
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --test ui -- tests/ui/${{ matrix.side }}/${{ matrix.directories }}
+        env:
+          COAR_ANSWER: ${{ matrix.answer }}
+          THRUST_UI_SLOW: 1

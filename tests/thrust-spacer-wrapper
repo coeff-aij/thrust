@@ -1,5 +1,12 @@
 #!/bin/bash
 
+# COAR_ANSWER, if set, is the answer to every query, and no solver runs: a test then checks what
+# Thrust does up to the query and with the answer, on a machine without the CoAR image (CI).
+if [[ -n ${COAR_ANSWER:-} ]]; then
+    echo "$COAR_ANSWER"
+    exit
+fi
+
 COAR_IMAGE=${COAR_IMAGE:-coar:latest}
 
 # The query copy goes into a directory of its own outside the caller's working directory (the
