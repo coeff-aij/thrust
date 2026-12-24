@@ -347,8 +347,9 @@ impl Config {
         let output = solver
             .run(file.path(), std::process::Stdio::piped())
             .map_err(|err| match err {
-                CheckSatError::Error { stderr, .. } => {
-                    let message = stderr.lines().next().unwrap_or("no message");
+                CheckSatError::Error { stdout, stderr } => {
+                    let error = stdout.lines().find(|line| line.starts_with("(error"));
+                    let message = stderr.lines().next().or(error).unwrap_or("no message");
                     Refused::Failed(format!("error: {message}"))
                 }
                 err => Refused::Failed(format!("{err:?}")),
@@ -624,6 +625,10 @@ mod tests {
                 Refused::NoModel,
             ),
             ("echo unknown", Refused::Unknown),
+            (
+                "echo '(error \"no such command\")'; exit 1",
+                Refused::Failed("error: (error \"no such command\")".to_owned()),
+            ),
             ("echo '(error \"line 9: parse error\")'", Refused::NoVerdict),
         ] {
             assert_eq!(model(script), Err(refused), "{script}");
