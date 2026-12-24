@@ -1,4 +1,5 @@
-//! The std bodies the conformance tests (`tests/ui/pass/std_specs/`) transcribe are std's.
+//! The std bodies the conformance test `tests/ui/pass/std_specs/option.rs` transcribes
+//! (`auxiliary/std_transcriptions.rs`) are std's.
 //!
 //! Each transcription is preceded by a line
 //! ``// std: library/<path>, `<impl header>`, `<signature>` ``. The test finds that impl in the
@@ -453,7 +454,7 @@ fn check(t: &Transcription, rust_src: &Path) -> Result<(), String> {
 #[test]
 fn transcriptions_are_std_bodies() {
     let rust_src = rust_src();
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ui/pass/std_specs");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ui/pass/std_specs/auxiliary");
     let mut checked = 0;
     let mut errors = Vec::new();
     for entry in std::fs::read_dir(&dir).unwrap() {
