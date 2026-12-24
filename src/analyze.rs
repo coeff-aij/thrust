@@ -911,16 +911,6 @@ impl BodyChecks {
     pub fn snapshot(&self) -> HashMap<LocalDefId, BodyCheck> {
         self.0.borrow().clone()
     }
-
-    /// The functions whose bodies were analyzed.
-    pub fn checked(&self) -> Vec<LocalDefId> {
-        self.0
-            .borrow()
-            .iter()
-            .filter(|(_, check)| **check == BodyCheck::Checked)
-            .map(|(def, _)| *def)
-            .collect()
-    }
 }
 
 /// The functions each body calls, by the caller's own def (a closure's calls are its own).
@@ -2023,22 +2013,33 @@ impl<'tcx> Analyzer<'tcx> {
                 let body = term
                     .clone()
                     .map_var(|idx| chc::TermVarIdx::from(idx.index()));
-                let (termination, decreases) = self.termination_clauses(
-                    local_def_id,
-                    generic_args,
-                    owner_fn_id,
-                    &pred,
-                    &arg_sorts,
-                    &body,
+                // Without a parent: the first use of the instance, wherever it is, defines it.
+                let definition = tracing::info_span!(
+                    parent: None,
+                    "logic_fn_definition",
+                    def = %self.tcx.def_path_str(local_def_id),
+                    def_index = local_def_id.local_def_index.as_u32()
                 );
+                let (termination, decreases) = definition.in_scope(|| {
+                    let _variant = tracing::info_span!("logic_fn_variant").entered();
+                    self.termination_clauses(
+                        local_def_id,
+                        generic_args,
+                        owner_fn_id,
+                        &pred,
+                        &arg_sorts,
+                        &body,
+                    )
+                });
                 let params: Vec<_> = formula_fn
                     .params()
                     .iter()
                     .map(|ty| type_builder.build(*ty).ty)
                     .collect();
                 let ret = type_builder.build(formula_fn.ret()).ty;
-                let (checks, definition, elem_law) =
-                    self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body);
+                let (checks, definition, elem_law) = definition.in_scope(|| {
+                    self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body)
+                });
                 self.logic_fn_checks(local_def_id, || {
                     let mut system = self.system.borrow_mut();
                     for clause in termination.into_iter().chain(checks) {
@@ -2907,12 +2908,6 @@ impl<'tcx> Analyzer<'tcx> {
         reach
     }
 
-    /// Whether `def_id` has a type of its own: a written contract, a spec, or a type inferred from
-    /// its body (a trait method's default body included).
-    pub fn has_def_ty(&self, def_id: DefId) -> bool {
-        self.defs.contains_key(&def_id)
-    }
-
     /// Whether the trait method `def_id` of a local trait has a contract that holds at every
     /// type: written on the method, or an extern spec generic over `Self`. A lookup of it at type
     /// parameters always finds it, so a miss is a defect of Thrust. A method specified only at
@@ -3161,6 +3156,7 @@ impl<'tcx> Analyzer<'tcx> {
         };
         self.verification_error(&self.system.borrow(), &err, at)
             .emit();
+        self.note_options_saying_more(&[&err], requests.proof, false);
     }
 
     /// Makes each `#[thrust::opaque]` predicate or logic function opaque in the system
@@ -3518,14 +3514,46 @@ impl<'tcx> Analyzer<'tcx> {
         diag
     }
 
+    /// Names the options that say more of the failures `errs`: which obligation is refuted, unless
+    /// the report shows it (`refutations_shown`), and which is not decided, unless each goal is a
+    /// part (`by_goal`).
+    fn note_options_saying_more(
+        &self,
+        errs: &[&chc::CheckSatError],
+        refutations_shown: bool,
+        by_goal: bool,
+    ) {
+        let refuted = errs
+            .iter()
+            .any(|err| matches!(err, chc::CheckSatError::Unsat));
+        if refuted && !refutations_shown {
+            self.tcx.dcx().note(
+                "thrust: set `THRUST_REPORT=1` to see which obligation fails, where, and, if `z3` \
+                 reads the query, the values it fails at",
+            );
+        }
+        let undecided = errs.iter().any(|err| {
+            matches!(
+                err,
+                chc::CheckSatError::Timeout(_) | chc::CheckSatError::Unknown { .. }
+            )
+        });
+        if undecided && !by_goal {
+            self.tcx.dcx().note(
+                "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on \
+                 its own and see which is not decided",
+            );
+        }
+    }
+
     /// Solves each part of the system that shares no unknown with the rest on its own
     /// (`THRUST_SPLIT`), reports the failing ones with the code their clauses come from and, with
     /// `report`, reports the parts as without `THRUST_SPLIT`.
     fn solve_parts(&self, jobs: usize, report: Option<&crate::report::Config>) {
         let system = self.system.borrow();
         let (clauses, kind) = self.parts_to_solve(&system);
-        let goals: Vec<Vec<String>> = match kind {
-            crate::report::Parts::Classes => vec![Vec::new(); clauses.len()],
+        let goals: Vec<Vec<crate::report::GoalLocation>> = match kind {
+            crate::report::Parts::Classes => clauses.iter().map(|_| Vec::new()).collect(),
             crate::report::Parts::GoalCones | crate::report::Parts::GoalsApart => {
                 let all = system
                     .goal_clauses()
@@ -3536,7 +3564,11 @@ impl<'tcx> Analyzer<'tcx> {
                 clauses.iter().map(locate).collect()
             }
         };
-        let parts = system.solve_parts(jobs, clauses, &goals, &self.pass_options);
+        let shown: Vec<Vec<String>> = goals
+            .iter()
+            .map(|goals| goals.iter().map(|goal| goal.shown.clone()).collect())
+            .collect();
+        let parts = system.solve_parts(jobs, clauses, &shown, &self.pass_options);
         let summaries: Vec<crate::report::Part> = parts
             .iter()
             .zip(goals)
@@ -3547,24 +3579,27 @@ impl<'tcx> Analyzer<'tcx> {
             Some(config) => self.report_parts(config, jobs, &system, &parts, &summaries),
             None => vec![crate::report::Refuted::No; parts.len()],
         };
+        let mut failed = Vec::new();
         for ((part, summary), refuted) in parts.iter().zip(&summaries).zip(refuted) {
             let Err(err) = &part.result else {
                 continue;
             };
+            failed.push(err);
             let refuted = match refuted {
                 crate::report::Refuted::AsError => continue,
                 crate::report::Refuted::At(span) => Some(span),
                 crate::report::Refuted::No => None,
             };
-            // Without a refutation, the error is at the code of the part: its first function,
-            // the others labelled.
+            // Without a refutation, the error is at the one goal of the part, or at the code of
+            // the part: its first function, the others labelled.
+            let goal = refuted.or_else(|| summary.only_goal());
             let code = summary.functions.first().map(|f| f.head);
             let mut diag = self.verification_error(
                 &system.part(&part.clauses, &self.pass_options),
                 err,
-                refuted.or(code),
+                goal.or(code),
             );
-            if refuted.is_none() {
+            if goal.is_none() {
                 for f in summary.functions.iter().skip(1) {
                     diag.span_label(f.head, format!("`{}` is in this part too", f.r#fn));
                 }
@@ -3573,6 +3608,9 @@ impl<'tcx> Analyzer<'tcx> {
                 .emit();
         }
         crate::report::emit_part_notes(self.tcx, &summaries, kind);
+        let refutations_shown = report.is_some_and(|config| config.requests().proof);
+        let by_goal = kind == crate::report::Parts::GoalCones;
+        self.note_options_saying_more(&failed, refutations_shown, by_goal);
     }
 
     /// The parts of `system` to solve on their own ([`chc::passes::split`]), each goal of a
@@ -3643,7 +3681,7 @@ impl<'tcx> Analyzer<'tcx> {
             }
             let mut answer = chc::Answer::of(Err(chc::CheckSatError::Unsat));
             if solver.asks_z3_to_refute(requests) {
-                part.refute_by_z3(&mut answer, options);
+                part.explain_refutation(&solver, &mut answer, options);
             }
             answer
         });

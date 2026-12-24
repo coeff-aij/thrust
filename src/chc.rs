@@ -24,7 +24,9 @@ mod visit;
 pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilder, Var};
 pub use debug::DebugInfo;
 pub use passes::{unbox_formula, unbox_sort};
-pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
+pub use solver::{
+    verdict, Answer, Capabilities, CheckSatError, Config, GoalSearch, Refused, Requests,
+};
 pub(crate) use visit::{
     map_formula_terms, walk_atom, walk_atom_ref, walk_clause, walk_formula_ref, walk_term,
     walk_term_ref, Visit, VisitMut,
@@ -144,10 +146,6 @@ where
 impl DatatypeSort {
     pub fn new(symbol: DatatypeSymbol, args: Vec<Sort>) -> Self {
         DatatypeSort { symbol, args }
-    }
-
-    pub fn symbol(&self) -> &DatatypeSymbol {
-        &self.symbol
     }
 
     pub fn args(&self) -> &[Sort] {
@@ -1450,10 +1448,6 @@ impl<V> Term<V> {
         Term::Bool(b)
     }
 
-    pub fn string(s: String) -> Self {
-        Term::String(s)
-    }
-
     /// Some canonical value of the given sort. The exact value is unspecified;
     /// callers must only use it where any well-typed value would do (e.g. the
     /// element value of an [`Term::ArrayEmpty`]).
@@ -1486,10 +1480,6 @@ impl<V> Term<V> {
 
     pub fn mut_(t1: Term<V>, t2: Term<V>) -> Self {
         Term::Mut(Box::new(t1), Box::new(t2))
-    }
-
-    pub fn array_empty(index: Sort, elem: Sort) -> Self {
-        Term::ArrayEmpty(index, elem)
     }
 
     pub fn seq_empty(elem: Sort) -> Self {
@@ -2041,10 +2031,6 @@ impl UserDefinedPred {
             name: Some(name),
             ..self
         }
-    }
-
-    pub fn instance(&self) -> &[Sort] {
-        &self.instance
     }
 
     /// The symbol of a defined copy ([`System::reveal_in`]) for the revealed set `tag` names:
@@ -3535,7 +3521,7 @@ pub struct System {
     user_quantified_var_count: usize,
     /// Predicate variables pushed together with every clause that defines them, independently of
     /// any analysis of a body at an instance: a reachability check for unknowns
-    /// ([`System::pred_var_reach_of`]) does not count them. The `hist_inv!` relation of an
+    /// ([`System::pred_var_reach_of_except`]) does not count them. The `hist_inv!` relation of an
     /// `FnMut` closure's by-value captures at the closure's own parameters is one: its laws come
     /// with it and each call's step from the closure's own body checked there.
     self_defined_pred_vars: HashSet<PredVarId>,
@@ -3933,14 +3919,9 @@ impl System {
     }
 
     /// What the definition of `symbol`, and those of the user-defined predicates it calls, say
-    /// about predicate variables. A raw SMT-LIB2 body read off the source names none, since the
-    /// variables are numbered by the analysis.
-    pub fn pred_var_reach_of(&self, symbol: &UserDefinedPred) -> PredVarReach {
-        self.pred_var_reach_of_except(symbol, &HashSet::new())
-    }
-
-    /// [`System::pred_var_reach_of`], with the predicate variables in `defined_elsewhere` not
-    /// counted, as those that are self-defined are not.
+    /// about predicate variables, those in `defined_elsewhere` and the self-defined ones not
+    /// counted. A raw SMT-LIB2 body read off the source names none, since the variables are
+    /// numbered by the analysis.
     pub fn pred_var_reach_of_except(
         &self,
         symbol: &UserDefinedPred,

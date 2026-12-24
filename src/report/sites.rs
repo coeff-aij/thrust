@@ -368,10 +368,6 @@ fn var_name(
     }
 }
 
-/// Names the predicate variables of one template that `claims` accepts, `params` being its
-/// parameters by name, and returns them in order. `name_of(k, n, own)` is the name of the `k`-th
-/// of the `n` variables found, in the refinement of the parameter named `own`; `owner_of(i)` is
-/// the owner of those in parameter `i`.
 /// The refined types nested in `ty`'s type arguments, each with its path from `ty`: the `k`-th
 /// argument at `.argk`, its arguments at `.argk.argj`.
 fn nested_refinements<'a, T>(
@@ -379,15 +375,7 @@ fn nested_refinements<'a, T>(
     path: &str,
     out: &mut Vec<(String, &'a rty::RefinedType<T>)>,
 ) {
-    let children: Vec<&rty::RefinedType<T>> = match ty {
-        rty::Type::Pointer(p) => vec![&*p.elem],
-        rty::Type::Tuple(t) => t.elems.iter().collect(),
-        rty::Type::Array(a) => vec![&*a.index, &*a.elem],
-        rty::Type::Seq { elem, .. } => vec![&**elem],
-        rty::Type::Enum(e) => e.args.iter().collect(),
-        _ => Vec::new(),
-    };
-    for (k, child) in children.into_iter().enumerate() {
+    for (k, child) in ty.children().into_iter().enumerate() {
         let path = format!("{path}.arg{k}");
         out.push((path.clone(), child));
         nested_refinements(&child.ty, &path, out);

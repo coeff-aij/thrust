@@ -39,32 +39,30 @@ struct RefinedType {
 
 /// A [`RefinedType`] together with the position where it applies.
 #[derive(Clone)]
-struct RefinedTypeAnnotation {
+pub struct RefinedTypeAnnotation {
     position: Vec<TypePositionStep>,
     refined_type: RefinedType,
 }
 
-pub fn expand_param(attr: TokenStream, item: TokenStream) -> TokenStream {
+/// Expands `param`, `ret` or `sig`, whose annotations `collect` reads from the attribute's tokens.
+pub fn expand(
+    attr: TokenStream,
+    item: TokenStream,
+    collect: fn(&FnItemWithSignature, &[TokenTree2]) -> syn::Result<Vec<RefinedTypeAnnotation>>,
+) -> TokenStream {
     let func = parse_macro_input!(item as FnItemWithSignature);
-    let outer_context = match extract_outer_context(func.attrs()) {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let err = e.to_compile_error();
-            return quote! { #err #func }.into();
-        }
-    };
     let attr_tokens: Vec<TokenTree2> = TokenStream2::from(attr).into_iter().collect();
-    let annotations = match collect_param_annotations(&func, &attr_tokens) {
-        Ok(a) => a,
-        Err(e) => {
-            let err = e.to_compile_error();
-            return quote! { #err #func }.into();
+    let read = extract_outer_context(func.attrs())
+        .and_then(|outer_context| Ok((outer_context, collect(&func, &attr_tokens)?)));
+    match read {
+        Ok((outer_context, annotations)) => {
+            expand_with_annotations(func, outer_context, annotations)
         }
-    };
-    expand_with_annotations(func, outer_context, annotations)
+        Err(e) => crate::error_with_item(e, &func),
+    }
 }
 
-fn collect_param_annotations(
+pub fn collect_param_annotations(
     func: &FnItemWithSignature,
     attr_tokens: &[TokenTree2],
 ) -> syn::Result<Vec<RefinedTypeAnnotation>> {
@@ -80,52 +78,15 @@ fn collect_param_annotations(
     Ok(anchor_at(annotations, TypePositionStep::Param(idx)))
 }
 
-pub fn expand_ret(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let func = parse_macro_input!(item as FnItemWithSignature);
-    let outer_context = match extract_outer_context(func.attrs()) {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let err = e.to_compile_error();
-            return quote! { #err #func }.into();
-        }
-    };
-    let attr_tokens: Vec<TokenTree2> = TokenStream2::from(attr).into_iter().collect();
-    let annotations = match collect_ret_annotations(&attr_tokens) {
-        Ok(a) => a,
-        Err(e) => {
-            let err = e.to_compile_error();
-            return quote! { #err #func }.into();
-        }
-    };
-    expand_with_annotations(func, outer_context, annotations)
-}
-
-fn collect_ret_annotations(attr_tokens: &[TokenTree2]) -> syn::Result<Vec<RefinedTypeAnnotation>> {
+pub fn collect_ret_annotations(
+    _func: &FnItemWithSignature,
+    attr_tokens: &[TokenTree2],
+) -> syn::Result<Vec<RefinedTypeAnnotation>> {
     let (annotations, _) = parse_refined_type_annotations(attr_tokens)?;
     Ok(anchor_at(annotations, TypePositionStep::Return))
 }
 
-pub fn expand_sig(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let func = parse_macro_input!(item as FnItemWithSignature);
-    let outer_context = match extract_outer_context(func.attrs()) {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let err = e.to_compile_error();
-            return quote! { #err #func }.into();
-        }
-    };
-    let attr_tokens: Vec<TokenTree2> = TokenStream2::from(attr).into_iter().collect();
-    let annotations = match collect_sig_annotations(&func, &attr_tokens) {
-        Ok(a) => a,
-        Err(e) => {
-            let err = e.to_compile_error();
-            return quote! { #err #func }.into();
-        }
-    };
-    expand_with_annotations(func, outer_context, annotations)
-}
-
-fn collect_sig_annotations(
+pub fn collect_sig_annotations(
     func: &FnItemWithSignature,
     attr_tokens: &[TokenTree2],
 ) -> syn::Result<Vec<RefinedTypeAnnotation>> {
@@ -175,35 +136,30 @@ fn expand_with_annotations(
     annotations: Vec<RefinedTypeAnnotation>,
 ) -> TokenStream {
     if let Some(attr) = func.attrs().iter().find(|attr| is_contract_attr(attr)) {
-        let err = syn::Error::new_spanned(
+        let error = syn::Error::new_spanned(
             attr,
             "refinement-type annotations cannot be combined with `requires`/`ensures` on one function; write the conditions in one form",
-        )
-        .into_compile_error();
-        return quote! { #err #func }.into();
+        );
+        return crate::error_with_item(error, &func);
     }
     let has_receiver = func.sig().receiver().is_some();
     let mut formula_fns = Vec::new();
     let mut path_stmts = Vec::new();
     for mut annotation in annotations {
         if has_receiver {
-            let self_ = format_ident!("self_");
-            annotation.refined_type.formula = std::mem::take(&mut annotation.refined_type.formula)
-                .into_iter()
-                .map(|tt| crate::spec::rewrite_self_in_tokens(tt, &self_))
-                .collect();
+            let formula = std::mem::take(&mut annotation.refined_type.formula);
+            annotation.refined_type.formula = crate::spec::rewrite_self_in_tokens(formula);
         }
         formula_fns.push(build_formula_fn(&func, outer_context.as_ref(), &annotation));
         path_stmts.push(build_refinement_path_stmt(&func, &annotation));
     }
 
     let Some(block) = func.block_mut() else {
-        let err = syn::Error::new_spanned(
+        let error = syn::Error::new_spanned(
             func.sig().ident.clone(),
             "refinement-type annotations require a function body",
-        )
-        .into_compile_error();
-        return quote! { #err #func }.into();
+        );
+        return crate::error_with_item(error, &func);
     };
     let orig_stmts = block.stmts.drain(..).collect::<Vec<_>>();
     *block = syn::parse_quote!({
