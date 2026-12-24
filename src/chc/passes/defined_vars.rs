@@ -31,9 +31,10 @@ const MAX_HINT_SIZE: usize = 256;
 
 impl System {
     /// Writes each clause without the variables its premise defines. Run on the unboxed system,
-    /// where the sides of an equality have one sort.
+    /// where the sides of an equality have one sort. The clauses that say nothing, among them
+    /// those outside a part, are not in the query.
     pub(super) fn omit_defined_vars(&mut self) {
-        for clause in &mut self.clauses {
+        for clause in self.clauses.iter_mut().filter(|clause| !clause.is_nop()) {
             let shorter = without_defined_vars(clause.clone());
             if applies_all_of(&shorter, clause) {
                 *clause = shorter;
@@ -118,7 +119,11 @@ fn occurring_vars(head: &Atom, body: &Body) -> BTreeSet<TermVarIdx> {
 /// Variables with the terms a premise equates them with. No variable is reached from its own
 /// definition, so that resolving them ends.
 #[derive(Default)]
-pub(super) struct Definitions(BTreeMap<TermVarIdx, Term>);
+pub(super) struct Definitions {
+    terms: BTreeMap<TermVarIdx, Term>,
+    /// The variables whose definitions mention a variable.
+    users: HashMap<TermVarIdx, Vec<TermVarIdx>>,
+}
 
 impl Definitions {
     /// The definitions among `facts`, and the facts that are left.
@@ -139,7 +144,10 @@ impl Definitions {
         let arguments = match (self.expose(a), self.expose(b)) {
             (a, b) if a == b => return Vec::new(),
             (Term::Var(x), t) | (t, Term::Var(x)) if !self.reaches(&t, x) => {
-                self.0.insert(x, t);
+                for v in t.fv() {
+                    self.users.entry(*v).or_default().push(x);
+                }
+                self.terms.insert(x, t);
                 return Vec::new();
             }
             (Term::Mut(a, b), Term::Mut(c, d)) => vec![(*a, *c), (*b, *d)],
@@ -161,7 +169,7 @@ impl Definitions {
     /// term it is.
     fn expose(&self, t: Term) -> Term {
         match t {
-            Term::Var(x) => match self.0.get(&x) {
+            Term::Var(x) => match self.terms.get(&x) {
                 Some(definition) => self.expose(definition.clone()),
                 None => t,
             },
@@ -180,17 +188,18 @@ impl Definitions {
         }
     }
 
-    /// Whether `x` occurs in `t`, resolved.
+    /// Whether `x` occurs in `t`, resolved. A premise mostly defines a variable before those that
+    /// use it, so few definitions reach `x` yet, whereas `t` may stand on a long chain of them.
     fn reaches(&self, t: &Term, x: TermVarIdx) -> bool {
-        let mut seen = HashSet::new();
-        let mut pending: Vec<TermVarIdx> = t.fv().copied().collect();
+        let in_t: HashSet<TermVarIdx> = t.fv().copied().collect();
+        let mut seen = HashSet::from([x]);
+        let mut pending = vec![x];
         while let Some(v) = pending.pop() {
-            if v == x {
+            if in_t.contains(&v) {
                 return true;
             }
-            if seen.insert(v) {
-                pending.extend(self.0.get(&v).into_iter().flat_map(Term::fv));
-            }
+            let users = self.users.get(&v).into_iter().flatten().copied();
+            pending.extend(users.filter(|user| seen.insert(*user)));
         }
         false
     }
@@ -202,10 +211,10 @@ impl Definitions {
         let mut sizes: HashMap<TermVarIdx, usize> = HashMap::new();
         let mut equalities = Vec::new();
         for x in self.needed_by(used) {
-            let resolved_size = size(&self.0[&x], &sizes);
+            let resolved_size = size(&self.terms[&x], &sizes);
             if resolved_size <= MAX_WRITTEN_SIZE {
                 sizes.insert(x, resolved_size);
-            } else if let Some(definition) = self.0.remove(&x) {
+            } else if let Some(definition) = self.terms.remove(&x) {
                 equalities.push(Formula::Atom(Term::var(x).equal_to(definition)));
             }
         }
@@ -221,7 +230,7 @@ impl Definitions {
             seen: &mut HashSet<TermVarIdx>,
             order: &mut Vec<TermVarIdx>,
         ) {
-            let Some(definition) = definitions.0.get(&x).filter(|_| seen.insert(x)) else {
+            let Some(definition) = definitions.terms.get(&x).filter(|_| seen.insert(x)) else {
                 return;
             };
             for v in definition.fv() {
@@ -240,7 +249,7 @@ impl Definitions {
     /// of a constructor by the component.
     pub(super) fn resolve(&self, t: Term) -> Term {
         match t {
-            Term::Var(x) => match self.0.get(&x) {
+            Term::Var(x) => match self.terms.get(&x) {
                 Some(definition) => self.resolve(definition.clone()),
                 None => t,
             },
@@ -255,7 +264,7 @@ impl Definitions {
                 return false;
             };
             *budget = left;
-            let definition = t.as_var().and_then(|x| definitions.0.get(x));
+            let definition = t.as_var().and_then(|x| definitions.terms.get(x));
             definition
                 .into_iter()
                 .chain(t.subterms())
