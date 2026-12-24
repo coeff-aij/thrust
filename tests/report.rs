@@ -784,16 +784,23 @@ fn a_function_line_says_whether_the_body_is_entered() {
         function_line(&lines, "main").ends_with(&entered),
         "{lines:?}"
     );
-    let output = report_with(
-        "entered.rs",
-        "functions",
-        &[("THRUST_CHECK_UNCALLED_FNS", "1")],
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("`uncalled`: checked, never entered (sat)"),
-        "{stderr}"
-    );
+    let whole = [("THRUST_CHECK_UNCALLED_FNS", "1")];
+    let split = [("THRUST_CHECK_UNCALLED_FNS", "1"), ("THRUST_SPLIT", "1")];
+    for (env, uncalled) in [
+        (&whole[..], "`uncalled`: checked, never entered (sat)"),
+        (
+            &split,
+            "`uncalled`: checked, never entered, in part 1 (sat)",
+        ),
+    ] {
+        let output = report_with("entered.rs", "functions", env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(uncalled), "{stderr}");
+        assert!(
+            stderr.contains("6 functions: 6 checked (2 never entered)"),
+            "{stderr}"
+        );
+    }
 }
 
 /// The human report says the same in one note, a line at each function's signature.
@@ -985,4 +992,16 @@ fn contracts_the_solver_gives_no_model_of_are_named() {
     let note = "note: thrust: what the solver inferred for `uncalled`, `double` is not shown: the \
                 solver gave no model (only `z3` is asked for one)";
     assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+}
+
+/// The range of an unsigned difference is an obligation of its own kind, not a mere statement.
+#[test]
+fn an_underflow_is_an_overflow_check() {
+    let output = report("underflow.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuted: overflow check in `previous`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
 }

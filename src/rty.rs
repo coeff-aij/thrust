@@ -179,14 +179,6 @@ impl FunctionAbi {
             FunctionAbi::RustCall => "rust-call",
         }
     }
-
-    pub fn is_rust(&self) -> bool {
-        matches!(self, FunctionAbi::Rust)
-    }
-
-    pub fn is_rust_call(&self) -> bool {
-        matches!(self, FunctionAbi::RustCall)
-    }
 }
 
 /// A function type.
@@ -263,12 +255,6 @@ impl FunctionType {
         captures
             .clone()
             .map_var(|_| unreachable!("the receiver's type names no parameter"))
-    }
-
-    /// Because function types are always closed in Thrust, we can convert this into
-    /// [`Type<Closed>`].
-    pub fn into_closed_ty(self) -> Type<Closed> {
-        Type::Function(self)
     }
 
     pub fn subst_ty_params(&mut self, subst: &TypeParamSubst<Closed>) {
@@ -1208,10 +1194,6 @@ impl ParamType {
 
     pub fn forall_sort_index(&self) -> ForallSortIdx {
         self.forall_sort_idx
-    }
-
-    pub fn into_closed_ty(self) -> Type<Closed> {
-        Type::Param(self)
     }
 }
 
@@ -2649,18 +2631,6 @@ impl<T> Type<T> {
         Type::Function(ty)
     }
 
-    pub fn deref(self) -> RefinedType<T> {
-        if let Type::Pointer(ty) = self {
-            *ty.elem
-        } else {
-            panic!("invalid deref");
-        }
-    }
-
-    pub fn is_unit(&self) -> bool {
-        matches!(self, Type::Tuple(ty) if ty.is_unit())
-    }
-
     pub fn as_function(&self) -> Option<&FunctionType> {
         match self {
             Type::Function(ty) => Some(ty),
@@ -3194,10 +3164,6 @@ impl<V> Formula<V> {
 
     pub fn is_top(&self) -> bool {
         self.body.is_top()
-    }
-
-    pub fn is_bottom(&self) -> bool {
-        self.body.is_bottom()
     }
 
     pub fn has_pred_var(&self) -> bool {
