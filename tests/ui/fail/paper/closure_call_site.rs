@@ -1,6 +1,8 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens -A dead_code
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60 THRUST_SPLIT=3
 
+// needs solver: the parts of `client` hold, and only that of `all` is refuted.
+
 // The pass test of the same name with `client` admitting `n == 0`, where `all` returns `true`.
 // Solved in parts, the error is at `all`, analyzed again with `client` and its closure.
 use thrust_macros::{ensures, post, pre, requires};

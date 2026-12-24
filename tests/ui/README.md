@@ -35,3 +35,16 @@ the more specific one. No test lies directly in `pass/` or `fail/`.
 | `creusot` | ports of Creusot's iterator benchmark ([README](pass/creusot/README.md)) |
 | `paper` | the examples of the paper ([README](pass/paper/README.md)) |
 | `rustc_coroutine` | the case study: roots, their twins and probes ([README](pass/rustc_coroutine/README.md)) |
+
+## The representative tests
+
+`representative.txt` lists the tests CI runs on a pull request; all but the case study run after
+the merge. They were chosen by coverage: together they run every region of Thrust's code that any
+test runs outside the case study and the tests marked `// slow:`. Each directory has at least one
+pair in the list.
+
+Add a pair when it runs code that no listed test runs, such as that of a new annotation. To run the listed tests with the solvers:
+
+```console
+$ cargo test --test ui -- $(cat tests/ui/representative.txt)
+```
