@@ -38,6 +38,7 @@ pub struct FormulaFn<'tcx> {
     /// (`Formula::exists_over_payload`); a `witness` instantiates this form.
     exists: Option<ExistsParts>,
     pre_receivers: Vec<mir_ty::Ty<'tcx>>,
+    restricts_binders: bool,
 }
 
 /// The binders of an `exists` and its body.
@@ -139,6 +140,12 @@ impl<'tcx> FormulaFn<'tcx> {
     /// closure receiver, a function item's type for a function.
     pub fn pre_receivers(&self) -> &[mir_ty::Ty<'tcx>] {
         &self.pre_receivers
+    }
+
+    /// Whether a variable the formula quantifies over ranges only over the values that have the
+    /// facts of what a type parameter stands for ([`rty::premise_formula`]).
+    pub fn restricts_binders(&self) -> bool {
+        self.restricts_binders
     }
 
     pub fn params(&self) -> &IndexVec<rty::FunctionParamIdx, mir_ty::Ty<'tcx>> {
@@ -409,6 +416,8 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     env: HashMap<HirId, chc::Term<rty::FunctionParamIdx>>,
     /// [`FormulaFn::pre_receivers`], shared with the translators of quantifier bodies.
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
+    /// [`FormulaFn::restricts_binders`], shared likewise.
+    restricts_binders: Rc<Cell<bool>>,
     /// The generic parameter indices of the const parameters taken as ghost arguments by the
     /// function this formula is the `requires` or `ensures` of: the formula's parameters are
     /// followed by them, in this order.
@@ -459,6 +468,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             type_builder,
             env: HashMap::default(),
             pre_receivers: Rc::default(),
+            restricts_binders: Rc::default(),
             ghost_consts: Vec::new(),
             unproved: false,
             inlined_into: Vec::new(),
@@ -1136,6 +1146,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             witnessed,
             exists,
             pre_receivers: self.pre_receivers.borrow().clone(),
+            restricts_binders: self.restricts_binders.get(),
         }
     }
 
@@ -1424,6 +1435,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         )
         .with_def_id_cache(self.def_ids.clone());
         translator.pre_receivers = Rc::clone(&self.pre_receivers);
+        translator.restricts_binders = Rc::clone(&self.restricts_binders);
         translator.inline_expansions = Rc::clone(&self.inline_expansions);
         translator.inlined_into = self.inlined_into.clone();
         translator
@@ -2674,16 +2686,16 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             if generic_ty.has_non_region_param() && !self.unproved {
                 let generic_ty = Some(self.uninstantiated_ty(generic_ty));
                 let defs = &self.analyzer.enum_defs;
-                binder_facts.push(
-                    rty::premise_formula(&closed_ty, generic_ty, term, fresh, defs).unwrap_or_else(
-                        |enum_ty| {
-                            self.tcx.dcx().span_fatal(
-                                param.pat.span,
-                                rty::premise_error(&closed_ty, &enum_ty),
-                            )
-                        },
-                    ),
-                );
+                let premise = rty::premise_formula(&closed_ty, generic_ty, term, fresh, defs)
+                    .unwrap_or_else(|enum_ty| {
+                        self.tcx
+                            .dcx()
+                            .span_fatal(param.pat.span, rty::premise_error(&closed_ty, &enum_ty))
+                    });
+                if premise.is_some() {
+                    self.restricts_binders.set(true);
+                }
+                binder_facts.push(premise);
             }
             for (payloads, fact) in binder_facts.into_iter().flatten() {
                 fact_vars.extend(payloads);

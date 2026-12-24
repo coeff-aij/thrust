@@ -180,6 +180,26 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         }
     }
 
+    /// Whether the `ensures` a call of `def_id` at `args` assumes, translated for `owner_fn_id`,
+    /// speaks only of values that have the facts of what a type parameter stands for
+    /// ([`annot_fn::FormulaFn::restricts_binders`]).
+    pub fn ensures_restricts_binders(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> bool {
+        let formula_fn = || {
+            let (contract_def_id, args) = self.contract_of(def_id, args)?;
+            let local = contract_def_id.as_local()?;
+            let formula_def_id = self
+                .extract_path_with_attr(local, &analyze::annot::ensures_path_path())?
+                .as_local()?;
+            self.contract_formula_fn_with_args(formula_def_id, args, owner_fn_id, local)
+        };
+        formula_fn().is_some_and(|formula_fn| formula_fn.restricts_binders())
+    }
+
     /// The contract a call of `def_id` at `args` from an analyzed body is checked against when
     /// the function that runs is not analyzed, with that contract's generic arguments: a
     /// trusted crate function's, or the extern spec of a std function. `None` when the function
@@ -226,7 +246,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 return Some((spec, args));
             }
             analyze::DefTy::Deferred(specs) => specs,
-            analyze::DefTy::Generic(_) => return Some((def_id, args)),
+            analyze::DefTy::Generic(generic) => {
+                let spec = generic.local_def_id.to_def_id();
+                return Some((spec, generic.spec_args(self.tcx, args)));
+            }
         };
         specs.iter().find_map(|spec| {
             let spec_def_id = spec.local_def_id.to_def_id();

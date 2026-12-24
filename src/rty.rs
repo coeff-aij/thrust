@@ -1607,6 +1607,20 @@ where
     }
 }
 
+/// The facts of the parts of a value of `ty` that stand for a type parameter, as [`premise_formula`]
+/// states them given `generic`, to assume of a value of a run. Those of an enum that recurs in its
+/// own payload are left out inside it.
+pub fn facts_at_params<FV: chc::Var>(
+    ty: &Type<FV>,
+    generic: Type<Closed>,
+    defs: &dyn EnumDefProvider,
+) -> Refinement<FV> {
+    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+    cx.payload_facts = true;
+    cx.generic = Some(generic);
+    RefinedType::unrefined(ty.clone()).facts(&mut cx)
+}
+
 /// The error of a variable of type `ty` whose facts [`premise_formula`] cannot state, because of
 /// `enum_ty`.
 pub fn premise_error<T: chc::Var>(ty: &Type<T>, enum_ty: &Type<Closed>) -> String {

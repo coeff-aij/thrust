@@ -2916,7 +2916,47 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // the type.
             func_ty.ret.ty = func_ty.ret.ty.without_width();
         }
+        if let Some((def_id, generic_args)) = func.const_fn_def() {
+            self.state_facts_at_params(def_id, generic_args, &mut func_ty);
+        }
         (func_ty, expected_args)
+    }
+
+    /// States of the result and the arguments of a call of `def_id` the facts of the parts that
+    /// stand for a type parameter, in the payloads of enums too, where the `ensures` speaks only of
+    /// values that have them: a run's values do, and a binding does not say so without
+    /// `THRUST_CHECK_OVERFLOW`.
+    fn state_facts_at_params(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        func_ty: &mut rty::FunctionType,
+    ) {
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        if self.tcx.is_closure_like(def_id)
+            || !self
+                .ctx
+                .ensures_restricts_binders(def_id, generic_args, owner_fn_id)
+        {
+            return;
+        }
+        let sig = self.tcx.fn_sig(def_id).instantiate_identity().skip_binder();
+        let builder = self
+            .ctx
+            .type_builder(self.ctx.def_ids(), def_id)
+            .erasing_params();
+        let facts = |ty: &rty::Type<rty::FunctionParamIdx>, generic: mir_ty::Ty<'tcx>| {
+            let generic = builder.build(generic).strip_refinement();
+            rty::facts_at_params(ty, generic, &self.ctx.enum_defs)
+        };
+        let mut stated = facts(&func_ty.ret.ty, sig.output());
+        for ((idx, param), generic) in func_ty.params.iter_enumerated().zip(sig.inputs()) {
+            let param = facts(&param.ty, *generic);
+            stated.push_conj(
+                param.subst_value_var(|| chc::Term::var(rty::RefinedTypeVar::Free(idx))),
+            );
+        }
+        func_ty.ret.refinement.push_conj(stated);
     }
 
     /// Checks the function pointers among the captures `captures` of a closure value built here
