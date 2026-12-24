@@ -911,16 +911,6 @@ impl BodyChecks {
     pub fn snapshot(&self) -> HashMap<LocalDefId, BodyCheck> {
         self.0.borrow().clone()
     }
-
-    /// The functions whose bodies were analyzed.
-    pub fn checked(&self) -> Vec<LocalDefId> {
-        self.0
-            .borrow()
-            .iter()
-            .filter(|(_, check)| **check == BodyCheck::Checked)
-            .map(|(def, _)| *def)
-            .collect()
-    }
 }
 
 /// The functions each body calls, by the caller's own def (a closure's calls are its own).
@@ -2023,22 +2013,33 @@ impl<'tcx> Analyzer<'tcx> {
                 let body = term
                     .clone()
                     .map_var(|idx| chc::TermVarIdx::from(idx.index()));
-                let (termination, decreases) = self.termination_clauses(
-                    local_def_id,
-                    generic_args,
-                    owner_fn_id,
-                    &pred,
-                    &arg_sorts,
-                    &body,
+                // Without a parent: the first use of the instance, wherever it is, defines it.
+                let definition = tracing::info_span!(
+                    parent: None,
+                    "logic_fn_definition",
+                    def = %self.tcx.def_path_str(local_def_id),
+                    def_index = local_def_id.local_def_index.as_u32()
                 );
+                let (termination, decreases) = definition.in_scope(|| {
+                    let _variant = tracing::info_span!("logic_fn_variant").entered();
+                    self.termination_clauses(
+                        local_def_id,
+                        generic_args,
+                        owner_fn_id,
+                        &pred,
+                        &arg_sorts,
+                        &body,
+                    )
+                });
                 let params: Vec<_> = formula_fn
                     .params()
                     .iter()
                     .map(|ty| type_builder.build(*ty).ty)
                     .collect();
                 let ret = type_builder.build(formula_fn.ret()).ty;
-                let (checks, definition, elem_law) =
-                    self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body);
+                let (checks, definition, elem_law) = definition.in_scope(|| {
+                    self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body)
+                });
                 self.logic_fn_checks(local_def_id, || {
                     let mut system = self.system.borrow_mut();
                     for clause in termination.into_iter().chain(checks) {
@@ -2905,12 +2906,6 @@ impl<'tcx> Analyzer<'tcx> {
             reach.found
         });
         reach
-    }
-
-    /// Whether `def_id` has a type of its own: a written contract, a spec, or a type inferred from
-    /// its body (a trait method's default body included).
-    pub fn has_def_ty(&self, def_id: DefId) -> bool {
-        self.defs.contains_key(&def_id)
     }
 
     /// Whether the trait method `def_id` of a local trait has a contract that holds at every
