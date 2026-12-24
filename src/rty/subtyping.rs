@@ -508,6 +508,8 @@ pub fn relate_refining_function_type(
     }
 
     let mut clauses = Vec::new();
+    // The two spans tell the report which way a clause goes.
+    let requires = tracing::info_span!("refining_requires").entered();
     for ((param_idx, got_rty), expected_rty) in got.params.iter_enumerated().zip(&expected.params) {
         let scope = ScopedBuilder {
             builder: builder.clone(),
@@ -528,6 +530,8 @@ pub fn relate_refining_function_type(
             );
         }
     }
+    drop(requires);
+    let _ensures = tracing::info_span!("refining_ensures").entered();
     let scope = ScopedBuilder {
         builder: builder.clone(),
         enum_defs,

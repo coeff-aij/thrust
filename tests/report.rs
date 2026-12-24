@@ -973,3 +973,57 @@ fn a_function_line_lists_the_functions_its_body_calls() {
         assert!(line.ends_with(&calls), "{name}: {line}");
     }
 }
+
+/// The contract of an impl's method that does not refine the trait's fails at the method, with
+/// the annotation the clause checks: its own `requires`, the trait's `ensures`.
+#[test]
+fn a_contract_not_refining_the_traits_is_reported_at_the_method() {
+    let goals = [("THRUST_SPLIT", "2"), ("THRUST_SPLIT_GOALS", "1")];
+    let output = report_with("impl_refinement.rs", "failure", &goals);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let read = "refuted: the impl's `ensures` implying the trait's in `<Zero as Gauge>::read`)";
+    assert!(stderr.contains(read), "{stderr}");
+    assert!(
+        stderr.contains("tests/report/impl_refinement.rs:19:5\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("3 |     #[thrust_macros::ensures(result >= 0)]\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("where it fails: offset = 1, result = -4"),
+        "{stderr}"
+    );
+    let advance =
+        "refuted: the trait's `requires` implying the impl's in `<Zero as Gauge>::advance`)";
+    assert!(stderr.contains(advance), "{stderr}");
+    assert!(
+        stderr.contains("tests/report/impl_refinement.rs:24:5\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("23 |     #[thrust_macros::requires(step > 10)]\n"),
+        "{stderr}"
+    );
+}
+
+/// The check of a logic function's definition is at the function, not at the code whose use of
+/// it first defined it.
+#[test]
+fn a_logic_function_outside_its_type_is_reported_at_the_function() {
+    let output = report("logic_fn_result.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuted: result within its type in `one_less`)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tests/report/logic_fn_result.rs:2:4\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("where it fails: n = 0, result = -1"),
+        "{stderr}"
+    );
+}
