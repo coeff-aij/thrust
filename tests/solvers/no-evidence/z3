@@ -1,0 +1,6 @@
+#!/bin/sh
+# `z3`, first on `PATH`, that answers `unknown` when asked for a model or a refutation, and runs
+# the `z3` further on otherwise.
+for file; do :; done
+if grep -q 'get-model\|get-proof' "$file"; then echo unknown; exit 0; fi
+PATH="${PATH#*:}" exec z3 "$@"
