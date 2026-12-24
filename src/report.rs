@@ -487,13 +487,19 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
     // An answer is over the symbols of the query it answers: the whole system's, or a part's,
     // which numbers its own sorts.
     let capabilities = chc::Config::from_env().capabilities();
-    let symbols: Vec<chc::answer::Symbols> = (0..input.answers.len())
-        .map(|i| match input.asked.get(i) {
-            Some(asked) => chc::answer::Symbols::of(
-                &chc::passes::unbox(system.part(&asked.clauses, input.pass_options)),
-                capabilities,
-            ),
-            None => chc::answer::Symbols::of(&system, capabilities),
+    let symbols: Vec<chc::answer::Symbols> = input
+        .answers
+        .iter()
+        .enumerate()
+        .map(|(i, answer)| {
+            let asked = input.asked.get(i).map(|asked| &asked.clauses);
+            match answer.refuted_cone.as_ref().or(asked) {
+                Some(clauses) => chc::answer::Symbols::of(
+                    &chc::passes::unbox(system.part(clauses, input.pass_options)),
+                    capabilities,
+                ),
+                None => chc::answer::Symbols::of(&system, capabilities),
+            }
         })
         .collect();
     let (entries, names) = entries(tcx, config, &input);

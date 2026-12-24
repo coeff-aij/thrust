@@ -518,6 +518,11 @@ pub struct Answer {
     pub proof_by_z3: bool,
     /// What `z3`, asked for a refutation, answered instead.
     pub z3_refused: Option<Refused>,
+    /// The goal refuted, found by solving the goals apart when no refutation names it (see
+    /// [`crate::chc::System::explain_refutation`]).
+    pub refuted_goal: Option<crate::chc::ClauseId>,
+    /// The clauses `z3` was asked to refute, when only those of [`Answer::refuted_goal`].
+    pub refuted_cone: Option<Vec<crate::chc::ClauseId>>,
 }
 
 impl Answer {
@@ -532,6 +537,8 @@ impl Answer {
             query: None,
             proof_by_z3: false,
             z3_refused: None,
+            refuted_goal: None,
+            refuted_cone: None,
         }
     }
 }
