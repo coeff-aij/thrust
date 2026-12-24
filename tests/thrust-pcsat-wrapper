@@ -51,7 +51,9 @@ if [[ -n ${THRUST_PCSAT_OUTPUT:-} ]]; then
 else
     out=$(< "$solver_out")
 fi
-echo "${out%,*}"
+# main.exe prints `verdict,iterations` first; what follows, such as a model, is kept as it is
+verdict=${out%%$'\n'*}
+echo "${verdict%,*}${out:${#verdict}}"
 # 137 is a kill, such as by the container's memory limit
 if [[ $exit_code -ne 0 ]]; then
     echo "thrust-pcsat-wrapper: the solver exited with status $exit_code" >&2

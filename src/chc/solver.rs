@@ -309,7 +309,7 @@ impl Config {
     /// none of: a refutation is asked for, and the solver is not `z3` alone (PCSat, or `z3`
     /// after a preprocessor).
     pub fn asks_z3_to_refute(&self, requests: Requests) -> bool {
-        requests.proof && !self.answers(requests)
+        requests.proof && !self.asks_for_proof(requests)
     }
 
     pub fn capabilities(&self) -> Capabilities {
@@ -318,11 +318,22 @@ impl Config {
         }
     }
 
-    /// Whether the solver is asked for the evidence `requests` names along with its verdict:
-    /// only `z3` is, which prints a model after `(get-model)` and a refutation after
-    /// `(get-proof)`.
+    /// Whether the solver is asked for the model of the query it satisfies, by `(get-model)` after
+    /// `(check-sat)`: any solver that reads the query itself. One that skips the command gives
+    /// none, and its verdict is the same.
+    pub fn asks_for_model(&self, requests: Requests) -> bool {
+        requests.model && self.preprocessor.is_none()
+    }
+
+    /// Whether the solver is asked for the refutation of the query it refutes: only `z3` is
+    /// ([`Config::refute`]).
+    pub fn asks_for_proof(&self, requests: Requests) -> bool {
+        requests.proof && self.solver.is_z3() && self.preprocessor.is_none()
+    }
+
+    /// Whether the solver is asked for some of the evidence `requests` names.
     pub fn answers(&self, requests: Requests) -> bool {
-        (requests.model || requests.proof) && self.solver.is_z3() && self.preprocessor.is_none()
+        self.asks_for_model(requests) || self.asks_for_proof(requests)
     }
 
     /// Solves `problem`, also asking for the evidence `requests` names when the solver gives it
@@ -433,7 +444,7 @@ impl Config {
         write!(file, "{}", smt2)?;
         file.flush()?;
         let answers = self.answers(requests);
-        if answers && requests.model {
+        if self.asks_for_model(requests) {
             writeln!(file, "(get-model)")?;
             file.flush()?;
         }
@@ -537,7 +548,9 @@ impl Answer {
 }
 
 /// Splits the solver's output into the part with the verdict and the s-expressions printed after
-/// it, which are the answers to `(get-model)` and `(get-proof)` when `asked`.
+/// it, which are the answers to `(get-model)` and `(get-proof)` when `asked`. Those are lists: a
+/// word after the verdict is something the solver says of it (PCSat, what came of checking its
+/// solution), so the whole output is left with the verdict, as when nothing is asked.
 fn split_evidence(output: &str, asked: bool) -> (String, Vec<Sexp>) {
     if !asked {
         return (output.to_owned(), Vec::new());
@@ -551,15 +564,20 @@ fn split_evidence(output: &str, asked: bool) -> (String, Vec<Sexp>) {
     let lines: Vec<&str> = output.lines().collect();
     let verdict = lines[..=verdict_end].join("\n");
     let rest = lines[verdict_end + 1..].join("\n");
-    (verdict, super::sexp::parse_all(&rest))
+    let evidence = super::sexp::parse_all(&rest);
+    if evidence.iter().any(|e| matches!(e, Sexp::Atom(_))) {
+        return (output.to_owned(), Vec::new());
+    }
+    (verdict, evidence)
 }
 
-/// Whether `stdout` has a verdict and no `(error …)` line before it: only the evidence asked after
-/// the verdict failed.
+/// Whether `stdout` has a verdict and an `(error …)` after it only: the evidence asked after the
+/// verdict failed, and nothing else.
 fn only_evidence_failed(stdout: &str) -> bool {
-    let (verdict, _) = split_evidence(stdout, true);
-    read_verdict(&verdict)
-        .is_some_and(|(_, rejected)| rejected.iter().all(|line| !line.starts_with("(error")))
+    let (verdict, evidence) = split_evidence(stdout, true);
+    evidence.iter().any(Sexp::is_error)
+        && read_verdict(&verdict)
+            .is_some_and(|(_, rejected)| rejected.iter().all(|line| !line.starts_with("(error")))
 }
 
 fn interpret_verdict(output: String) -> Result<(), CheckSatError> {
@@ -611,6 +629,25 @@ mod tests {
         let (verdict, evidence) = split_evidence(output, false);
         assert_eq!(verdict, output);
         assert!(evidence.is_empty());
+    }
+
+    #[test]
+    fn words_after_the_verdict_are_not_evidence() {
+        let output = "sat\n((define-fun p0 () Bool true))\nsolution is invalid\n";
+        let (verdict, evidence) = split_evidence(output, true);
+        assert!(evidence.is_empty());
+        assert!(matches!(
+            interpret_verdict(verdict),
+            Err(CheckSatError::UnsoundSat { .. })
+        ));
+    }
+
+    #[test]
+    fn a_failure_without_an_error_message_is_not_that_of_the_evidence() {
+        assert!(only_evidence_failed(
+            "unsat\n(error \"model is not available\")\n"
+        ));
+        assert!(!only_evidence_failed("sat\n"));
     }
 
     #[test]
