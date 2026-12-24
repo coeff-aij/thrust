@@ -61,15 +61,29 @@ pub fn user_defined_pred_at_instance(
         .named(tcx.def_path_str(did))
 }
 
+/// The symbol of the trait item `did` read at a type parameter in the function `owner_fn_id`, its
+/// closures included. Each function has its own symbol: what a trait's laws say of it is read under
+/// the function's own `where` clauses, which need not hold in another function of the same impl.
+/// Creusot translates each function into a module of its own, with the same effect.
+fn trait_item_symbol(tcx: mir_ty::TyCtxt<'_>, did: DefId, owner_fn_id: DefId) -> String {
+    let function = tcx.typeck_root_def_id(owner_fn_id);
+    format!(
+        "{}_{}",
+        stable_def_id_symbol(tcx, did, "q"),
+        stable_def_id_symbol(tcx, function, "in")
+    )
+}
+
 pub fn trait_forall_pred(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,
+    owner_fn_id: DefId,
     type_arguments: String,
     type_parameters: Vec<Sort>,
     params: Vec<Sort>,
 ) -> ForallPred {
     ForallPred::new(
-        stable_def_id_symbol(tcx, did, "q"),
+        trait_item_symbol(tcx, did, owner_fn_id),
         type_arguments,
         type_parameters,
         params,
@@ -79,13 +93,14 @@ pub fn trait_forall_pred(
 pub fn trait_forall_fn(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,
+    owner_fn_id: DefId,
     type_arguments: String,
     type_parameters: Vec<Sort>,
     params: Vec<Sort>,
     result: Sort,
 ) -> ForallPred {
     ForallPred::function(
-        stable_def_id_symbol(tcx, did, "q"),
+        trait_item_symbol(tcx, did, owner_fn_id),
         type_arguments,
         type_parameters,
         params,
