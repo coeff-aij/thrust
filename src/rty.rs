@@ -1185,7 +1185,8 @@ pub enum IntRange {
     /// and checked where an integer becomes one (a cast, a checked operation, a ghost term, a value
     /// of a wider or unbounded integer type). The result of arithmetic is not checked: it is
     /// modelled on unbounded integers, so a path on which an operation overflows assumes a false
-    /// range and is dropped, as if every overflow stopped the program.
+    /// range and is dropped, as if every overflow stopped the program. In a proof it is checked,
+    /// as in `All`, since the body of a proof never runs.
     Conversions,
     /// `all`: as `Conversions`, and the result of `+`, `-`, `*` and negation is checked too, so an
     /// overflow is an error, as with rustc's overflow checks.
@@ -1309,7 +1310,7 @@ where
 }
 
 /// [`char_code_point`] as a Boolean term.
-fn char_code_point_term<V>(x: chc::Term<V>) -> chc::Term<V>
+pub fn char_code_point_term<V>(x: chc::Term<V>) -> chc::Term<V>
 where
     V: Clone,
 {
