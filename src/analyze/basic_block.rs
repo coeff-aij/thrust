@@ -1936,6 +1936,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 op_pty.ty = expected_ty;
                 op_pty
             }
+            // `unsafe` is not part of the refinement type of a function pointer.
+            Rvalue::Cast(
+                mir::CastKind::PointerCoercion(
+                    mir_ty::adjustment::PointerCoercion::UnsafeFnPointer,
+                    _,
+                ),
+                operand,
+                _ty,
+            ) => self.operand_type(operand),
             Rvalue::Cast(mir::CastKind::IntToInt, operand, ty) => {
                 let op_ty = operand.ty(&self.body.local_decls, self.tcx);
                 let target_ty = self.type_builder.build(ty).vacuous().ty;
