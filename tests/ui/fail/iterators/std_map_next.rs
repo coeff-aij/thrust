@@ -7,11 +7,10 @@
 // Fail twin: the second item is the closure's result on the second inner item.
 
 fn main() {
-    let f = thrust_macros::closure!(
-        requires(0 <= x && x < 1000),
-        ensures(result == x * 2),
-        |x: i64| -> i64 { x * 2 }
-    );
+    let f =
+        #[thrust_macros::requires(0 <= x && x < 1000)]
+        #[thrust_macros::ensures(result == x * 2)]
+        |x: i64| -> i64 { x * 2 };
     let mut m = (0..10).map(f);
     let a = m.next();
     let b = m.next();

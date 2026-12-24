@@ -35,6 +35,16 @@ impl Parse for EnclosingContext {
 }
 
 impl EnclosingContext {
+    /// The context of a function with signature `sig` in the `impl`/`trait` `outer`.
+    pub fn new(sig: Signature, outer: Option<FnOuterItem>) -> Self {
+        Self { sig, outer }
+    }
+
+    /// The enclosing `impl`/`trait` of a method.
+    pub(crate) fn outer(&self) -> Option<&FnOuterItem> {
+        self.outer.as_ref()
+    }
+
     /// Gives this context to the spec macros nested in `expr` (`context::inject_into_expr`).
     pub fn inject_into(&self, expr: &mut syn::Expr) {
         crate::context::inject_into_expr(&self.sig, self.outer.as_ref(), expr);
@@ -59,7 +69,7 @@ impl EnclosingContext {
         preds(&self.sig.generics).chain(self.outer.iter().flat_map(|o| preds(o.generics())))
     }
 
-    fn type_lowering(&self) -> FormulaFnTypeLowering<'_> {
+    pub(crate) fn type_lowering(&self) -> FormulaFnTypeLowering<'_> {
         match &self.outer {
             Some(outer) => FormulaFnTypeLowering::with_outer_context(&self.sig, outer),
             None => FormulaFnTypeLowering::new(&self.sig),
@@ -102,7 +112,20 @@ pub fn lift(
     body: &syn::Expr,
     context: Option<&EnclosingContext>,
 ) -> syn::Result<LiftedFormulaFn> {
-    lift_inner(name, params, body, context, None)
+    lift_inner(name, params, body, context, None, false)
+}
+
+/// [`lift`] for the formula of a `ghost!` whose value type is left to inference: the type of its
+/// first parameter is a type parameter of the item, [`GHOST_VALUE_HOLE`], instantiated at the
+/// reference by a placeholder. The analyzer replaces it with the marker's value type
+/// (`formula_marker_call`) and compares it with the term's type.
+pub fn lift_with_inferred_value(
+    name: &syn::Ident,
+    params: &[FnArg],
+    body: &syn::Expr,
+    context: Option<&EnclosingContext>,
+) -> syn::Result<LiftedFormulaFn> {
+    lift_inner(name, params, body, context, None, true)
 }
 
 /// [`lift`] for the formula of a statement (`proof_assert!`, `assume!`), whose parameter types may leave a closure's type, which cannot be written,
@@ -119,7 +142,7 @@ pub fn lift_statement(
     context: Option<&EnclosingContext>,
     local_types: &syn::Generics,
 ) -> syn::Result<LiftedFormulaFn> {
-    lift_inner(name, params, body, context, Some(local_types))
+    lift_inner(name, params, body, context, Some(local_types), false)
 }
 
 /// A statement's closure, with the type parameters it leaves to locals declared before it.
@@ -147,6 +170,10 @@ impl Parse for ClosureWithLocalTypes {
 /// it (`resolve_closure_local_args`). The `n`-th `_` gets the prefix and `n`, a declared `P` the
 /// prefix and `P`, which cannot start with a digit.
 const ELIDED_CLOSURE_LOCAL_PREFIX: &str = "__ThrustClosureOf_";
+
+/// The name of the type parameter that stands for the value type of a `ghost!` that leaves it to
+/// inference; the analyzer recognizes it by this name (`GHOST_VALUE_HOLE` in `basic_block.rs`).
+pub const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
 
 /// A type parameter left to a local: its name in the item, its bounds, and the placeholder the
 /// reference instantiates it with.
@@ -217,37 +244,14 @@ impl VisitMut for LocalTypeRenamer<'_> {
 /// `tokens` with each identifier `from` that starts a path renamed to `to`, as
 /// [`LocalTypeRenamer`] renames: one after `::` or `.` is another item's segment or a field.
 fn rename_ident(tokens: TokenStream2, from: &syn::Ident, to: &syn::Ident) -> TokenStream2 {
-    let mut renamed = Vec::new();
-    let mut after_separator = false;
-    let mut after_joint_colon = false;
-    for tt in tokens {
-        let (separator, joint_colon) = match &tt {
-            proc_macro2::TokenTree::Punct(p) if p.as_char() == '.' => (true, false),
-            proc_macro2::TokenTree::Punct(p) if p.as_char() == ':' => (
-                after_joint_colon,
-                p.spacing() == proc_macro2::Spacing::Joint,
-            ),
-            _ => (false, false),
-        };
-        let tt = match tt {
-            proc_macro2::TokenTree::Ident(ident) if ident == *from && !after_separator => {
-                proc_macro2::TokenTree::Ident(to.clone())
-            }
-            proc_macro2::TokenTree::Group(group) => {
-                let mut inner = proc_macro2::Group::new(
-                    group.delimiter(),
-                    rename_ident(group.stream(), from, to),
-                );
-                inner.set_span(group.span());
-                proc_macro2::TokenTree::Group(inner)
-            }
-            tt => tt,
-        };
-        after_separator = separator;
-        after_joint_colon = joint_colon;
-        renamed.push(tt);
-    }
-    renamed.into_iter().collect()
+    crate::map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
+        proc_macro2::TokenTree::Ident(ident)
+            if ident == from && !crate::after_access(tokens, i) =>
+        {
+            Some((to.to_token_stream(), 1))
+        }
+        _ => None,
+    })
 }
 
 /// Replaces each `_` of a type with a fresh type parameter left to a local.
@@ -348,13 +352,15 @@ fn closure_local_types(
     Ok(holes)
 }
 
-/// [`lift`] and [`lift_statement`]; `local_types` is given by the latter.
+/// [`lift`], [`lift_statement`] and [`lift_with_inferred_value`]; `local_types` is given by the second,
+/// `inferred_value` by the third.
 fn lift_inner(
     name: &syn::Ident,
     params: &[FnArg],
     body: &syn::Expr,
     context: Option<&EnclosingContext>,
     local_types: Option<&syn::Generics>,
+    inferred_value: bool,
 ) -> syn::Result<LiftedFormulaFn> {
     let mut params = params.to_vec();
     let mut body = body.clone();
@@ -363,30 +369,24 @@ fn lift_inner(
         None => Vec::new(),
     };
 
-    let mut def_params: Vec<TokenStream2> = Vec::new();
-    let mut turbofish_args: Vec<TokenStream2> = Vec::new();
-    for param in context
-        .into_iter()
-        .flat_map(EnclosingContext::generic_params)
-    {
-        def_params.push(param.to_token_stream());
-        match param {
-            GenericParam::Type(tp) => turbofish_args.push(tp.ident.to_token_stream()),
-            GenericParam::Const(cp) => turbofish_args.push(cp.ident.to_token_stream()),
-            GenericParam::Lifetime(_) => {}
-        }
-    }
+    let Redeclared {
+        params: mut def_params,
+        arguments: mut turbofish_args,
+        wheres: mut def_wheres,
+    } = redeclare_generics(context);
 
     for hole in &closure_locals {
         def_params.push(hole.ident.to_token_stream());
         turbofish_args.push(hole.placeholder.to_token_stream());
     }
 
-    let mut def_wheres: Vec<WherePredicate> = context
-        .into_iter()
-        .flat_map(EnclosingContext::where_predicates)
-        .cloned()
-        .collect();
+    // The hole stands for the value type, which the first parameter's type lowers to its model
+    // as it does a written one.
+    let value_hole = syn::Ident::new(GHOST_VALUE_HOLE, proc_macro2::Span::call_site());
+    if inferred_value {
+        def_params.push(value_hole.to_token_stream());
+        turbofish_args.push(quote!(crate::thrust_models::GhostValuePlaceholder));
+    }
 
     let dummy_sig = syn::parse_quote!(fn f());
     let mut type_lowering = match context {
@@ -396,6 +396,9 @@ fn lift_inner(
     type_lowering.add_closure_type_params(closure_locals.iter().map(|hole| hole.ident.clone()));
 
     def_wheres.extend(type_lowering.model_where_predicates());
+    if inferred_value {
+        def_wheres.push(syn::parse_quote!(#value_hole: crate::thrust_models::Model));
+    }
     for hole in closure_locals.iter().filter(|hole| !hole.bounds.is_empty()) {
         let ident = &hole.ident;
         let bounds = &hole.bounds;
@@ -427,67 +430,29 @@ fn lift_inner(
             ));
         };
 
-        match outer {
-            FnOuterItem::ItemImpl(item_impl) => {
-                // `Self` in an impl method context: rewrite it to the concrete self type
-                // everywhere. In a trait impl the projection `Self::Item` names the
-                // implemented trait's associated item, so carry that trait along: without it
-                // the substituted `<Wrap<I>>::Item` no longer says which trait to look in.
-                let self_ty = &item_impl.self_ty;
-                let mut rewriter = SelfTypeRewriter {
-                    to: *self_ty.clone(),
-                    trait_: item_impl
-                        .trait_
-                        .as_ref()
-                        .map(|(trait_path, _)| trait_path.clone()),
-                };
-                for param in &mut params {
-                    rewriter.visit_fn_arg_mut(param);
-                }
-                rewriter.visit_expr_mut(&mut body);
-                for pred in &mut def_wheres {
-                    rewriter.visit_where_predicate_mut(pred);
-                }
+        let mut redeclared = Redeclared {
+            params: def_params,
+            arguments: turbofish_args,
+            wheres: def_wheres,
+        };
+        let synthetic = redeclare_self(outer, &mut redeclared, |rewriter, wheres| {
+            for param in &mut params {
+                rewriter.visit_fn_arg_mut(param);
             }
-            FnOuterItem::ItemTrait(item_trait) => {
-                // `Self` in a trait method context: rewrite it to a synthetic generic everywhere
-                // it reaches the formula function — parameters, body, and the propagated
-                // where-clause predicates — then pass the real `Self` via turbofish (legal
-                // in expression position).
-                let synth: syn::Ident = format_ident!("__ThrustSelf");
-                def_wheres.push(syn::parse_quote!(#synth: ?Sized));
-
-                let mut rewriter = SelfTypeRewriter {
-                    to: syn::parse_quote!(#synth),
-                    // `#synth` is a type parameter bound by the trait below, so
-                    // `<#synth>::Item` resolves through that bound on its own.
-                    trait_: None,
-                };
-                for param in &mut params {
-                    rewriter.visit_fn_arg_mut(param);
-                }
-                rewriter.visit_expr_mut(&mut body);
-                for pred in &mut def_wheres {
-                    rewriter.visit_where_predicate_mut(pred);
-                }
-                def_params.push(quote!(#synth));
-                def_wheres.extend(type_lowering.model_where_predicates_for(&synth));
-
-                // Mirror the host's implicit `Self: Trait` bound onto the synthetic
-                // generic so trait associated types (`Self::Item`) and predicates
-                // (`Self::step`) remain resolvable on it.
-                let trait_ident = &item_trait.ident;
-                let (_, ty_generics, _) = item_trait.generics.split_for_impl();
-                def_wheres.push(syn::parse_quote!(#synth: #trait_ident #ty_generics));
-
-                turbofish_args.push(quote!(Self));
-
-                // Rewriting `Self` to the synthetic generic can yield predicates that
-                // duplicate the synthetic generic's own `Model` bounds; drop the dups.
-                let mut seen = std::collections::HashSet::new();
-                def_wheres.retain(|pred| seen.insert(pred.to_token_stream().to_string()));
+            rewriter.visit_expr_mut(&mut body);
+            for pred in wheres {
+                rewriter.visit_where_predicate_mut(pred);
             }
+        });
+        if let Some(synth) = &synthetic {
+            redeclared
+                .wheres
+                .extend(type_lowering.model_where_predicates_for(synth));
+            finish_synthetic_self(outer, synth, &mut redeclared);
         }
+        def_params = redeclared.params;
+        turbofish_args = redeclared.arguments;
+        def_wheres = redeclared.wheres;
     }
 
     let model_ty_params = type_lowering.lower_params(&params);
@@ -522,8 +487,115 @@ fn lift_inner(
     })
 }
 
-struct SelfValueRewriter {
-    to: syn::Ident,
+/// The generics of the enclosing function, re-declared on an item lifted out of its body (a
+/// formula fn, or the function a `block_contract!` block is copied into): the item's generic
+/// parameters, the arguments a reference to the item gives them, and its where predicates.
+pub(crate) struct Redeclared {
+    pub params: Vec<TokenStream2>,
+    pub arguments: Vec<TokenStream2>,
+    pub wheres: Vec<WherePredicate>,
+}
+
+/// The generic parameters and where predicates of `context` (the host's and, for a method, its
+/// `impl`/`trait`'s), re-declared; lifetimes are left to inference at the reference.
+pub(crate) fn redeclare_generics(context: Option<&EnclosingContext>) -> Redeclared {
+    let mut params = Vec::new();
+    let mut arguments = Vec::new();
+    for param in context
+        .into_iter()
+        .flat_map(EnclosingContext::generic_params)
+    {
+        params.push(param.to_token_stream());
+        match param {
+            GenericParam::Type(tp) => arguments.push(tp.ident.to_token_stream()),
+            GenericParam::Const(cp) => arguments.push(cp.ident.to_token_stream()),
+            GenericParam::Lifetime(_) => {}
+        }
+    }
+    let wheres = context
+        .into_iter()
+        .flat_map(EnclosingContext::where_predicates)
+        .cloned()
+        .collect();
+    Redeclared {
+        params,
+        arguments,
+        wheres,
+    }
+}
+
+/// Re-declares `Self` of `outer` on a lifted item: `rewrite` is given the rewriter to apply to
+/// the item's parts and its where predicates. In an `impl`, `Self` becomes the concrete self type;
+/// in a trait, a synthetic type parameter, returned, that the reference instantiates with `Self`
+/// (see [`finish_synthetic_self`]).
+pub(crate) fn redeclare_self(
+    outer: &FnOuterItem,
+    redeclared: &mut Redeclared,
+    rewrite: impl FnOnce(&mut SelfTypeRewriter, &mut Vec<WherePredicate>),
+) -> Option<syn::Ident> {
+    match outer {
+        FnOuterItem::ItemImpl(item_impl) => {
+            // `Self` in an impl method context: rewrite it to the concrete self type
+            // everywhere. In a trait impl the projection `Self::Item` names the
+            // implemented trait's associated item, so carry that trait along: without it
+            // the substituted `<Wrap<I>>::Item` no longer says which trait to look in.
+            let mut rewriter = SelfTypeRewriter {
+                to: *item_impl.self_ty.clone(),
+                trait_: item_impl
+                    .trait_
+                    .as_ref()
+                    .map(|(trait_path, _)| trait_path.clone()),
+            };
+            rewrite(&mut rewriter, &mut redeclared.wheres);
+            None
+        }
+        FnOuterItem::ItemTrait(_) => {
+            // `Self` in a trait method context: rewrite it to a synthetic generic everywhere
+            // it reaches the item — parameters, body, and the propagated where-clause
+            // predicates — then pass the real `Self` via turbofish (legal in expression
+            // position).
+            let synth: syn::Ident = format_ident!("__ThrustSelf");
+            redeclared.wheres.push(syn::parse_quote!(#synth: ?Sized));
+            let mut rewriter = SelfTypeRewriter {
+                to: syn::parse_quote!(#synth),
+                // `#synth` is a type parameter bound by the trait below, so
+                // `<#synth>::Item` resolves through that bound on its own.
+                trait_: None,
+            };
+            rewrite(&mut rewriter, &mut redeclared.wheres);
+            redeclared.params.push(quote!(#synth));
+            Some(synth)
+        }
+    }
+}
+
+/// The rest of a synthetic `Self` of the trait `outer`: the host's implicit `Self: Trait` bound,
+/// so that the trait's associated types (`Self::Item`) and functions stay resolvable on it, and
+/// `Self` as its argument at the reference.
+pub(crate) fn finish_synthetic_self(
+    outer: &FnOuterItem,
+    synth: &syn::Ident,
+    redeclared: &mut Redeclared,
+) {
+    let FnOuterItem::ItemTrait(item_trait) = outer else {
+        return;
+    };
+    let trait_ident = &item_trait.ident;
+    let (_, ty_generics, _) = item_trait.generics.split_for_impl();
+    redeclared
+        .wheres
+        .push(syn::parse_quote!(#synth: #trait_ident #ty_generics));
+    redeclared.arguments.push(quote!(Self));
+    // Rewriting `Self` to the synthetic generic can yield predicates that
+    // duplicate the synthetic generic's own `Model` bounds; drop the dups.
+    let mut seen = std::collections::HashSet::new();
+    redeclared
+        .wheres
+        .retain(|pred| seen.insert(pred.to_token_stream().to_string()));
+}
+
+pub(crate) struct SelfValueRewriter {
+    pub(crate) to: syn::Ident,
 }
 
 impl VisitMut for SelfValueRewriter {
@@ -581,8 +653,8 @@ impl VisitMut for SelfValueRewriter {
     }
 }
 
-struct SelfTypeRewriter {
-    to: syn::Type,
+pub(crate) struct SelfTypeRewriter {
+    pub(crate) to: syn::Type,
     /// The trait an enclosing `impl` implements, used to qualify a `Self::Assoc`
     /// projection as `<#to as #trait_>::Assoc`.
     trait_: Option<syn::Path>,

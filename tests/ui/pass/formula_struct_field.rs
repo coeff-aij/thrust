@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(PartialEq)]
 struct P {
@@ -11,8 +12,8 @@ impl Model for P {
     type Ty = Self;
 }
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result.x == p.y && result.y == p.x)]
+#[requires(true)]
+#[ensures(result.x == p.y && result.y == p.x)]
 fn swap(p: P) -> P {
     P { x: p.y, y: p.x }
 }

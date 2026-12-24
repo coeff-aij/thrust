@@ -14,11 +14,10 @@ fn g<F: FnMut(i32) -> i32>(mut f: F) -> i32 {
 
 #[thrust::callable]
 fn caller() {
-    let f = thrust_macros::closure!(
-        requires(x > 0),
-        ensures(result == x),
-        |x: i32| -> i32 { x },
-    );
+    let f =
+        #[thrust_macros::requires(x > 0)]
+        #[thrust_macros::ensures(result == x)]
+        |x: i32| -> i32 { x };
     g(f);
 }
 

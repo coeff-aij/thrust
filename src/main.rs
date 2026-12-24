@@ -16,10 +16,10 @@ fn try_specs_enabled() -> bool {
     matches!(std::env::var("THRUST_TRY_SPECS").as_deref(), Ok("1"))
 }
 
-/// Whether `THRUST_INT_RANGE` is set: the injected `std.rs` then models a `w`-bit unsigned type
-/// as `UIntN<w>` (under `cfg(thrust_int_range)`) instead of `UInt`.
-fn int_range_enabled() -> bool {
-    std::env::var_os("THRUST_INT_RANGE").is_some()
+/// Whether `THRUST_CHECK_OVERFLOW` is set: the injected `std.rs` then models a `w`-bit unsigned type
+/// as `UIntN<w>` (under `cfg(thrust_check_overflow)`) instead of `UInt`.
+fn check_overflow_enabled() -> bool {
+    std::env::var_os("THRUST_CHECK_OVERFLOW").is_some()
 }
 
 /// Whether `THRUST_OPTIMIZED_MIR` is set to `1`: Thrust then analyzes the MIR of the optimization
@@ -32,6 +32,8 @@ struct CompilerCalls {}
 
 impl Callbacks for CompilerCalls {
     fn config(&mut self, config: &mut Config) {
+        // The user does not write `#[thrust_macros::context]` where the specification needs it.
+        config.file_loader = Some(Box::new(thrust::context_inject::ContextInjectingLoader));
         let attrs = &mut config.opts.unstable_opts.crate_attr;
         attrs.push("feature(register_tool)".to_owned());
         attrs.push("feature(marker_trait_attr)".to_owned());
@@ -44,12 +46,12 @@ impl Callbacks for CompilerCalls {
         attrs.push("feature(cfg_overflow_checks)".to_owned());
         config
             .crate_check_cfg
-            .push("cfg(thrust_int_range)".to_owned());
+            .push("cfg(thrust_check_overflow)".to_owned());
         config
             .crate_check_cfg
             .push("cfg(thrust_std_conformance)".to_owned());
-        if int_range_enabled() {
-            config.crate_cfg.push("thrust_int_range".to_owned());
+        if check_overflow_enabled() {
+            config.crate_cfg.push("thrust_check_overflow".to_owned());
         }
 
         // The MIR optimizations preserve the meaning of a program without undefined behaviour
@@ -105,6 +107,7 @@ impl Callbacks for CompilerCalls {
 
         config.override_queries = Some(|_sess, providers| {
             providers.mir_borrowck = thrust::mir_borrowck_skip_formula_fn;
+            providers.mir_built = thrust::mir_built_erase_formula_closure;
         });
 
         // The dep-info is written before the analysis, as clippy-driver records `CLIPPY_ARGS`.
@@ -121,7 +124,8 @@ impl Callbacks for CompilerCalls {
         compiler: &Compiler,
         krate: &mut rustc_ast::Crate,
     ) -> Compilation {
-        let enabled = crate_enables_specialization(krate);
+        enable_closure_attribute_features(compiler, krate);
+        let enabled = crate_enables_feature(krate, rustc_span::sym::specialization);
         thrust::CRATE_ENABLES_SPECIALIZATION.store(enabled, std::sync::atomic::Ordering::Relaxed);
         if matches!(std::env::var("THRUST_NO_INJECT_STD").as_deref(), Ok("1")) {
             return Compilation::Continue;
@@ -160,10 +164,11 @@ impl Callbacks for CompilerCalls {
         _compiler: &Compiler,
         tcx: rustc_middle::ty::TyCtxt<'tcx>,
     ) -> Compilation {
-        let mut ctx = thrust::Analyzer::new(tcx);
-        ctx.register_well_known_defs();
-        ctx.crate_analyzer().run();
-        ctx.solve();
+        thrust::check_attribute_names(tcx);
+        if tcx.dcx().has_errors().is_some() {
+            return Compilation::Stop;
+        }
+        thrust::verify_crate(tcx);
         // `cargo check` of a crate that verifies writes its metadata; no code is generated with
         // the MIR passes turned off above.
         if tcx.dcx().has_errors().is_some() || !only_metadata(&tcx.sess.opts) {
@@ -208,33 +213,58 @@ fn track_inputs(psess: &mut rustc_session::parse::ParseSess) {
 /// that says so is allowed only when Thrust enables it; the analysis then stops at
 /// specialization outside std.rs ([`thrust::CRATE_ENABLES_SPECIALIZATION`]).
 fn enable_spec_specialization(compiler: &Compiler, krate: &mut rustc_ast::Crate) {
-    for (name, word) in [
-        (rustc_span::sym::feature, rustc_span::sym::specialization),
-        (
-            rustc_span::sym::allow,
-            rustc_span::Symbol::intern("incomplete_features"),
-        ),
+    push_inner_attr(
+        compiler,
+        krate,
+        rustc_span::sym::feature,
+        rustc_span::sym::specialization,
+    );
+    push_inner_attr(
+        compiler,
+        krate,
+        rustc_span::sym::allow,
+        rustc_span::Symbol::intern("incomplete_features"),
+    );
+}
+
+/// Enables the features with which a contract attribute can sit on a closure expression
+/// (`#[thrust_macros::requires(..)] |x| ..`), each unless the crate enables it itself, which
+/// rustc rejects twice.
+fn enable_closure_attribute_features(compiler: &Compiler, krate: &mut rustc_ast::Crate) {
+    for feature in [
+        rustc_span::sym::stmt_expr_attributes,
+        rustc_span::sym::proc_macro_hygiene,
     ] {
-        krate.attrs.push(rustc_ast::attr::mk_attr_nested_word(
-            &compiler.sess.psess.attr_id_generator,
-            rustc_ast::AttrStyle::Inner,
-            rustc_ast::Safety::Default,
-            name,
-            word,
-            krate.spans.inner_span.shrink_to_lo(),
-        ));
+        if !crate_enables_feature(krate, feature) {
+            push_inner_attr(compiler, krate, rustc_span::sym::feature, feature);
+        }
     }
 }
 
-/// Whether the crate enables `specialization` itself.
-fn crate_enables_specialization(krate: &rustc_ast::Crate) -> bool {
+/// `#![name(word)]` at the start of the crate.
+fn push_inner_attr(
+    compiler: &Compiler,
+    krate: &mut rustc_ast::Crate,
+    name: rustc_span::Symbol,
+    word: rustc_span::Symbol,
+) {
+    krate.attrs.push(rustc_ast::attr::mk_attr_nested_word(
+        &compiler.sess.psess.attr_id_generator,
+        rustc_ast::AttrStyle::Inner,
+        rustc_ast::Safety::Default,
+        name,
+        word,
+        krate.spans.inner_span.shrink_to_lo(),
+    ));
+}
+
+/// Whether the crate enables the feature `feature` itself.
+fn crate_enables_feature(krate: &rustc_ast::Crate, feature: rustc_span::Symbol) -> bool {
     krate.attrs.iter().any(|attr| {
         attr.has_name(rustc_span::sym::feature)
-            && attr.meta_item_list().is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|item| item.has_name(rustc_span::sym::specialization))
-            })
+            && attr
+                .meta_item_list()
+                .is_some_and(|items| items.iter().any(|item| item.has_name(feature)))
     })
 }
 
@@ -338,6 +368,7 @@ impl std::io::Write for LogWriter {
 }
 
 pub fn main() {
+    thrust::warn_unrecognized_options();
     let mut args = std::env::args().collect::<Vec<_>>();
 
     use tracing_subscriber::{filter::EnvFilter, prelude::*};

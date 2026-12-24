@@ -6,11 +6,10 @@
 // The closure's contract is written; inferred, PCSat gives no answer within 300 s.
 fn main() {
     let v = [1i64, 5, 3, 7];
-    match v.iter().find(thrust_macros::closure!(
-        requires(true),
-        ensures(result == (**x > 4)),
-        |x: &&i64| -> bool { **x > 4 },
-    )) {
+    match v.iter().find(
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == (**x > 4))]
+        |x: &&i64| -> bool { **x > 4 }) {
         Some(x) => assert!(*x == 5),
         None => panic!(),
     }

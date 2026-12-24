@@ -2,19 +2,19 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
-#[thrust_macros::context]
+use thrust_macros::{context, ensures, requires};
 trait A {
-    #[thrust_macros::requires(Self::p(*self, x))]
-    #[thrust_macros::ensures(Self::p(!self, result))]
+    #[requires(Self::p(*self, x))]
+    #[ensures(Self::p(!self, result))]
     fn f(&mut self, x: i64) -> i64;
 
     #[thrust_macros::predicate]
     fn p(self, x: i64) -> bool;
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::p(*a, x))]
-#[thrust_macros::ensures(T::p(!a, result))]
+#[context]
+#[requires(T::p(*a, x))]
+#[ensures(T::p(!a, result))]
 fn target<T: A>(a: &mut T, x: i64) -> i64 {
     let b = a;
     let mut v = x;

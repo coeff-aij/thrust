@@ -4,18 +4,18 @@
 // The case study's form: `Self::pred(..)` of a generic impl whose parameter is the closure's
 // type states its `pre!`.
 
+use thrust_macros::{ensures, predicate, requires};
 pub struct S<F>(F);
 
-#[thrust_macros::context]
 impl<F: Fn(i32)> S<F> {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(f: F, x: i32) -> bool {
         thrust_macros::pre!(f(x))
     }
 
     #[thrust::trusted]
-    #[thrust_macros::requires(Self::ok(f, x))]
-    #[thrust_macros::ensures(true)]
+    #[requires(Self::ok(f, x))]
+    #[ensures(true)]
     fn apply(f: F, x: i32) {
         f(x)
     }

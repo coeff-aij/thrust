@@ -368,10 +368,6 @@ fn var_name(
     }
 }
 
-/// Names the predicate variables of one template that `claims` accepts, `params` being its
-/// parameters by name, and returns them in order. `name_of(k, n, own)` is the name of the `k`-th
-/// of the `n` variables found, in the refinement of the parameter named `own`; `owner_of(i)` is
-/// the owner of those in parameter `i`.
 /// The refined types nested in `ty`'s type arguments, each with its path from `ty`: the `k`-th
 /// argument at `.argk`, its arguments at `.argk.argj`.
 fn nested_refinements<'a, T>(
@@ -379,15 +375,7 @@ fn nested_refinements<'a, T>(
     path: &str,
     out: &mut Vec<(String, &'a rty::RefinedType<T>)>,
 ) {
-    let children: Vec<&rty::RefinedType<T>> = match ty {
-        rty::Type::Pointer(p) => vec![&*p.elem],
-        rty::Type::Tuple(t) => t.elems.iter().collect(),
-        rty::Type::Array(a) => vec![&*a.index, &*a.elem],
-        rty::Type::Seq { elem, .. } => vec![&**elem],
-        rty::Type::Enum(e) => e.args.iter().collect(),
-        _ => Vec::new(),
-    };
-    for (k, child) in children.into_iter().enumerate() {
+    for (k, child) in ty.children().into_iter().enumerate() {
         let path = format!("{path}.arg{k}");
         out.push((path.clone(), child));
         nested_refinements(&child.ty, &path, out);
@@ -437,13 +425,8 @@ fn name_preds(
     }
     let mut named = Vec::new();
     for (i, own, name, p, atom) in found {
-        let var = |t: &chc::Term<rty::RefinedTypeVar<rty::FunctionParamIdx>>| match t {
-            chc::Term::Var(v) => Some(*v),
-            chc::Term::BoxCurrent(inner) => match &**inner {
-                chc::Term::Var(v) => Some(*v),
-                _ => None,
-            },
-            _ => None,
+        let var = |t: &chc::Term<rty::RefinedTypeVar<rty::FunctionParamIdx>>| {
+            t.as_var_or_deref_var().copied()
         };
         // The arguments are shown in the order of the parameters they are, the others after.
         let position = |t| match var(t)? {
@@ -486,7 +469,7 @@ fn render_refinement(
         .iter()
         .cloned()
         .map(chc::Formula::Atom);
-    // A `Box` is read as its content, as the solver is given it (see `chc::unbox`).
+    // A `Box` is read as its content, as the solver is given it (see `chc::passes::unbox`).
     let body = chc::unbox_formula(chc::Formula::And(
         atoms.chain([refinement.body.formula.clone()]).collect(),
     ));
@@ -667,14 +650,7 @@ fn whole_template(params: &[Param<'_>]) -> Option<(chc::PredVarId, Vec<usize>)> 
             .args
             .iter()
             .map(|arg| {
-                let var = match arg {
-                    chc::Term::Var(v) => v,
-                    chc::Term::BoxCurrent(inner) => match &**inner {
-                        chc::Term::Var(v) => v,
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
+                let var = arg.as_var_or_deref_var()?;
                 match var {
                     rty::RefinedTypeVar::Value => Some(i),
                     rty::RefinedTypeVar::Free(idx) => Some(idx.index()),

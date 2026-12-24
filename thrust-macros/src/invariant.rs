@@ -30,9 +30,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use proc_macro::TokenStream;
-use quote::{format_ident, ToTokens};
-use syn::FnArg;
+use proc_macro2::TokenStream;
+use quote::format_ident;
 
 use crate::formula_fn_lifting::{self, ClosureWithLocalTypes, EnclosingContext, LiftedFormulaFn};
 
@@ -75,6 +74,14 @@ impl Marker {
         }
     }
 
+    /// Whether the form may read a parameter's entry value, `old!(x)`.
+    pub fn reads_entry_values(self) -> bool {
+        match self {
+            Marker::Full | Marker::Partial | Marker::Assert => true,
+            Marker::Assume => false,
+        }
+    }
+
     /// The context-carrying counterpart `#[thrust_macros::context]` rewrites the form into.
     pub fn with_context_path(self) -> syn::Path {
         match self {
@@ -108,36 +115,20 @@ impl Marker {
 
 /// Expands `invariant!(CLOSURE)` (or another form): a bare predicate closure with no threaded
 /// context.
-pub fn expand(input: TokenStream, marker: Marker) -> TokenStream {
-    if let Some(e) = crate::loop_label::outside_context_error(&input.clone().into()) {
-        return e.to_compile_error().into();
-    }
-    let input = match rename_entry_values(input.into(), marker) {
-        Ok(input) => input,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    let input = crate::formula::wrap_closure_body(input);
+pub fn expand(input: TokenStream, marker: Marker) -> syn::Result<syn::Expr> {
+    crate::check_outside_context(&input)?;
+    let input = crate::formula::wrap_closure_body(rename_entry_values(input, marker)?);
     let ClosureWithLocalTypes {
         local_types,
         closure,
-    } = match syn::parse2::<ClosureWithLocalTypes>(input) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_invariant(&closure, &local_types, None, marker) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+    } = syn::parse2(input)?;
+    expand_invariant(&closure, &local_types, None, marker)
 }
 
 /// Expands `_invariant_with_context!(#outer_attr #sig; CLOSURE)`, the form
 /// `#[thrust_macros::context]` rewrites each `invariant!` into.
-pub fn expand_with_context(input: TokenStream, marker: Marker) -> TokenStream {
-    let input = match rename_entry_values(input.into(), marker) {
-        Ok(input) => input,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    let input = crate::formula::wrap_closure_body(input);
+pub fn expand_with_context(input: TokenStream, marker: Marker) -> syn::Result<syn::Expr> {
+    let input = crate::formula::wrap_closure_body(rename_entry_values(input, marker)?);
     let parser = |input: syn::parse::ParseStream| {
         let context: EnclosingContext = input.parse()?;
         let closure: ClosureWithLocalTypes = input.parse()?;
@@ -149,22 +140,13 @@ pub fn expand_with_context(input: TokenStream, marker: Marker) -> TokenStream {
             local_types,
             closure,
         },
-    ) = match syn::parse::Parser::parse2(parser, input) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_invariant(&closure, &local_types, Some(&context), marker) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+    ) = syn::parse::Parser::parse2(parser, input)?;
+    expand_invariant(&closure, &local_types, Some(&context), marker)
 }
 
 /// `input` with the `old!(x)` of a loop invariant or a `proof_assert!` renamed
 /// ([`mod@crate::entry_value`]); the other statement forms take no `old!`.
-fn rename_entry_values(
-    input: proc_macro2::TokenStream,
-    marker: Marker,
-) -> syn::Result<proc_macro2::TokenStream> {
+fn rename_entry_values(input: TokenStream, marker: Marker) -> syn::Result<TokenStream> {
     match marker {
         Marker::Full | Marker::Partial | Marker::Assert => {
             crate::entry_value::rename_in_invariant(input)
@@ -189,18 +171,10 @@ fn expand_invariant(
             "a loop invariant cannot leave a type to a local; only `proof_assert!` and `assume!` can",
         ));
     }
-    let mut params: Vec<FnArg> = Vec::new();
-    for param in &closure.inputs {
-        let syn::Pat::Type(pt) = param else {
-            return Err(syn::Error::new_spanned(
-                param,
-                "closure parameters must have explicit types, e.g. `|x: i64| ...`",
-            ));
-        };
-        let pat = &pt.pat;
-        let ty = &pt.ty;
-        params.push(syn::parse_quote!(#pat: #ty));
-    }
+    let params = crate::typed_params(
+        closure,
+        "closure parameters must have explicit types, e.g. `|x: i64| ...`",
+    )?;
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format_ident!("{}_{}", marker.item_prefix(), id);

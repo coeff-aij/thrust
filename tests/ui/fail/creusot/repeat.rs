@@ -5,6 +5,8 @@
 // Creusot's code and Thrust's annotations. Creusot's `Self::Item::clone.postcondition((&self.element,), v)`
 // is `v == self.element`, std.rs's contract of `Clone::clone` (`post!` of `clone` at the type
 // parameter `A` does not verify here).
+use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::model::{Int, Seq};
 use thrust_models::{forall, Model};
 
@@ -20,22 +22,18 @@ impl<A: Model> Model for Repeat<A> {
     type Ty = Repeat<<A as Model>::Ty>;
 }
 
-#[thrust_macros::context]
 impl<A: Clone + Model> Iterator for Repeat<A> {
     type Item = A;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         false
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self == o
-            && forall(|i: Int| {
-                !(0 <= i && i < visited.len())
-                    || visited[i] == self.element
-            })
+        && forall(|i: Int| { implies(0 <= i && i < visited.len(), visited[i] == self.element) })
     }
 
     fn next(&mut self) -> Option<A> {

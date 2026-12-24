@@ -14,7 +14,6 @@ impl Model for Range {
     type Ty = (Int, Int);
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = i64;
 

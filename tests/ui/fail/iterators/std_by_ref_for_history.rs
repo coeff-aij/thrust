@@ -8,16 +8,21 @@
 // `it` to the reference.
 // Fail twin: the range is drained to its end.
 
+use core::ops::Range;
+use thrust_macros::{ensures, requires};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
 
-#[thrust_macros::context]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn drain() {
     let mut it = 0..3i64;
     for _x in it.by_ref() {
-        thrust_macros::partial_invariant!(|iter: &mut core::ops::Range<i64>, iter_old: Ghost<&mut core::ops::Range<i64>>, produced: Ghost<Seq<Int>>|
+        thrust_macros::partial_invariant!(|
+            iter: &mut Range<i64>,
+            iter_old: Ghost<&mut Range<i64>>,
+            produced: Ghost<Seq<Int>>
+        |
             (*iter_old).start == 0 && (*iter_old).end == 3);
     }
     assert!(it.start == 2);

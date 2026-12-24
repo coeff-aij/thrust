@@ -3,19 +3,19 @@
 
 // Rejected, not Unsat. An extern specification of a foreign function assumes `produces` in a
 // premise: no body of the crate proves it.
+use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::forall;
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for u32 {
     type Item = u32;
 
@@ -31,8 +31,8 @@ impl Iter for u32 {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(<u32 as Iter>::produces(x, n) ==> n < 5)] //~ ERROR: assumed without being checked against a body
+#[requires(true)]
+#[ensures(<u32 as Iter>::produces(x, n) ==> n < 5)] //~ ERROR: assumed without being checked against a body
 fn _extern_spec_u32_rotate_left(x: u32, n: u32) -> u32 {
     u32::rotate_left(x, n)
 }

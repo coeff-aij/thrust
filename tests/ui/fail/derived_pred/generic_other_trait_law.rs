@@ -5,13 +5,13 @@
 // Unsat. `Wrap<T>` leaves the derived `produces` out, and the law `only_zero` of the subtrait
 // `Fused`, which `Wrap<T>` implements generically, is checked at the instance `Wrap<bool>` that
 // `main` uses. There `next` yields 1, which the law excludes, whatever relation is inferred.
+use thrust_macros::{context, ensures, law, predicate};
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: isize) -> bool;
 
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<isize>;
 }
 
@@ -25,7 +25,7 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = (T::Ty, isize);
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Model> Iter for Wrap<T> {
     fn next(&mut self) -> Option<isize> {
         let k = self.n;
@@ -34,14 +34,13 @@ impl<T: Model> Iter for Wrap<T> {
     }
 }
 
-#[thrust_macros::context]
 trait Fused: Iter {
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::produces(*a, x) ==> x == 0)]
+    #[law]
+    #[ensures(Self::produces(*a, x) ==> x == 0)]
     fn only_zero(a: &Self, x: isize) {}
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Model> Fused for Wrap<T> {}
 
 fn main() {

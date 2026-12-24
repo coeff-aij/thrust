@@ -5,20 +5,20 @@
 // The twin of `fail/traits/law_proof_uninhabited.rs`: the `otherwise` arm of an exhaustive match,
 // which rustc ends in `Unreachable`, is unreachable in the logic too, so the proof verifies.
 
+use thrust_macros::{context, ensures, law, lemma, predicate, requires};
 use thrust_models::exists;
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Absurd
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn tag(self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::tag(*a))]
+    #[law]
+    #[requires(true)]
+    #[ensures(Self::tag(*a))]
     fn absurd(a: &Self);
 }
 
@@ -33,19 +33,18 @@ impl Model for S {
     type Ty = S;
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[lemma]
+#[requires(true)]
+#[ensures(true)]
 fn at_a() {}
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[lemma]
+#[requires(true)]
+#[ensures(true)]
 fn at_b() {}
 
-#[thrust_macros::context]
 impl Absurd for S {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn tag(self) -> bool {
         true
     }
@@ -58,9 +57,9 @@ impl Absurd for S {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(exists(|y| T::tag(y)) && n == 0)]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(exists(|y| T::tag(y)) && n == 0)]
+#[ensures(true)]
 fn f<T: Absurd>(n: i64) {
     assert!(n == 0);
 }

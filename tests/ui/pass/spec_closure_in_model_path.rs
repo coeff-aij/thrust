@@ -4,6 +4,7 @@
 
 // A closure type parameter inside a path type in a formula signature is modelled once: the
 // `Holder<F>` result is `(Closure<F>,)`, so `result.0 == f` compares two `Closure<F>`.
+use thrust_macros::ensures;
 use thrust_models::Model;
 use thrust_models::model::Closure;
 
@@ -15,7 +16,7 @@ impl<F> Model for Holder<F> {
     type Ty = (Closure<F>,);
 }
 
-#[thrust_macros::ensures(result.0 == f)]
+#[ensures(result.0 == f)]
 fn hold<F: Fn()>(f: F) -> Holder<F> {
     Holder { f }
 }

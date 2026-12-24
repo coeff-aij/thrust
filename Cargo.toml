@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "thrust-macros", "thrust-spec-fmt"]
+members = [".", "thrust-macros", "thrust-spec-fmt", "thrust-spec-syntax", "thrust-spec-fix"]
 resolver = "2"
 
 [package]
@@ -22,6 +22,7 @@ harness = false
 # a dependency ensures cargo builds (and rebuilds) it alongside thrust. thrust-rustc
 # passes the most recently modified build to the analyzed crate via --extern.
 thrust-macros = { path = "thrust-macros" }
+thrust-spec-syntax = { path = "thrust-spec-syntax" }
 
 anyhow = "1.0.102"
 pretty = { version = "0.12.5", features = ["termcolor"] }
@@ -34,6 +35,9 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 nix = { version = "0.31.3", default-features = false, features = ["signal"] }
 num-bigint = "0.5.1"
+syn = { version = "3", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
 
 [dev-dependencies]
 ui_test = "0.30.6"

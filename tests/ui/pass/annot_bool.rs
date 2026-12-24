@@ -1,8 +1,9 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-#[thrust_macros::requires(b)]
-#[thrust_macros::ensures(result == 1)]
+use thrust_macros::{ensures, requires};
+#[requires(b)]
+#[ensures(result == 1)]
 fn one_if(b: bool) -> i64 {
     if b {
         1
@@ -11,8 +12,8 @@ fn one_if(b: bool) -> i64 {
     }
 }
 
-#[thrust_macros::requires(!b)]
-#[thrust_macros::ensures(result == 0)]
+#[requires(!b)]
+#[ensures(result == 0)]
 fn zero_unless(b: bool) -> i64 {
     if b {
         1
@@ -21,8 +22,8 @@ fn zero_unless(b: bool) -> i64 {
     }
 }
 
-#[thrust_macros::requires(b && c)]
-#[thrust_macros::ensures(result == 2)]
+#[requires(b && c)]
+#[ensures(result == 2)]
 fn both(b: bool, c: bool) -> i64 {
     let mut n = 0;
     if b {
@@ -34,8 +35,8 @@ fn both(b: bool, c: bool) -> i64 {
     n
 }
 
-#[thrust_macros::requires(b ==> c)]
-#[thrust_macros::ensures(result == 0)]
+#[requires(b ==> c)]
+#[ensures(result == 0)]
 fn not_only_first(b: bool, c: bool) -> i64 {
     if b && !c {
         1
@@ -44,8 +45,8 @@ fn not_only_first(b: bool, c: bool) -> i64 {
     }
 }
 
-#[thrust_macros::requires(x > 0)]
-#[thrust_macros::ensures(result)]
+#[requires(x > 0)]
+#[ensures(result)]
 fn pos(x: i64) -> bool {
     x > 0
 }

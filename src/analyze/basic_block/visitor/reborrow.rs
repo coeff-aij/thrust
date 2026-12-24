@@ -1,3 +1,4 @@
+use rustc_index::IndexVec;
 use rustc_middle::mir::{self, Local};
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 
@@ -108,25 +109,30 @@ impl<'a, 'tcx, 'ctx> mir::visit::MutVisitor<'tcx> for ReborrowVisitor<'a, 'tcx, 
 
     // TODO: is it always true that the operand is not referred again in rvalue
     fn visit_operand(&mut self, operand: &mut mir::Operand<'tcx>, location: mir::Location) {
-        let Some(p) = operand.place() else {
-            self.super_operand(operand, location);
-            return;
-        };
-
-        let mir_ty::TyKind::Ref(_, inner_ty, m) =
-            p.ty(&self.analyzer.local_decls, self.tcx).ty.kind()
-        else {
-            self.super_operand(operand, location);
-            return;
-        };
-
-        if m.is_mut() && !is_moved_out_of_sequence(operand) {
-            let new_local = self.insert_reborrow(self.tcx.mk_place_deref(p), *inner_ty);
+        if let Some((referent, inner_ty)) =
+            reborrowed_referent(self.tcx, &self.analyzer.local_decls, operand)
+        {
+            let new_local = self.insert_reborrow(referent, inner_ty);
             *operand = mir::Operand::Move(new_local.into());
         }
 
         self.super_operand(operand, location);
     }
+}
+
+/// The referent of `operand`, with its type, when `operand` is a `&mut` that is read as a reborrow.
+pub fn reborrowed_referent<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    local_decls: &IndexVec<Local, mir::LocalDecl<'tcx>>,
+    operand: &mir::Operand<'tcx>,
+) -> Option<(mir::Place<'tcx>, mir_ty::Ty<'tcx>)> {
+    let place = operand.place()?;
+    let mir_ty::TyKind::Ref(_, inner_ty, mir_ty::Mutability::Mut) =
+        place.ty(local_decls, tcx).ty.kind()
+    else {
+        return None;
+    };
+    (!is_moved_out_of_sequence(operand)).then(|| (tcx.mk_place_deref(place), *inner_ty))
 }
 
 /// Whether `operand` moves a value out of a slice or an array by a slice pattern

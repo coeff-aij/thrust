@@ -141,6 +141,23 @@ pub fn method_post_forall_pred(
     )
 }
 
+/// Creusot's `resolve` of a value of the closure type parameter `did`, see
+/// [`TypeBuilder::closure_resolve_pred`].
+pub fn closure_resolve_forall_pred(
+    tcx: mir_ty::TyCtxt<'_>,
+    did: DefId,
+    type_arguments: String,
+    type_parameters: Vec<Sort>,
+    params: Vec<Sort>,
+) -> ForallPred {
+    ForallPred::new(
+        stable_def_id_symbol(tcx, did, "q_resolve"),
+        type_arguments,
+        type_parameters,
+        params,
+    )
+}
+
 pub fn closure_hist_inv_forall_pred(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,

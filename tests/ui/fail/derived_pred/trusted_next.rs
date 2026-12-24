@@ -3,12 +3,12 @@
 
 // Rejected, not Unsat. `next` is trusted: its contract, which mentions `produces`, is not checked
 // against its body, so the inferred relation need not hold of what `next` yields.
+use thrust_macros::predicate;
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
     #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
@@ -25,7 +25,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iter for Range {
     type Item = isize;
 

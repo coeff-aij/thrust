@@ -9,10 +9,9 @@ fn inc(x: i64) -> i64 {
 
 fn main() {
     let g: fn(i64) -> i64 = inc;
-    let c = thrust_macros::closure!(
-        ensures(result == v + 1),
-        move |v: i64| -> i64 { g(v) },
-    );
+    let c =
+        #[thrust_macros::ensures(result == v + 1)]
+        move |v: i64| -> i64 { g(v) };
     let r = Some(1i64).map(c);
     assert!(r == Some(2));
 }

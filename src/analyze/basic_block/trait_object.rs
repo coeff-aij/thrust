@@ -271,9 +271,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return;
         };
         let resolved = instance.def_id();
-        if analyze::is_ignored_crate_fn(self.tcx, resolved) {
-            analyze::fatal_ignored_call(self.tcx, resolved, instance.args);
-        }
         if has_invariant {
             self.check_invariant_kept(def_id, args, resolved, instance.args, dyn_ty);
         }

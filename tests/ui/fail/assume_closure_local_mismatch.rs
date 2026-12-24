@@ -1,5 +1,6 @@
 //@compile-flags: -C debug-assertions=off
 // A written type with a `_` must have the shape of the local's type; `w` is not a pair.
+use thrust_macros::assume;
 use thrust_models::{Model, model::Closure};
 pub struct Wrap<F> {
     n: i64,
@@ -12,7 +13,7 @@ impl<F> Model for Wrap<F> {
 
 fn run(n: i64) -> i64 {
     let w = Wrap { n, f: |x: i64| x };
-    thrust_macros::assume!(|w: (i64, _)| true); //~ ERROR: in the type of `w`: the written type does not have the shape of `Wrap<
+    assume!(|w: (i64, _)| true); //~ ERROR: in the type of `w`: the written type does not have the shape of `Wrap<
     w.n
 }
 

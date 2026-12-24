@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Deref;
 use thrust_models::forall;
@@ -22,14 +23,14 @@ impl Deref for Wrapper {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(*result == (*w).0)]
+#[requires(true)]
+#[ensures(*result == (*w).0)]
 fn _extern_spec_wrapper_deref(w: &Wrapper) -> &u64 {
     <Wrapper as Deref>::deref(w)
 }
 
-#[thrust_macros::requires(forall(|r: &u64| thrust_macros::post!(<F as Deref>::deref(&x), r) ==> *r > 0))]
-#[thrust_macros::ensures(result > 0)]
+#[requires(forall(|r: &u64| thrust_macros::post!(<F as Deref>::deref(&x), r) ==> *r > 0))]
+#[ensures(result > 0)]
 fn read<F: Deref<Target = u64> + Copy>(x: F) -> u64 {
     *x
 }

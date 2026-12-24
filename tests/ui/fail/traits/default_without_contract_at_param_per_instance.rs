@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_PER_INSTANCE_GENERICS=1
+use thrust_macros::ensures;
 use thrust_models::Model;
 // `fail/traits/default_without_contract_at_param.rs` with each generic body analyzed at its
 // instances: the call at `Sq` takes `Sq`'s override, not the default's type.
@@ -22,7 +23,7 @@ impl Shape for Sq {
     }
 }
 
-#[thrust_macros::ensures(result >= 3)]
+#[ensures(result >= 3)]
 fn f<T: Shape>(s: &T) -> u32 {
     s.sides()
 }

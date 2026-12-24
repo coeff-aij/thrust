@@ -4,6 +4,7 @@
 
 // An extern spec of a derived `Default::default` is checked against the derived body, which
 // builds each `Option` field by `Option`'s `default`, `None`.
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(Clone, Copy, PartialEq, Default)]
 struct Repr {
@@ -16,8 +17,8 @@ impl Model for Repr {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result.align == None && result.pack == None)]
+#[requires(true)]
+#[ensures(result.align == None && result.pack == None)]
 fn _extern_spec_repr_default() -> Repr {
     <Repr as Default>::default()
 }

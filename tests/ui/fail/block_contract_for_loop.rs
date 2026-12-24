@@ -6,36 +6,31 @@
 // function around it, with the structural invariant where the iterator implements
 // `IteratorSpec`; `no_structural_invariant!()` opts a loop of the body out.
 
-#[thrust_macros::context]
+use thrust_macros::context;
+#[context]
 fn with_facts() -> i64 {
     let mut c = 0i64;
-    thrust_macros::block_contract!(
-        |mut c: i64| -> ()
-        requires(c == 0),
-        ensures(c == 3),
-        {
-            for _i in 0..3i64 {
-                c += 1;
-            }
+    #[thrust_macros::requires(c == 0)]
+    #[thrust_macros::ensures(c == 3)]
+    thrust_macros::block_contract!(|mut c: i64| -> () {
+        for _i in 0..3i64 {
+            c += 1;
         }
-    );
+    });
     c
 }
 
-#[thrust_macros::context]
+#[context]
 fn without_facts() -> i64 {
     let mut c = 0i64;
-    thrust_macros::block_contract!(
-        |mut c: i64| -> ()
-        requires(c == 0),
-        ensures(c == 3),
-        {
-            for _i in 0..2i64 {
-                thrust_macros::no_structural_invariant!();
-                c += 1;
-            }
+    #[thrust_macros::requires(c == 0)]
+    #[thrust_macros::ensures(c == 3)]
+    thrust_macros::block_contract!(|mut c: i64| -> () {
+        for _i in 0..2i64 {
+            thrust_macros::no_structural_invariant!();
+            c += 1;
         }
-    );
+    });
     c
 }
 

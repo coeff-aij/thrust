@@ -11,30 +11,26 @@ use crate::pretty::PrettyDisplayExt as _;
 
 pub mod answer;
 mod cache;
-mod candidate_atoms;
 mod clause_builder;
-mod components;
-mod cones;
 pub mod debug;
-mod dedup;
-mod flatten;
 pub(crate) mod format_context;
 mod hoice;
-mod prune;
+pub mod passes;
 pub mod sexp;
 mod smtlib2;
 mod solver;
-mod standalone;
-mod unbox;
+mod visit;
 
-pub use candidate_atoms::{conjuncts, instances, CandidateAtoms, CandidateAtomsMode, HeadTerms};
-pub use clause_builder::{ClauseBuilder, Var};
-pub use cones::{goals_by_conjunct, split_conjuncts_in_body, split_goals, NotHorn};
+pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilder, Var};
 pub use debug::DebugInfo;
-pub use dedup::dedup_pred_args;
-pub use flatten::flatten_recursive_pred_args;
-pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
-pub use unbox::{unbox, unbox_formula, unbox_sort};
+pub use passes::{unbox_formula, unbox_sort};
+pub use solver::{
+    verdict, Answer, Capabilities, CheckSatError, Config, GoalSearch, Refused, Requests,
+};
+pub(crate) use visit::{
+    map_formula_terms, walk_atom, walk_atom_ref, walk_clause, walk_formula_ref, walk_term,
+    walk_term_ref, Visit, VisitMut,
+};
 
 /// A name of a datatype, or of a constructor or a selector of one.
 ///
@@ -152,10 +148,6 @@ impl DatatypeSort {
         DatatypeSort { symbol, args }
     }
 
-    pub fn symbol(&self) -> &DatatypeSymbol {
-        &self.symbol
-    }
-
     pub fn args(&self) -> &[Sort] {
         &self.args
     }
@@ -229,7 +221,6 @@ pub enum Sort {
     BitVec { width: u32 },
     Bool,
     String,
-    Param(usize),
     Box(Box<Sort>),
     Mut(Box<Sort>),
     Tuple(Vec<Sort>),
@@ -257,7 +248,6 @@ where
             Sort::BitVec { width } => allocator.text(format!("bv{width}")),
             Sort::Bool => allocator.text("bool"),
             Sort::String => allocator.text("string"),
-            Sort::Param(i) => allocator.text("T").append(allocator.as_string(i)),
             Sort::Box(s) => allocator
                 .text("box")
                 .append(allocator.line())
@@ -330,7 +320,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => Vec::new(),
             Sort::Box(s) | Sort::Mut(s) | Sort::Seq(s) => vec![&**s],
             Sort::Tuple(ss) => ss.iter().collect(),
@@ -347,7 +336,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => Vec::new(),
             Sort::Box(s) | Sort::Mut(s) | Sort::Seq(s) => vec![&mut **s],
             Sort::Tuple(ss) => ss.iter_mut().collect(),
@@ -364,7 +352,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => self,
             Sort::Box(s) => Sort::Box(Box::new(f(*s))),
             Sort::Mut(s) => Sort::Mut(Box::new(f(*s))),
@@ -390,7 +377,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Box(_)
             | Sort::Mut(_)
             | Sort::Seq(_)
@@ -447,10 +433,6 @@ impl Sort {
 
     pub fn bool() -> Self {
         Sort::Bool
-    }
-
-    pub fn param(i: usize) -> Self {
-        Sort::Param(i)
     }
 
     pub fn box_(sort: Sort) -> Self {
@@ -511,7 +493,6 @@ impl Sort {
         F: Fn(crate::chc::ForallSortIdx) -> Option<usize>,
     {
         match self {
-            Sort::Param(i) => *self = args[*i].clone(),
             Sort::Forall(idx) => {
                 if let Some(local_idx) = forall_sort_resolver(*idx) {
                     *self = args[local_idx].clone();
@@ -979,19 +960,30 @@ fn payload_equality<V: Clone>(
 /// The user-defined predicates and functions a rewrite replaces, by the symbol replacing each.
 pub type UserDefinedRenaming = HashMap<UserDefinedPred, UserDefinedPred>;
 
-impl<V> Term<V> {
-    /// Replaces the user-defined functions `renaming` maps, in this term and its subterms.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Term::UserDefinedFn(symbol, _, _) = self {
-            if let Some(to) = renaming.get(symbol) {
+/// Replaces the user-defined predicates and functions a renaming maps.
+struct RenameUserDefined<'a>(&'a UserDefinedRenaming);
+
+impl<V> VisitMut<V> for RenameUserDefined<'_> {
+    fn visit_atom(&mut self, atom: &mut Atom<V>) {
+        if let Pred::UserDefined(symbol) = &mut atom.pred {
+            if let Some(to) = self.0.get(symbol) {
                 *symbol = to.clone();
             }
         }
-        for t in self.subterms_mut() {
-            t.rename_user_defined(renaming);
-        }
+        walk_atom(self, atom);
     }
 
+    fn visit_term(&mut self, term: &mut Term<V>) {
+        if let Term::UserDefinedFn(symbol, _, _) = term {
+            if let Some(to) = self.0.get(symbol) {
+                *symbol = to.clone();
+            }
+        }
+        walk_term(self, term);
+    }
+}
+
+impl<V> Term<V> {
     fn pretty_atom<'b, 'a, D>(
         &'b self,
         allocator: &'a D,
@@ -1188,6 +1180,42 @@ impl<V> Term<V> {
         }
     }
 
+    /// The sorts this term states itself, not those of its subterms, nor
+    /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
+    pub fn sorts(&self) -> Vec<&Sort> {
+        match self {
+            Term::ArrayEmpty(s1, s2) => vec![s1, s2],
+            Term::SeqEmpty(s)
+            | Term::UserDefinedFn(_, s, _)
+            | Term::UserQuantifiedVar(s, _)
+            | Term::ArrayLambda(_, s, _) => vec![s],
+            Term::DatatypeCtor(sort, _, _) => sort.args().iter().collect(),
+            Term::DatatypeSelector(sel, _) => {
+                let Selector { sort, field, .. } = &**sel;
+                let mut sorts: Vec<&Sort> = sort.args().iter().collect();
+                sorts.push(field);
+                sorts
+            }
+            Term::Null
+            | Term::ForallDefault(_)
+            | Term::Var(_)
+            | Term::Bool(_)
+            | Term::Int(_)
+            | Term::String(_)
+            | Term::Box(_)
+            | Term::Mut(..)
+            | Term::BoxCurrent(_)
+            | Term::MutCurrent(_)
+            | Term::MutFinal(_)
+            | Term::App(..)
+            | Term::Tuple(_)
+            | Term::TupleProj(..)
+            | Term::DatatypeDiscr(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. } => Vec::new(),
+        }
+    }
+
     /// The sorts this term states itself, to modify in place: not those of its subterms, nor
     /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
     pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
@@ -1276,33 +1304,39 @@ impl<V> Term<V> {
 
     /// This term and all its subterms, each before its own subterms.
     fn preorder(&self) -> Vec<&Term<V>> {
-        let mut terms = vec![self];
-        for t in self.subterms() {
-            terms.extend(t.preorder());
-        }
-        terms
+        self.collect_in_preorder(Some)
+    }
+
+    /// What `pick` selects of this term and of each of its subterms, in preorder.
+    fn collect_in_preorder<'a, T>(&'a self, pick: fn(&'a Term<V>) -> Option<&'a T>) -> Vec<&'a T> {
+        let mut collect = CollectTerms {
+            pick,
+            found: Vec::new(),
+        };
+        collect.visit_term(self);
+        collect.found
     }
 
     /// The forall functions applied anywhere in this term.
     pub fn forall_fns(&self) -> Vec<&ForallPred> {
-        self.preorder()
-            .into_iter()
-            .filter_map(|t| match t {
-                Term::ForallFn(pred, _) => Some(pred),
-                _ => None,
-            })
-            .collect()
+        self.collect_in_preorder(|t| {
+            if let Term::ForallFn(pred, _) = t {
+                Some(pred)
+            } else {
+                None
+            }
+        })
     }
 
     /// The user-defined functions called anywhere in this term.
     fn user_defined_fns(&self) -> Vec<&UserDefinedPred> {
-        self.preorder()
-            .into_iter()
-            .filter_map(|t| match t {
-                Term::UserDefinedFn(symbol, _, _) => Some(symbol),
-                _ => None,
-            })
-            .collect()
+        self.collect_in_preorder(|t| {
+            if let Term::UserDefinedFn(symbol, _, _) = t {
+                Some(symbol)
+            } else {
+                None
+            }
+        })
     }
 
     /// The calls to user-defined functions in this term outside `lambda`s, each with the `ite`
@@ -1389,16 +1423,29 @@ impl<V> Term<V> {
         Term::Var(v)
     }
 
+    /// The variable this term is.
+    pub fn as_var(&self) -> Option<&V> {
+        match self {
+            Term::Var(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The variable this term is, or the one it is the current value of (`*x`).
+    pub fn as_var_or_deref_var(&self) -> Option<&V> {
+        match self {
+            Term::BoxCurrent(t) => t.as_var(),
+            Term::Var(v) => Some(v),
+            _ => None,
+        }
+    }
+
     pub fn int(n: impl Into<BigInt>) -> Self {
         Term::Int(n.into())
     }
 
     pub fn bool(b: bool) -> Self {
         Term::Bool(b)
-    }
-
-    pub fn string(s: String) -> Self {
-        Term::String(s)
     }
 
     /// Some canonical value of the given sort. The exact value is unspecified;
@@ -1420,8 +1467,8 @@ impl<V> Term<V> {
             Sort::Tuple(ts) => Term::Tuple(ts.iter().map(Self::default_for).collect()),
             Sort::Array(i, e) => Term::ArrayEmpty((**i).clone(), (**e).clone()),
             Sort::Seq(elem) => Term::SeqEmpty((**elem).clone()),
-            // TODO: defaults for Datatype and Param.
-            Sort::Datatype(_) | Sort::Param(_) => {
+            // TODO: defaults for Datatype.
+            Sort::Datatype(_) => {
                 unimplemented!("no default value for sort {sort:?}")
             }
         }
@@ -1433,10 +1480,6 @@ impl<V> Term<V> {
 
     pub fn mut_(t1: Term<V>, t2: Term<V>) -> Self {
         Term::Mut(Box::new(t1), Box::new(t2))
-    }
-
-    pub fn array_empty(index: Sort, elem: Sort) -> Self {
-        Term::ArrayEmpty(index, elem)
     }
 
     pub fn seq_empty(elem: Sort) -> Self {
@@ -1990,10 +2033,6 @@ impl UserDefinedPred {
         }
     }
 
-    pub fn instance(&self) -> &[Sort] {
-        &self.instance
-    }
-
     /// The symbol of a defined copy ([`System::reveal_in`]) for the revealed set `tag` names:
     /// `<symbol>_def_<tag>`, shown as `<name> (revealed)` so that a report tells it from the
     /// universal symbol.
@@ -2243,6 +2282,24 @@ impl TryFrom<Pred> for ForallPred {
     }
 }
 
+/// The polarity of a position in a clause, read as `body ⇒ head`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Position {
+    /// A body position: a solution of the clause stays one when the variable is lowered.
+    Body,
+    /// A head position: a solution of the clause stays one when the variable is raised.
+    Head,
+}
+
+impl Position {
+    pub(crate) fn flip(self) -> Self {
+        match self {
+            Position::Body => Position::Head,
+            Position::Head => Position::Body,
+        }
+    }
+}
+
 /// An atom is a predicate applied to a list of terms.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Atom<V = TermVarIdx> {
@@ -2298,27 +2355,22 @@ where
 }
 
 impl<V> Atom<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Pred::UserDefined(symbol) = &mut self.pred {
-            if let Some(to) = renaming.get(symbol) {
-                *symbol = to.clone();
-            }
-        }
-        if let Some(guard) = &mut self.guard {
-            guard.rename_user_defined(renaming);
-        }
-        self.args
-            .iter_mut()
-            .for_each(|t| t.rename_user_defined(renaming));
-    }
-
     pub fn new(pred: Pred, args: Vec<Term<V>>) -> Self {
         Atom {
             guard: None,
             pred,
             args,
         }
+    }
+
+    /// The guard of this atom, `guard ⇒ pred(args)`, with its polarity when the atom is at
+    /// `position`: a premise, so the flipped one. For the walks that follow polarity into
+    /// guards.
+    pub(crate) fn guard_with_polarity(
+        &self,
+        position: Position,
+    ) -> Option<(&Formula<V>, Position)> {
+        self.guard.as_deref().map(|guard| (guard, position.flip()))
     }
 
     pub fn with_guard(guard: Formula<V>, pred: Pred, args: Vec<Term<V>>) -> Self {
@@ -2516,16 +2568,6 @@ where
 }
 
 impl<V> Formula<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        if let Formula::Atom(atom) = self {
-            atom.rename_user_defined(renaming);
-        }
-        for f in self.subformulas_mut() {
-            f.rename_user_defined(renaming);
-        }
-    }
-
     /// The immediate subformulas of this formula, in order. An atom has none, though its guard
     /// is a formula.
     pub fn subformulas(&self) -> Vec<&Formula<V>> {
@@ -2537,6 +2579,45 @@ impl<V> Formula<V> {
         }
     }
 
+    /// The immediate subformulas of this formula, in order, each with its polarity when this
+    /// formula is at `position`: the operand of `¬` and the premise of `⇒` flip, the other
+    /// subformulas keep it. The one statement of the polarity rule for the walks that only need
+    /// each subformula's position (after Why3's `t_map_sign`); a walk that reads each connective
+    /// differently at each polarity, as `Definitions::formula_heads` in `cones` does, matches
+    /// on its own.
+    pub(crate) fn subformulas_with_polarity(
+        &self,
+        position: Position,
+    ) -> Vec<(&Formula<V>, Position)> {
+        match self {
+            Formula::Atom(_) => Vec::new(),
+            Formula::Not(f) => vec![(&**f, position.flip())],
+            Formula::And(fs) | Formula::Or(fs) => fs.iter().map(|f| (f, position)).collect(),
+            Formula::Implies(lhs, rhs) => vec![(&**lhs, position.flip()), (&**rhs, position)],
+            Formula::Exists(_, f) | Formula::Forall(_, f) => vec![(&**f, position)],
+        }
+    }
+
+    /// The atoms of this formula in order, each with its polarity when this formula is at
+    /// `position` (see [`Self::subformulas_with_polarity`]), for the walks that collect the
+    /// predicates a clause applies in head or body positions. The guards of the atoms are not
+    /// entered; [`Atom::guard_with_polarity`] gives theirs.
+    pub(crate) fn atoms_with_polarity(&self, position: Position) -> Vec<(&Atom<V>, Position)> {
+        match self {
+            Formula::Atom(atom) => vec![(atom, position)],
+            Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..)
+            | Formula::Exists(..)
+            | Formula::Forall(..) => self
+                .subformulas_with_polarity(position)
+                .into_iter()
+                .flat_map(|(f, position)| f.atoms_with_polarity(position))
+                .collect(),
+        }
+    }
+
     /// The immediate subformulas of this formula, in order, to modify in place.
     pub fn subformulas_mut(&mut self) -> Vec<&mut Formula<V>> {
         match self {
@@ -2544,6 +2625,20 @@ impl<V> Formula<V> {
             Formula::Not(f) | Formula::Exists(_, f) | Formula::Forall(_, f) => vec![&mut **f],
             Formula::And(fs) | Formula::Or(fs) => fs.iter_mut().collect(),
             Formula::Implies(lhs, rhs) => vec![&mut **lhs, &mut **rhs],
+        }
+    }
+
+    /// The sorts of the variables this formula binds.
+    pub fn sorts(&self) -> Vec<&Sort> {
+        match self {
+            Formula::Exists(vars, _) | Formula::Forall(vars, _) => {
+                vars.iter().map(|(_, sort)| sort).collect()
+            }
+            Formula::Atom(_)
+            | Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..) => Vec::new(),
         }
     }
 
@@ -2733,7 +2828,7 @@ impl<V> Formula<V> {
     where
         V: Clone,
     {
-        candidate_atoms::map_formula_terms(self, &mut |t| match t {
+        map_formula_terms(self, &mut |t| match t {
             Term::UserQuantifiedVar(_, var) if terms.contains_key(&var) => terms[&var].clone(),
             t => t,
         })
@@ -2872,6 +2967,15 @@ impl<V> Formula<V> {
     }
 }
 
+/// The top-level conjuncts of `formula`.
+pub fn conjuncts<V: Clone>(formula: &Formula<V>) -> Vec<Formula<V>> {
+    match formula {
+        Formula::And(fs) => fs.iter().flat_map(conjuncts).collect(),
+        f if f.is_top() => Vec::new(),
+        f => vec![f.clone()],
+    }
+}
+
 /// The body part of a clause, consisting of atoms and a formula.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Body<V = TermVarIdx> {
@@ -2917,14 +3021,6 @@ impl<V> From<Formula<V>> for Body<V> {
 }
 
 impl<V> Body<V> {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        self.atoms
-            .iter_mut()
-            .for_each(|a| a.rename_user_defined(renaming));
-        self.formula.rename_user_defined(renaming);
-    }
-
     pub fn new(atoms: Vec<Atom<V>>, formula: Formula<V>) -> Self {
         Body { atoms, formula }
     }
@@ -3100,12 +3196,6 @@ where
 }
 
 impl Clause {
-    /// Replaces the user-defined predicates and functions `renaming` maps.
-    pub fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
-        self.head.rename_user_defined(renaming);
-        self.body.rename_user_defined(renaming);
-    }
-
     pub fn is_nop(&self) -> bool {
         self.head.is_top() || self.body.is_bottom()
     }
@@ -3194,8 +3284,10 @@ impl UserDefinedPredBody {
     /// is left as written.
     fn rename_user_defined(&mut self, renaming: &UserDefinedRenaming) {
         match self {
-            UserDefinedPredBody::Formula(formula) => formula.rename_user_defined(renaming),
-            UserDefinedPredBody::Term(_, term) => term.rename_user_defined(renaming),
+            UserDefinedPredBody::Formula(formula) => {
+                RenameUserDefined(renaming).visit_formula(formula)
+            }
+            UserDefinedPredBody::Term(_, term) => RenameUserDefined(renaming).visit_term(term),
             UserDefinedPredBody::Raw(_) | UserDefinedPredBody::Derived => {}
         }
     }
@@ -3224,53 +3316,63 @@ pub struct UserDefinedPredDef {
     pub result_facts: Option<Formula<TermVarIdx>>,
 }
 
+/// What `pick` selects of each term a walk enters, in the order it enters them.
+struct CollectTerms<'a, V, T> {
+    pick: fn(&'a Term<V>) -> Option<&'a T>,
+    found: Vec<&'a T>,
+}
+
+impl<'a, V, T> Visit<'a, V> for CollectTerms<'a, V, T> {
+    fn visit_term(&mut self, term: &'a Term<V>) {
+        self.found.extend((self.pick)(term));
+        walk_term_ref(self, term);
+    }
+}
+
+/// Every atom a walk enters, an atom before the atoms of its guard.
+struct CollectAtoms<'a, V> {
+    found: Vec<&'a Atom<V>>,
+}
+
+impl<'a, V> Visit<'a, V> for CollectAtoms<'a, V> {
+    fn visit_atom(&mut self, atom: &'a Atom<V>) {
+        self.found.push(atom);
+        walk_atom_ref(self, atom);
+    }
+}
+
 /// The forall predicates and functions `atoms` apply, as predicates or in their arguments, and in
 /// their guards, as `user_defined_in` reads them.
 fn forall_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<&'a ForallPred> {
-    atoms
+    atoms_with_guards(atoms)
+        .into_iter()
         .flat_map(|atom| {
             let pred = match &atom.pred {
                 Pred::ForallPred(pred) => Some(pred),
                 _ => None,
             };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| forall_in(guard.iter_atoms()));
             pred.into_iter()
                 .chain(atom.args.iter().flat_map(Term::forall_fns))
-                .chain(in_guard)
-                .collect::<Vec<_>>()
         })
         .collect()
 }
 
 /// `atoms` and the atoms of their guards, recursively.
 fn atoms_with_guards<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<&'a Atom<V>> {
-    atoms
-        .flat_map(|atom| {
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| atoms_with_guards(guard.iter_atoms()));
-            std::iter::once(atom).chain(in_guard).collect::<Vec<_>>()
-        })
-        .collect()
+    let mut collect = CollectAtoms { found: Vec::new() };
+    for atom in atoms {
+        collect.visit_atom(atom);
+    }
+    collect.found
 }
 
 /// The unknowns `atoms` apply, in their guards too.
 fn pred_vars_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<PredVarId> {
-    atoms
-        .flat_map(|atom| {
-            let applied = match atom.pred {
-                Pred::Var(p) => Some(p),
-                _ => None,
-            };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| pred_vars_in(guard.iter_atoms()));
-            applied.into_iter().chain(in_guard).collect::<Vec<_>>()
+    atoms_with_guards(atoms)
+        .into_iter()
+        .filter_map(|atom| match atom.pred {
+            Pred::Var(p) => Some(p),
+            _ => None,
         })
         .collect()
 }
@@ -3279,20 +3381,15 @@ fn pred_vars_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<Pred
 fn user_defined_in<'a, V: 'a>(
     atoms: impl Iterator<Item = &'a Atom<V>>,
 ) -> Vec<&'a UserDefinedPred> {
-    atoms
+    atoms_with_guards(atoms)
+        .into_iter()
         .flat_map(|atom| {
             let pred = match &atom.pred {
                 Pred::UserDefined(pred) => Some(pred),
                 _ => None,
             };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| user_defined_in(guard.iter_atoms()));
             pred.into_iter()
                 .chain(atom.args.iter().flat_map(Term::user_defined_fns))
-                .chain(in_guard)
-                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -3383,6 +3480,13 @@ impl PredVarReach {
     }
 }
 
+/// The candidate atoms declared for one predicate variable, over its arguments by position.
+#[derive(Debug, Clone)]
+pub struct CandidateAtoms {
+    pub pred: PredVarId,
+    pub atoms: Vec<Formula>,
+}
+
 /// A CHC system.
 #[derive(Debug, Clone, Default)]
 pub struct System {
@@ -3417,7 +3521,7 @@ pub struct System {
     user_quantified_var_count: usize,
     /// Predicate variables pushed together with every clause that defines them, independently of
     /// any analysis of a body at an instance: a reachability check for unknowns
-    /// ([`System::pred_var_reach_of`]) does not count them. The `hist_inv!` relation of an
+    /// ([`System::pred_var_reach_of_except`]) does not count them. The `hist_inv!` relation of an
     /// `FnMut` closure's by-value captures at the closure's own parameters is one: its laws come
     /// with it and each call's step from the closure's own body checked there.
     self_defined_pred_vars: HashSet<PredVarId>,
@@ -3517,7 +3621,7 @@ impl System {
             .extend(copies.iter().map(|c| c.symbol.clone()));
         self.user_defined_pred_defs.extend(copies);
         for &id in ids {
-            self.clauses[id].rename_user_defined(&renaming);
+            walk_clause(&mut RenameUserDefined(&renaming), &mut self.clauses[id]);
         }
     }
 
@@ -3830,16 +3934,23 @@ impl System {
     }
 
     /// What the definition of `symbol`, and those of the user-defined predicates it calls, say
-    /// about predicate variables. A raw SMT-LIB2 body read off the source names none, since the
-    /// variables are numbered by the analysis.
-    pub fn pred_var_reach_of(&self, symbol: &UserDefinedPred) -> PredVarReach {
+    /// about predicate variables, those in `defined_elsewhere` and the self-defined ones not
+    /// counted. A raw SMT-LIB2 body read off the source names none, since the variables are
+    /// numbered by the analysis.
+    pub fn pred_var_reach_of_except(
+        &self,
+        symbol: &UserDefinedPred,
+        defined_elsewhere: &HashSet<PredVarId>,
+    ) -> PredVarReach {
         let mut reach = PredVarReach::default();
         self.walk_definitions(symbol, |atom| match atom {
             None => reach.undefined = true,
             Some(Atom {
                 pred: Pred::Var(id),
                 ..
-            }) if !self.is_self_defined(*id) => reach.found = true,
+            }) if !self.is_self_defined(*id) && !defined_elsewhere.contains(id) => {
+                reach.found = true
+            }
             Some(_) => {}
         });
         reach
@@ -4130,36 +4241,27 @@ impl System {
     ) -> Vec<PredVarId> {
         struct Walk<'a, 'b> {
             bodies: &'b HashMap<&'a UserDefinedPred, &'a Formula>,
-            entered: HashSet<(&'a UserDefinedPred, bool)>,
+            entered: HashSet<(&'a UserDefinedPred, Position)>,
             heads: Vec<PredVarId>,
         }
         impl<'a> Walk<'a, '_> {
-            fn atom(&mut self, atom: &'a Atom<TermVarIdx>, positive: bool) {
+            fn atom(&mut self, atom: &'a Atom<TermVarIdx>, position: Position) {
                 match &atom.pred {
-                    Pred::Var(id) if !positive => self.heads.push(*id),
+                    Pred::Var(id) if position == Position::Head => self.heads.push(*id),
                     Pred::UserDefined(pred) => {
                         let Some(body) = self.bodies.get(pred).copied() else {
                             return;
                         };
-                        if self.entered.insert((pred, positive)) {
-                            self.formula(body, positive);
+                        if self.entered.insert((pred, position)) {
+                            self.formula(body, position);
                         }
                     }
                     _ => {}
                 }
             }
-            fn formula(&mut self, formula: &'a Formula, positive: bool) {
-                match formula {
-                    Formula::Atom(atom) => self.atom(atom, positive),
-                    Formula::Not(f) => self.formula(f, !positive),
-                    Formula::And(fs) | Formula::Or(fs) => {
-                        fs.iter().for_each(|f| self.formula(f, positive))
-                    }
-                    Formula::Implies(lhs, rhs) => {
-                        self.formula(lhs, !positive);
-                        self.formula(rhs, positive);
-                    }
-                    Formula::Exists(_, f) | Formula::Forall(_, f) => self.formula(f, positive),
+            fn formula(&mut self, formula: &'a Formula, position: Position) {
+                for (atom, position) in formula.atoms_with_polarity(position) {
+                    self.atom(atom, position);
                 }
             }
         }
@@ -4175,8 +4277,8 @@ impl System {
             .body
             .atoms
             .iter()
-            .for_each(|atom| walk.atom(atom, true));
-        walk.formula(&clause.body.formula, true);
+            .for_each(|atom| walk.atom(atom, Position::Body));
+        walk.formula(&clause.body.formula, Position::Body);
         let mut seen = HashSet::new();
         walk.heads.retain(|id| seen.insert(*id));
         walk.heads
@@ -4191,31 +4293,16 @@ impl System {
         clause: &Clause,
         udp_deps: &HashMap<&UserDefinedPred, &HashSet<ForallPred>>,
     ) -> HashSet<ForallPred> {
-        fn walk(
-            formula: &Formula,
-            positive: bool,
-            udp_deps: &HashMap<&UserDefinedPred, &HashSet<ForallPred>>,
-            preds: &mut HashSet<ForallPred>,
-        ) {
-            match formula {
-                Formula::Atom(atom) if !positive => {
-                    preds.extend(System::atom_forall_preds(atom, udp_deps))
-                }
-                Formula::Atom(_) => {}
-                Formula::Not(f) => walk(f, !positive, udp_deps, preds),
-                Formula::And(fs) | Formula::Or(fs) => {
-                    fs.iter().for_each(|f| walk(f, positive, udp_deps, preds))
-                }
-                Formula::Implies(lhs, rhs) => {
-                    walk(lhs, !positive, udp_deps, preds);
-                    walk(rhs, positive, udp_deps, preds);
-                }
-                Formula::Exists(_, f) | Formula::Forall(_, f) => walk(f, positive, udp_deps, preds),
-            }
-        }
-        let mut preds: HashSet<ForallPred> =
-            Self::atom_forall_preds(&clause.head, udp_deps).collect();
-        walk(&clause.body.formula, true, udp_deps, &mut preds);
+        let in_body = clause
+            .body
+            .formula
+            .atoms_with_polarity(Position::Body)
+            .into_iter()
+            .filter(|(_, position)| *position == Position::Head)
+            .flat_map(|(atom, _)| Self::atom_forall_preds(atom, udp_deps));
+        let preds: HashSet<ForallPred> = Self::atom_forall_preds(&clause.head, udp_deps)
+            .chain(in_body)
+            .collect();
         self.with_law_dependencies(preds, udp_deps)
     }
 
@@ -4401,110 +4488,6 @@ impl System {
         format_context::FormatContext::from_system(self, capabilities).declared_symbols()
     }
 
-    pub fn smtlib2(&self, capabilities: Capabilities) -> smtlib2::System<'_> {
-        smtlib2::System::new(self, capabilities)
-    }
-
-    /// The query `config`'s solver is given, with the comments `config` decided on.
-    fn query(&self, config: &Config) -> smtlib2::System<'_> {
-        self.smtlib2(config.capabilities())
-            .with_comments(config.comments)
-    }
-
-    /// Solves the CHC using an external SMT solver.
-    ///
-    /// This method first performs some optimization of the CHC,
-    /// then formats it to SMT-LIB2, and finally calls the configured CHC solver.
-    /// The solver and its arguments can be configured using environment
-    /// variables
-    /// (see <https://github.com/coord-e/thrust?tab=readme-ov-file#configuration>).
-    pub fn solve(&self) -> Result<(), CheckSatError> {
-        self.solve_with(Requests::default()).result
-    }
-
-    /// Solves the system, also asking the solver for the evidence `requests` names (see
-    /// [`Config::answers`]).
-    pub fn solve_with(&self, requests: Requests) -> Answer {
-        let config = Config::from_env();
-        let system = self.clone().prepared();
-        if let Ok(file) = std::env::var("THRUST_PRETTY_OUTPUT") {
-            let mut f = std::fs::File::create(file).unwrap();
-            for (idx, c) in system.clauses.iter_enumerated() {
-                use crate::pretty::PrettyDisplayExt as _;
-                use std::io::Write as _;
-                writeln!(f, "{:?}: {}", idx, c.display()).unwrap();
-            }
-        }
-        let query = system.query(&config).to_string();
-        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query) {
-            return Answer::of(Err(err.into()));
-        }
-        self.answer(&config, query, requests)
-    }
-
-    /// Solves a part of the system (see [`System::part`]) once more for the evidence `requests`
-    /// names. Its query was saved when its verdict was taken ([`System::solve_parts`]), so this
-    /// writes no file.
-    pub fn solve_part_with(&self, config: &Config, requests: Requests) -> Answer {
-        let query = self.clone().part_query(config);
-        self.answer(config, query, requests)
-    }
-
-    /// The query `config`'s solver is given for a part ([`System::part`]) and for a refutation,
-    /// which declares only what its clauses use and numbers its names within it
-    /// ([`standalone::standalone_query`]).
-    fn part_query(self, config: &Config) -> String {
-        standalone::standalone_query(&self.prepared().query(config).to_string())
-    }
-
-    /// The answer to `query`, the system's, with the evidence `requests` names.
-    fn answer(&self, config: &Config, query: String, requests: Requests) -> Answer {
-        // A verdict alone may be that of an earlier run (`THRUST_CACHE_DIR`); the cache keeps no
-        // model or refutation.
-        let mut answer = if config.answers(requests) {
-            config.check_sat_with(&query, requests)
-        } else {
-            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query).result)
-        };
-        if requests.model {
-            answer.query = Some(query);
-        }
-        // The refutation is asked of a second run on the system with its goals marked, so that
-        // the verdict is the one the query alone gets.
-        let refuted = matches!(answer.result, Err(CheckSatError::Unsat));
-        if requests.proof && refuted && config.answers(requests) {
-            self.refute(config, &mut answer);
-        }
-        if refuted && config.asks_z3_to_refute(requests) {
-            self.refute_by_z3(&mut answer);
-        }
-        answer
-    }
-
-    /// Asks `config`'s solver for the refutation of the system, which is refuted, with its
-    /// clauses tagged and its goals marked. The query is made as a part's is
-    /// ([`System::part_query`]), so a part is refuted on the text its verdict was taken of; a
-    /// whole query left with fewer declarations is refuted whenever the whole one is.
-    fn refute(&self, config: &Config, answer: &mut Answer) {
-        let mut marked = self.clone();
-        answer.clause_tags = marked.tag_clauses();
-        answer.goal_markers = marked.mark_goals();
-        match config.refute(marked.part_query(config)) {
-            Ok(proof) => answer.proof = Some(proof),
-            Err(refused) => answer.z3_refused = Some(refused),
-        }
-    }
-
-    /// Asks `z3` for the refutation of the system, which another solver refuted (PCSat, which
-    /// gives none), when `z3` reads its query.
-    pub fn refute_by_z3(&self, answer: &mut Answer) {
-        if !self.z3_reads_same_query() {
-            return;
-        }
-        self.refute(&Config::z3_in_place_of_solver(), answer);
-        answer.proof_by_z3 = true;
-    }
-
     /// Whether the query uses what `z3` does not read: a forall sort or a sequence in a clause,
     /// an unknown's signature or a definition's.
     pub fn needs_pcsat(&self) -> bool {
@@ -4532,223 +4515,32 @@ impl System {
                 .iter()
                 .any(|def| self.opaque_preds.contains(&def.symbol))
     }
-
-    /// Solves each of `parts` on its own: the classes of clauses that share an unknown
-    /// ([`System::components`]) or the cones of the goals ([`System::goal_cones`]), `jobs` at a
-    /// time, reusing the verdicts `THRUST_CACHE_DIR` keeps. The system is satisfiable exactly when
-    /// every part is. `THRUST_OUTPUT_DIR` gets each part's query as `thrust_output_part<i>.smt2`,
-    /// numbered from 1 as the parts are named, with a `; goal: <location>` line for each of the
-    /// locations in `goals[i]`, where the goals of part `i` are in the source.
-    pub fn solve_parts(
-        &self,
-        jobs: usize,
-        parts: Vec<Vec<ClauseId>>,
-        goals: &[Vec<String>],
-    ) -> Vec<Part> {
-        let config = Config::from_env();
-        let cache = cache::Cache::from_env();
-        let solve = |i: usize| {
-            let query = self.part(&parts[i]).part_query(&config);
-            let file = format!("thrust_output_part{}.smt2", i + 1);
-            let notes: Vec<String> = goals[i]
-                .iter()
-                .map(|goal| format!("goal: {goal}"))
-                .collect();
-            if let Err(err) = config.save_query(&file, &notes, &query) {
-                return cache::Verdict {
-                    result: Err(err.into()),
-                    cached: false,
-                };
-            }
-            cache::solve(&config, cache.as_ref(), &query)
-        };
-        let verdicts = in_parallel(jobs, parts.len(), solve);
-        parts
-            .into_iter()
-            .zip(verdicts)
-            .map(|(clauses, verdict)| Part {
-                clauses,
-                result: verdict.result,
-                cached: verdict.cached,
-            })
-            .collect()
-    }
-
-    /// The system as the query states it.
-    fn prepared(mut self) -> System {
-        self.populate_user_defined_pred_dependencies();
-        let mut system = unbox(self);
-        // With `THRUST_FLAT_PRED_ARGS` set, the tuple, `Box` and `Mut` arguments of the loop
-        // heads are split into their components (see `flatten`); with `THRUST_DEDUP_PRED_ARGS`
-        // set, the loop heads' arguments inductively equal to another are removed (see `dedup`).
-        if flat_pred_args_enabled() {
-            system = flatten_recursive_pred_args(system);
-        }
-        if dedup_pred_args_enabled() {
-            system = dedup_pred_args(system);
-        }
-        system.populate_user_defined_pred_dependencies();
-        if CandidateAtomsMode::from_env() == CandidateAtomsMode::ContractsAndEntry {
-            system.add_entry_candidate_atoms();
-        }
-        system
-    }
-
-    /// Gives each clause a nullary predicate variable of its own as a premise, made true by a
-    /// fact: `t ⇐ true` and `head ⇐ t ∧ body`, which the system is satisfiable with exactly when
-    /// it is without. A refutation then shows, at each step, the clause the step applies. Returns
-    /// the tags with their clauses.
-    fn tag_clauses(&mut self) -> Vec<(PredVarId, ClauseId)> {
-        let ids: Vec<ClauseId> = self.clauses.indices().collect();
-        let mut tags = Vec::new();
-        for id in ids {
-            let tag = self.new_pred_var(PredSig::new(), DebugInfo::default());
-            self.clauses[id]
-                .body
-                .atoms
-                .push(Atom::new(tag.into(), vec![]));
-            self.clauses.push(Clause {
-                origin: debug::origin::ClauseOrigin {
-                    environment: Vec::new(),
-                    body: Vec::new(),
-                    head: debug::origin::Entry::described("tag of a clause".to_owned()),
-                },
-                vars: IndexVec::new(),
-                head: Atom::new(tag.into(), vec![]),
-                body: Body::new(Vec::new(), Formula::top()),
-                debug_info: DebugInfo::default(),
-            });
-            tags.push((tag, id));
-        }
-        tags
-    }
-
-    /// Gives each goal (a clause whose head is no predicate variable: `false`, or a formula the
-    /// clause checks) a predicate variable of its own over the goal's variables between its body
-    /// and `false`, which the system is satisfiable with exactly when it is without:
-    /// `g(x) ⇐ body ∧ ¬head` and `false ⇐ g(x)`. A refutation then derives the marker of the
-    /// goal it refutes, at the values of its variables. Returns the markers with their goals.
-    fn mark_goals(&mut self) -> Vec<(PredVarId, ClauseId)> {
-        let goals: Vec<ClauseId> = self
-            .clauses
-            .iter_enumerated()
-            .filter(|(_, clause)| {
-                !matches!(clause.head.pred, Pred::Var(_)) && !clause.head.is_top()
-            })
-            .map(|(id, _)| id)
-            .collect();
-        let mut markers = Vec::new();
-        for id in goals {
-            // The marker takes the goal's variables, so that the refutation's last fact gives the
-            // values they have where the goal fails.
-            let vars = self.clauses[id].vars.clone();
-            let args: Vec<Term> = vars.indices().map(Term::Var).collect();
-            let marker = self.new_pred_var(vars.raw.clone(), DebugInfo::default());
-            let clause = &mut self.clauses[id];
-            let marked = Atom::new(marker.into(), args.clone());
-            let head = std::mem::replace(&mut clause.head, marked);
-            if !head.is_bottom() {
-                clause.body.formula.push_conj(Formula::Atom(head).not());
-            }
-            self.clauses.push(Clause {
-                origin: debug::origin::ClauseOrigin {
-                    environment: Vec::new(),
-                    body: Vec::new(),
-                    head: debug::origin::Entry::described("marker of a goal".to_owned()),
-                },
-                vars,
-                head: Atom::bottom(),
-                body: Body::new(vec![Atom::new(marker.into(), args)], Formula::top()),
-                debug_info: DebugInfo::default(),
-            });
-            markers.push((marker, id));
-        }
-        markers
-    }
-}
-
-fn flat_pred_args_enabled() -> bool {
-    std::env::var_os("THRUST_FLAT_PRED_ARGS").is_some()
-}
-
-fn dedup_pred_args_enabled() -> bool {
-    std::env::var_os("THRUST_DEDUP_PRED_ARGS").is_some()
-}
-
-/// Whether the arguments of the loop heads' predicate variables are rewritten before the query is
-/// written (`THRUST_FLAT_PRED_ARGS`, `THRUST_DEDUP_PRED_ARGS`), so that a model of the query
-/// interprets them over other arguments than the system's.
-pub fn pred_args_rewritten() -> bool {
-    flat_pred_args_enabled() || dedup_pred_args_enabled()
-}
-
-/// `f` of `0..n`, `jobs` at a time, in that order.
-pub fn in_parallel<T: Send + Sync>(jobs: usize, n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let results: Vec<std::sync::OnceLock<T>> = (0..n).map(|_| std::sync::OnceLock::new()).collect();
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..jobs {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= n {
-                    break;
-                }
-                let _ = results[i].set(f(i));
-            });
-        }
-    });
-    results
-        .into_iter()
-        .map(|result| result.into_inner().unwrap())
-        .collect()
-}
-
-/// A part of the system solved on its own.
-#[derive(Debug)]
-pub struct Part {
-    pub clauses: Vec<ClauseId>,
-    pub result: Result<(), CheckSatError>,
-    /// Whether the verdict was that of an earlier run (`THRUST_CACHE_DIR`).
-    pub cached: bool,
 }
 
 /// Collects the forall sorts referenced via [`Term::ForallDefault`] in `term`
 /// into `used`.
 fn collect_forall_defaults(term: &Term<TermVarIdx>, used: &mut HashSet<ForallSortIdx>) {
-    match term {
-        Term::ForallDefault(idx) => {
-            used.insert(*idx);
+    ForallDefaults { used }.visit_term(term);
+}
+
+/// The walk of [`collect_forall_defaults`]: the forall sorts a term's defaults name.
+struct ForallDefaults<'u> {
+    used: &'u mut HashSet<ForallSortIdx>,
+}
+
+impl<'a> Visit<'a, TermVarIdx> for ForallDefaults<'_> {
+    fn visit_term(&mut self, term: &'a Term<TermVarIdx>) {
+        if let Term::ForallDefault(idx) = term {
+            self.used.insert(*idx);
         }
-        Term::ArrayLambda(_, s, _) => collect_forall_defaults(&Term::default_for(s), used),
         // An empty array carries no default of its own in the AST: the SMT-LIB2
         // writer synthesises `default_for(elem)` for it at print time, so ask the
-        // same function which defaults that will reference.
-        Term::ArrayEmpty(_, elem) => collect_forall_defaults(&Term::default_for(elem), used),
-        Term::Null
-        | Term::Var(_)
-        | Term::Bool(_)
-        | Term::Int(_)
-        | Term::String(_)
-        | Term::Box(_)
-        | Term::Mut(..)
-        | Term::BoxCurrent(_)
-        | Term::MutCurrent(_)
-        | Term::MutFinal(_)
-        | Term::App(..)
-        | Term::SeqEmpty(_)
-        | Term::Tuple(_)
-        | Term::TupleProj(..)
-        | Term::DatatypeCtor(..)
-        | Term::DatatypeDiscr(..)
-        | Term::DatatypeSelector(..)
-        | Term::UserDefinedFn(..)
-        | Term::ForallFn(..)
-        | Term::IntToBitVec { .. }
-        | Term::UserQuantifiedVar(..) => {}
-    }
-    for t in term.subterms() {
-        collect_forall_defaults(t, used);
+        // same function which defaults that will reference. A lambda does the same
+        // for the sort it states.
+        if let Term::ArrayLambda(_, s, _) | Term::ArrayEmpty(_, s) = term {
+            collect_forall_defaults(&Term::default_for(s), self.used);
+        }
+        walk_term_ref(self, term);
     }
 }
 
@@ -4794,10 +4586,45 @@ mod tests {
             })
             .unwrap();
 
-        let smt = system.part(&[id]).smtlib2(PCSAT).to_string();
+        let options = passes::Options::default();
+        let smt = passes::pruned_query(&system.part(&[id], &options), PCSAT, &options).to_string();
         let defined = smt.find("(define-fun inv ").expect("the part defines inv");
         let declared = smt.find("(declare-forall-fun f ").expect("f is opaque");
         assert!(defined < declared, "{smt}");
+    }
+
+    #[test]
+    fn names_the_unknowns_by_their_declarations_in_the_query() {
+        let mut system = System::default();
+        let not_in_query = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
+        let p = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
+        let applied = || Atom::new(Pred::Var(p), vec![Term::var(0usize.into())]);
+        for (head, body) in [(applied(), Body::top()), (Atom::bottom(), applied().into())] {
+            system.push_clause(Clause {
+                origin: test_origin(0usize.into(), &Sort::int()),
+                vars: [Sort::int()].into_iter().collect(),
+                head,
+                body,
+                debug_info: DebugInfo::default(),
+            });
+        }
+
+        let printed = passes::pruned_query(&system, PCSAT, &passes::Options::default());
+        let smt = printed.to_string();
+        assert!(smt.contains("(declare-dep-exists-fun p0 () (Int) Bool)"));
+        assert!(smt.contains("(p0 v0)"));
+        assert!(!smt.contains("p1"));
+        let answer = sexp::Sexp::List(vec![sexp::Sexp::Atom("p0".into())]);
+        assert_eq!(
+            printed.unknown_names().in_system_names(&answer),
+            sexp::Sexp::List(vec![sexp::Sexp::Atom(p.to_string())])
+        );
+        assert_eq!(
+            printed
+                .unknown_names()
+                .in_debug_text(&format!("{p} x, {not_in_query}(y), xp1")),
+            "p0 x, p0@crate(y), xp1"
+        );
     }
 
     #[test]
@@ -4817,7 +4644,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             smt.matches("(declare-forall-fun default_a0 () a0)").count(),
             1
@@ -4843,7 +4670,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             smt.matches("(declare-forall-fun default_a0 () a0)").count(),
             1
@@ -4856,48 +4683,9 @@ mod tests {
         system.new_forall_sort(DebugInfo::default());
         system.new_forall_sort(DebugInfo::default());
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-fun default_").count(), 0);
         assert_eq!(smt.matches("(declare-forall-sort").count(), 0);
-    }
-
-    /// Of `p(x) ⇐ x = 0`, `r(x) ⇐ p(x)`, `p(x) ⇒ x = 0` and `q(x) ⇒ x = 0`, only the
-    /// definition of `p` and its goal are emitted: `q` has no defining clause, and nothing reads
-    /// `r`.
-    #[test]
-    fn leaves_out_underivable_and_unused_clauses() {
-        let mut system = System::default();
-        let p = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
-        let q = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
-        let r = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
-        let x = || vec![Term::var(0usize.into())];
-        let is_zero = Atom::new(
-            Pred::Known(KnownPred::EQUAL),
-            vec![Term::var(0usize.into()), Term::int(0)],
-        );
-        let clauses = [
-            (Atom::new(Pred::Var(p), x()), Body::from(is_zero.clone())),
-            (
-                Atom::new(Pred::Var(r), x()),
-                Atom::new(Pred::Var(p), x()).into(),
-            ),
-            (is_zero.clone(), Atom::new(Pred::Var(p), x()).into()),
-            (is_zero, Atom::new(Pred::Var(q), x()).into()),
-        ];
-        for (head, body) in clauses {
-            system.push_clause(Clause {
-                origin: test_origin(0usize.into(), &Sort::int()),
-                vars: [Sort::int()].into_iter().collect(),
-                head,
-                body,
-                debug_info: DebugInfo::default(),
-            });
-        }
-
-        let smt = system.smtlib2(PCSAT).to_string();
-        assert_eq!(smt.matches("(assert ").count(), 2);
-        assert_eq!(smt.matches("(declare-dep-exists-fun p0 ").count(), 1);
-        assert!(!smt.contains("p1") && !smt.contains("p2"));
     }
 
     #[test]
@@ -4923,7 +4711,7 @@ mod tests {
             debug_info: DebugInfo::default(),
         });
 
-        let pcsat = system.smtlib2(PCSAT).to_string();
+        let pcsat = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(
             pcsat
                 .matches("(declare-dep-exists-fun p0 () (Int) Bool)")
@@ -4932,7 +4720,12 @@ mod tests {
         );
         assert_eq!(pcsat.matches("(declare-fun p0 ").count(), 0);
 
-        let z3 = system.smtlib2(Config::default().capabilities()).to_string();
+        let z3 = passes::pruned_query(
+            &system,
+            Config::default().capabilities(),
+            &passes::Options::default(),
+        )
+        .to_string();
         assert_eq!(z3.matches("(declare-fun p0 (Int) Bool)").count(), 1);
         assert_eq!(z3.matches("declare-dep-exists-fun").count(), 0);
     }
@@ -4982,7 +4775,7 @@ mod tests {
             vec![Sort::forall(used)],
         ));
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-sort a0)").count(), 1);
         assert_eq!(smt.matches("(declare-forall-sort a1)").count(), 0);
     }
@@ -4995,7 +4788,7 @@ mod tests {
             command: "(declare-fun opaque (a0) Bool)".to_string(),
         });
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         assert_eq!(smt.matches("(declare-forall-sort a0)").count(), 1);
     }
 
@@ -5013,8 +4806,7 @@ mod tests {
         ));
 
         // The query carries the debug info in comments only at the full comment level.
-        let smt = system
-            .smtlib2(PCSAT)
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default())
             .with_comments(smtlib2::Comments::Full)
             .to_string();
         assert!(smt.contains("; type_param=ParamTy T/#0 (decl=DefId(...))"));
@@ -5033,7 +4825,7 @@ mod tests {
             vec![tuple, Sort::int()],
         ));
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         let declared = smt
             .find("(A0_Tuple<a0-Int> 0)")
             .expect("tuple datatype declared");
@@ -5055,7 +4847,7 @@ mod tests {
             "true".into(),
         );
 
-        let smt = system.smtlib2(PCSAT).to_string();
+        let smt = passes::pruned_query(&system, PCSAT, &passes::Options::default()).to_string();
         let declared = smt
             .find("(A0_Tuple<Int-Int> 0)")
             .expect("tuple datatype declared");
@@ -5065,5 +4857,93 @@ mod tests {
         assert!(declared < used);
         assert!(!smt.contains(" Tuple<Int-Int>"));
         assert!(!smt.contains("(Tuple<Int-Int>"));
+    }
+
+    fn named_atom(name: &str) -> Atom {
+        Atom::new(Pred::UserDefined(UserDefinedPred::new(name.into())), vec![])
+    }
+
+    fn named(name: &str) -> Formula {
+        Formula::Atom(named_atom(name))
+    }
+
+    fn atom_names(atoms: Vec<(&Atom, Position)>) -> Vec<(String, Position)> {
+        atoms
+            .into_iter()
+            .map(|(atom, position)| match &atom.pred {
+                Pred::UserDefined(symbol) => (symbol.to_string(), position),
+                pred => panic!("unexpected predicate {pred:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn subformula_polarity_flips_under_not_and_implies_premise() {
+        let not = Formula::Not(Box::new(named("p")));
+        assert_eq!(
+            not.subformulas_with_polarity(Position::Body),
+            vec![(&named("p"), Position::Head)]
+        );
+        let implies = Formula::Implies(Box::new(named("p")), Box::new(named("q")));
+        assert_eq!(
+            implies.subformulas_with_polarity(Position::Head),
+            vec![(&named("p"), Position::Body), (&named("q"), Position::Head)]
+        );
+        for connective in [Formula::And, Formula::Or] {
+            let formula = connective(vec![named("p"), named("q")]);
+            assert_eq!(
+                formula.subformulas_with_polarity(Position::Head),
+                vec![(&named("p"), Position::Head), (&named("q"), Position::Head)]
+            );
+        }
+        assert!(named("p")
+            .subformulas_with_polarity(Position::Body)
+            .is_empty());
+    }
+
+    #[test]
+    fn atoms_with_polarity_in_order_without_guards() {
+        // ¬(p ∧ (q ⇒ r)) ∨ ∀x. (g ⇒ s)
+        let guarded = Atom::with_guard(
+            named("g"),
+            Pred::UserDefined(UserDefinedPred::new("s".into())),
+            vec![],
+        );
+        let formula = Formula::Or(vec![
+            Formula::Not(Box::new(Formula::And(vec![
+                named("p"),
+                Formula::Implies(Box::new(named("q")), Box::new(named("r"))),
+            ]))),
+            Formula::Forall(Vec::new(), Box::new(Formula::Atom(guarded))),
+        ]);
+        for position in [Position::Head, Position::Body] {
+            assert_eq!(
+                atom_names(formula.atoms_with_polarity(position)),
+                vec![
+                    ("p".to_string(), position.flip()),
+                    ("q".to_string(), position),
+                    ("r".to_string(), position.flip()),
+                    ("s".to_string(), position),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn guard_has_the_flipped_polarity() {
+        let guarded = Atom::with_guard(
+            named("g"),
+            Pred::UserDefined(UserDefinedPred::new("s".into())),
+            vec![],
+        );
+        assert_eq!(
+            guarded.guard_with_polarity(Position::Head),
+            Some((&named("g"), Position::Body))
+        );
+        assert_eq!(
+            guarded.guard_with_polarity(Position::Body),
+            Some((&named("g"), Position::Head))
+        );
+        assert_eq!(named_atom("s").guard_with_polarity(Position::Head), None);
     }
 }

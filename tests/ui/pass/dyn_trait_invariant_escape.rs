@@ -4,13 +4,13 @@
 
 // A method whose `&mut self` borrow outlives the call (`get` returns a `&mut` into it) may be in
 // the vtable of a type without an invariant.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
-    #[thrust_macros::ensures(true)]
+    #[ensures(true)]
     fn get(&mut self) -> &mut u32;
 
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 

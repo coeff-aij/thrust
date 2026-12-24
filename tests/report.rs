@@ -92,7 +92,7 @@ fn json_report_shows_the_failure_alone() {
         "{stdout}"
     );
     let root = env!("CARGO_MANIFEST_DIR");
-    let header = format!(r#"{{"kind":"report","version":3,"root":"{root}","#);
+    let header = format!(r#"{{"kind":"report","version":4,"root":"{root}","#);
     assert!(stdout.starts_with(&header), "{stdout}");
     let step = r#""via":"c0","obligation":"loop entry","span":{"file":"tests/report/loop_fail.rs","line":9,"column":5,"end_line":14,"end_column":6}"#;
     assert!(stdout.contains(step), "{stdout}");
@@ -110,7 +110,7 @@ fn report_states_the_verdict_and_one_refutation_per_query() {
     let stdout = String::from_utf8_lossy(&json.stdout);
     assert!(
         stdout.contains(
-            r#"{"kind":"verdict","verdict":"unsat","refutations":"one per query","message":null,"functions":null,"z3_answer":null}"#
+            r#"{"kind":"verdict","verdict":"unsat","refutations":"one per query","message":null,"functions":null,"z3_answer":null,"no_failure":null}"#
         ),
         "{stdout}"
     );
@@ -455,7 +455,7 @@ fn json_states_columns_facts_and_the_solver_s_limit() {
     std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&slow.stdout);
     // A whole query without an answer names the functions of its clauses, as a part does.
-    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per query","message":"Timeout(1s)","functions":[{"fn":"main","span":{"file":"tests/report/loop_fail.rs","line":6,"column":1,"end_line":16,"end_column":2}}],"z3_answer":null}"#;
+    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per query","message":"Timeout(1s)","functions":[{"fn":"main","span":{"file":"tests/report/loop_fail.rs","line":6,"column":1,"end_line":16,"end_column":2}}],"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
 }
 
@@ -559,7 +559,7 @@ fn solutions_and_arguments_read_apart() {
     assert!(!stderr.contains(" := "), "{stderr}");
     let solved = report("inferred_pass.rs", "solution,constraints");
     let stderr = String::from_utf8_lossy(&solved.stderr);
-    assert!(stderr.contains("double.pre(x) := "), "{stderr}");
+    assert!(stderr.contains("double.pre(x) := x = 2"), "{stderr}");
     // An argument of no template variable is left out where another argument shows its term.
     let call = report("take_max_same.rs", "constraints");
     let stderr = String::from_utf8_lossy(&call.stderr);
@@ -703,18 +703,19 @@ fn each_function_says_what_was_done_with_its_body() {
         ],
         "{lines:?}"
     );
-    let checked = r#""body":"checked","reason":null,"parts":null,"verdict":"sat"}"#;
+    let checked = r#""body":"checked","reason":null,"parts":null,"verdict":"sat","entered":true}"#;
     for name in ["double", "twice", "twice::{closure#0}", "main"] {
         assert!(function_line(&lines, name).ends_with(checked), "{lines:?}");
     }
     let main = r#"{"kind":"function","fn":"main","span":{"file":"tests/report/function_bodies.rs","line":29,"column":1,"end_line":33,"end_column":2},"#;
     assert!(function_line(&lines, "main").starts_with(main), "{lines:?}");
-    let trusted =
-        r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null}"##;
+    let trusted = r##""body":"trusted","reason":"#[thrust::trusted]","parts":null,"verdict":null,"entered":null}"##;
     assert!(function_line(&lines, "inc").ends_with(trusted), "{lines:?}");
-    let ignored =
-        r##""body":"ignored","reason":"#[thrust::ignored]","parts":null,"verdict":null}"##;
-    assert!(function_line(&lines, "log").ends_with(ignored), "{lines:?}");
+    let unreachable = r##""body":"trusted","reason":"#[thrust::unreachable]","parts":null,"verdict":null,"entered":null}"##;
+    assert!(
+        function_line(&lines, "log").ends_with(unreachable),
+        "{lines:?}"
+    );
 }
 
 /// Outside `THRUST_VERIFY_ONLY`, a function with a written contract is unselected and one left
@@ -736,7 +737,10 @@ fn a_function_line_says_why_a_body_is_not_checked() {
     let lines = function_lines("function_bodies.rs", &[("THRUST_SPLIT", "2")]);
     let double = function_line(&lines, "double");
     assert!(double.contains(r#""parts":["#), "{lines:?}");
-    assert!(double.ends_with(r#""verdict":"sat"}"#), "{lines:?}");
+    assert!(
+        double.ends_with(r#""verdict":"sat","entered":true}"#),
+        "{lines:?}"
+    );
 
     let lines = function_lines(
         "uncalled_generic.rs",
@@ -746,13 +750,66 @@ fn a_function_line_says_why_a_body_is_not_checked() {
     assert!(function_line(&lines, "id").contains(id), "{lines:?}");
 }
 
+/// A checked body is `entered` when a clause made at it is derivable, so that a goal in it would
+/// be in the query: functions with no contract that only call each other are not, one that is
+/// called is, also when no goal depends on its result, and so is one that no other code names,
+/// which `THRUST_CHECK_UNCALLED_FNS` checks as an entry.
+#[test]
+fn a_function_line_says_whether_the_body_is_entered() {
+    let lines = function_lines("entered.rs", &[("THRUST_CHECK_UNCALLED_FNS", "1")]);
+    let checked = |entered: bool| {
+        format!(
+            r#""body":"checked","reason":null,"parts":null,"verdict":"sat","entered":{entered}}}"#
+        )
+    };
+    let never = checked(false);
+    let entered = checked(true);
+    assert!(
+        function_line(&lines, "uncalled").ends_with(&never),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "entry").ends_with(&entered),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "called").ends_with(&entered),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "unused_result").ends_with(&entered),
+        "{lines:?}"
+    );
+    assert!(
+        function_line(&lines, "main").ends_with(&entered),
+        "{lines:?}"
+    );
+    let whole = [("THRUST_CHECK_UNCALLED_FNS", "1")];
+    let split = [("THRUST_CHECK_UNCALLED_FNS", "1"), ("THRUST_SPLIT", "1")];
+    for (env, uncalled) in [
+        (&whole[..], "`uncalled`: checked, never entered (sat)"),
+        (
+            &split,
+            "`uncalled`: checked, never entered, in part 1 (sat)",
+        ),
+    ] {
+        let output = report_with("entered.rs", "functions", env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(uncalled), "{stderr}");
+        assert!(
+            stderr.contains("6 functions: 6 checked (2 never entered)"),
+            "{stderr}"
+        );
+    }
+}
+
 /// The human report says the same in one note, a line at each function's signature.
 #[test]
 fn the_human_report_lists_the_functions() {
     let output = report("function_bodies.rs", "1");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("note: thrust: 6 functions: 4 checked, 1 trusted, 1 ignored"),
+        stderr.contains("note: thrust: 6 functions: 4 checked, 2 trusted"),
         "{stderr}"
     );
     assert!(
@@ -788,12 +845,18 @@ fn the_functions_report_lists_the_assumptions() {
             r#"{{"file":"tests/report/assume.rs","line":{line},"column":{column},"end_line":{line},"end_column":{end_column}}}"#
         )
     };
-    let fixed = format!(r#""verdict":"sat","assumes":[{}]}}"#, at(3, 5, 44));
+    let fixed = format!(
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
+        at(3, 5, 44)
+    );
     assert!(
         function_line(&lines, "fixed").ends_with(&fixed),
         "{lines:?}"
     );
-    let closure = format!(r#""verdict":"sat","assumes":[{}]}}"#, at(9, 9, 47));
+    let closure = format!(
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
+        at(9, 9, 47)
+    );
     assert!(
         function_line(&lines, "with_closure").ends_with(&closure),
         "{lines:?}"
@@ -804,11 +867,14 @@ fn the_functions_report_lists_the_assumptions() {
     );
     for name in ["outer", "main"] {
         assert!(
-            function_line(&lines, name).ends_with(r#""verdict":"sat"}"#),
+            function_line(&lines, name).ends_with(r#""verdict":"sat","entered":true}"#),
             "{lines:?}"
         );
     }
-    let inner = format!(r#""verdict":"sat","assumes":[{}]}}"#, at(19, 9, 48));
+    let inner = format!(
+        r#""verdict":"sat","entered":true,"assumes":[{}]}}"#,
+        at(19, 9, 48)
+    );
     assert!(
         function_line(&lines, "outer::inner").ends_with(&inner),
         "{lines:?}"
@@ -850,7 +916,7 @@ fn the_functions_report_lists_a_macro_written_function_with_an_assumption() {
 /// A `function` line lists the functions its body calls: a direct call, a trait method called
 /// through a type parameter (the trait's method, and the impl's where the body is analyzed at an
 /// instance), a closure called through `Fn` (the closure; the calls in its body are its own), a
-/// lemma applied in `proof!`, and none for a function nothing calls.
+/// lemma applied in `use_lemma!`, and none for a function nothing calls.
 #[test]
 fn a_function_line_lists_the_functions_its_body_calls() {
     // The solver cannot read the query over the type parameter, which does not matter here: the
@@ -912,5 +978,274 @@ fn a_function_line_lists_the_functions_its_body_calls() {
     for (name, calls) in expected {
         let line = function_line(&lines, name);
         assert!(line.ends_with(&calls), "{name}: {line}");
+    }
+}
+
+/// A specification that uses a type without a model says which impl gives it one, as it is written
+/// in any module, and only for a type of the program: Thrust cannot analyze every other type.
+#[test]
+fn a_struct_without_a_model_is_told_the_impl_to_write() {
+    let output = report("no_model.rs", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for ty in ["bank::Account", "f64"] {
+        let note = format!(
+            "note: if `{ty}` is a struct or enum of yours, \
+             `impl crate::thrust_models::Model for {ty} {{ type Ty = Self; }}`"
+        );
+        assert!(stderr.contains(&note), "{stderr}");
+    }
+}
+
+/// A solver without refutations that refutes a query of several goals, and answers one of a single
+/// goal `with_70707` when that number is in it and `other` when not. It lasts as long as its
+/// directory, the first returned.
+fn refutes_together(with_70707: &str, other: &str) -> (tempfile::TempDir, String) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let solver = dir.path().join("solver");
+    let script = format!(
+        "#!/bin/sh\n\
+         for file; do :; done\n\
+         if [ \"$(grep -c ' false)))$' \"$file\")\" -gt 1 ]; then echo unsat\n\
+         elif grep -q 70707 \"$file\"; then echo {with_70707}\n\
+         else echo {other}; fi\n"
+    );
+    std::fs::write(&solver, script).unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = solver.to_str().unwrap().to_owned();
+    (dir, path)
+}
+
+/// Of a query refuted by a solver that gives no refutation, and that `z3` does not read, the goal
+/// refuted is found by solving the goals apart, and is the error, without values or a run.
+#[test]
+fn the_goal_is_named_without_a_refutation() {
+    let (_dir, solver) = refutes_together("unsat", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let human = report_with("goal_without_refutation.rs", "failure", &env);
+    let json_env = [env[0], ("THRUST_REPORT_FORMAT", "json")];
+    let json = report_with("goal_without_refutation.rs", "failure", &json_env);
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(
+        stderr.contains("verification error: Unsat (thrust: refuted: assertion in `main`)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tests/report/goal_without_refutation.rs:5:5"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("no values or run to show: the solver gives no refutation, and `z3`"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    let failure = stdout.lines().last().unwrap_or_default();
+    assert!(
+        failure.contains(r#""line":5,"column":5,"#) && failure.contains(r#""run":[]"#),
+        "{stdout}"
+    );
+    let why = r#""no_run":"the solver gives no refutation, and `z3`"#;
+    assert!(failure.contains(why), "{stdout}");
+}
+
+/// A goal the solver does not decide, here the first asked, does not hide the one it refutes.
+#[test]
+fn an_undecided_goal_does_not_end_the_search() {
+    let (_dir, solver) = refutes_together("unknown", "unsat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let output = report_with("goal_without_refutation.rs", "failure", &env);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("tests/report/goal_without_refutation.rs:4:5"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("by elimination"), "{stderr}");
+}
+
+/// The one goal the solver does not decide, the others being satisfied, is named, as what is left.
+#[test]
+fn a_goal_found_by_elimination_is_said_to_be() {
+    let (_dir, solver) = refutes_together("unknown", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let output = report_with("goal_without_refutation.rs", "failure", &env);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("tests/report/goal_without_refutation.rs:5:5"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("note: found by elimination"), "{stderr}");
+}
+
+/// A solver that satisfies each goal of a query it refutes contradicts itself, which is said.
+#[test]
+fn a_solver_against_its_own_refutation_is_told() {
+    let (_dir, solver) = refutes_together("sat", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let human = report_with("goal_without_refutation.rs", "failure", &env);
+    let json_env = [env[0], ("THRUST_REPORT_FORMAT", "json")];
+    let json = report_with("goal_without_refutation.rs", "failure", &json_env);
+    let told = "on its own the solver satisfies every obligation, against its `unsat`";
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(stderr.contains(told), "{stderr}");
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    assert!(stdout.contains(told), "{stdout}");
+}
+
+/// The search leaves `THRUST_OUTPUT_DIR` as the run without the report does: the preprocessor's
+/// output there is that of the whole query.
+#[test]
+fn the_search_does_not_overwrite_the_preprocessor_s_output() {
+    let (dir, solver) = refutes_together("unsat", "sat");
+    let written = |items: &str| {
+        let out = dir.path().join(format!("out-{items}"));
+        std::fs::create_dir(&out).unwrap();
+        let env = [
+            ("THRUST_SOLVER", solver.as_str()),
+            ("THRUST_PREPROCESSOR", "cat"),
+            ("THRUST_OUTPUT_DIR", out.to_str().unwrap()),
+        ];
+        let output = report_with("goal_without_refutation.rs", items, &env);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let query = std::fs::read_to_string(out.join("preproc_output.smt2")).unwrap();
+        (query, stderr)
+    };
+    let (searched, stderr) = written("failure");
+    assert!(stderr.contains("refuted: assertion in `main`"), "{stderr}");
+    assert_eq!(searched, written("functions").0);
+}
+
+/// A failure in a function the report does not list, one a macro writes or one outside
+/// `THRUST_REPORT_ONLY`, is shown where it is.
+#[test]
+fn a_failure_in_an_unlisted_function_is_at_its_place() {
+    let refuted = "Unsat (thrust: refuted: assertion in `over_five`)";
+    let place = "tests/report/failure_in_macro_fn.rs:15:1\n";
+    let output = report("failure_in_macro_fn.rs", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(refuted), "{stderr}");
+    assert!(stderr.contains(place), "{stderr}");
+    assert!(stderr.contains("over_five.bb0(x = 1"), "{stderr}");
+    assert!(stderr.contains("2 functions: 2 checked"), "{stderr}");
+    let only = [("THRUST_REPORT_ONLY", "innocent")];
+    let output = report_with("failure_in_macro_fn.rs", "template,failure", &only);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(place), "{stderr}");
+    assert!(!stderr.contains("thrust: `over_five`"), "{stderr}");
+}
+
+/// The run of a goal whose clauses `z3` reads is `z3`'s, though `z3` does not read the query.
+#[test]
+fn z3_gives_the_run_of_a_goal_found_apart() {
+    let (_dir, solver) = refutes_together("unsat", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let output = report_with("goal_z3_reads.rs", "failure", &env);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("verification error: Unsat (thrust: refuted: ensures in `twice`)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("where it fails: "), "{stderr}");
+    assert!(
+        stderr.contains("how `z3` (asked for the run, as the solver gives none) reaches it"),
+        "{stderr}"
+    );
+}
+
+/// A solver that gives no model leaves the inferred contracts and invariants out: the report
+/// names the functions they are of and says why, once, rather than nothing.
+#[test]
+fn contracts_the_solver_gives_no_model_of_are_named() {
+    let solver = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/answer-sat.sh");
+    let output = report_with("inferred_pass.rs", "1", &[("THRUST_SOLVER", solver)]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let note = "note: thrust: what the solver inferred for `uncalled`, `double` is not shown: the \
+                solver gave no model (only `z3` is asked for one)";
+    assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+}
+
+/// The contract of an impl's method that does not refine the trait's fails at the method, with
+/// the annotation the clause checks: its own `requires`, the trait's `ensures`.
+#[test]
+fn a_contract_not_refining_the_traits_is_reported_at_the_method() {
+    let goals = [("THRUST_SPLIT", "2"), ("THRUST_SPLIT_GOALS", "1")];
+    let output = report_with("impl_refinement.rs", "failure", &goals);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let read = "refuted: the impl's `ensures` implying the trait's in `<Zero as Gauge>::read`)";
+    assert!(stderr.contains(read), "{stderr}");
+    assert!(
+        stderr.contains("tests/report/impl_refinement.rs:19:5\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("3 |     #[thrust_macros::ensures(result >= 0)]\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("where it fails: offset = 1, result = -4"),
+        "{stderr}"
+    );
+    let advance =
+        "refuted: the trait's `requires` implying the impl's in `<Zero as Gauge>::advance`)";
+    assert!(stderr.contains(advance), "{stderr}");
+    assert!(
+        stderr.contains("tests/report/impl_refinement.rs:24:5\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("23 |     #[thrust_macros::requires(step > 10)]\n"),
+        "{stderr}"
+    );
+}
+
+/// The check of a logic function's definition is at the function, not at the code whose use of
+/// it first defined it.
+#[test]
+fn a_logic_function_outside_its_type_is_reported_at_the_function() {
+    let output = report("logic_fn_result.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuted: result within its type in `one_less`)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tests/report/logic_fn_result.rs:2:4\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("where it fails: n = 0, result = -1"),
+        "{stderr}"
+    );
+}
+
+/// The range of an unsigned difference is an obligation of its own kind, not a mere statement.
+#[test]
+fn an_underflow_is_an_overflow_check() {
+    let output = report("underflow.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuted: overflow check in `previous`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
+}
+
+/// A report of other items leaves a failure without its obligation, so the option showing it is
+/// named; one that shows failures does not name it.
+#[test]
+fn the_option_showing_failures_is_named_until_it_is_set() {
+    for (items, named) in [
+        ("functions", true),
+        ("inferred", true),
+        ("failure", false),
+        ("1", false),
+    ] {
+        let output = report("underflow.rs", items);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.contains("thrust: set `THRUST_REPORT=1`"),
+            named,
+            "{items}: {stderr}"
+        );
     }
 }

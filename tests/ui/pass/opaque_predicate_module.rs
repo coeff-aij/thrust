@@ -6,22 +6,23 @@
 // which their contracts need.
 
 mod bounds {
-    #[thrust_macros::predicate]
+    use thrust_macros::{ensures, predicate, requires};
+    #[predicate]
     #[thrust::opaque]
     pub fn big(x: i64) -> bool {
         x > 10
     }
 
     #[thrust::reveal]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(big(result))]
+    #[requires(true)]
+    #[ensures(big(result))]
     pub fn make() -> i64 {
         11
     }
 
     #[thrust::reveal]
-    #[thrust_macros::requires(big(x))]
-    #[thrust_macros::ensures(result > 10)]
+    #[requires(big(x))]
+    #[ensures(result > 10)]
     pub fn get(x: i64) -> i64 {
         x
     }

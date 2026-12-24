@@ -14,14 +14,11 @@ fn main() {
     let z = n + 1;
     let mut x = n;
     let mut y = m;
-    thrust_macros::block_contract!(
-        |mut x: i64, mut y: i64| -> ()
-        ensures(y == x),
-        {
-            x += 1;
-            y = x;
-        }
-    );
+    #[thrust_macros::ensures(y == x)]
+    thrust_macros::block_contract!(|mut x: i64, mut y: i64| -> () {
+        x += 1;
+        y = x;
+    });
     assert!(z == n + 1);
     assert!(y == m);
 }

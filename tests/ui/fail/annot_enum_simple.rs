@@ -1,4 +1,5 @@
 //@error-in-other-file: Unsat
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(PartialEq)]
 pub enum X {
@@ -10,8 +11,8 @@ impl Model for X {
     type Ty = X;
 }
 
-#[thrust_macros::requires(x == X::A(1))]
-#[thrust_macros::ensures(true)]
+#[requires(x == X::A(1))]
+#[ensures(true)]
 fn test(x: X) {
     if let X::A(i) = x {
         assert!(i == 2);

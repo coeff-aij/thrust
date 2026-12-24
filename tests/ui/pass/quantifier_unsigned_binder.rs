@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// Without `THRUST_INT_RANGE`, a variable a quantifier binds at an unsigned type, or at an enum
+// Without `THRUST_CHECK_OVERFLOW`, a variable a quantifier binds at an unsigned type, or at an enum
 // with an unsigned payload, ranges over the values of its type: the integer and the payload are
 // `>= 0`, so a checked `forall` may use it, and an assumed `forall` true of every value assumes
 // nothing false.

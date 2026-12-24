@@ -3,6 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 // The solver took 26.6 s in a timed run of the suite (fptprove ce3cea65b, 6 at a time); 60 s leaves room under load.
 
+use thrust_macros::{ensures, law, lemma, logic, predicate, requires};
+use thrust_models::implies;
 use thrust_models::forall;
 use thrust_models::model::{Int, UInt};
 use thrust_models::Model;
@@ -12,37 +14,35 @@ use thrust_models::Model;
 // `index_logic`, a forall function in the generic proofs, and `main` uses `last_high` at `u32`.
 // `last_high` splits the entries at `b` as rustc does, by `checked_sub` and `I::new`.
 
-#[thrust_macros::context]
 trait Idx: Copy + Model
 where
     <Self as Model>::Ty: Model<Ty = <Self as Model>::Ty>,
 {
-    #[thrust_macros::logic]
+    #[logic]
     fn index_logic(self) -> usize;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn can_new(idx: UInt) -> bool;
 
-    #[thrust_macros::requires(Self::can_new(idx))]
-    #[thrust_macros::ensures(Self::index_logic(result) == idx)]
+    #[requires(Self::can_new(idx))]
+    #[ensures(Self::index_logic(result) == idx)]
     fn new(idx: usize) -> Self;
 
-    #[thrust_macros::ensures(result == Self::index_logic(self))]
+    #[ensures(result == Self::index_logic(self))]
     fn index(self) -> usize;
 
-    #[thrust_macros::law]
-    #[thrust_macros::ensures(Self::index_logic(*x) >= 0)]
+    #[law]
+    #[ensures(Self::index_logic(*x) >= 0)]
     fn index_nonneg(x: &Self);
 }
 
-#[thrust_macros::context]
 impl Idx for u32 {
-    #[thrust_macros::logic]
+    #[logic]
     fn index_logic(self) -> usize {
         self
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn can_new(idx: UInt) -> bool {
         idx <= 4294967295usize
     }
@@ -59,7 +59,7 @@ impl Idx for u32 {
     fn index_nonneg(x: &u32) {}
 }
 
-#[thrust_macros::logic]
+#[logic]
 #[thrust_macros::variant(k)]
 fn occ<I: Idx>(x: usize, s: &[I], k: usize) -> usize
 where
@@ -72,7 +72,7 @@ where
     }
 }
 
-#[thrust_macros::logic]
+#[logic]
 #[thrust_macros::variant(k)]
 fn cnt_lt<I: Idx>(s: &[I], k: usize, b: usize) -> usize
 where
@@ -85,20 +85,20 @@ where
     }
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(cnt_lt::<I>(s, k, b + 1) == cnt_lt::<I>(s, k, b) + occ::<I>(b, s, k))]
-fn l3<I: Idx>(s: &[I], k: usize, b: usize)
+#[ensures(cnt_lt::<I>(s, k, b + 1) == cnt_lt::<I>(s, k, b) + occ::<I>(b, s, k))]
+fn count_below_succ<I: Idx>(s: &[I], k: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l3(s, k - 1, b);
+        count_below_succ(s, k - 1, b);
     }
 }
 
 
-#[thrust_macros::logic]
+#[logic]
 #[thrust_macros::variant(k)]
 fn cnt_ge<I: Idx>(s: &[I], k: usize, b: usize) -> usize
 where
@@ -111,20 +111,20 @@ where
     }
 }
 
-#[thrust_macros::predicate]
+#[predicate]
 fn distinct<I: Idx>(s: &[I], k: usize) -> bool
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     forall(|i: Int, j: Int| {
-        !(0 <= i && i < j && j < k) || I::index_logic(s[i]) != I::index_logic(s[j])
+        implies(0 <= i && i < j && j < k, I::index_logic(s[i]) != I::index_logic(s[j]))
     })
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(forall(|i: Int| !(0 <= i && i < k) || I::index_logic(s[i]) != I::index_logic(x)))]
-#[thrust_macros::ensures(occ::<I>(I::index_logic(x), s, k) == 0)]
+#[requires(forall(|i: Int| 0 <= i && i < k ==> I::index_logic(s[i]) != I::index_logic(x)))]
+#[ensures(occ::<I>(I::index_logic(x), s, k) == 0)]
 fn absent<I: Idx>(x: I, s: &[I], k: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
@@ -134,99 +134,94 @@ where
     }
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(k <= s.len() && distinct::<I>(s, k))]
-#[thrust_macros::ensures(forall(|x: UInt| occ::<I>(x, s, k) <= 1))]
-fn l4_all<I: Idx>(s: &[I], k: usize)
+#[requires(k <= s.len() && distinct::<I>(s, k))]
+#[ensures(forall(|x: UInt| occ::<I>(x, s, k) <= 1))]
+fn distinct_all_at_most_once<I: Idx>(s: &[I], k: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l4_all(s, k - 1);
+        distinct_all_at_most_once(s, k - 1);
         absent(s[k - 1], s, k - 1);
     }
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(k <= s.len() && distinct::<I>(s, k))]
-#[thrust_macros::ensures(occ::<I>(x, s, k) <= 1)]
-fn l4<I: Idx>(x: usize, s: &[I], k: usize)
+#[lemma]
+#[requires(k <= s.len() && distinct::<I>(s, k))]
+#[ensures(occ::<I>(x, s, k) <= 1)]
+fn distinct_at_most_once<I: Idx>(x: usize, s: &[I], k: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
-    l4_all(s, k);
+    distinct_all_at_most_once(s, k);
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::requires(b == 0)]
-#[thrust_macros::ensures(cnt_lt::<I>(s, k, b) == 0)]
-fn l0<I: Idx>(s: &[I], k: usize, b: usize)
+#[requires(b == 0)]
+#[ensures(cnt_lt::<I>(s, k, b) == 0)]
+fn count_below_zero<I: Idx>(s: &[I], k: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l0(s, k - 1, b);
+        count_below_zero(s, k - 1, b);
     }
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(b)]
-#[thrust_macros::requires(forall(|x: UInt| !(x < b) || occ::<I>(x, s, n) <= 1))]
-#[thrust_macros::ensures(cnt_lt::<I>(s, n, b) <= b)]
-fn l5<I: Idx>(s: &[I], n: usize, b: usize)
+#[requires(forall(|x: UInt| x < b ==> occ::<I>(x, s, n) <= 1))]
+#[ensures(cnt_lt::<I>(s, n, b) <= b)]
+fn pigeonhole_count_below<I: Idx>(s: &[I], n: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if b > 0 {
-        l5(s, n, b - 1);
-        l3(s, n, b - 1);
+        pigeonhole_count_below(s, n, b - 1);
+        count_below_succ(s, n, b - 1);
     } else {
-        l0(s, n, b);
+        count_below_zero(s, n, b);
     }
 }
 
-#[thrust_macros::lemma]
+#[lemma]
 #[thrust_macros::variant(k)]
-#[thrust_macros::ensures(cnt_lt::<I>(s, k, b) + cnt_ge::<I>(s, k, b) == k)]
-fn l6<I: Idx>(s: &[I], k: usize, b: usize)
+#[ensures(cnt_lt::<I>(s, k, b) + cnt_ge::<I>(s, k, b) == k)]
+fn count_below_ge_total<I: Idx>(s: &[I], k: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l6(s, k - 1, b);
+        count_below_ge_total(s, k - 1, b);
     }
 }
 
-#[thrust_macros::predicate]
+#[predicate]
 fn distinct_below<I: Idx>(s: &[I], n: usize) -> bool
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     n == s.len()
-        && distinct::<I>(s, n)
-        && forall(|i: Int| !(0 <= i && i < n) || I::index_logic(s[i]) < n)
+    && distinct::<I>(s, n)
+    && forall(|i: Int| implies(0 <= i && i < n, I::index_logic(s[i]) < n))
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(b <= n && distinct_below::<I>(s, n))]
-#[thrust_macros::ensures(cnt_ge::<I>(s, n, b) >= n - b)]
+#[lemma]
+#[requires(b <= n && distinct_below::<I>(s, n))]
+#[ensures(cnt_ge::<I>(s, n, b) >= n - b)]
 fn below_count<I: Idx>(s: &[I], n: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
-    l4_all(s, n);
-    l5(s, n, b);
-    l6(s, n, b);
+    distinct_all_at_most_once(s, n);
+    pigeonhole_count_below(s, n, b);
+    count_below_ge_total(s, n, b);
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(
-    b < n
-        && distinct_below::<I>(s, n)
-        && forall(|j: UInt| !(j < n) || I::can_new(j))
-)]
+#[requires(b < n && distinct_below::<I>(s, n) && forall(|j: UInt| j < n ==> I::can_new(j)))]
 fn last_high<I: Idx>(s: &[I], n: usize, b: usize) -> I
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
@@ -237,10 +232,10 @@ where
     while t < n {
         thrust_macros::invariant!(|s: &[I], n: usize, b: usize, t: usize, high: Vec<I>| {
             t <= n
-                && b < n
-                && distinct_below::<I>(s, n)
-                && forall(|j: UInt| !(j < n) || I::can_new(j))
-                && high.len() == cnt_ge::<I>(s, t, b)
+            && b < n
+            && distinct_below::<I>(s, n)
+            && forall(|j: UInt| j < n ==> I::can_new(j))
+            && high.len() == cnt_ge::<I>(s, t, b)
         });
         let i = s[t];
         if let Some(j) = i.index().checked_sub(b) {
@@ -250,7 +245,7 @@ where
         }
         t += 1;
     }
-    thrust_macros::proof!(below_count(s, n, b));
+    thrust_macros::use_lemma!(below_count(s, n, b));
     high[n - b - 1]
 }
 

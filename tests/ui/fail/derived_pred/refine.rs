@@ -4,12 +4,12 @@
 // Rejected, not Unsat. A trusted impl method states a contract weaker than the trait's, with
 // `produces` in it: the contract is not checked against the body, so it is a statement of a
 // relation the inferred one need not be.
+use thrust_macros::{context, predicate};
 use thrust_models::{forall, Model};
-#[thrust_macros::context]
 trait Iter {
     type Item;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
     #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
@@ -26,7 +26,7 @@ impl Model for Small {
     type Ty = Small;
 }
 
-#[thrust_macros::context]
+#[context]
 impl Iter for Small {
     type Item = isize;
 
@@ -41,18 +41,16 @@ impl Iter for Small {
     }
 }
 
-#[thrust_macros::context]
 trait Check {
     #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(result == true)]
     fn check(&self, k: isize) -> bool;
 }
 
-#[thrust_macros::context]
 impl Check for Small {
     #[thrust::trusted]
     #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(!Small::produces(*self, k) || result == true)]
+    #[thrust_macros::ensures(Small::produces(*self, k) ==> result == true)]
     fn check(&self, k: isize) -> bool { //~ ERROR: assumed without being checked against a body
         true
     }

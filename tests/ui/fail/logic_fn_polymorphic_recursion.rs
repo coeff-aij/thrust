@@ -3,7 +3,8 @@
 // A logic function calling itself at other type arguments (`Option<A>`) is reported, not followed
 // without end by the precomputation of the contracts a contract names.
 
-#[thrust_macros::logic]
+use thrust_macros::{ensures, logic};
+#[logic]
 #[thrust_macros::variant(n)]
 fn depth<A>(n: i64) -> i64 {
     if n <= 0 {
@@ -13,7 +14,7 @@ fn depth<A>(n: i64) -> i64 {
     }
 }
 
-#[thrust_macros::ensures(result == depth::<i64>(x))]
+#[ensures(result == depth::<i64>(x))]
 fn f(x: i64) -> i64 {
     0
 }

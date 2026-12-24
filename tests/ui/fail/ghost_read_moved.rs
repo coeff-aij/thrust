@@ -4,21 +4,22 @@
 
 // A ghost term reads a variable whose value was moved out: it reads the value before the move, as
 // a Creusot snapshot does. Here that is `6`, not the `5` `is_five` requires.
+use thrust_macros::{ensures, ghost, requires};
 use thrust_models::Ghost;
 
-#[thrust_macros::requires(g == 5)]
-#[thrust_macros::ensures(true)]
+#[requires(g == 5)]
+#[ensures(true)]
 fn is_five(g: Ghost<i64>) {}
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[requires(true)]
+#[ensures(true)]
 fn consume(v: Box<i64>) {}
 
-#[thrust_macros::requires(*v == 6)]
-#[thrust_macros::ensures(true)]
+#[requires(*v == 6)]
+#[ensures(true)]
 fn moved(v: Box<i64>) {
     consume(v);
-    let g = thrust_macros::ghost!(|v: Box<i64>| -> i64 { *v });
+    let g = ghost!(|v: Box<i64>| -> i64 { *v });
     is_five(g);
 }
 

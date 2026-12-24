@@ -1,6 +1,10 @@
 // This file is injected to source code by Thrust
 
 mod thrust_models {
+    #[diagnostic::on_unimplemented(
+        label = "`{Self}` has no model, which a specification using it needs",
+        note = "if `{Self}` is a struct or enum of yours, `impl crate::thrust_models::Model for {Self} {{ type Ty = Self; }}` makes it its own model, with its type parameters after `impl`; if it is a type parameter, it needs the bound `crate::thrust_models::Model`"
+    )]
     pub trait Model {
         #[thrust::def::model_ty]
         type Ty;
@@ -52,14 +56,14 @@ mod thrust_models {
         macro_rules! integer_model_ops {
             ($M:ty) => {
                 impl<T> PartialEq<T> for $M where T: super::Model, T::Ty: Integer {
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn eq(&self, _other: &T) -> bool {
                         unimplemented!()
                     }
                 }
 
                 impl<T> PartialOrd<T> for $M where T: super::Model, T::Ty: Integer {
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn partial_cmp(&self, _other: &T) -> Option<std::cmp::Ordering> {
                         unimplemented!()
                     }
@@ -68,7 +72,7 @@ mod thrust_models {
                 impl<T> std::ops::Add<T> for $M where T: super::Model, T::Ty: Integer {
                     type Output = Self;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn add(self, _rhs: T) -> Self::Output {
                         unimplemented!()
                     }
@@ -77,7 +81,7 @@ mod thrust_models {
                 impl<T> std::ops::Sub<T> for $M where T: super::Model, T::Ty: Integer {
                     type Output = Self;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn sub(self, _rhs: T) -> Self::Output {
                         unimplemented!()
                     }
@@ -86,7 +90,7 @@ mod thrust_models {
                 impl<T> std::ops::Mul<T> for $M where T: super::Model, T::Ty: Integer {
                     type Output = Self;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn mul(self, _rhs: T) -> Self::Output {
                         unimplemented!()
                     }
@@ -95,7 +99,7 @@ mod thrust_models {
                 impl<T> std::ops::Div<T> for $M where T: super::Model, T::Ty: Integer {
                     type Output = Self;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn div(self, _rhs: T) -> Self::Output {
                         unimplemented!()
                     }
@@ -104,7 +108,7 @@ mod thrust_models {
                 impl<T> std::ops::Rem<T> for $M where T: super::Model, T::Ty: Integer {
                     type Output = Self;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn rem(self, _rhs: T) -> Self::Output {
                         unimplemented!()
                     }
@@ -113,7 +117,7 @@ mod thrust_models {
                 impl std::ops::Neg for $M {
                     type Output = Int;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn neg(self) -> Self::Output {
                         unimplemented!()
                     }
@@ -131,7 +135,7 @@ mod thrust_models {
         integer_model_ops!(UInt);
 
         /// The model of an unsigned integer of `BITS` bits: the same mathematical integers as
-        /// [`UInt`], below `2^BITS`. With `THRUST_INT_RANGE` set (`cfg(thrust_int_range)`), it is
+        /// [`UInt`], below `2^BITS`. With `THRUST_CHECK_OVERFLOW` set (`cfg(thrust_check_overflow)`), it is
         /// the model of each `BITS`-bit unsigned type, so the model of `Vec<u64>` is
         /// `Seq<UIntN<64>>`; Thrust then assumes the bound of every such value (each element of
         /// such a sequence) and checks it where a value of another type enters. Unset, those
@@ -146,7 +150,7 @@ mod thrust_models {
             /// A term is not assumed in the range of its type, so this states nothing.
             #[allow(dead_code)]
             #[thrust::def::uint_to_uint_n]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn to_uint_n<const BITS: usize>(self) -> UIntN<BITS> {
                 unimplemented!()
             }
@@ -156,7 +160,7 @@ mod thrust_models {
             /// The same integer as a [`UInt`].
             #[allow(dead_code)]
             #[thrust::def::uint_n_to_uint]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn to_uint(self) -> UInt {
                 unimplemented!()
             }
@@ -167,8 +171,8 @@ mod thrust_models {
         impl<const BITS: usize> IndexModel<UInt> for UIntN<BITS> {}
 
         /// The model of a signed integer of `BITS` bits: the same mathematical integers as
-        /// [`Int`], in `[-2^(BITS-1), 2^(BITS-1))`. With `THRUST_INT_RANGE` set
-        /// (`cfg(thrust_int_range)`), it is the model of each `BITS`-bit signed type, as
+        /// [`Int`], in `[-2^(BITS-1), 2^(BITS-1))`. With `THRUST_CHECK_OVERFLOW` set
+        /// (`cfg(thrust_check_overflow)`), it is the model of each `BITS`-bit signed type, as
         /// [`UIntN`] is of the unsigned ones; unset, those models are [`Int`].
         #[thrust::def::int_n_model]
         pub struct IntN<const BITS: usize>;
@@ -177,7 +181,7 @@ mod thrust_models {
             /// The same integer as a model of `BITS` bits, as [`UInt::to_uint_n`].
             #[allow(dead_code)]
             #[thrust::def::int_to_int_n]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn to_int_n<const BITS: usize>(self) -> IntN<BITS> {
                 unimplemented!()
             }
@@ -187,7 +191,7 @@ mod thrust_models {
             /// The same integer as an [`Int`].
             #[allow(dead_code)]
             #[thrust::def::int_n_to_int]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn to_int(self) -> Int {
                 unimplemented!()
             }
@@ -200,7 +204,7 @@ mod thrust_models {
         impl<const BITS: usize> std::ops::Neg for IntN<BITS> {
             type Output = Self;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn neg(self) -> Self::Output {
                 unimplemented!()
             }
@@ -217,7 +221,7 @@ mod thrust_models {
                     T: super::Model,
                     T::Ty: Integer,
                 {
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn eq(&self, _other: &T) -> bool {
                         unimplemented!()
                     }
@@ -228,7 +232,7 @@ mod thrust_models {
                     T: super::Model,
                     T::Ty: Integer,
                 {
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn partial_cmp(&self, _other: &T) -> Option<std::cmp::Ordering> {
                         unimplemented!()
                     }
@@ -243,7 +247,7 @@ mod thrust_models {
                     {
                         type Output = Self;
 
-                        #[thrust::ignored]
+                        #[thrust::def::model_operation]
                         fn $op(self, _rhs: T) -> Self::Output {
                             unimplemented!()
                         }
@@ -263,28 +267,28 @@ mod thrust_models {
         impl<const WIDTH: usize, const SIGNED: bool> BitVec<WIDTH, SIGNED> {
             #[allow(dead_code)]
             #[thrust::def::bit_vec_from_int]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn from_int<U>(_n: U) -> Self where U: super::Model, U::Ty: Integer {
                 unimplemented!()
             }
 
             #[allow(dead_code)]
             #[thrust::def::bit_vec_to_int]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn to_int(self) -> Int {
                 unimplemented!()
             }
         }
 
         impl<const WIDTH: usize, const SIGNED: bool> PartialEq for BitVec<WIDTH, SIGNED> {
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn eq(&self, _other: &Self) -> bool {
                 unimplemented!()
             }
         }
 
         impl<const WIDTH: usize, const SIGNED: bool> PartialOrd for BitVec<WIDTH, SIGNED> {
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn partial_cmp(&self, _other: &Self) -> Option<std::cmp::Ordering> {
                 unimplemented!()
             }
@@ -297,7 +301,7 @@ mod thrust_models {
                 {
                     type Output = Self;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn $method(self, _rhs: Self) -> Self::Output {
                         unimplemented!()
                     }
@@ -317,7 +321,7 @@ mod thrust_models {
         impl<const WIDTH: usize, const SIGNED: bool> std::ops::Not for BitVec<WIDTH, SIGNED> {
             type Output = Self;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn not(self) -> Self::Output {
                 unimplemented!()
             }
@@ -326,7 +330,7 @@ mod thrust_models {
         impl<const WIDTH: usize, const SIGNED: bool> std::ops::Neg for BitVec<WIDTH, SIGNED> {
             type Output = Self;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn neg(self) -> Self::Output {
                 unimplemented!()
             }
@@ -338,14 +342,14 @@ mod thrust_models {
         impl<T> Mut<T> {
             #[allow(dead_code)]
             #[thrust::def::mut_new]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn new(_a: T, _b: T) -> Self {
                 unimplemented!()
             }
         }
 
         impl<T, U> PartialEq<U> for Mut<T> where U: super::Model<Ty = Self> {
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn eq(&self, _other: &U) -> bool {
                 unimplemented!()
             }
@@ -354,7 +358,7 @@ mod thrust_models {
         impl<T> std::ops::Deref for Mut<T> {
             type Target = T;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn deref(&self) -> &Self::Target {
                 unimplemented!()
             }
@@ -363,7 +367,7 @@ mod thrust_models {
         impl<T> std::ops::Not for Mut<T> {
             type Output = T;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn not(self) -> Self::Output {
                 unimplemented!()
             }
@@ -375,14 +379,14 @@ mod thrust_models {
         impl<T> Box<T> {
             #[allow(dead_code)]
             #[thrust::def::box_new]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn new(_x: T) -> Self {
                 unimplemented!()
             }
         }
 
         impl<T, U> PartialEq<U> for Box<T> where U: super::Model<Ty = Self> {
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn eq(&self, _other: &U) -> bool {
                 unimplemented!()
             }
@@ -391,7 +395,7 @@ mod thrust_models {
         impl<T> std::ops::Deref for Box<T> {
             type Target = T;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn deref(&self) -> &Self::Target {
                 unimplemented!()
             }
@@ -401,7 +405,7 @@ mod thrust_models {
         pub struct Array<I: ?Sized, T: ?Sized>(PhantomData<I>, PhantomData<T>);
 
         impl<I, T, U> PartialEq<U> for Array<I, T> where U: super::Model<Ty = Self> {
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn eq(&self, _other: &U) -> bool {
                 unimplemented!()
             }
@@ -410,7 +414,7 @@ mod thrust_models {
         impl<I, T, U> std::ops::Index<U> for Array<I, T> where U: super::Model, U::Ty: IndexModel<I> {
             type Output = T;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn index(&self, _index: U) -> &Self::Output {
                 unimplemented!()
             }
@@ -419,7 +423,7 @@ mod thrust_models {
         impl<I, T> Array<I, T> {
             #[allow(dead_code)]
             #[thrust::def::array_store]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn store<U>(&self, _index: U, _value: T) -> Self
                 where U: super::Model, U::Ty: IndexModel<I>
             {
@@ -429,7 +433,7 @@ mod thrust_models {
             /// The array whose element at each index `i` is `f(i)` (SMT-LIB's `lambda`).
             #[allow(dead_code)]
             #[thrust::def::array_from_fn]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn from_fn<F: Fn(I) -> T>(_f: F) -> Self {
                 unimplemented!()
             }
@@ -444,7 +448,7 @@ mod thrust_models {
         pub struct LocalType;
 
         impl<T: ?Sized> PartialEq for Closure<T> {
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn eq(&self, _other: &Self) -> bool {
                 unimplemented!()
             }
@@ -456,7 +460,7 @@ mod thrust_models {
         /// `args` here is the tuple of logical arguments (`(x,)` for one argument, `()` for none).
         #[allow(dead_code)]
         #[thrust::def::closure_precondition]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn closure_precondition<F, Args>(_f: F, _args: Args) -> bool {
             unimplemented!()
         }
@@ -467,7 +471,7 @@ mod thrust_models {
         /// Prefer the `thrust_macros::post!(f(x), r)` surface syntax, which desugars to this.
         #[allow(dead_code)]
         #[thrust::def::closure_postcondition]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn closure_postcondition<F, Args, R>(_f: F, _args: Args, _result: R) -> bool {
             unimplemented!()
         }
@@ -480,7 +484,7 @@ mod thrust_models {
         /// Prefer the `thrust_macros::hist_inv!(f, g)` surface syntax, which desugars to this.
         #[allow(dead_code)]
         #[thrust::def::closure_hist_inv]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn closure_hist_inv<F>(_f: F, _g: F) -> bool {
             unimplemented!()
         }
@@ -489,7 +493,7 @@ mod thrust_models {
         /// literal the function returns as this, so that it takes the model of the result type.
         #[allow(dead_code)]
         #[thrust::def::int_lit]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn int_lit<M: Integer>(_n: i128) -> M {
             unimplemented!()
         }
@@ -498,7 +502,7 @@ mod thrust_models {
         pub struct Seq<T: ?Sized>(PhantomData<T>);
 
         impl<T, U> PartialEq<U> for Seq<T> where U: super::Model<Ty = Self> {
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn eq(&self, _other: &U) -> bool {
                 unimplemented!()
             }
@@ -507,7 +511,7 @@ mod thrust_models {
         impl<T, U> std::ops::Index<U> for Seq<T> where U: super::Model, U::Ty: Integer {
             type Output = T;
 
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             fn index(&self, _index: U) -> &Self::Output {
                 unimplemented!()
             }
@@ -516,40 +520,40 @@ mod thrust_models {
         impl<T> Seq<T> {
             #[allow(dead_code)]
             #[thrust::def::seq_empty]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn empty() -> Self {
                 unimplemented!()
             }
 
             #[allow(dead_code)]
             #[thrust::def::seq_singleton]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn singleton(_x: T) -> Self {
                 unimplemented!()
             }
 
-            // With `THRUST_INT_RANGE` the length has the type of a `usize` model, so that it is
+            // With `THRUST_CHECK_OVERFLOW` the length has the type of a `usize` model, so that it is
             // passed where a specification takes a `usize`; a term is not assumed in the range of
             // its type, so this states nothing.
             #[allow(dead_code)]
-            #[cfg(not(thrust_int_range))]
+            #[cfg(not(thrust_check_overflow))]
             #[thrust::def::seq_len]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn len(&self) -> UInt {
                 unimplemented!()
             }
 
             #[allow(dead_code)]
-            #[cfg(thrust_int_range)]
+            #[cfg(thrust_check_overflow)]
             #[thrust::def::seq_len]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn len(&self) -> UIntN<64> {
                 unimplemented!()
             }
 
             #[allow(dead_code)]
             #[thrust::def::seq_push]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn push(self, _x: T) -> Self {
                 unimplemented!()
             }
@@ -559,7 +563,7 @@ mod thrust_models {
             /// The result is unspecified when `index` is out of range.
             #[allow(dead_code)]
             #[thrust::def::seq_store]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn store<U>(self, _index: U, _value: T) -> Self
             where
                 U: super::Model, U::Ty: Integer,
@@ -569,7 +573,7 @@ mod thrust_models {
 
             #[allow(dead_code)]
             #[thrust::def::seq_subsequence]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn subsequence<U, V>(self, _start: U, _end: V) -> Self
             where
                 U: super::Model, U::Ty: Integer,
@@ -580,7 +584,7 @@ mod thrust_models {
 
             #[allow(dead_code)]
             #[thrust::def::seq_concat]
-            #[thrust::ignored]
+            #[thrust::def::model_operation]
             pub fn concat(self, _other: Self) -> Self {
                 unimplemented!()
             }
@@ -614,14 +618,14 @@ mod thrust_models {
     macro_rules! model_arith {
         ($T:ty, $M:ty) => {
             impl PartialEq<$M> for $T {
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn eq(&self, _other: &$M) -> bool {
                     unimplemented!()
                 }
             }
 
             impl PartialOrd<$M> for $T {
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn partial_cmp(&self, _other: &$M) -> Option<std::cmp::Ordering> {
                     unimplemented!()
                 }
@@ -630,7 +634,7 @@ mod thrust_models {
             impl std::ops::Add<$M> for $T {
                 type Output = $M;
 
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn add(self, _rhs: $M) -> Self::Output {
                     unimplemented!()
                 }
@@ -639,7 +643,7 @@ mod thrust_models {
             impl std::ops::Sub<$M> for $T {
                 type Output = $M;
 
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn sub(self, _rhs: $M) -> Self::Output {
                     unimplemented!()
                 }
@@ -648,7 +652,7 @@ mod thrust_models {
             impl std::ops::Mul<$M> for $T {
                 type Output = $M;
 
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn mul(self, _rhs: $M) -> Self::Output {
                     unimplemented!()
                 }
@@ -657,7 +661,7 @@ mod thrust_models {
             impl std::ops::Div<$M> for $T {
                 type Output = $M;
 
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn div(self, _rhs: $M) -> Self::Output {
                     unimplemented!()
                 }
@@ -666,7 +670,7 @@ mod thrust_models {
             impl std::ops::Rem<$M> for $T {
                 type Output = $M;
 
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn rem(self, _rhs: $M) -> Self::Output {
                     unimplemented!()
                 }
@@ -691,14 +695,14 @@ mod thrust_models {
     macro_rules! model_arith_n {
         (@model $T:ty, $N:ident) => {
             impl<const BITS: usize> PartialEq<model::$N<BITS>> for $T {
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn eq(&self, _other: &model::$N<BITS>) -> bool {
                     unimplemented!()
                 }
             }
 
             impl<const BITS: usize> PartialOrd<model::$N<BITS>> for $T {
-                #[thrust::ignored]
+                #[thrust::def::model_operation]
                 fn partial_cmp(&self, _other: &model::$N<BITS>) -> Option<std::cmp::Ordering> {
                     unimplemented!()
                 }
@@ -711,7 +715,7 @@ mod thrust_models {
                 impl<const BITS: usize> std::ops::$Op<model::$N<BITS>> for $T {
                     type Output = model::$N<BITS>;
 
-                    #[thrust::ignored]
+                    #[thrust::def::model_operation]
                     fn $op(self, _rhs: model::$N<BITS>) -> Self::Output {
                         unimplemented!()
                     }
@@ -724,53 +728,53 @@ mod thrust_models {
         };
     }
 
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(isize, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(isize, model::IntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i32, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i32, model::IntN<32>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i64, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i64, model::IntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(usize, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(usize, model::UIntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u32, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u32, model::UIntN<32>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u64, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u64, model::UIntN<64>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i8, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i8, model::IntN<8>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i16, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i16, model::IntN<16>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(i128, model::Int);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(i128, model::IntN<128>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u8, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u8, model::UIntN<8>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u16, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u16, model::UIntN<16>);
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     integer_model!(u128, model::UInt);
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     integer_model!(u128, model::UIntN<128>);
 
     impl Model for bool {
@@ -880,9 +884,9 @@ mod thrust_models {
     // The iterator it wraps and the number of items handed out. It has the shape of the struct,
     // so the refinement type builder needs no special case.
     impl<I> Model for core::iter::Enumerate<I> where I: Model {
-        #[cfg(not(thrust_int_range))]
+        #[cfg(not(thrust_check_overflow))]
         type Ty = (<I as Model>::Ty, model::UInt);
-        #[cfg(thrust_int_range)]
+        #[cfg(thrust_check_overflow)]
         type Ty = (<I as Model>::Ty, model::UIntN<64>);
     }
 
@@ -894,16 +898,16 @@ mod thrust_models {
     // The iterator it wraps and the number of items still to skip (`Skip`) or to hand out
     // (`Take`): the fields of the struct.
     impl<I> Model for core::iter::Skip<I> where I: Model {
-        #[cfg(not(thrust_int_range))]
+        #[cfg(not(thrust_check_overflow))]
         type Ty = (<I as Model>::Ty, model::UInt);
-        #[cfg(thrust_int_range)]
+        #[cfg(thrust_check_overflow)]
         type Ty = (<I as Model>::Ty, model::UIntN<64>);
     }
 
     impl<I> Model for core::iter::Take<I> where I: Model {
-        #[cfg(not(thrust_int_range))]
+        #[cfg(not(thrust_check_overflow))]
         type Ty = (<I as Model>::Ty, model::UInt);
-        #[cfg(thrust_int_range)]
+        #[cfg(thrust_check_overflow)]
         type Ty = (<I as Model>::Ty, model::UIntN<64>);
     }
 
@@ -992,14 +996,14 @@ mod thrust_models {
 
     #[allow(dead_code)]
     #[thrust::def::exists]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     pub fn exists<T>(_x: T) -> bool {
         unimplemented!()
     }
 
     #[allow(dead_code)]
     #[thrust::def::forall]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     pub fn forall<T>(_x: T) -> bool {
         unimplemented!()
     }
@@ -1009,14 +1013,14 @@ mod thrust_models {
     /// when the `exists` binds several variables) and assumes `formula`.
     #[allow(dead_code)]
     #[thrust::def::witness]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     pub fn witness<T>(_formula: bool, _witness: T) -> bool {
         unimplemented!()
     }
 
     #[allow(dead_code)]
     #[thrust::def::implies]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     pub fn implies(_lhs: bool, _rhs: bool) -> bool {
         unimplemented!()
     }
@@ -1031,7 +1035,7 @@ mod thrust_models {
     /// with the other's.
     #[allow(dead_code)]
     #[thrust::def::log_eq_args]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     pub fn log_eq_args<'a, T: ?Sized, U: ?Sized>(_lhs: &'a T, _rhs: &'a U) -> LogEqArgs<'a, T, U> {
         unimplemented!()
     }
@@ -1044,15 +1048,28 @@ mod thrust_models {
     #[allow(dead_code)]
     pub struct LogEqSameArgs<'a, T: ?Sized, U: ?Sized>(&'a T, &'a U);
 
+    /// `==` as the formula function of a `ghost!` without a written value type writes it, between
+    /// the value, whose type is the type parameter `__ThrustGhostValue` there, and the term. It
+    /// asks nothing of the operand types, which the analyzer compares at the types it replaces the
+    /// parameter with, as `log_eq` asks of them here (`LogEq`, or one type).
+    impl<'a, T: ?Sized, U: ?Sized> LogEqArgs<'a, T, U> {
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[thrust::def::model_operation]
+        pub fn log_eq_open(self) -> bool {
+            unimplemented!()
+        }
+    }
+
     impl<'a, T: ?Sized, U: ?Sized> LogEqArgs<'a, T, U> where T: LogEq<U> {
         #[allow(dead_code)]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn log_eq(self) -> bool {
             unimplemented!()
         }
 
         #[allow(dead_code)]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn log_ne(self) -> bool {
             unimplemented!()
         }
@@ -1061,7 +1078,7 @@ mod thrust_models {
     impl<'a, T: ?Sized, U: ?Sized> std::ops::Deref for LogEqArgs<'a, T, U> {
         type Target = LogEqSameArgs<'a, T, U>;
 
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         fn deref(&self) -> &Self::Target {
             &self.0
         }
@@ -1069,13 +1086,13 @@ mod thrust_models {
 
     impl<'a, T: ?Sized> LogEqSameArgs<'a, T, T> {
         #[allow(dead_code)]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn log_eq(&self) -> bool {
             unimplemented!()
         }
 
         #[allow(dead_code)]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn log_ne(&self) -> bool {
             unimplemented!()
         }
@@ -1087,6 +1104,7 @@ mod thrust_models {
     /// overlap. It has no impl for a type with itself, which would make a comparison with
     /// `Seq::empty()` ambiguous between that impl and `Seq`'s.
     #[marker]
+    #[thrust::def::log_eq]
     pub trait LogEq<Rhs: ?Sized> {}
 
     impl<T: ?Sized, U: ?Sized> LogEq<U> for T
@@ -1104,15 +1122,25 @@ mod thrust_models {
     impl<I: ?Sized, T: ?Sized, U: ?Sized> LogEq<U> for model::Array<I, T> where U: Model<Ty = Self> {}
     impl<T: ?Sized, U: ?Sized> LogEq<U> for Ghost<T> where T: Model, U: Model<Ty = <T as Model>::Ty> {}
 
+    /// What a `ghost!` without a written value type instantiates the type parameter of its formula
+    /// function (`__ThrustGhostValue`) with at the reference; the analyzer replaces it with the
+    /// marker's value type. Nothing else uses it.
+    #[doc(hidden)]
+    pub struct GhostValuePlaceholder;
+
+    impl Model for GhostValuePlaceholder {
+        type Ty = GhostValuePlaceholder;
+    }
+
     #[thrust::def::invariant_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __invariant_marker<F>(_f: F) {
         unimplemented!()
     }
 
     #[thrust::def::partial_invariant_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __partial_invariant_marker<F>(_f: F) {
         unimplemented!()
@@ -1120,30 +1148,36 @@ mod thrust_models {
 
     #[doc(hidden)]
     #[thrust::def::assert_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __assert_marker<F>(_f: F) {}
 
     #[doc(hidden)]
     #[thrust::def::assume_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __assume_marker<F>(_f: F) {}
 
-    /// Opens the block of `block_contract!`, which `_f`, the function the block is
-    /// extracted into, stands for.
+    /// The branch of a `block_contract!` block: `false` when the program runs, so the block runs
+    /// in place. It has no contract: Thrust reads a call of it that a `thrust_macros` expansion
+    /// wrote as the branch that calls the function the block is copied into, and rejects any
+    /// other use of it (`analyze::block_contract`). The driver turns MIR inlining off and the call
+    /// of a function that is not `const` is not folded, so the call stays in the MIR Thrust reads.
     #[doc(hidden)]
-    #[thrust::def::block_region_open_marker]
-    #[thrust::ignored]
+    #[thrust::def::block_contract_branch]
+    #[thrust::def::model_operation]
     #[inline(never)]
-    pub fn __block_region_open_marker<F>(_f: F) {}
+    pub fn __block_contract_branch() -> bool {
+        false
+    }
 
-    /// Closes the block `__block_region_open_marker` opened.
+    /// The type of `_x`, for `block_contract!`'s check that a parameter's written type is the
+    /// variable's (`let _: PhantomData<T> = __type_of(&x);` cannot coerce). Never run.
     #[doc(hidden)]
-    #[thrust::def::block_region_close_marker]
-    #[thrust::ignored]
-    #[inline(never)]
-    pub fn __block_region_close_marker<F>(_f: F) {}
+    #[thrust::def::model_operation]
+    pub fn __type_of<T: ?Sized>(_x: &T) -> std::marker::PhantomData<T> {
+        std::marker::PhantomData
+    }
 
     /// Proof-only data, introduced by `thrust_macros::ghost!`. In the logic it is its
     /// content, so a specification refers to a `Ghost<T>` as if it were a `T`.
@@ -1152,7 +1186,7 @@ mod thrust_models {
     pub struct Ghost<T: ?Sized>(std::marker::PhantomData<T>);
 
     impl<T: ?Sized> Clone for Ghost<T> {
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         fn clone(&self) -> Self {
             *self
         }
@@ -1162,14 +1196,14 @@ mod thrust_models {
 
     // Proof-only data hashes to nothing, so that a struct with a ghost field keeps its derives.
     impl<T: ?Sized> std::hash::Hash for Ghost<T> {
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         fn hash<H: std::hash::Hasher>(&self, _state: &mut H) {}
     }
 
     // TODO: keep this in step with the `ghost_model` arm of `model_adt` in
     // `refine::template`, which resolves a `Ghost<T>` to its content as well.
     //
-    // The other `#[thrust::def::*_model]` types are fixed points of `Model` and leave the
+    // The other `thrust::def::*_model` types are fixed points of `Model` and leave the
     // meaning to `model_adt` alone. This one cannot be: a specification names a ghost value
     // as its content (`s.len()` on a `Ghost<Seq<Int>>`), so the lifted formula function has
     // to receive `<T as Model>::Ty` for the term to type-check.
@@ -1185,7 +1219,7 @@ mod thrust_models {
     impl<T: ?Sized> std::ops::Deref for Ghost<T> where T: Model {
         type Target = <T as Model>::Ty;
 
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         fn deref(&self) -> &Self::Target {
             unimplemented!()
         }
@@ -1193,7 +1227,7 @@ mod thrust_models {
 
     #[doc(hidden)]
     #[thrust::def::ghost_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __ghost_marker<F, T: ?Sized>(_f: F) -> Ghost<T> {
         Ghost(std::marker::PhantomData)
@@ -1201,10 +1235,55 @@ mod thrust_models {
 
     #[doc(hidden)]
     #[thrust::def::choose_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __choose_marker<F, T: ?Sized>(_f: F) -> Ghost<T> {
         Ghost(std::marker::PhantomData)
+    }
+
+    /// The helpers a closure contract that leaves the closure's types to inference passes its
+    /// clauses to (`thrust-macros/src/closure.rs`, `inferred_clauses`): `requiresN` and
+    /// `ensuresN` take a witness of each of the N argument types (`ensuresN` first of the result
+    /// type) and give the clause closure their models through its `Fn` bound. They are called in
+    /// dead code only, so they are never run or analyzed as calls.
+    #[doc(hidden)]
+    pub mod closure_contract {
+        use super::Model;
+        use std::marker::PhantomData;
+
+        pub fn type_of<A>(_: &A) -> PhantomData<A> {
+            PhantomData
+        }
+
+        macro_rules! closure_contract_helpers {
+            ($requires:ident, $ensures:ident; $($A:ident),*) => {
+                pub fn $requires<U, $($A: Model,)* F>($(_: PhantomData<$A>,)* _: F)
+                where
+                    F: Fn(U, $(<$A as Model>::Ty,)*) -> bool,
+                {
+                }
+
+                pub fn $ensures<R: Model, U, $($A: Model,)* F>(
+                    _: PhantomData<R>,
+                    $(_: PhantomData<$A>,)*
+                    _: F,
+                )
+                where
+                    F: Fn(<R as Model>::Ty, U, $(<$A as Model>::Ty,)*) -> bool,
+                {
+                }
+            };
+        }
+
+        closure_contract_helpers!(requires0, ensures0;);
+        closure_contract_helpers!(requires1, ensures1; A0);
+        closure_contract_helpers!(requires2, ensures2; A0, A1);
+        closure_contract_helpers!(requires3, ensures3; A0, A1, A2);
+        closure_contract_helpers!(requires4, ensures4; A0, A1, A2, A3);
+        closure_contract_helpers!(requires5, ensures5; A0, A1, A2, A3, A4);
+        closure_contract_helpers!(requires6, ensures6; A0, A1, A2, A3, A4, A5);
+        closure_contract_helpers!(requires7, ensures7; A0, A1, A2, A3, A4, A5, A6);
+        closure_contract_helpers!(requires8, ensures8; A0, A1, A2, A3, A4, A5, A6, A7);
     }
 
     // The ghost history `thrust_macros::context` gives a `for` loop whose body starts with no
@@ -1221,7 +1300,7 @@ mod thrust_models {
 
     #[doc(hidden)]
     #[thrust::def::for_loop_iter_old_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __for_loop_iter_old<I>(_iter: &I) -> Ghost<I> {
         Ghost(std::marker::PhantomData)
@@ -1251,7 +1330,7 @@ mod thrust_models {
 
     #[doc(hidden)]
     #[thrust::def::for_loop_produced_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __for_loop_produced<I>(_iter: &I) -> Ghost<ForLoopProduced<I>> {
         Ghost(std::marker::PhantomData)
@@ -1272,7 +1351,7 @@ mod thrust_models {
 
     #[doc(hidden)]
     #[thrust::def::for_loop_produced_push_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __for_loop_produced_push<I: std::iter::Iterator>(
         _produced: Ghost<ForLoopProduced<I>>,
@@ -1301,7 +1380,7 @@ mod thrust_models {
     /// of the call, to the invariant Thrust infers there where the iterator implements
     /// `IteratorSpec`.
     #[thrust::def::for_loop_history_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __for_loop_history_marker<I>(
         _iter_old: Ghost<I>,
@@ -1325,7 +1404,7 @@ mod thrust_models {
             && <I as crate::IteratorSpec>::produces(__thrust_for_iter_old, __thrust_for_produced, __thrust_for_iter)
     }
 
-    /// Taken in the analysis and not at run time: the branch in which `proof!` calls a lemma.
+    /// Taken in the analysis and not at run time: the branch in which `use_lemma!` calls a lemma.
     /// Thrust types a call as `true`, as it types `Box::new` by a rule of its own.
     #[doc(hidden)]
     #[thrust::def::proof_branch]
@@ -1334,12 +1413,12 @@ mod thrust_models {
         false
     }
 
-    /// Taken in the analysis and not at run time: `proof!(forall(|xs| lemma(args)))`, the
+    /// Taken in the analysis and not at run time: `use_lemma!(forall(|xs| lemma(args)))`, the
     /// contract of the lemma `_f` calls, at every value of its parameters `A`. The bound on `A`
     /// keeps the quantified values to types with a model.
     #[doc(hidden)]
     #[thrust::def::lemma_forall_marker]
-    #[thrust::ignored]
+    #[thrust::def::model_operation]
     #[inline(never)]
     pub fn __lemma_forall_marker<A: Model, F: FnOnce(A)>(_f: F) {}
 
@@ -1354,7 +1433,7 @@ mod thrust_models {
     impl<T> FnParam<T> {
         #[allow(dead_code)]
         #[thrust::def::fn_param_at_entry]
-        #[thrust::ignored]
+        #[thrust::def::model_operation]
         pub fn at_entry(self) -> T {
             unimplemented!()
         }
@@ -2639,38 +2718,12 @@ fn _extern_spec_slice_iter<T>(slice: &[T]) -> core::slice::Iter<'_, T>
 #[thrust_macros::ensures(
     result.0 == *slice && result.1 == !slice && result.2 == 0
         && (!slice).len() == (*slice).len()
+        && <core::slice::IterMut<'_, T> as IteratorSpec>::inv(result)
 )]
 fn _extern_spec_slice_iter_mut<T>(slice: &mut [T]) -> core::slice::IterMut<'_, T>
     where T: thrust_models::Model
 {
     <[T]>::iter_mut(slice)
-}
-
-// `slice::IterMut` gets its own `next` rather than one through `IteratorSpec`: the two state the
-// same step, and this one keeps the preserved sequences and the cursor's step as conjuncts of each
-// case, where the clauses show them. The element handed out is the `Mut` pair of the current and
-// final sequences at the cursor. The tail the loop has not reached yet keeps its prophecy
-// unconstrained, so dropping the iterator early leaves the caller unable to say the untouched
-// elements are unchanged; running it to exhaustion is what the specification supports.
-#[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(
-    ((*it).2 < (*it).0.len()
-        && result == Some(thrust_models::model::Mut::new(
-            (*it).0[(*it).2],
-            (*it).1[(*it).2],
-        ))
-        && (!it).0 == (*it).0
-        && (!it).1 == (*it).1
-        && (!it).2 == (*it).2 + 1)
-    || ((*it).2 >= (*it).0.len() && result == None && !it == *it)
-)]
-fn _extern_spec_slice_iter_mut_next<'a, T>(
-    it: &mut core::slice::IterMut<'a, T>,
-) -> Option<&'a mut T>
-    where T: thrust_models::Model + 'a
-{
-    <core::slice::IterMut<'a, T> as std::iter::Iterator>::next(it)
 }
 
 // `next` is specified once, through the predicates of `IteratorSpec`; a type gets a `next` by
@@ -2984,29 +3037,42 @@ fn seq_sum(
     if n <= 0 { 0 } else { seq_sum(s, n - 1) + s[n - 1] }
 }
 
-// `Iterator::sum` of `usize` items into a `usize`: core's `Sum` for an integer folds the items
-// with `+` (core/src/iter/traits/accum.rs), running the iterator to its end, as Creusot states of
-// `collect` (creusot-std/src/std/iter.rs 172-175). `+` is unbounded here, as everywhere without
-// `THRUST_INT_RANGE`, under which `sum` has no specification. Nor has it one with overflow checks
-// on, where core's `+` panics past `usize::MAX` (`#[rustc_inherit_overflow_checks]`): a bound on
-// every sum the iterator can produce, as Creusot's `enumerate` bounds what its iterator produces,
-// gets no answer even for two items.
-#[cfg(all(not(thrust_int_range), not(overflow_checks)))]
-#[thrust::extern_spec_fn]
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(
-    thrust_models::exists(|prod: thrust_models::model::Seq<<usize as thrust_models::Model>::Ty>,
-                           done: <I as thrust_models::Model>::Ty,
-                           fin: <I as thrust_models::Model>::Ty|
-        I::produces(it, prod, done)
-            && I::fold_completed(thrust_models::model::Mut::new(done, fin))
-            && result == seq_sum(prod, prod.len()))
-)]
-fn _extern_spec_iterator_sum_usize<I>(it: I) -> usize
-    where I: IteratorSpec<Item = usize>
-{
-    <I as std::iter::Iterator>::sum::<usize>(it)
+// `Iterator::sum` of `usize` (or `u128`) items into their type: core's `Sum` for an integer folds
+// the items with `+` (core/src/iter/traits/accum.rs), running the iterator to its end, as Creusot
+// states of `collect` (creusot-std/src/std/iter.rs 172-175). `+` is unbounded here, as everywhere
+// without `THRUST_CHECK_OVERFLOW`, under which `sum` has no specification. Nor has it one with
+// overflow checks on, where core's `+` panics past the type's maximum
+// (`#[rustc_inherit_overflow_checks]`): a bound on every sum the iterator can produce, as Creusot's
+// `enumerate` bounds what its iterator produces, gets no answer even for two items.
+macro_rules! iterator_sum_spec {
+    ($($t:ty => $name:ident),*) => {
+        $(
+            #[cfg(all(not(thrust_check_overflow), not(overflow_checks)))]
+            #[thrust::extern_spec_fn]
+            #[thrust_macros::requires(I::inv(it))]
+            #[thrust_macros::ensures(
+                thrust_models::exists(|
+                    prod: thrust_models::model::Seq<<$t as thrust_models::Model>::Ty>,
+                    done: <I as thrust_models::Model>::Ty,
+                    fin: <I as thrust_models::Model>::Ty
+                |
+                    I::produces(it, prod, done)
+                        && I::fold_completed(thrust_models::model::Mut::new(done, fin))
+                        && result == seq_sum(prod, prod.len()))
+            )]
+            fn $name<I>(it: I) -> $t
+                where I: IteratorSpec<Item = $t>
+            {
+                <I as std::iter::Iterator>::sum::<$t>(it)
+            }
+        )*
+    };
 }
+
+iterator_sum_spec!(
+    usize => _extern_spec_iterator_sum_usize,
+    u128 => _extern_spec_iterator_sum_u128
+);
 
 // `Iterator::max_by_key`: core maps each item to its key and keeps the later of two items whose
 // keys are equal (core/src/iter/traits/iterator.rs, `max_by_key`, and `cmp::max_by`), so the
@@ -3060,14 +3126,14 @@ impl<'a, T> IteratorSpec for core::slice::Iter<'a, T>
 where
     T: thrust_models::Model,
 {
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len()
     }
 
     // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len() && self.0.len() <= <usize>::MAX
@@ -3127,19 +3193,104 @@ where
 {
 }
 
+// creusot-std's `IterMut` (Creusot 3620de437, creusot-std/src/std/slice.rs) over the model
+// `(cur, fin, cursor)`: Creusot's `produces`, `self@.to_mut_seq() == visited.concat(tl@.to_mut_seq())`,
+// keeps the two sequences and hands out the `Mut` pairs of the positions the cursor passes;
+// `completed` is Creusot's `resolve(self) && (*self@)@ == Seq::empty()`, the cursor at the end;
+// `inv` keeps the cursor in range and the final sequence as long as the current one, which
+// Creusot's `view` of `IterMut` ensures. The tail the cursor has not reached keeps its prophecy
+// unconstrained, so dropping the iterator early leaves the caller unable to say the untouched
+// elements are unchanged; running it to `completed` is what the specification supports.
+#[thrust_macros::context]
+impl<'a, T> IteratorSpec for core::slice::IterMut<'a, T>
+where
+    T: thrust_models::Model,
+{
+    #[cfg(not(thrust_check_overflow))]
+    #[thrust_macros::predicate]
+    fn inv(self) -> bool {
+        self.2 <= self.0.len() && self.1.len() == self.0.len()
+    }
+
+    // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
+    #[cfg(thrust_check_overflow)]
+    #[thrust_macros::predicate]
+    fn inv(self) -> bool {
+        self.2 <= self.0.len() && self.1.len() == self.0.len() && self.0.len() <= <usize>::MAX
+    }
+
+    #[thrust_macros::predicate]
+    fn produces(self, visited: Vec<&'a mut T>, o: Self) -> bool {
+        self.0 == o.0
+            && self.1 == o.1
+            && self.2 <= o.2
+            && o.2 <= self.0.len()
+            && visited.len() == o.2 - self.2
+            && thrust_models::forall(|i: thrust_models::model::Int|
+                !(0 <= i && i < visited.len())
+                    || visited[i] == thrust_models::model::Mut::new(
+                        self.0[self.2 + i],
+                        self.1[self.2 + i],
+                    ))
+    }
+
+    #[thrust_macros::predicate]
+    fn completed(&mut self) -> bool {
+        (*self).2 >= (*self).0.len() && *self == !self
+    }
+
+    fn produces_refl(a: &Self) {}
+
+    fn produces_trans(
+        a: &Self,
+        ab: thrust_models::model::Seq<<Self::Item as thrust_models::Model>::Ty>,
+        b: &Self,
+        bc: thrust_models::model::Seq<<Self::Item as thrust_models::Model>::Ty>,
+        c: &Self,
+    ) {
+    }
+}
+
+// std's are for every `T` (core/src/slice/iter.rs), as `Iter`'s.
+#[thrust_macros::context]
+impl<'a, T> TrustedRandomAccessNoCoerceSpec for core::slice::IterMut<'a, T>
+where
+    T: thrust_models::Model,
+{
+    #[thrust_macros::logic]
+    fn size(self) -> thrust_models::model::Int {
+        if self.2 < self.0.len() {
+            // A sum takes the sort of its first operand: `int_lit::<Int>(0)` makes it `Int`.
+            thrust_models::model::int_lit::<thrust_models::model::Int>(0) + self.0.len() - self.2
+        } else {
+            0
+        }
+    }
+
+    fn size_nonneg(a: &Self) {}
+
+    fn size_produces(a: &Self, s: thrust_models::model::Seq<<Self::Item as thrust_models::Model>::Ty>, b: &Self) {}
+}
+
+impl<'a, T> TrustedRandomAccessSpec for core::slice::IterMut<'a, T>
+where
+    T: thrust_models::Model,
+{
+}
+
 #[thrust_macros::context]
 impl<T> IteratorSpec for std::vec::IntoIter<T>
 where
     T: thrust_models::Model,
 {
-    #[cfg(not(thrust_int_range))]
+    #[cfg(not(thrust_check_overflow))]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len()
     }
 
     // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
-    #[cfg(thrust_int_range)]
+    #[cfg(thrust_check_overflow)]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
         self.1 <= self.0.len() && self.0.len() <= <usize>::MAX
@@ -3265,9 +3416,9 @@ where
 }
 
 // std counts with the checked crate's overflow checks, so the count wraps after `usize::MAX`
-// items. Without `THRUST_INT_RANGE` integers are unbounded and overflow is not modelled; with it,
+// items. Without `THRUST_CHECK_OVERFLOW` integers are unbounded and overflow is not modelled; with it,
 // the precondition bounds what the iterator can produce, as Creusot's does.
-#[cfg(not(thrust_int_range))]
+#[cfg(not(thrust_check_overflow))]
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result.0 == it && result.1 == 0)]
@@ -3278,7 +3429,7 @@ fn _extern_spec_iterator_enumerate<I>(it: I) -> core::iter::Enumerate<I>
     <I as std::iter::Iterator>::enumerate(it)
 }
 
-#[cfg(thrust_int_range)]
+#[cfg(thrust_check_overflow)]
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(
     I::inv(it)
@@ -4401,7 +4552,7 @@ where
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
         let gab = thrust_macros::ghost!(|ab: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty> { ab });
         let gbc = thrust_macros::ghost!(|bc: thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<I::Item as thrust_models::Model>::Ty> { bc });
-        thrust_macros::proof!(_iter_spec_filter_trans_at::<I, P>(ga, gab, gb, gbc, gc));
+        thrust_macros::use_lemma!(_iter_spec_filter_trans_at::<I, P>(ga, gab, gb, gbc, gc));
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
     }
@@ -4595,7 +4746,7 @@ where
         let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
         let gab = thrust_macros::ghost!(|ab: thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty> { ab });
         let gbc = thrust_macros::ghost!(|bc: thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty>| -> thrust_models::model::Seq<<A::Item as thrust_models::Model>::Ty> { bc });
-        thrust_macros::proof!(_iter_spec_chain_trans_cases::<A, B>(ga, gab, gb, gbc, gc));
+        thrust_macros::use_lemma!(_iter_spec_chain_trans_cases::<A, B>(ga, gab, gb, gbc, gc));
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
     }
@@ -5020,6 +5171,7 @@ where
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::slice::IterMut<'a, T>) -> bool {
         it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
+            && <core::slice::IterMut<'a, T> as IteratorSpec>::inv(it)
     }
 }
 
@@ -5042,6 +5194,7 @@ where
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::slice::IterMut<'a, T>) -> bool {
         it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
+            && <core::slice::IterMut<'a, T> as IteratorSpec>::inv(it)
     }
 }
 
@@ -5053,17 +5206,6 @@ where
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::option::IntoIter<T>) -> bool {
         it == self
-    }
-}
-
-#[thrust_macros::context]
-impl<'a, T> IntoIteratorSpec for core::slice::IterMut<'a, T>
-where
-    T: thrust_models::Model,
-{
-    #[thrust_macros::predicate]
-    fn into_iter_is(self, it: Self) -> bool {
-        self == it
     }
 }
 

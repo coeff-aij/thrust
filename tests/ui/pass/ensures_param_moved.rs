@@ -5,8 +5,9 @@
 
 // In an `ensures`, a parameter denotes its value at the call, also after the body moves it.
 
-#[thrust_macros::requires(b <= v.len())]
-#[thrust_macros::ensures(result.len() >= v.len() - b)]
+use thrust_macros::{ensures, requires};
+#[requires(b <= v.len())]
+#[ensures(result.len() >= v.len() - b)]
 fn skip_some(v: Vec<u32>, b: usize) -> Vec<u32> {
     let mut out = Vec::new();
     let mut skipped = 0;

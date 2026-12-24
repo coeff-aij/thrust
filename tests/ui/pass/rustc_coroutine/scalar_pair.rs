@@ -2,15 +2,17 @@
 //@edition: 2024
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_TRY_SPECS=1
-//@rustc-env: THRUST_VERIFY_ONLY=rustc_abi::layout::simple::LayoutData::scalar_pair,crate::drive_max_by_key,rustc_abi::Niche::available
+//@rustc-env: THRUST_VERIFY_ONLY=crate::drive_max_by_key
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
-// `LayoutData::scalar_pair` of rustc_abi's layout/simple.rs, which `univariant_biased` calls on
-// two scalar fields, against the contract the `simple.rs` and `univariant_biased.rs` roots read
-// it by, with `Niche::from_scalar` and std's `Iterator::max_by_key` it calls.
-// The code is the module tree under tests/rustc_coroutine/; this file selects the stage.
+// The driver `drive_max_by_key` (this file's own code): a call of std's `Iterator::max_by_key`, on
+// std.rs's contract, as `LayoutData::scalar_pair` of rustc_abi's layout/simple.rs calls it; the
+// fail twin shows the code after such a call reachable. `scalar_pair`'s body is the generated
+// univariant_biased_rustc_abi_layout_simple_helpers.rs root's.
+// The code is the module tree under tests/rustc_coroutine/.
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).
 #![feature(new_range_api)]
 
+use thrust_macros::closure;
 #[path = "../../../rustc_coroutine/compiler/rustc_hashes/src/lib.rs"]
 pub mod rustc_hashes;
 #[path = "../../../rustc_coroutine/compiler/rustc_index/src/lib.rs"]
@@ -28,7 +30,7 @@ fn drive_max_by_key() {
     let best = Some(1u32)
         .into_iter()
         .chain(Some(2u32))
-        .max_by_key(thrust_macros::closure!(requires(true), ensures(true), |x: &u32| -> u32 { *x }));
+        .max_by_key(closure!(requires(true), ensures(true), |x: &u32| -> u32 { *x }));
     #[cfg(thrust_scalar_pair_fail)]
     thrust_macros::proof_assert!(|best: Option<u32>| false);
     let _ = best;

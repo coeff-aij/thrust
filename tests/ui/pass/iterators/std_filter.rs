@@ -6,10 +6,9 @@
 // wrong item (no answer in 120 s on `Some(6)`), so the fail twin breaks the predicate instead.
 
 fn main() {
-    let c = thrust_macros::closure!(
-        ensures(result == (*x >= 5)),
-        |x: &i64| -> bool { *x >= 5 },
-    );
+    let c =
+        #[thrust_macros::ensures(result == (*x >= 5))]
+        |x: &i64| -> bool { *x >= 5 };
     let mut it = (0..10).filter(c);
     let a = it.next();
     assert!(matches!(a, Some(5)));

@@ -4,6 +4,8 @@
 
 // The pass twin with an override that drops every item, reached only through the generic
 // `collect_all`.
+use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -32,23 +34,20 @@ impl Iterator for Up {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Up {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         0 <= self.n && self.n <= 3
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
-        self.n <= o.n
-            && o.n <= 3
-            && visited.len() == o.n - self.n
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.n + i)
+        self.n <= o.n && o.n <= 3
+        && visited.len() == o.n - self.n
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.n + i))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).n >= 3 && *self == !self
     }

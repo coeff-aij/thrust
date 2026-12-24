@@ -1,8 +1,10 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::Model;
-// `creusot/weaker/map_call` with `produces` declared derived: `Range` leaves it undefined, and
+// `Map` over `Range` with a partial closure, with `produces` declared derived: `Range` leaves it undefined, and
 // the solver infers it from what `Range::next` concludes of it (its two `ensures` over
 // `produces`), the least fixpoint being `start <= item < end`. `Map` defines its own. `main`
 // only assumes `Range::produces`, inside `Map::invariant`'s antecedent, so the predicate is
@@ -14,30 +16,29 @@ use thrust_models::{exists, forall};
 // one call of `next` to its successor state, and the unary `produces(self, item)` says `item` is
 // among what `self` may still produce. `produces` is monotone under `next`, which makes a guard
 // over it inductive where a guard over `step` (one call ahead) is not.
-#[thrust_macros::context]
 trait Iterator {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool;
 
-    #[thrust_macros::predicate(derived)]
+    #[predicate(derived)]
     fn produces(self, item: Self::Item) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
-    #[thrust_macros::ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::step(*self, i, !self)))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, i)))]
+    #[ensures(forall(|i| Self::produces(!self, i) ==> Self::produces(*self, i)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -52,7 +53,6 @@ impl<I: Model, F> Model for Map<I, F> {
     type Ty = Map<<I as Model>::Ty, Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<I: Iterator + Model, B: Model, F: Fn(I::Item) -> B> Iterator for Map<I, F>
 where
     <I as Model>::Ty: PartialEq,
@@ -71,33 +71,33 @@ where
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         I::invariant(self.iter)
-            && forall(|i: <<I as Iterator>::Item as Model>::Ty|
-                !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+        && forall(|i: <<I as Iterator>::Item as Model>::Ty|
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         exists(|i: <<I as Iterator>::Item as Model>::Ty|
             I::step(self.iter, i, dist.iter)
-                && thrust_macros::pre!((self.func)(i))
-                && thrust_macros::post!((self.func)(i), item)
-                && self.func == dist.func)
+            && thrust_macros::pre!((self.func)(i))
+            && thrust_macros::post!((self.func)(i), item)
+            && self.func == dist.func)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, item: Self::Item) -> bool {
         exists(|j: <<I as Iterator>::Item as Model>::Ty|
             I::produces(self.iter, j)
-                && thrust_macros::pre!((self.func)(j))
-                && thrust_macros::post!((self.func)(j), item))
+            && thrust_macros::pre!((self.func)(j))
+            && thrust_macros::post!((self.func)(j), item))
     }
 }
 
@@ -111,7 +111,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 
@@ -125,28 +124,27 @@ impl Iterator for Range {
         }
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         !((*self).start < (*self).end) && *self == !self
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn step(self, item: Self::Item, dist: Self) -> bool {
         self.start < self.end
-            && self.end == dist.end
-            && self.start == item
-            && self.start + 1 == dist.start
+        && self.end == dist.end
+        && self.start == item
+        && self.start + 1 == dist.start
     }
 }
 
 // The call site the guard is for: the mapper is only defined for positive
 // arguments, and every item a `1..5` range can produce is positive.
 fn main() {
-    let f = thrust_macros::closure!(
-        requires(x > 0 && x < 100),
-        ensures(result == x + 1),
-        |x: isize| -> isize { x + 1 },
-    );
+    let f =
+        #[requires(0 < x && x < 100)]
+        #[ensures(result == x + 1)]
+        |x: isize| -> isize { x + 1 };
     let mut m = Map {
         iter: Range { start: 1, end: 5 },
         func: f,

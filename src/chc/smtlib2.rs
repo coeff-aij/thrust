@@ -10,7 +10,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rustc_index::IndexVec;
 
-use crate::chc::{self, candidate_atoms::forall_preds_of, format_context::FormatContext};
+use crate::chc::{
+    self,
+    format_context::{self, FormatContext, UnknownNames},
+};
 
 /// An integer constant. SMT-LIB2 has no negative numerals.
 struct IntConst<'a>(&'a num_bigint::BigInt);
@@ -28,8 +31,8 @@ impl std::fmt::Display for IntConst<'_> {
 /// A helper struct to display a list of items.
 #[derive(Debug, Clone)]
 struct List<T> {
-    open: Option<&'static str>,
-    close: Option<&'static str>,
+    open: &'static str,
+    close: &'static str,
     delimiter: &'static str,
     items: Vec<T>,
 }
@@ -39,83 +42,113 @@ where
     T: std::fmt::Display,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(c) = self.open {
-            write!(f, "{}", c)?;
-        }
+        f.write_str(self.open)?;
         for (i, e) in self.items.iter().enumerate() {
             if i != 0 {
-                write!(f, "{}", self.delimiter)?;
+                f.write_str(self.delimiter)?;
             }
             write!(f, "{}", e)?;
         }
-        if let Some(c) = self.close {
-            write!(f, "{}", c)?;
-        }
-        Ok(())
+        f.write_str(self.close)
     }
 }
 
 impl<T> List<T> {
-    pub fn closed<I>(inner: I) -> Self
-    where
-        I: std::iter::IntoIterator<Item = T>,
-    {
+    fn new(
+        open: &'static str,
+        delimiter: &'static str,
+        close: &'static str,
+        items: impl IntoIterator<Item = T>,
+    ) -> Self {
         Self {
-            open: Some("("),
-            close: Some(")"),
-            delimiter: " ",
-            items: inner.into_iter().collect(),
+            open,
+            close,
+            delimiter,
+            items: items.into_iter().collect(),
         }
     }
 
-    pub fn multiline_closed<I>(inner: I) -> Self
-    where
-        I: std::iter::IntoIterator<Item = T>,
-    {
-        Self {
-            open: Some("(\n"),
-            close: Some("\n)"),
-            delimiter: "\n",
-            items: inner.into_iter().collect(),
-        }
+    fn closed(items: impl IntoIterator<Item = T>) -> Self {
+        Self::new("(", " ", ")", items)
     }
 
-    pub fn multiline_open<I>(inner: I) -> Self
-    where
-        I: std::iter::IntoIterator<Item = T>,
-    {
-        Self {
-            open: None,
-            close: None,
-            delimiter: "\n",
-            items: inner.into_iter().collect(),
-        }
+    fn multiline_closed(items: impl IntoIterator<Item = T>) -> Self {
+        Self::new("(\n", "\n", "\n)", items)
     }
 
-    pub fn open<I>(inner: I) -> Self
-    where
-        I: std::iter::IntoIterator<Item = T>,
-    {
-        Self {
-            open: None,
-            close: None,
-            delimiter: " ",
-            items: inner.into_iter().collect(),
-        }
+    fn multiline_open(items: impl IntoIterator<Item = T>) -> Self {
+        Self::new("", "\n", "", items)
+    }
+
+    fn open(items: impl IntoIterator<Item = T>) -> Self {
+        Self::new("", " ", "", items)
     }
 }
 
-/// A wrapper around a [`chc::Term`] that provides a [`std::fmt::Display`] implementation in SMT-LIB2 format.
-#[derive(Clone)]
-struct Term<'ctx, 'a> {
-    ctx: &'ctx FormatContext,
+/// The variables a binder or a definition declares, each with its sort: `((x s) ..)`.
+fn binders<'a, V: std::fmt::Display>(
+    ctx: &FormatContext,
+    vars: impl IntoIterator<Item = (V, &'a chc::Sort)>,
+) -> List<String> {
+    List::closed(
+        vars.into_iter()
+            .map(|(var, sort)| format!("({var} {})", ctx.fmt_sort(sort))),
+    )
+}
+
+/// The variables in scope of a term, atom or formula being printed.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    ctx: &'a FormatContext,
     // we need variable sorts to select box/mut selector/constructor
     var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-    inner: &'a chc::Term,
 }
 
-impl<'ctx, 'a> std::fmt::Display for Term<'ctx, 'a> {
+/// A [`chc::Term`], [`chc::Atom`], [`chc::Formula`] or [`chc::Body`] in its scope, displayed in
+/// SMT-LIB2 format.
+#[derive(Clone)]
+struct Scoped<'a, T> {
+    scope: Scope<'a>,
+    inner: &'a T,
+}
+
+impl<'a> Scope<'a> {
+    fn new(ctx: &'a FormatContext, var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>) -> Self {
+        Self { ctx, var_sorts }
+    }
+
+    fn of<T>(self, inner: &'a T) -> Scoped<'a, T> {
+        Scoped { scope: self, inner }
+    }
+
+    fn all<T>(self, inner: impl IntoIterator<Item = &'a T>) -> List<Scoped<'a, T>> {
+        List::open(inner.into_iter().map(|inner| self.of(inner)))
+    }
+
+    fn sort_of(self, term: &chc::Term) -> chc::Sort {
+        term.sort(|v| self.var_sorts[*v].clone())
+    }
+
+    /// `(head args..)`, or `head` alone without arguments.
+    fn write_app(
+        self,
+        f: &mut std::fmt::Formatter<'_>,
+        head: impl std::fmt::Display,
+        args: impl IntoIterator<Item = &'a chc::Term>,
+    ) -> std::fmt::Result {
+        let args = self.all(args);
+        if args.items.is_empty() {
+            write!(f, "{head}")
+        } else {
+            write!(f, "({head} {args})")
+        }
+    }
+}
+
+impl std::fmt::Display for Scoped<'_, chc::Term> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let scope = self.scope;
+        let ctx = scope.ctx;
         match self.inner {
             chc::Term::Null => write!(f, "null"),
             chc::Term::ForallDefault(idx) => write!(f, "default_{idx}"),
@@ -123,356 +156,124 @@ impl<'ctx, 'a> std::fmt::Display for Term<'ctx, 'a> {
             chc::Term::Int(i) => write!(f, "{}", IntConst(i)),
             chc::Term::Bool(b) => write!(f, "{}", b),
             chc::Term::String(s) => write!(f, "\"{}\"", s.escape_default()),
-            chc::Term::Box(t) => {
-                let s = t.sort(|v| self.var_sorts[*v].clone());
-                write!(
-                    f,
-                    "({} {})",
-                    self.ctx.box_ctor(&s),
-                    Term::new(self.ctx, self.var_sorts, t)
-                )
-            }
+            chc::Term::Box(t) => scope.write_app(f, ctx.box_ctor(&scope.sort_of(t)), [&**t]),
             chc::Term::Mut(t1, t2) => {
-                let s = t1.sort(|v| self.var_sorts[*v].clone());
-                write!(
-                    f,
-                    "({} {} {})",
-                    self.ctx.mut_ctor(&s),
-                    Term::new(self.ctx, self.var_sorts, t1),
-                    Term::new(self.ctx, self.var_sorts, t2)
-                )
+                scope.write_app(f, ctx.mut_ctor(&scope.sort_of(t1)), [&**t1, &**t2])
             }
             chc::Term::BoxCurrent(t) => {
-                let s = t.sort(|v| self.var_sorts[*v].clone()).deref();
-                write!(
-                    f,
-                    "({} {})",
-                    self.ctx.box_current(&s),
-                    Term::new(self.ctx, self.var_sorts, t)
-                )
+                scope.write_app(f, ctx.box_current(&scope.sort_of(t).deref()), [&**t])
             }
             chc::Term::MutCurrent(t) => {
-                let s = t.sort(|v| self.var_sorts[*v].clone()).deref();
-                write!(
-                    f,
-                    "({} {})",
-                    self.ctx.mut_current(&s),
-                    Term::new(self.ctx, self.var_sorts, t)
-                )
+                scope.write_app(f, ctx.mut_current(&scope.sort_of(t).deref()), [&**t])
             }
             chc::Term::MutFinal(t) => {
-                let s = t.sort(|v| self.var_sorts[*v].clone()).deref();
-                write!(
-                    f,
-                    "({} {})",
-                    self.ctx.mut_final(&s),
-                    Term::new(self.ctx, self.var_sorts, t)
-                )
+                scope.write_app(f, ctx.mut_final(&scope.sort_of(t).deref()), [&**t])
             }
-            chc::Term::App(fn_, args) => {
-                write!(
-                    f,
-                    "({} {})",
-                    fn_,
-                    List::open(args.iter().map(|t| Term::new(self.ctx, self.var_sorts, t)))
-                )
-            }
+            chc::Term::App(fn_, args) => scope.write_app(f, fn_, args),
             chc::Term::ArrayEmpty(index, elem) => {
-                let index_sort = self.ctx.fmt_sort(index);
-                let elem_sort = self.ctx.fmt_sort(elem);
+                let index_sort = ctx.fmt_sort(index);
+                let elem_sort = ctx.fmt_sort(elem);
                 let default = chc::Term::default_for(elem);
-                write!(
-                    f,
-                    "((as const (Array {index_sort} {elem_sort})) {})",
-                    Term::new(self.ctx, self.var_sorts, &default)
-                )
+                let default = scope.of(&default);
+                write!(f, "((as const (Array {index_sort} {elem_sort})) {default})")
             }
             chc::Term::SeqEmpty(elem) => {
-                write!(f, "(as seq.empty (Seq {}))", self.ctx.fmt_sort(elem))
+                write!(f, "(as seq.empty (Seq {}))", ctx.fmt_sort(elem))
             }
             chc::Term::Tuple(ts) => {
-                let ss: Vec<_> = ts
-                    .iter()
-                    .map(|t| t.sort(|v| self.var_sorts[*v].clone()))
-                    .collect();
-                if ss.is_empty() {
-                    write!(f, "{}", self.ctx.tuple_ctor(&ss),)
-                } else {
-                    write!(
-                        f,
-                        "({} {})",
-                        self.ctx.tuple_ctor(&ss),
-                        List::open(ts.iter().map(|t| Term::new(self.ctx, self.var_sorts, t)))
-                    )
-                }
+                let sorts: Vec<_> = ts.iter().map(|t| scope.sort_of(t)).collect();
+                scope.write_app(f, ctx.tuple_ctor(&sorts), ts)
             }
             chc::Term::TupleProj(t, i) => {
-                let s = t.sort(|v| self.var_sorts[*v].clone());
-                write!(
-                    f,
-                    "({} {})",
-                    self.ctx.tuple_proj(s.as_tuple().unwrap(), *i),
-                    Term::new(self.ctx, self.var_sorts, t)
-                )
+                let sort = scope.sort_of(t);
+                scope.write_app(f, ctx.tuple_proj(sort.as_tuple().unwrap(), *i), [&**t])
             }
             chc::Term::DatatypeCtor(sort, sym, args) => {
-                if args.is_empty() {
-                    write!(f, "{}", self.ctx.datatype_ctor(sort, sym))
-                } else {
-                    write!(
-                        f,
-                        "({} {})",
-                        self.ctx.datatype_ctor(sort, sym),
-                        List::open(args.iter().map(|t| Term::new(self.ctx, self.var_sorts, t)))
-                    )
-                }
+                scope.write_app(f, ctx.datatype_ctor(sort, sym), args)
             }
-            chc::Term::DatatypeSelector(sel, t) => write!(
+            chc::Term::DatatypeSelector(sel, t) => scope.write_app(
                 f,
-                "({} {})",
-                self.ctx.datatype_selector(&sel.sort, &sel.ctor, sel.index),
-                Term::new(self.ctx, self.var_sorts, t)
+                ctx.datatype_selector(&sel.sort, &sel.ctor, sel.index),
+                [&**t],
             ),
             chc::Term::DatatypeDiscr(_s, t) => {
-                let s = t
-                    .sort(|v| self.var_sorts[*v].clone())
-                    .into_datatype()
-                    .unwrap();
-                write!(
-                    f,
-                    "({} {})",
-                    self.ctx.datatype_discr(&s),
-                    Term::new(self.ctx, self.var_sorts, t)
-                )
+                let sort = scope.sort_of(t).into_datatype().unwrap();
+                scope.write_app(f, ctx.datatype_discr(&sort), [&**t])
             }
-            chc::Term::UserDefinedFn(symbol, _, args) => {
-                if args.is_empty() {
-                    write!(f, "{symbol}")
-                } else {
-                    write!(
-                        f,
-                        "({symbol} {})",
-                        List::open(args.iter().map(|t| Term::new(self.ctx, self.var_sorts, t)))
-                    )
-                }
-            }
-            chc::Term::ForallFn(pred, args) => {
-                let name = self.ctx.forall_pred(pred);
-                if args.is_empty() {
-                    write!(f, "{name}")
-                } else {
-                    write!(
-                        f,
-                        "({name} {})",
-                        List::open(args.iter().map(|t| Term::new(self.ctx, self.var_sorts, t)))
-                    )
-                }
-            }
+            chc::Term::UserDefinedFn(symbol, _, args) => scope.write_app(f, symbol, args),
+            chc::Term::ForallFn(pred, args) => scope.write_app(f, ctx.forall_pred(pred), args),
             chc::Term::IntToBitVec { width, term } => {
-                write!(
-                    f,
-                    "((_ int_to_bv {}) {})",
-                    width,
-                    Term::new(self.ctx, self.var_sorts, term)
-                )
+                scope.write_app(f, format_args!("(_ int_to_bv {width})"), [&**term])
             }
             chc::Term::UserQuantifiedVar(_, var) => write!(f, "{}", var),
             chc::Term::ArrayLambda(var, index, body) => {
-                let index_sort = self.ctx.fmt_sort(index);
-                write!(
-                    f,
-                    "(lambda (({} {})) {})",
-                    var,
-                    index_sort,
-                    Term::new(self.ctx, self.var_sorts, body)
-                )
+                let binder = binders(ctx, [(var, index)]);
+                write!(f, "(lambda {binder} {})", scope.of(&**body))
             }
         }
     }
 }
 
-impl<'ctx, 'a> Term<'ctx, 'a> {
-    pub fn new(
-        ctx: &'ctx FormatContext,
-        var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-        inner: &'a chc::Term,
-    ) -> Self {
-        Self {
-            ctx,
-            var_sorts,
-            inner,
-        }
-    }
-}
-
-/// A wrapper around a [`chc::Atom`] that provides a [`std::fmt::Display`] implementation in SMT-LIB2 format.
-#[derive(Clone)]
-pub struct Atom<'ctx, 'a> {
-    ctx: &'ctx FormatContext,
-    var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-    inner: &'a chc::Atom,
-}
-
-impl<'ctx, 'a> std::fmt::Display for Atom<'ctx, 'a> {
+impl std::fmt::Display for Scoped<'_, chc::Atom> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(guard) = &self.inner.guard {
-            let guard = Formula::new(self.ctx, self.var_sorts, guard);
-            write!(f, "(=> {} ", guard)?;
+        let scope = self.scope;
+        let ctx = scope.ctx;
+        let chc::Atom { guard, pred, args } = self.inner;
+        if let Some(guard) = guard {
+            write!(f, "(=> {} ", scope.of(&**guard))?;
         }
-        if self.inner.pred.is_negative() {
+        if pred.is_negative() {
             write!(f, "(not ")?;
         }
-        let pred = match &self.inner.pred {
-            chc::Pred::Matcher(p) => self.ctx.matcher_pred(p).to_string(),
-            chc::Pred::ForallPred(p) => self.ctx.forall_pred(p).to_string(),
+        let name = match pred {
+            chc::Pred::Matcher(p) => ctx.matcher_pred(p).to_string(),
+            chc::Pred::ForallPred(p) => ctx.forall_pred(p).to_string(),
             chc::Pred::Tester(ctor) => {
-                let sort = self.inner.args[0]
-                    .sort(|v| self.var_sorts[*v].clone())
-                    .into_datatype()
-                    .unwrap();
-                format!("(_ is {})", self.ctx.datatype_ctor(&sort, ctor))
+                let sort = scope.sort_of(&args[0]).into_datatype().unwrap();
+                format!("(_ is {})", ctx.datatype_ctor(&sort, ctor))
             }
+            chc::Pred::Var(p) => ctx.unknowns().name(*p).to_owned(),
             p => p.name().into_owned(),
         };
-        if self.inner.args.is_empty() {
-            write!(f, "{}", pred)?;
-        } else {
-            let args = List::open(
-                self.inner
-                    .args
-                    .iter()
-                    .map(|t| Term::new(self.ctx, self.var_sorts, t)),
-            );
-            write!(f, "({} {})", pred, args)?;
-        }
-        if self.inner.pred.is_negative() {
+        scope.write_app(f, name, args)?;
+        if pred.is_negative() {
             write!(f, ")")?;
         }
-        if self.inner.guard.is_some() {
+        if guard.is_some() {
             write!(f, ")")?;
         }
         Ok(())
     }
 }
 
-impl<'ctx, 'a> Atom<'ctx, 'a> {
-    pub fn new(
-        ctx: &'ctx FormatContext,
-        var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-        inner: &'a chc::Atom,
-    ) -> Self {
-        Self {
-            ctx,
-            var_sorts,
-            inner,
-        }
-    }
-}
-
-/// A wrapper around a [`chc::Formula`] that provides a [`std::fmt::Display`] implementation in SMT-LIB2 format.
-#[derive(Clone)]
-pub struct Formula<'ctx, 'a> {
-    ctx: &'ctx FormatContext,
-    var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-    inner: &'a chc::Formula,
-}
-
-impl<'ctx, 'a> std::fmt::Display for Formula<'ctx, 'a> {
+impl std::fmt::Display for Scoped<'_, chc::Formula> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let scope = self.scope;
         match self.inner {
-            chc::Formula::Atom(atom) => {
-                let atom = Atom::new(self.ctx, self.var_sorts, atom);
-                write!(f, "{}", atom)
-            }
-            chc::Formula::Not(fo) => {
-                let fo = Formula::new(self.ctx, self.var_sorts, fo);
-                write!(f, "(not {})", fo)
-            }
-            chc::Formula::And(fs) => {
-                let fs = List::open(
-                    fs.iter()
-                        .map(|fo| Formula::new(self.ctx, self.var_sorts, fo)),
-                );
-                write!(f, "(and {})", fs)
-            }
-            chc::Formula::Or(fs) => {
-                let fs = List::open(
-                    fs.iter()
-                        .map(|fo| Formula::new(self.ctx, self.var_sorts, fo)),
-                );
-                write!(f, "(or {})", fs)
-            }
+            chc::Formula::Atom(atom) => write!(f, "{}", scope.of(atom)),
+            chc::Formula::Not(fo) => write!(f, "(not {})", scope.of(&**fo)),
+            chc::Formula::And(fs) => write!(f, "(and {})", scope.all(fs)),
+            chc::Formula::Or(fs) => write!(f, "(or {})", scope.all(fs)),
             chc::Formula::Implies(lhs, rhs) => {
-                let lhs = Formula::new(self.ctx, self.var_sorts, lhs);
-                let rhs = Formula::new(self.ctx, self.var_sorts, rhs);
-                write!(f, "(=> {lhs} {rhs})")
+                write!(f, "(=> {} {})", scope.of(&**lhs), scope.of(&**rhs))
             }
             chc::Formula::Exists(vars, fo) => {
-                let vars =
-                    List::closed(vars.iter().map(|(v, s)| {
-                        List::closed([v.to_string(), self.ctx.fmt_sort(s).to_string()])
-                    }));
-                let fo = Formula::new(self.ctx, self.var_sorts, fo);
-                write!(f, "(exists {vars} {fo})")
+                let vars = binders(scope.ctx, vars.iter().map(|(v, s)| (v, s)));
+                write!(f, "(exists {vars} {})", scope.of(&**fo))
             }
             chc::Formula::Forall(vars, fo) => {
-                let vars =
-                    List::closed(vars.iter().map(|(v, s)| {
-                        List::closed([v.to_string(), self.ctx.fmt_sort(s).to_string()])
-                    }));
-                let fo = Formula::new(self.ctx, self.var_sorts, fo);
-                write!(f, "(forall {vars} {fo})")
+                let vars = binders(scope.ctx, vars.iter().map(|(v, s)| (v, s)));
+                write!(f, "(forall {vars} {})", scope.of(&**fo))
             }
         }
     }
 }
 
-impl<'ctx, 'a> Formula<'ctx, 'a> {
-    pub fn new(
-        ctx: &'ctx FormatContext,
-        var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-        inner: &'a chc::Formula,
-    ) -> Self {
-        Self {
-            ctx,
-            var_sorts,
-            inner,
-        }
-    }
-}
-
-/// A wrapper around a [`chc::Body`] that provides a [`std::fmt::Display`] implementation in SMT-LIB2 format.
-#[derive(Clone)]
-pub struct Body<'ctx, 'a> {
-    ctx: &'ctx FormatContext,
-    var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-    inner: &'a chc::Body,
-}
-
-impl<'ctx, 'a> std::fmt::Display for Body<'ctx, 'a> {
+impl std::fmt::Display for Scoped<'_, chc::Body> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let atoms = List::open(
-            self.inner
-                .atoms
-                .iter()
-                .map(|a| Atom::new(self.ctx, self.var_sorts, a)),
-        );
-        let formula = Formula::new(self.ctx, self.var_sorts, &self.inner.formula);
+        let atoms = self.scope.all(&self.inner.atoms);
+        let formula = self.scope.of(&self.inner.formula);
         write!(f, "(and {atoms} {formula})")
-    }
-}
-
-impl<'ctx, 'a> Body<'ctx, 'a> {
-    pub fn new(
-        ctx: &'ctx FormatContext,
-        var_sorts: &'a IndexVec<chc::TermVarIdx, chc::Sort>,
-        inner: &'a chc::Body,
-    ) -> Self {
-        Self {
-            ctx,
-            var_sorts,
-            inner,
-        }
     }
 }
 
@@ -485,15 +286,11 @@ pub struct Clause<'ctx, 'a> {
 
 impl<'ctx, 'a> std::fmt::Display for Clause<'ctx, 'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let body = Body::new(self.ctx, &self.inner.vars, &self.inner.body);
-        let head = Atom::new(self.ctx, &self.inner.vars, &self.inner.head);
+        let scope = Scope::new(self.ctx, &self.inner.vars);
+        let body = scope.of(&self.inner.body);
+        let head = scope.of(&self.inner.head);
         if !self.inner.vars.is_empty() {
-            let vars = List::closed(
-                self.inner
-                    .vars
-                    .iter_enumerated()
-                    .map(|(v, s)| List::closed([v.to_string(), self.ctx.fmt_sort(s).to_string()])),
-            );
+            let vars = binders(self.ctx, self.inner.vars.iter_enumerated());
             write!(f, "(forall {vars} ")?;
         }
         write!(f, "(=> {body} {head})")?;
@@ -523,7 +320,7 @@ pub(crate) enum Comments {
 
 impl Comments {
     /// The level the current log configuration asks for. What `tracing::enabled!` answers on the
-    /// worker threads of [`chc::in_parallel`] varies between runs, so the level is decided once,
+    /// worker threads of [`chc::passes::in_parallel`] varies between runs, so the level is decided once,
     /// on the main thread, by [`chc::Config::from_env`], and passed to
     /// [`System::with_comments`].
     pub(crate) fn from_log_level() -> Self {
@@ -552,10 +349,11 @@ fn write_origin_entry(
     f: &mut std::fmt::Formatter<'_>,
     indent: usize,
     entry: &chc::debug::origin::Entry,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
-    write_comment(f, indent, entry.text())?;
+    write_comment(f, indent, unknowns.in_debug_text(entry.text()))?;
     for mapping in entry.mappings() {
-        write_comment(f, indent + 2, mapping)?;
+        write_comment(f, indent + 2, unknowns.in_debug_text(&mapping.to_string()))?;
     }
     Ok(())
 }
@@ -564,6 +362,7 @@ fn write_debug_info(
     f: &mut std::fmt::Formatter<'_>,
     debug_info: &chc::debug::DebugInfo,
     comments: Comments,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
     match comments {
         Comments::None => Ok(()),
@@ -572,13 +371,14 @@ fn write_debug_info(
             if line.is_empty() {
                 return Ok(());
             }
-            writeln!(f, ";{line}")
+            writeln!(f, ";{}", unknowns.in_debug_text(&line))
         }
         Comments::Full => {
             if debug_info.is_empty() {
                 return Ok(());
             }
-            writeln!(f, "{}", debug_info.display("; "))
+            let text = debug_info.display("; ").to_string();
+            writeln!(f, "{}", unknowns.in_debug_text(&text))
         }
     }
 }
@@ -586,42 +386,26 @@ fn write_debug_info(
 fn write_clause_origin(
     f: &mut std::fmt::Formatter<'_>,
     origin: &chc::debug::origin::ClauseOrigin,
+    unknowns: &UnknownNames,
 ) -> std::fmt::Result {
     if !origin.environment.is_empty() {
         write_comment(f, 0, "Γ")?;
         for entry in &origin.environment {
-            write_origin_entry(f, 2, entry)?;
+            write_origin_entry(f, 2, entry, unknowns)?;
         }
     }
     if !origin.body.is_empty() {
         write_comment(f, 0, "body:")?;
         for entry in &origin.body {
-            write_origin_entry(f, 2, entry)?;
+            write_origin_entry(f, 2, entry, unknowns)?;
         }
     }
-    write_comment(f, 0, format_args!("head: {}", origin.head.text()))?;
+    let head = format!("head: {}", origin.head.text());
+    write_comment(f, 0, unknowns.in_debug_text(&head))?;
     for mapping in origin.head.mappings() {
-        write_comment(f, 2, mapping)?;
+        write_comment(f, 2, unknowns.in_debug_text(&mapping.to_string()))?;
     }
     Ok(())
-}
-
-/// A wrapper around a [`chc::RawCommand`] that provides a [`std::fmt::Display`] implementation in SMT-LIB2 format.
-#[derive(Debug, Clone)]
-pub struct RawCommand<'a> {
-    inner: &'a chc::RawCommand,
-}
-
-impl<'a> std::fmt::Display for RawCommand<'a> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.inner.command,)
-    }
-}
-
-impl<'a> RawCommand<'a> {
-    pub fn new(inner: &'a chc::RawCommand) -> Self {
-        Self { inner }
-    }
 }
 
 /// A wrapper around a [`chc::DatatypeSelector`] that provides a [`std::fmt::Display`] implementation in SMT-LIB2 format.
@@ -805,11 +589,9 @@ pub struct UserDefinedPredDef<'ctx, 'a> {
 
 impl<'ctx, 'a> std::fmt::Display for UserDefinedPredDef<'ctx, 'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let params = List::closed(
-            self.inner
-                .sig
-                .iter()
-                .map(|(name, sort)| format!("({} {})", name, self.ctx.fmt_sort(sort))),
+        let params = binders(
+            self.ctx,
+            self.inner.sig.iter().map(|(name, sort)| (name, sort)),
         );
         if let chc::UserDefinedPredBody::Derived = &self.inner.body {
             // An unknown, declared before every forall predicate (see `System`'s output), so
@@ -842,19 +624,14 @@ impl<'ctx, 'a> std::fmt::Display for UserDefinedPredDef<'ctx, 'a> {
             .iter()
             .map(|(_, sort)| sort.clone())
             .collect();
+        let scope = Scope::new(self.ctx, &var_sorts);
         match &self.inner.body {
             chc::UserDefinedPredBody::Raw(body) => write!(f, "{}", self.raw_body(body))?,
-            chc::UserDefinedPredBody::Formula(formula) => {
-                write!(f, "{}", Formula::new(self.ctx, &var_sorts, formula))?;
-            }
+            chc::UserDefinedPredBody::Formula(formula) => write!(f, "{}", scope.of(formula))?,
             chc::UserDefinedPredBody::Term(_, term) => {
-                let term = Term::new(self.ctx, &var_sorts, term);
+                let term = scope.of(term);
                 match &self.inner.decreases {
-                    Some(decreases) => write!(
-                        f,
-                        "(! {term} :decreases {})",
-                        Term::new(self.ctx, &var_sorts, decreases)
-                    )?,
+                    Some(decreases) => write!(f, "(! {term} :decreases {})", scope.of(decreases))?,
                     None => write!(f, "{term}")?,
                 }
             }
@@ -955,10 +732,8 @@ impl<'ctx, 'a> std::fmt::Display for ForallPredDef<'ctx, 'a> {
             result = self.ctx.fmt_sort(self.pred.result()),
         )?;
         let no_vars = IndexVec::new();
-        let mut laws = self
-            .laws
-            .iter()
-            .map(|law| Formula::new(self.ctx, &no_vars, law));
+        let scope = Scope::new(self.ctx, &no_vars);
+        let mut laws = self.laws.iter().map(|law| scope.of(law));
         match (laws.next(), laws.next()) {
             (None, _) => {}
             (Some(law), None) => write!(f, " :law {law}")?,
@@ -1027,15 +802,13 @@ impl<'ctx, 'a> OpaquePredDecl<'ctx, 'a> {
             .iter()
             .map(|(_, sort)| sort.clone())
             .collect();
-        let body = Formula::new(self.ctx, &var_sorts, facts).to_string();
+        let body = Scope::new(self.ctx, &var_sorts).of(facts).to_string();
         if self.inner.sig.is_empty() {
             return body;
         }
-        let binders = List::closed(
-            self.inner
-                .sig
-                .iter()
-                .map(|(name, sort)| format!("({} {})", name, self.ctx.fmt_sort(sort))),
+        let binders = binders(
+            self.ctx,
+            self.inner.sig.iter().map(|(name, sort)| (name, sort)),
         );
         format!("(forall {binders} {body})")
     }
@@ -1060,7 +833,7 @@ impl<'ctx, 'a> std::fmt::Display for DepExistsPredVarDef<'ctx, 'a> {
         writeln!(
             f,
             "(declare-dep-exists-fun {} {} {} Bool)",
-            self.id,
+            self.ctx.unknowns().name(*self.id),
             List::closed(
                 self.dependencies
                     .iter()
@@ -1096,6 +869,13 @@ pub struct System<'a> {
     ctx: FormatContext,
     inner: &'a chc::System,
     comments: Comments,
+    /// The clauses asserted, in order (see [`chc::passes::pruned_query`]).
+    emitted: Vec<chc::ClauseId>,
+    emitted_pred_vars: HashSet<chc::PredVarId>,
+    /// The unknowns declared ahead of the definitions, which apply them.
+    declared_early: Vec<chc::PredVarId>,
+    /// The other unknowns the clauses apply, declared after the definitions.
+    declared_late: Vec<chc::PredVarId>,
 }
 
 /// What each quantified variable `q$<n>` stands for: a binder of an annotation, with its source
@@ -1128,7 +908,12 @@ impl<'a> std::fmt::Display for System<'a> {
             if !used_forall_sorts.contains(&forall_sort_def.idx) {
                 continue;
             }
-            write_debug_info(f, &forall_sort_def.debug_info, comments)?;
+            write_debug_info(
+                f,
+                &forall_sort_def.debug_info,
+                comments,
+                self.ctx.unknowns(),
+            )?;
             writeln!(f, "(declare-forall-sort {})\n", forall_sort_def.idx)?;
         }
         let used_forall_defaults = self.inner.used_forall_default_sorts();
@@ -1195,17 +980,13 @@ impl<'a> std::fmt::Display for System<'a> {
 
         // insert command from #![thrust::raw_command()] here
         for raw_command in &self.inner.raw_commands {
-            writeln!(f, "{}\n", RawCommand::new(raw_command))?;
+            writeln!(f, "{}\n", raw_command.command)?;
         }
 
         // The solver reads a `define-fun` against what precedes it, so the unknowns a
         // definition applies are declared ahead of the definitions.
         let dependencies = self.inner.compute_dependency();
-        let emitted = super::prune::emitted_clauses(self.inner);
-        let emitted_pred_vars =
-            super::prune::pred_vars_of(emitted.iter().map(|&id| &self.inner.clauses[id]));
-        let declared_early = self.inner.pred_vars_in_definitions();
-        for &p in &declared_early {
+        for &p in &self.declared_early {
             self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
         }
 
@@ -1224,26 +1005,27 @@ impl<'a> std::fmt::Display for System<'a> {
         }
 
         writeln!(f)?;
-        for p in self.inner.pred_vars.indices() {
-            if !declared_early.contains(&p) && emitted_pred_vars.contains(&p) {
-                self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
-            }
+        for &p in &self.declared_late {
+            self.fmt_pred_var_decl(f, p, &dependencies, &opaque, comments)?;
         }
-        for id in emitted {
+        for &id in &self.emitted {
             let clause = &self.inner.clauses[id];
             match comments {
                 Comments::None => {}
-                Comments::Origin => writeln!(f, "; {:?}{}", id, clause.debug_info.origin_line())?,
+                Comments::Origin => {
+                    let line = clause.debug_info.origin_line().to_string();
+                    writeln!(f, "; {:?}{}", id, self.ctx.unknowns().in_debug_text(&line))?
+                }
                 Comments::Full => {
                     writeln!(f, "; {:?}", id)?;
-                    write_debug_info(f, &clause.debug_info, comments)?;
-                    write_clause_origin(f, &clause.origin)?;
+                    write_debug_info(f, &clause.debug_info, comments, self.ctx.unknowns())?;
+                    write_clause_origin(f, &clause.origin, self.ctx.unknowns())?;
                 }
             }
             writeln!(f, "(assert {})\n", Clause::new(&self.ctx, clause))?;
         }
         for candidates in &self.inner.candidate_atoms {
-            if !emitted_pred_vars.contains(&candidates.pred) {
+            if !self.emitted_pred_vars.contains(&candidates.pred) {
                 continue;
             }
             self.fmt_candidate_atoms(f, candidates, &dependencies, comments)?;
@@ -1276,7 +1058,11 @@ impl<'a> System<'a> {
         comments: Comments,
     ) -> std::fmt::Result {
         let def = &self.inner.pred_vars[p];
-        write_debug_info(f, &def.debug_info, comments)?;
+        let name = self.ctx.unknowns().name(p);
+        if comments >= Comments::Origin {
+            writeln!(f, "; {name} = {}", format_context::crate_name(p))?;
+        }
+        write_debug_info(f, &def.debug_info, comments, self.ctx.unknowns())?;
         // To a dependency-aware solver a plain `declare-fun` means "every forall pred
         // declared before it", so an unknown whose computed set is empty is declared
         // with the explicit, empty list. Any other solver keeps the plain form for it.
@@ -1294,7 +1080,7 @@ impl<'a> System<'a> {
         writeln!(
             f,
             "(declare-fun {} {} Bool)\n",
-            p,
+            name,
             List::closed(def.sig.iter().map(|s| self.ctx.fmt_sort(s)))
         )
     }
@@ -1323,6 +1109,7 @@ impl<'a> System<'a> {
         let allowed = dependencies
             .get(&candidates.pred)
             .unwrap_or(&no_dependencies);
+        let scope = Scope::new(&self.ctx, &var_sorts);
         let mut seen = HashSet::new();
         let atoms: Vec<String> = candidates
             .atoms
@@ -1332,44 +1119,86 @@ impl<'a> System<'a> {
                     .into_iter()
                     .all(|p| allowed.contains(p))
             })
-            .map(|atom| Formula::new(&self.ctx, &var_sorts, atom).to_string())
+            .map(|atom| scope.of(atom).to_string())
             .filter(|atom| seen.insert(atom.clone()))
             .collect();
         if atoms.is_empty() {
             return Ok(());
         }
-        let params = List::closed(
-            var_sorts
-                .iter_enumerated()
-                .map(|(v, s)| List::closed([v.to_string(), self.ctx.fmt_sort(s).to_string()])),
-        );
+        let params = binders(&self.ctx, var_sorts.iter_enumerated());
         if comments >= Comments::Origin {
             writeln!(
                 f,
                 "; candidate atoms of {}, from contracts",
-                candidates.pred
+                self.ctx.unknowns().name(candidates.pred)
             )?;
         }
         writeln!(
             f,
             "(set-info :candidates ({} {} {}))\n",
-            candidates.pred,
+            self.ctx.unknowns().name(candidates.pred),
             params,
             List::closed(atoms),
         )
     }
 
-    pub fn new(inner: &'a chc::System, capabilities: chc::Capabilities) -> Self {
-        let ctx = FormatContext::from_system(inner, capabilities);
+    /// `inner` for a solver with `capabilities`, asserting the clauses `emitted`.
+    pub fn new(
+        inner: &'a chc::System,
+        capabilities: chc::Capabilities,
+        emitted: Vec<chc::ClauseId>,
+    ) -> Self {
+        let emitted_pred_vars =
+            chc::passes::pred_vars_of(emitted.iter().map(|&id| &inner.clauses[id]));
+        let declared_early = inner.pred_vars_in_definitions();
+        let declared_late: Vec<_> = inner
+            .pred_vars
+            .indices()
+            .filter(|p| !declared_early.contains(p) && emitted_pred_vars.contains(p))
+            .collect();
+        let unknowns = UnknownNames::in_declaration_order(
+            declared_early.iter().chain(&declared_late).copied(),
+        );
+        let ctx = FormatContext::from_system(inner, capabilities).with_unknowns(unknowns);
         Self {
             ctx,
             inner,
             comments: Comments::None,
+            emitted,
+            emitted_pred_vars,
+            declared_early,
+            declared_late,
         }
+    }
+
+    /// The names the query gives the system's unknowns, by which a solver's answer names them.
+    pub fn unknown_names(&self) -> &UnknownNames {
+        self.ctx.unknowns()
     }
 
     pub(crate) fn with_comments(mut self, comments: Comments) -> Self {
         self.comments = comments;
         self
     }
+}
+
+/// The forall predicates `formula` names, directly or through a user-defined predicate.
+fn forall_preds_of<'a>(
+    formula: &'a chc::Formula,
+    user_defined: &'a [chc::UserDefinedPredDef],
+) -> Vec<&'a chc::ForallPred> {
+    let mut preds = Vec::new();
+    for atom in formula.iter_atoms() {
+        preds.extend(atom.args.iter().flat_map(chc::Term::forall_fns));
+        match &atom.pred {
+            chc::Pred::ForallPred(p) => preds.push(p),
+            chc::Pred::UserDefined(sym) => {
+                for def in user_defined.iter().filter(|d| &d.symbol == sym) {
+                    preds.extend(def.dependencies.iter());
+                }
+            }
+            _ => {}
+        }
+    }
+    preds
 }

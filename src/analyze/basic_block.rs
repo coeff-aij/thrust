@@ -2,17 +2,17 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use num_bigint::BigInt;
-use rustc_abi::FieldIdx;
+use rustc_abi::{FieldIdx, VariantIdx};
 use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
-use rustc_middle::mir::visit::{NonMutatingUseContext, PlaceContext, Visitor};
+use rustc_middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use rustc_middle::mir::{
     self, BasicBlock, Body, Local, Operand, Rvalue, StatementKind, TerminatorKind,
 };
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze::{self, annot_fn::FormulaFn, TypeParam};
+use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing, TypeParam};
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
@@ -130,7 +130,43 @@ pub fn formula_marker_call<'tcx>(
     let formula_def_id = formula_def_id
         .as_local()
         .expect("marker formula function must be local");
+    let generic_args = match marker {
+        FormulaMarker::Ghost => fill_ghost_value_hole(
+            ctx,
+            formula_def_id.to_def_id(),
+            generic_args,
+            marker_args.type_at(1),
+        ),
+        FormulaMarker::Choose | FormulaMarker::Assert | FormulaMarker::Assume => generic_args,
+    };
     Some((marker, formula_def_id, generic_args))
+}
+
+/// The name of the type parameter of a `ghost!` formula function that stands for a value type the
+/// `ghost!` leaves to inference (`thrust_macros::formula_fn_lifting::GHOST_VALUE_HOLE`).
+const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
+
+/// `generic_args` of the formula function `formula_def_id` of a `ghost!`, with the type parameter
+/// standing for a value type left to inference replaced by `value_ty`, the value type of the
+/// marker as rustc inferred it: the type `-> value_ty` would have written.
+fn fill_ghost_value_hole<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    formula_def_id: DefId,
+    generic_args: mir_ty::GenericArgsRef<'tcx>,
+    value_ty: mir_ty::Ty<'tcx>,
+) -> mir_ty::GenericArgsRef<'tcx> {
+    let tcx = ctx.tcx();
+    let Some(hole) = tcx
+        .generics_of(formula_def_id)
+        .own_params
+        .iter()
+        .find(|param| param.name.as_str() == GHOST_VALUE_HOLE)
+    else {
+        return generic_args;
+    };
+    let mut args = generic_args.to_vec();
+    args[hole.index as usize] = value_ty.into();
+    tcx.mk_args(&args)
 }
 
 /// The prefix of the name of a type parameter a formula function declares for a closure type its
@@ -548,6 +584,26 @@ pub fn names_binding(
         && binding.normalize_to_macro_rules() == name.normalize_to_macro_rules()
 }
 
+/// The opaque resolution, by forall sort, of each closure type parameter among the types of
+/// `local_decls` that drops resolve abstractly ([`analyze::Analyzer::params_resolved_at_drops`]),
+/// which a drop of a value holding one assumes of it.
+fn param_resolutions<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    type_builder: &TypeBuilder<'tcx>,
+    local_decls: &IndexVec<Local, mir::LocalDecl<'tcx>>,
+) -> HashMap<chc::ForallSortIdx, chc::Pred> {
+    let mut resolutions = HashMap::new();
+    for param in ctx.params_resolved_at_drops(type_builder, local_decls) {
+        let chc::Sort::Forall(idx) = type_builder.build(param.to_ty(ctx.tcx)).ty.to_sort() else {
+            continue;
+        };
+        resolutions
+            .entry(idx)
+            .or_insert_with(|| type_builder.closure_resolve_pred(param).into());
+    }
+    resolutions
+}
+
 /// Whether `elem` takes an element or a subslice out of a slice or an array by its position, as a
 /// slice pattern does.
 fn is_slice_pattern_elem(elem: mir::PlaceElem<'_>) -> bool {
@@ -633,6 +689,29 @@ pub(super) fn int_term_in_range<'tcx, V: Clone>(
     term.clone()
         .ge(chc::Term::int(min))
         .and(term.lt(chc::Term::int(end)))
+}
+
+/// The variants whose fields the places of a statement or a terminator read, borrow or write, each
+/// with the place of the enum value. A drop reads nothing.
+struct Downcasts<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    found: Vec<(mir::Place<'tcx>, VariantIdx)>,
+}
+
+impl<'tcx> Visitor<'tcx> for Downcasts<'tcx> {
+    fn visit_place(&mut self, place: &mir::Place<'tcx>, context: PlaceContext, _: mir::Location) {
+        if context == PlaceContext::MutatingUse(MutatingUseContext::Drop) {
+            return;
+        }
+        for (base, elem) in place.iter_projections() {
+            if let mir::PlaceElem::Downcast(_, variant) = elem {
+                let downcast = (base.to_place(self.tcx), variant);
+                if !self.found.contains(&downcast) {
+                    self.found.push(downcast);
+                }
+            }
+        }
+    }
 }
 
 /// Converts the current env state into a `Refinement<FunctionParamIdx>` to be
@@ -768,7 +847,7 @@ enum ResolvedCallable<'tcx> {
     Unresolved,
 }
 
-/// The value of the condition of a `proof!` branch: `true`.
+/// The value of the condition of a `use_lemma!` branch: `true`.
 fn proof_branch_value() -> rty::RefinedType<Var> {
     rty::RefinedType::refined_with_term(rty::Type::bool(), chc::Term::bool(true))
 }
@@ -778,7 +857,7 @@ enum BuiltinCall {
     BoxNew,
     Forget,
     ManuallyDropNew,
-    /// The condition of a `proof!` branch, `true` in the analysis.
+    /// The condition of a `use_lemma!` branch, `true` in the analysis.
     ProofBranch,
 }
 
@@ -787,6 +866,14 @@ pub struct Analyzer<'tcx, 'ctx> {
     tcx: TyCtxt<'tcx>,
 
     local_def_id: LocalDefId,
+    /// Whether the body is a proof: a lemma or a law's proof. Its contract is assumed of every value
+    /// of its parameters' sorts and its body never runs, so nothing that only a run establishes is
+    /// assumed there. What an operation has of the values a run reaches is a goal
+    /// ([`Self::check_in_proof`]), a drop runs no destructor and resolves only what the body
+    /// borrowed ([`Self::drop_local`]), and every path ends in the contract's `ensures` or in the
+    /// goal `false`, also where rustc sees that no value goes on. A lemma of Creusot is a logic
+    /// function, without drops or machine arithmetic, and Verus resolves no ghost place.
+    in_proof: bool,
     analysis_key: analyze::AnalysisKey<'tcx>,
     drop_points: DropPoints,
     /// The variables formulas name in the windows of two-phase borrows.
@@ -1481,19 +1568,62 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// In a proof, asserts the bool `fact`, over the variables of `builder`, which every run that
+    /// reaches the current block has (see [`Self::in_proof`]).
+    fn check_in_proof(&mut self, builder: PlaceTypeBuilder, fact: chc::Term<PlaceTypeVar>) {
+        if self.in_proof {
+            self.assert_term(builder, fact);
+        }
+    }
+
+    /// In a proof, asserts that each enum value a variant's field is read, borrowed or written of,
+    /// in the code that `visit` visits, is of that variant ([`PlaceType::downcast`] assumes it).
+    /// rustc tests the variant first, except where the others have no values: `let Ok(n) = r` at
+    /// `r: Result<i64, Infallible>`, whose sort has `Err(())`.
+    fn check_variants_in_proof(&mut self, visit: impl FnOnce(&mut Downcasts<'tcx>)) {
+        if !self.in_proof {
+            return;
+        }
+        let mut downcasts = Downcasts {
+            tcx: self.tcx,
+            found: Vec::new(),
+        };
+        visit(&mut downcasts);
+
+        for (enum_place, variant) in downcasts.found {
+            // a store that nothing reads ([`Self::analyze_assignment`])
+            if !self.is_defined(enum_place.local) {
+                continue;
+            }
+            let is_variant = self
+                .place_type(&enum_place)
+                .variant_test(variant, &self.ctx.enum_defs);
+            let mut builder = PlaceTypeBuilder::default();
+            let (_, is_variant) = builder.subsume(is_variant);
+            self.assert_term(builder, is_variant);
+        }
+    }
+
+    /// Asserts `in_range`, that an arithmetic result is one of its type, in a span that tells the
+    /// report what the goal checks.
+    fn assert_in_range(&mut self, builder: &PlaceTypeBuilder, in_range: chc::Term<PlaceTypeVar>) {
+        let _span = tracing::info_span!("overflow_check").entered();
+        self.assert_term(builder.clone(), in_range);
+    }
+
     /// Asserts that an arithmetic result of the integer type `ty` stays in the type's range, in
-    /// [`rty::IntRange::All`]. Without overflow checks the operation is modelled on unbounded
-    /// integers, and the range is assumed of its result as of every value of the type; with them,
-    /// rustc's own assertion on `AddWithOverflow` and the like does this. The lower bound of an
-    /// unsigned result is left to the underflow assertion of a subtraction, which is on in every
-    /// mode.
+    /// [`rty::IntRange::All`] and in a proof. Without overflow checks the operation is modelled on
+    /// unbounded integers, and the range is assumed of its result as of every value of the type;
+    /// with them, rustc's own assertion on `AddWithOverflow` and the like does this. The lower
+    /// bound of an unsigned result is left to the underflow assertion of a subtraction, which is on
+    /// in every mode.
     fn assert_no_overflow(
         &mut self,
         builder: &PlaceTypeBuilder,
         ty: &rty::Type<Var>,
         term: &chc::Term<PlaceTypeVar>,
     ) {
-        if rty::int_range_mode() != rty::IntRange::All {
+        if rty::check_overflow_mode() != rty::IntRange::All && !self.in_proof {
             return;
         }
         let (signed, width) = match ty {
@@ -1508,23 +1638,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if signed {
             no_overflow = term.clone().ge(chc::Term::int(min)).and(no_overflow);
         }
-        self.assert_term(builder.clone(), no_overflow);
-    }
-
-    /// The result of an arithmetic operation of type `ty`. In the unsigned-fact check mode
-    /// ([`rty::check_uint_facts_mode`]) an unsigned result is required non-negative where it is
-    /// computed, instead of being assumed so.
-    fn arith_result(
-        &mut self,
-        builder: PlaceTypeBuilder,
-        ty: rty::Type<Var>,
-        term: chc::Term<PlaceTypeVar>,
-    ) -> PlaceType {
-        if matches!(ty, rty::Type::UInt(_)) && rty::check_uint_facts_mode() {
-            let nonnegative = term.clone().ge(chc::Term::int(0));
-            self.assert_term(builder.clone(), nonnegative);
-        }
-        builder.build(ty, term)
+        self.assert_in_range(builder, no_overflow);
     }
 
     fn rvalue_type(&mut self, rvalue: Rvalue<'tcx>) -> PlaceType {
@@ -1571,7 +1685,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Add) => {
                         let result = lhs_term.add(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Sub) => {
                         let result = lhs_term.sub(rhs_term);
@@ -1583,7 +1697,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             // not overflow; without them the subtraction is unbounded, and this
                             // is the same assertion on the lower bound, so that no negative
                             // `UInt` is produced, as Flux requires of unsigned subtraction.
-                            self.assert_term(builder.clone(), no_underflow);
+                            self.assert_in_range(&builder, no_underflow);
                         } else {
                             self.assert_no_overflow(&builder, &lhs_ty, &result);
                         }
@@ -1592,13 +1706,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Mul) => {
                         let result = lhs_term.mul(rhs_term);
                         self.assert_no_overflow(&builder, &lhs_ty, &result);
-                        self.arith_result(builder, lhs_ty, result)
+                        builder.build(lhs_ty, result)
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Div) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.div_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.div_trunc(rhs_term))
                     }
                     (rty::Type::Int(_) | rty::Type::UInt(_), mir::BinOp::Rem) => {
-                        self.arith_result(builder, lhs_ty, lhs_term.rem_trunc(rhs_term))
+                        builder.build(lhs_ty, lhs_term.rem_trunc(rhs_term))
                     }
                     // On `bool` these are the non-short-circuiting connectives, and rustc
                     // builds the overflow guard of `/` and `%` out of one of them. On integers
@@ -1837,11 +1951,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // A `char` is its code point. The only cast to it is from `u8`, whose values are
                 // scalar values; the result keeps the operand's term, of which that is assumed, as
-                // of every `char` (`rty::Type::Char`): without `THRUST_INT_RANGE` the operand's
+                // of every `char` (`rty::Type::Char`): without `THRUST_CHECK_OVERFLOW` the operand's
                 // own upper bound is not.
                 if ty.is_char() {
                     let mut builder = PlaceTypeBuilder::default();
                     let (_, op_term) = builder.subsume(self.operand_type(operand));
+                    let is_char = rty::char_code_point_term(op_term.clone());
+                    self.check_in_proof(builder.clone(), is_char);
                     builder.push_formula(rty::char_code_point_formula(op_term.clone()));
                     return builder.build(target_ty, op_term);
                 }
@@ -2415,6 +2531,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         def_ty.ty
                     }
                     None => {
+                        if self.ctx.trait_contract_promised(def_id) {
+                            self.ctx
+                                .bug_missed_trait_contract(self.call_span(def_id), def_id);
+                        }
                         tracing::debug!(?def_id, ?args, "using abstract trait method type");
                         self.abstract_callable_ty(def_id, args)
                     }
@@ -2451,10 +2571,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     analyze::is_unchecked_foreign_impl(self.tcx, def_id, resolved_def_id);
                 if unchecked_foreign_impl {
                     return self.unspecified_extern_ty(def_id, resolved_def_id, resolved_args);
-                }
-                // Nor is an ignored impl method's body checked against it.
-                if analyze::is_ignored_crate_fn(self.tcx, resolved_def_id) {
-                    analyze::fatal_ignored_call(self.tcx, resolved_def_id, resolved_args);
                 }
                 let def_ty = if resolved_def_id == def_id {
                     self.ctx
@@ -2516,9 +2632,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         caller_def_id: DefId,
     ) -> ! {
         self.tcx.dcx().fatal(format!(
-            "`{}`, called in `{}`, has no specification at these arguments: an extern spec that \
-             fixes a type or const argument or bounds an associated type covers only those \
-             instances, and a call at a type or const parameter is not one of them",
+            "`{}`, called in `{}`, has no specification at these arguments: its extern spec \
+             covers only the instances its tail call names (a fixed or repeated argument, as in \
+             `f::<T, T>`, which covers the calls whose two arguments are equal, or a bounded \
+             associated type), and this call is not one of them",
             self.tcx.def_path_str_with_args(def_id, args),
             self.tcx.def_path_str(caller_def_id),
         ))
@@ -2530,8 +2647,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// external function. This is how a panic reaches its entry points (`panic_fmt`,
     /// `assert_failed`, ...) and the constructors of its payload (`fmt::Arguments::new_v1`, ...),
     /// which only a panicking path calls. A call that may be on a path that does not panic, and a
-    /// function pointer made of the function, whose calls are under the same rule, stop the analysis
-    /// unless `THRUST_UNSPECIFIED_UNREACHABLE=1`, which only warns at them.
+    /// function pointer made of the function, whose calls are under the same rule, stop the
+    /// analysis.
     fn unspecified_extern_ty(
         &self,
         called: DefId,
@@ -2540,44 +2657,24 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     ) -> rty::Type<rty::Closed> {
         let name = self.tcx.def_path_str_with_args(def_id, args);
         let owner = self.tcx.def_path_str(self.type_builder.owner_fn_id());
-        // What the call is; the warning under `THRUST_UNSPECIFIED_UNREACHABLE=1` adds that it must
-        // be proven unreachable, the default error does not, since it stops instead.
         let subject = if !self.calls_here(called) {
-            Some((
-                format!(
-                    "thrust: no specification of `{name}`, of which `{owner}` makes a function pointer"
-                ),
-                "every call through it",
+            Some(format!(
+                "thrust: no specification of `{name}`, of which `{owner}` makes a function pointer"
             ))
         } else if !self.diverges(def_id) && !self.only_diverges_after() {
-            Some((
-                format!("thrust: no specification of `{name}`, which `{owner}` calls"),
-                "the call",
+            Some(format!(
+                "thrust: no specification of `{name}`, which `{owner}` calls"
             ))
         } else {
             None
         };
-        if let Some((subject, checked)) = subject {
+        if let Some(subject) = subject {
             let help = "to call it, give the call a contract: call it through a function marked \
                         `#[thrust::trusted]` with `requires` and `ensures`, or write a \
                         specification of it as Thrust's `std.rs` does (`#[thrust::extern_spec_fn]`)";
-            if !unspecified_unreachable() {
-                self.tcx
-                    .dcx()
-                    .struct_span_fatal(self.call_span(called), subject)
-                    .with_help(help)
-                    .with_note(format!(
-                        "with `THRUST_UNSPECIFIED_UNREACHABLE=1`, Thrust checks instead that \
-                         {checked} is unreachable"
-                    ))
-                    .emit();
-            }
             self.tcx
                 .dcx()
-                .struct_span_warn(
-                    self.call_span(called),
-                    format!("{subject}; {checked} must be proven unreachable"),
-                )
+                .struct_span_fatal(self.call_span(called), subject)
                 .with_help(help)
                 .emit();
         }
@@ -2588,8 +2685,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Whether every path from the current block ends in a call that does not return or in
     /// `Unreachable`, as the blocks that build a panic's payload do; a path that comes back to a
-    /// block already seen ends nowhere else. Whether [`Self::unspecified_extern_ty`] stops or warns
-    /// depends on it.
+    /// block already seen ends nowhere else. Whether [`Self::unspecified_extern_ty`] stops depends on
+    /// it.
     fn only_diverges_after(&self) -> bool {
         let mut visited = std::collections::HashSet::new();
         let mut pending = vec![self.basic_block];
@@ -2665,9 +2762,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> rty::Type<rty::Closed> {
         self.ctx
-            .record_assumed_total_method(self.type_builder.owner_fn_id(), def_id, args);
-        self.type_builder
-            .build_unspecified_method_type(def_id, args)
+            .unspecified_trait_method_ty_assumed_total(&self.type_builder, def_id, args)
             .into()
     }
 
@@ -2796,7 +2891,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let func_ty = if let Some((def_id, args)) = func.const_fn_def() {
             self.record_called_fn(def_id, args);
             let ty = self.callable_ty(def_id, args);
-            if analyze::candidate_atoms_enabled() {
+            if self.ctx.pass_options.wants_loop_heads() {
                 self.record_called_fn_ty(&ty);
             }
             ty.vacuous()
@@ -3046,7 +3141,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.env.assume(formula.map_var(PlaceTypeVar::Var));
     }
 
-    /// `proof!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the binders
+    /// `use_lemma!(forall(|xs| lemma(args)))`: the lemma's contract at every value of the binders
     /// `xs`, `forall xs. facts(xs) /\ pre(args) ==> post(args)`, assumed from here on. The lemma
     /// is verified for every argument with the facts of its parameter's type and its
     /// precondition, so the formula holds and nothing is checked here. A binder ranges over the
@@ -3067,7 +3162,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.reject_ghost_fn_items_in(generic_args);
         self.record_called_fn(def_id, generic_args);
         let ty = self.callable_ty(def_id, generic_args);
-        if analyze::candidate_atoms_enabled() {
+        if self.ctx.pass_options.wants_loop_heads() {
             self.record_called_fn_ty(&ty);
         }
         let fn_ty = match ty {
@@ -3075,7 +3170,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             _ => self.tcx.dcx().span_fatal(
                 span,
                 format!(
-                    "`proof!(forall(..))` needs the contract of `{}` written: a part of it is left \
+                    "`use_lemma!(forall(..))` needs the contract of `{}` written: a part of it is left \
                      to the solver to infer, which a quantified use cannot assume under its \
                      quantifier (give the lemma `requires` and `ensures`)",
                     self.tcx.def_path_str(def_id)
@@ -3102,7 +3197,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     let (var, sort) = binders[binder].get_or_insert_with(|| {
                         let sort = fn_ty.params[rty::FunctionParamIdx::from(idx)].ty.to_sort();
                         let var = self.ctx.generate_user_quantified_var(format!(
-                            "a value proof!(forall(..)) binds at {span:?}"
+                            "a value use_lemma!(forall(..)) binds at {span:?}"
                         ));
                         (var, sort)
                     });
@@ -3133,7 +3228,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let vars: Vec<_> = binders.into_iter().flatten().collect();
         let mut fresh = || {
             self.ctx.generate_user_quantified_var(format!(
-                "a part of an argument of proof!(forall(..)) at {span:?}"
+                "a part of an argument of use_lemma!(forall(..)) at {span:?}"
             ))
         };
         let mut parts = rty::PartVars {
@@ -3634,7 +3729,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// The parts `moved_out` of the local went with their moves, as a move consumes ownership in
     /// RustHornBelt and Creusot resolves per move path: only what is left is resolved.
     /// A local without a value, live only for a drop that its drop flag skips, resolves nothing.
+    ///
+    /// A proof resolves only a `&mut` that its body borrows, whose final value is the body's to
+    /// choose; what it is given ranges over unresolved values too (see [`Self::in_proof`]).
     fn drop_local(&mut self, local: Local, moved_out: MovedOut) {
+        if self.in_proof && !self.is_borrowed_in_body(local) {
+            return;
+        }
         let ghost_model = self.ctx.def_ids().ghost_model();
         let is_ghost = ghost_model.is_some()
             && self.local_decls[local].ty.ty_adt_def().map(|adt| adt.did()) == ghost_model;
@@ -3646,6 +3747,41 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return;
         }
         self.drop_remaining(local.into(), &moved_out);
+    }
+
+    /// Whether `local` holds a `&mut` whose final value is a variable the analysis made for a borrow
+    /// in this proof: all it gets is borrows, operands read as reborrows, and borrows of an element.
+    /// A parameter and the result of a lemma are given to the proof instead.
+    fn is_borrowed_in_body(&self, local: Local) -> bool {
+        let is_borrow = |rvalue: &Rvalue<'tcx>| match rvalue {
+            Rvalue::Ref(_, mir::BorrowKind::Mut { .. }, _) => true,
+            Rvalue::Use(operand) | Rvalue::Cast(_, operand, _) => {
+                visitor::reborrowed_referent(self.tcx, &self.local_decls, operand).is_some()
+            }
+            _ => false,
+        };
+        let blocks = &self.body.basic_blocks;
+        let assigned = blocks
+            .iter()
+            .flat_map(|data| &data.statements)
+            .filter_map(|statement| statement.kind.as_assign())
+            .filter(|(place, _)| place.as_local() == Some(local))
+            .map(|(_, rvalue)| is_borrow(rvalue));
+        let returned = blocks
+            .iter()
+            .filter_map(|data| match &data.terminator().kind {
+                TerminatorKind::Call {
+                    func, destination, ..
+                } if destination.as_local() == Some(local) => {
+                    let is_borrow = reconstruct_slice_indexing::is_element_borrow(self.tcx, func);
+                    Some(is_borrow)
+                }
+                _ => None,
+            });
+        let mut borrows = assigned.chain(returned).peekable();
+        local.index() > self.body.arg_count
+            && borrows.peek().is_some()
+            && borrows.all(|is_borrow| is_borrow)
     }
 
     /// Drops what is left of `place` once the parts `moved_out` (field paths from `place`) went
@@ -3958,6 +4094,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 tracing::warn!(%stmt_idx, ?stmt, "skip before std::ops::Drop");
                 continue;
             }
+            let location = mir::Location {
+                block: self.basic_block,
+                statement_index: stmt_idx,
+            };
+            self.check_variants_in_proof(|downcasts| downcasts.visit_statement(&stmt, location));
             self.reborrow_visitor().visit_statement(&mut stmt);
             tracing::debug!(%stmt_idx, ?stmt);
             match &stmt.kind {
@@ -4196,17 +4337,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     },
                 );
             }
-            TerminatorKind::Call { target, .. } => {
-                if let Some(target) = target {
-                    for (local, moved_out) in self.drop_points.after_terminator(target) {
-                        tracing::info!(?local, "implicitly dropped after call");
-                        self.drop_local(local, moved_out);
-                    }
-                    self.type_goto(*target, outer_fn_param_vars);
+            TerminatorKind::Call {
+                target: Some(target),
+                ..
+            } => {
+                for (local, moved_out) in self.drop_points.after_terminator(target) {
+                    tracing::info!(?local, "implicitly dropped after call");
+                    self.drop_local(local, moved_out);
                 }
+                self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::Drop { place, target, .. } => {
-                self.call_destructors(*place);
+                if !self.in_proof {
+                    self.call_destructors(*place);
+                }
                 for (local, moved_out) in self.drop_points.after_terminator(target) {
                     tracing::info!(?local, "dropped");
                     self.drop_local(local, moved_out);
@@ -4233,14 +4377,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::UnwindResume {} => {}
-            TerminatorKind::Unreachable {} => {
-                // rustc ends a block in `Unreachable` where no value reaches it: a value of an
-                // uninhabited type, or the `otherwise` arm of an exhaustive match. A proof's
-                // contract is assumed of every value of the sorts, which are never empty, so in a
-                // proof the block must be unreachable in the logic, as Creusot's `absurd` requires.
-                if analyze::lemma::is_proof(self.tcx, self.local_def_id.to_def_id()) {
-                    self.assert_term(PlaceTypeBuilder::default(), chc::Term::bool(false));
-                }
+            TerminatorKind::Call { target: None, .. } | TerminatorKind::Unreachable {} => {
+                // rustc ends a path here where no value goes on: a call whose result type has no
+                // values, a value of such a type, or the `otherwise` arm of an exhaustive match. A
+                // proof's contract is assumed of every value of the sorts, which are never empty,
+                // so in a proof the end must be unreachable in the logic, as Creusot's `absurd`
+                // requires.
+                self.check_in_proof(PlaceTypeBuilder::default(), chc::Term::bool(false));
             }
             _ => unimplemented!("term={:?}", term.kind),
         }
@@ -4472,6 +4615,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ctx,
             tcx,
             local_def_id,
+            in_proof: analyze::lemma::is_proof(tcx, local_def_id.to_def_id()),
             analysis_key,
             drop_points,
             window_reads: Default::default(),
@@ -4504,11 +4648,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self
     }
 
-    pub fn local_decls(&mut self, local_decls: IndexVec<Local, mir::LocalDecl<'tcx>>) -> &mut Self {
-        self.local_decls = local_decls;
-        self
-    }
-
     pub fn run(&mut self, expected: &BasicBlockType, expected_fn: &rty::FunctionType) {
         let span = tracing::info_span!(
             "bb",
@@ -4521,11 +4660,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.register_enum_defs();
         let places = self.enum_places_to_expand();
         self.env.set_enum_places_to_expand(places);
+        let resolutions = param_resolutions(self.ctx, &self.type_builder, &self.local_decls);
+        self.env.set_param_resolutions(resolutions);
 
         let outer_fn_param_vars = self.bind_locals(&expected.as_ref().params);
         self.alloc_prophecies();
         self.analyze_statements();
 
+        let location = self.body.terminator_loc(self.basic_block);
+        let written = self.body.basic_blocks[self.basic_block]
+            .terminator()
+            .clone();
+        self.check_variants_in_proof(|downcasts| downcasts.visit_terminator(&written, location));
         let term = self.elaborated_terminator();
         self.analyze_terminator_binds(&term, expected_fn, &outer_fn_param_vars);
         self.analyze_terminator_goto(&term, expected_fn, &outer_fn_param_vars);
@@ -4655,16 +4801,6 @@ fn subst_singleton_params(
 fn call_result_direct() -> bool {
     matches!(
         std::env::var("THRUST_CALL_RESULT_DIRECT").as_deref(),
-        Ok("1")
-    )
-}
-
-/// Whether a call of an external function without a specification that is not on a panicking path
-/// is checked to be unreachable (`THRUST_UNSPECIFIED_UNREACHABLE=1`) rather than stopping the
-/// analysis.
-fn unspecified_unreachable() -> bool {
-    matches!(
-        std::env::var("THRUST_UNSPECIFIED_UNREACHABLE").as_deref(),
         Ok("1")
     )
 }

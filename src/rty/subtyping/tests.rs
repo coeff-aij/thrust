@@ -22,7 +22,8 @@ fn check_subtype(got: &RefinedType, expected: &RefinedType) -> Result<(), chc::C
     for clause in chc::ClauseBuilder::default().relate_sub_refined_type(got, expected) {
         system.push_clause(clause);
     }
-    system.solve()
+    let options = chc::passes::Options::from_env();
+    system.solve_with(chc::Requests::default(), &options).result
 }
 
 #[test]

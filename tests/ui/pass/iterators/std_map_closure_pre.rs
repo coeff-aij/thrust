@@ -6,11 +6,10 @@
 // call it makes: the closure accepts every item of the range.
 
 fn main() {
-    let f = thrust_macros::closure!(
-        requires(0 <= x && x < 10),
-        ensures(result == x),
-        |x: i64| -> i64 { x }
-    );
+    let f =
+        #[thrust_macros::requires(0 <= x && x < 10)]
+        #[thrust_macros::ensures(result == x)]
+        |x: i64| -> i64 { x };
     let mut v: Vec<i64> = Vec::new();
     v.extend((0..10).map(f));
 }

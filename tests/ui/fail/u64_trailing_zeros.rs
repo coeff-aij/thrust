@@ -3,8 +3,9 @@
 
 // `trailing_zeros` of 8 is 3, not 2.
 
-#[thrust_macros::requires(w != 0 && w <= 18446744073709551615u64)]
-#[thrust_macros::ensures(result == 1)]
+use thrust_macros::{ensures, requires};
+#[requires(w != 0 && w <= 18446744073709551615u64)]
+#[ensures(result == 1)]
 fn lowest_bit(w: u64) -> u64 {
     (w >> w.trailing_zeros()) & 1
 }

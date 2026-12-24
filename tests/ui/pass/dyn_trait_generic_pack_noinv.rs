@@ -3,10 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // Packing at a type parameter in a crate without an invariant, where no type has one.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 

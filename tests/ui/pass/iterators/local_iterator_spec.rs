@@ -5,6 +5,8 @@
 // A local type implementing std's `Iterator` and std.rs's `IteratorSpec`. `next` has no contract
 // of its own, so its body is checked against the one std.rs gives `Iterator::next` for an
 // `IteratorSpec` type, which the call in `main` uses.
+use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -30,24 +32,21 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.cur <= self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.end == o.end
-            && self.cur <= o.cur
-            && o.cur <= o.end
-            && visited.len() == o.cur - self.cur
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
+        && self.cur <= o.cur && o.cur <= o.end
+        && visited.len() == o.cur - self.cur
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.cur + i))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).cur >= (*self).end && *self == !self
     }

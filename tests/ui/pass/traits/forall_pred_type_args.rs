@@ -4,10 +4,10 @@
 
 // The twin of `fail/traits/forall_pred_type_args.rs`: `ok` at `(T, u8)`, at `T` and at
 // `(T, Ch<'+'>)` follow from themselves.
+use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Tr {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool;
 }
 
@@ -17,17 +17,15 @@ impl Model for A {
     type Ty = A;
 }
 
-#[thrust_macros::context]
 impl Tr for (A, u8) {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         true
     }
 }
 
-#[thrust_macros::context]
 impl Tr for (A, i32) {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         false
     }
@@ -44,17 +42,15 @@ impl Model for D {
     type Ty = D;
 }
 
-#[thrust_macros::context]
 impl Tr for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         true
     }
 }
 
-#[thrust_macros::context]
 impl Tr for D {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         false
     }
@@ -66,24 +62,22 @@ impl<const X: char> Model for Ch<X> {
     type Ty = Ch<X>;
 }
 
-#[thrust_macros::context]
 impl Tr for (A, Ch<'+'>) {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         true
     }
 }
 
-#[thrust_macros::context]
 impl Tr for (A, Ch<'-'>) {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn ok(self) -> bool {
         false
     }
 }
 
-#[thrust_macros::requires(<(T, u8) as Tr>::ok((x, a)) && a == 1 && b == 1)]
-#[thrust_macros::ensures(<(T, u8) as Tr>::ok((x, a)))]
+#[requires(<(T, u8) as Tr>::ok((x, a)) && a == 1 && b == 1)]
+#[ensures(<(T, u8) as Tr>::ok((x, a)))]
 fn f<T: Model>(x: T, a: u8, b: i32)
 where
     (T, u8): Tr,
@@ -91,16 +85,16 @@ where
 {
 }
 
-#[thrust_macros::requires(T::ok(x))]
-#[thrust_macros::ensures(T::ok(x))]
+#[requires(T::ok(x))]
+#[ensures(T::ok(x))]
 fn g<T: Model + Tr>(x: T)
 where
     T::Ty: Tr + Model<Ty = T::Ty>,
 {
 }
 
-#[thrust_macros::requires(<(T, Ch<'+'>) as Tr>::ok((x, p)))]
-#[thrust_macros::ensures(<(T, Ch<'+'>) as Tr>::ok((x, p)))]
+#[requires(<(T, Ch<'+'>) as Tr>::ok((x, p)))]
+#[ensures(<(T, Ch<'+'>) as Tr>::ok((x, p)))]
 fn h<T: Model>(x: T, p: Ch<'+'>, m: Ch<'-'>)
 where
     (T, Ch<'+'>): Tr,

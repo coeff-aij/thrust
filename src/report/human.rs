@@ -3,8 +3,6 @@
 use rustc_middle::ty::TyCtxt;
 use rustc_span::Span;
 
-use crate::chc;
-
 use super::constraints::{Annotation, Constraint};
 use super::failure::Failure;
 use super::formula::Formula;
@@ -20,10 +18,14 @@ pub(super) fn constraint_line(tcx: TyCtxt<'_>, c: &Constraint) -> String {
     format!("{:?} {}{at}: {}", c.id, c.kind, c.formula)
 }
 
+/// At most this many of the functions whose inferred contracts are not shown are named.
+const INFERRED_SHOWN: usize = 5;
+
 pub(super) struct Human<'a, 'tcx> {
     pub(super) tcx: TyCtxt<'tcx>,
     pub(super) items: Items,
     pub(super) names: &'a Names,
+    /// The solution, or why there is none.
     pub(super) solution: Result<Solution, String>,
     /// Whether the parts are solved on their own (`THRUST_SPLIT`), each refuted part with a
     /// refutation of its own.
@@ -57,16 +59,16 @@ impl Human<'_, '_> {
     fn solution(&self, site: &Site, lines: &mut Vec<String>) -> Option<&Solution> {
         let solution = match &self.solution {
             Ok(solution) => match solution.unsolved(site) {
-                Some(why) => Err(why),
+                Some(why) => Err(why.to_owned()),
                 None => Ok(solution),
             },
-            Err(why) => Err(why.as_str()),
+            Err(why) => Err(format!("no solution: {why}")),
         };
         match solution {
             Ok(solution) => Some(solution),
             Err(why) => {
                 if self.items.solution || self.items.inferred {
-                    lines.push(why.to_owned());
+                    lines.push(why);
                 }
                 None
             }
@@ -160,60 +162,21 @@ impl Human<'_, '_> {
         diag.emit();
     }
 
+    /// Why no failure of the query, or of the part, is shown.
+    pub(super) fn no_failure(&self, part: Option<usize>, why: &str) {
+        let part = part.map(|p| format!(" for part {p}")).unwrap_or_default();
+        self.tcx.dcx().note(format!(
+            "thrust: no failing obligation to show{part}: {why}"
+        ));
+    }
+
     /// The refuted goal at its span, with the run reaching it.
     pub(super) fn failure(
         &self,
-        answer: &chc::Answer,
-        asked: Option<&super::Asked>,
         part_note: Option<String>,
-        failure: Option<&Failure>,
+        failure: &Failure,
         entries: &[Entry<'_>],
     ) {
-        let unsat = matches!(answer.result, Err(chc::CheckSatError::Unsat));
-        if !self.items.failure || !asked.map_or(unsat, |a| a.refuted) {
-            return;
-        }
-        if let (Some(asked), false) = (asked, unsat) {
-            self.tcx.dcx().note(format!(
-                "thrust: no failing obligation to show for part {}: the second run, asked for a \
-                 refutation, gave none ({})",
-                asked.part,
-                chc::verdict(&answer.result)
-            ));
-            return;
-        }
-        let Some(failure) = failure else {
-            let refused = match &answer.z3_refused {
-                Some(refused) => refused.to_string(),
-                None => "none".to_owned(),
-            };
-            let disagrees = answer.z3_refused == Some(chc::Refused::Sat);
-            let why = match (&answer.proof, answer.goal_markers.is_empty()) {
-                (None, true) => "the solver gives no refutation, and `z3`, asked in its place, \
-                                 does not read the query (it has forall sorts or sequences)"
-                    .to_owned(),
-                // A `sat` here contradicts the solver's verdict.
-                (None, false) if answer.proof_by_z3 && disagrees => {
-                    "`z3`, asked for the run as the solver gives none, answers `sat`: the two \
-                     solvers disagree on the query"
-                        .to_owned()
-                }
-                (None, false) if answer.proof_by_z3 => format!(
-                    "`z3`, asked for the run as the solver gives none, gave none ({refused})"
-                ),
-                (None, false) => {
-                    format!("the second run, asked for a refutation, gave none ({refused})")
-                }
-                (Some(_), _) => "the refutation derives no goal of the system".to_owned(),
-            };
-            let part = asked
-                .map(|a| format!(" for part {}", a.part))
-                .unwrap_or_default();
-            self.tcx.dcx().note(format!(
-                "thrust: no failing obligation to show{part}: {why}"
-            ));
-            return;
-        };
         let found = constraint_of(entries, failure.goal);
         let title = match found {
             Some((entry, c)) => format!("thrust: refuted: {} in `{}`", c.kind, entry.name),
@@ -230,6 +193,16 @@ impl Human<'_, '_> {
             if !values.is_empty() {
                 notes.push(format!("where it fails: {}", values.join(", ")));
             }
+        }
+        if failure.by_elimination {
+            notes.push(
+                "found by elimination: the solver satisfies every other obligation on its own, \
+                 and does not decide this one"
+                    .to_owned(),
+            );
+        }
+        if let Some(why) = &failure.no_run {
+            notes.push(format!("no values or run to show: {why}"));
         }
         let mut lines = Vec::new();
         for step in &failure.run {
@@ -312,10 +285,7 @@ impl Human<'_, '_> {
                 diag.emit();
             }
             None => {
-                let mut diag = match entries.first() {
-                    Some(entry) => self.tcx.dcx().struct_span_note(entry.span, title),
-                    None => self.tcx.dcx().struct_note(title),
-                };
+                let mut diag = self.tcx.dcx().struct_note(title);
                 for note in notes {
                     diag.note(note);
                 }
@@ -352,8 +322,31 @@ impl Human<'_, '_> {
         diag.emit();
     }
 
+    /// Without a solution, a contract or an invariant inferred has nothing to show unless its
+    /// template was asked for: names the functions that have one, and why it is not shown.
+    pub(super) fn inferred_not_shown(&self, entries: &[Entry<'_>]) {
+        let asked = self.items.solution || self.items.inferred;
+        let (Err(why), true, false) = (&self.solution, asked, self.items.template) else {
+            return;
+        };
+        let inferred: Vec<String> = entries
+            .iter()
+            .filter(|e| e.contract.is_some() || e.loops.values().any(|(site, _)| site.is_some()))
+            .map(|e| format!("`{}`", e.name))
+            .collect();
+        let shown = &inferred[..inferred.len().min(INFERRED_SHOWN)];
+        let functions = match inferred.len() - shown.len() {
+            0 if shown.is_empty() => return,
+            0 => shown.join(", "),
+            more => format!("{} and {more} more", shown.join(", ")),
+        };
+        self.tcx.dcx().note(format!(
+            "thrust: what the solver inferred for {functions} is not shown: {why}"
+        ));
+    }
+
     pub(super) fn emit(&self, entries: &[Entry<'_>]) {
-        for entry in entries {
+        for entry in entries.iter().filter(|entry| entry.listed) {
             let mut notes = Vec::new();
             if let Some(site) = &entry.contract {
                 self.site_notes(&mut notes, entry, site);

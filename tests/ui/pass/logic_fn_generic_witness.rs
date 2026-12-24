@@ -4,12 +4,13 @@
 
 // A generic logic function whose result `(usize, T)` has facts only in its first part: outside
 // its domain its value keeps the body's `T` part, so a type parameter needs no value of its own.
-#[thrust_macros::logic]
+use thrust_macros::{ensures, logic};
+#[logic]
 fn pair<T>(t: T, n: usize) -> (usize, T) {
     (n, t)
 }
 
-#[thrust_macros::ensures(result == pair::<T>(t, n).0)]
+#[ensures(result == pair::<T>(t, n).0)]
 fn g<T>(t: T, n: usize) -> usize {
     n
 }

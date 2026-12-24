@@ -5,15 +5,16 @@
 // at `1` but calls `apply` with `0`, so it fails only if `apply`'s precondition at `G = &H` is the
 // closure's precondition at `0`.
 
+use thrust_macros::{ensures, requires};
 #[thrust::trusted]
-#[thrust_macros::requires(thrust_macros::pre!(g(x)))]
-#[thrust_macros::ensures(thrust_macros::post!(g(x), result))]
+#[requires(thrust_macros::pre!(g(x)))]
+#[ensures(thrust_macros::post!(g(x), result))]
 fn apply<G: Fn(i32) -> i32>(g: G, x: i32) -> i32 {
     g(x)
 }
 
 #[thrust::callable]
-#[thrust_macros::requires(thrust_macros::pre!(f(1)))]
+#[requires(thrust_macros::pre!(f(1)))]
 fn h<H: Fn(i32) -> i32>(f: &H) -> i32 {
     apply(f, 0)
 }

@@ -4,6 +4,8 @@
 
 // A `for` over a local type implementing `Iterator` and `IteratorSpec`, whose invariant names
 // `produced`.
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::{FnParam, forall, Model};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Ghost;
@@ -32,24 +34,21 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.cur <= self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.end == o.end
-            && self.cur <= o.cur
-            && o.cur <= o.end
-            && visited.len() == o.cur - self.cur
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
+        && self.cur <= o.cur && o.cur <= o.end
+        && visited.len() == o.cur - self.cur
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.cur + i))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).cur >= (*self).end && *self == !self
     }
@@ -66,15 +65,22 @@ impl IteratorSpec for Counter {
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(n >= 0)]
-#[thrust_macros::ensures(2 * result == n * (n - 1))]
+#[requires(n >= 0)]
+#[ensures(2 * result == n * (n - 1))]
 fn sum(n: i64) -> i64 {
     let mut s = 0;
     for x in (Counter { cur: 0, end: n }) {
-        thrust_macros::invariant!(|iter: Counter, iter_old: Ghost<Counter>, produced: Ghost<Seq<Int>>, s: i64, n: FnParam<i64>|
-            0 <= n.at_entry() && iter_old.cur == 0 && iter_old.end == n.at_entry()
-                && 2 * s == produced.len() * (produced.len() - 1));
+        thrust_macros::invariant!(|
+            iter: Counter,
+            iter_old: Ghost<Counter>,
+            produced: Ghost<Seq<Int>>,
+            s: i64,
+            n: FnParam<i64>
+        |
+            0 <= n.at_entry()
+            && iter_old.cur == 0
+            && iter_old.end == n.at_entry()
+            && 2 * s == produced.len() * (produced.len() - 1));
         s += x;
     }
     s

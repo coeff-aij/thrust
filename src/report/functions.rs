@@ -9,8 +9,9 @@ use rustc_span::def_id::{DefId, LocalDefId};
 use rustc_span::Span;
 
 use crate::analyze::{AssumeSite, BodyCheck};
+use crate::chc;
 
-use super::{parts, Config, Input};
+use super::{parts, signature_span, Config, Input};
 
 /// A function of the crate, with what the analysis did with its body.
 pub struct Function {
@@ -24,6 +25,11 @@ pub struct Function {
     pub parts: Option<Vec<usize>>,
     /// Of a checked body, the verdict of the query or of the parts its clauses are in.
     pub verdict: Option<&'static str>,
+    /// Of a checked body, whether any clause made at it (or at a closure in it) is derivable
+    /// ([`chc::passes::derivable_clause_ids`]), the clauses the pruning keeps before it drops the unused
+    /// ones: a goal in the body would be in the query. A body none of whose clauses is, as one
+    /// without a contract that nothing analysed enters, is never entered from a checked entry.
+    pub entered: Option<bool>,
     /// Of a checked body, the `assume!`s in it and in the closures it holds.
     pub assumptions: Vec<AssumeSite>,
     /// The functions its body calls, by path then span.
@@ -46,6 +52,11 @@ pub fn functions(
     input: &Input<'_>,
     verdict: &'static str,
 ) -> Vec<Function> {
+    let derivable: Vec<chc::ClauseId> = chc::passes::derivable_clause_ids(input.system);
+    let entered: HashSet<LocalDefId> = parts::code(tcx, input.system, &derivable)
+        .into_iter()
+        .map(|code| code.def)
+        .collect();
     let holds_assume = |def: LocalDefId| input.assumptions.iter().any(|a| a.owner == def);
     let mut functions: Vec<Function> = tcx
         .mir_keys(())
@@ -64,7 +75,7 @@ pub fn functions(
             if check == BodyCheck::Specification {
                 return None;
             }
-            Some(function(tcx, input, def, check, verdict))
+            Some(function(tcx, input, &entered, def, check, verdict))
         })
         .collect();
     functions.sort_by_key(|f| f.span.lo());
@@ -74,6 +85,7 @@ pub fn functions(
 fn function(
     tcx: TyCtxt<'_>,
     input: &Input<'_>,
+    entered: &HashSet<LocalDefId>,
     def: LocalDefId,
     check: BodyCheck,
     verdict: &'static str,
@@ -111,10 +123,17 @@ fn function(
     Function {
         name: tcx.def_path_str(def.to_def_id()),
         span,
-        head: tcx.def_span(def.to_def_id()).source_callsite(),
+        head: signature_span(tcx, def),
         check,
         parts: (checked && split).then(|| in_parts.iter().map(|p| p.id).collect()),
         verdict: checked.then_some(verdict),
+        entered: checked.then(|| {
+            let root = tcx.typeck_root_def_id(def.to_def_id());
+            entered.iter().any(|d| {
+                tcx.typeck_root_def_id(d.to_def_id()) == root
+                    && (*d == def || def.to_def_id() == root)
+            })
+        }),
         assumptions,
         calls: callees(tcx, input, input.called_fns.get(&def)),
     }
@@ -179,7 +198,6 @@ fn is_specification(tcx: TyCtxt<'_>, input: &Input<'_>, callee: DefId) -> bool {
         Some(
             BodyCheck::Checked
             | BodyCheck::Trusted(_)
-            | BodyCheck::Ignored(_)
             | BodyCheck::Unselected(_)
             | BodyCheck::NotAnalyzed(_),
         ) => false,
@@ -187,8 +205,8 @@ fn is_specification(tcx: TyCtxt<'_>, input: &Input<'_>, callee: DefId) -> bool {
 }
 
 impl Function {
-    /// `checked, in part 2 (sat)`, `checked under 1 assumption (sat)`,
-    /// `trusted: #[thrust::trusted]`.
+    /// `checked, in part 2 (sat)`, `checked, never entered (sat)`,
+    /// `checked under 1 assumption (sat)`, `trusted: #[thrust::trusted]`.
     pub fn describe(&self) -> String {
         let status = self.check.status().replace('_', " ");
         if let Some(reason) = self.check.reason() {
@@ -200,20 +218,29 @@ impl Function {
             1 => format!("{status} under 1 assumption"),
             n => format!("{status} under {n} assumptions"),
         };
-        match self.parts.as_deref() {
-            None => format!("{status} ({verdict})"),
-            Some([]) => format!("{status}, with no clause ({verdict})"),
-            Some([part]) => format!("{status}, in part {part} ({verdict})"),
+        let entered = match self.never_entered() {
+            true => ", never entered",
+            false => "",
+        };
+        let parts = match self.parts.as_deref() {
+            None => String::new(),
+            Some([]) => ", with no clause".to_owned(),
+            Some([part]) => format!(", in part {part}"),
             Some(parts) => {
                 let parts: Vec<String> = parts.iter().map(usize::to_string).collect();
-                format!("{status}, in parts {} ({verdict})", parts.join(", "))
+                format!(", in parts {}", parts.join(", "))
             }
-        }
+        };
+        format!("{status}{entered}{parts} ({verdict})")
+    }
+
+    fn never_entered(&self) -> bool {
+        self.entered == Some(false)
     }
 }
 
-/// `4 functions: 2 checked, 1 trusted, 1 ignored`, and `; 1 \`assume!\`` when the checked ones
-/// assume something.
+/// `4 functions: 2 checked (1 never entered), 1 trusted, 1 unselected`, and `; 1 \`assume!\`` when
+/// the checked ones assume something.
 pub fn summary(functions: &[Function]) -> String {
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
     for f in functions {
@@ -228,7 +255,17 @@ pub fn summary(functions: &[Function]) -> String {
     counts.sort_by_key(|(status, _)| STATUSES.iter().position(|s| s == status));
     let counts: Vec<String> = counts
         .iter()
-        .map(|(status, n)| format!("{n} {}", status.replace('_', " ")))
+        .map(|(status, n)| {
+            let never = functions
+                .iter()
+                .filter(|f| f.check.status() == *status && f.never_entered())
+                .count();
+            let never = match never {
+                0 => String::new(),
+                n => format!(" ({n} never entered)"),
+            };
+            format!("{n} {}{never}", status.replace('_', " "))
+        })
         .collect();
     let noun = if functions.len() == 1 {
         "function"
@@ -247,10 +284,4 @@ pub fn summary(functions: &[Function]) -> String {
     format!("{} {noun}: {}{assumed}", functions.len(), counts.join(", "))
 }
 
-const STATUSES: [&str; 5] = [
-    "checked",
-    "trusted",
-    "ignored",
-    "unselected",
-    "not_analyzed",
-];
+const STATUSES: [&str; 4] = ["checked", "trusted", "unselected", "not_analyzed"];

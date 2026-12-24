@@ -45,7 +45,9 @@ use sites::{Names, Site, SiteKind};
 use solution::Solution;
 
 pub use constraints::Provenance;
-pub use parts::{emit_not_horn_note, emit_notes as emit_part_notes, goal_locations, Part, Parts};
+pub use parts::{
+    emit_not_horn_note, emit_notes as emit_part_notes, goal_locations, GoalLocation, Part, Parts,
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Items {
@@ -194,6 +196,8 @@ pub struct Input<'a> {
     /// The parts of the system solved on their own (`THRUST_SPLIT`); the system is then that of
     /// the parts refuted.
     pub parts: &'a [Part],
+    /// The options of the passes the queries were made with.
+    pub pass_options: &'a chc::passes::Options,
 }
 
 /// A part of the system solved once more for the report (`THRUST_SPLIT`): for its refutation
@@ -208,6 +212,9 @@ pub struct Asked {
 /// One function: its sites and constraints, the loops' ones under their headers.
 struct Entry<'tcx> {
     def: LocalDefId,
+    /// Whether the report is of the function ([`Config::reports`]), rather than only of a refuted
+    /// goal in it.
+    listed: bool,
     name: String,
     span: Span,
     body: DefBody<'tcx>,
@@ -320,6 +327,15 @@ fn in_injected_std(tcx: TyCtxt<'_>, span: Span) -> bool {
     )
 }
 
+/// The signature of `def`, or its name where an attribute macro (`#[logic]`) made the signature,
+/// which is then all at the attribute.
+fn signature_span(tcx: TyCtxt<'_>, def: LocalDefId) -> Span {
+    let signature = tcx.def_span(def.to_def_id());
+    let name = tcx.def_ident_span(def.to_def_id());
+    name.filter(|name| signature.from_expansion() && !name.from_expansion())
+        .unwrap_or_else(|| signature.source_callsite())
+}
+
 /// `file:line:column` of `span`.
 fn location(tcx: TyCtxt<'_>, span: Span) -> String {
     let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
@@ -357,17 +373,33 @@ fn entries<'tcx>(
     tcx: TyCtxt<'tcx>,
     config: &Config,
     input: &Input<'_>,
+    refuted: &[chc::ClauseId],
 ) -> (Vec<Entry<'tcx>>, Names) {
-    let selected = |def: LocalDefId| config.reports(tcx, def);
+    // A failure is shown where it is, also in a function the report does not list (one a macro
+    // writes, or outside `THRUST_REPORT_ONLY`).
+    let made_in = |c: &chc::Clause| constraints::Provenance::of(&c.debug_info).def;
+    let failing: Vec<LocalDefId> = refuted
+        .iter()
+        .filter_map(|goal| made_in(&input.system.clauses[*goal]))
+        .collect();
     let mut entries: HashMap<LocalDefId, Entry<'tcx>> = HashMap::new();
-    for (def, _, _) in &input.blocks {
-        if entries.contains_key(def) || !selected(*def) {
+    // A function whose body is not analyzed has clauses when its contract is related to a trait's.
+    let clause_defs = input.system.clauses.iter().filter_map(made_in);
+    let block_defs = input.blocks.iter().map(|(def, _, _)| *def);
+    for def in block_defs.chain(clause_defs) {
+        let def = &def;
+        if entries.contains_key(def) {
+            continue;
+        }
+        let listed = config.reports(tcx, *def);
+        if !listed && !failing.contains(def) {
             continue;
         }
         let entry = Entry {
             def: *def,
+            listed,
             name: tcx.def_path_str(def.to_def_id()),
-            span: tcx.def_span(def.to_def_id()).source_callsite(),
+            span: signature_span(tcx, *def),
             body: DefBody::new(tcx, *def),
             contract: None,
             constraints: Vec::new(),
@@ -451,7 +483,7 @@ pub enum Refuted {
 /// Reports `input`, and returns how it shows the refutation of each answer.
 pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted> {
     // The clauses are read as the solver is given them, a `Box` being its content.
-    let system = chc::unbox(input.system.clone());
+    let system = chc::passes::unbox(input.system.clone());
     let input = Input {
         system: &system,
         contracts: input.contracts.clone(),
@@ -466,43 +498,75 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
         body_checks: input.body_checks,
         called_fns: input.called_fns,
         parts: input.parts,
+        pass_options: input.pass_options,
     };
     // An answer is over the symbols of the query it answers: the whole system's, or a part's,
     // which numbers its own sorts.
     let capabilities = chc::Config::from_env().capabilities();
-    let symbols: Vec<chc::answer::Symbols> = (0..input.answers.len())
-        .map(|i| match input.asked.get(i) {
-            Some(asked) => {
-                chc::answer::Symbols::of(&chc::unbox(system.part(&asked.clauses)), capabilities)
+    let symbols: Vec<chc::answer::Symbols> = input
+        .answers
+        .iter()
+        .enumerate()
+        .map(|(i, answer)| {
+            let asked = input.asked.get(i).map(|asked| &asked.clauses);
+            match answer.refuted_cone.as_ref().or(asked) {
+                Some(clauses) => chc::answer::Symbols::of(
+                    &chc::passes::unbox(system.part(clauses, input.pass_options)),
+                    capabilities,
+                ),
+                None => chc::answer::Symbols::of(&system, capabilities),
             }
-            None => chc::answer::Symbols::of(&system, capabilities),
         })
         .collect();
-    let (entries, names) = entries(tcx, config, &input);
+    let refuted_goals: Vec<Option<failure::RefutedGoal>> = input
+        .answers
+        .iter()
+        .zip(&symbols)
+        .map(|(answer, symbols)| failure::refuted_goal(answer, symbols))
+        .collect();
+    let goals: Vec<chc::ClauseId> = refuted_goals.iter().flatten().map(|g| g.goal).collect();
+    let (entries, names) = entries(tcx, config, &input, &goals);
     let split = !input.parts.is_empty();
-    let solution = Solution::of_parts(input.answers, input.asked, &system, &symbols, &names);
+    let models_map_back = input.pass_options.models_map_back();
+    let solution = Solution::of_parts(
+        input.answers,
+        input.asked,
+        &system,
+        &symbols,
+        &names,
+        models_map_back,
+    );
     let verdict = if split {
         let verdicts: Vec<&'static str> = input.parts.iter().map(|p| p.verdict).collect();
         parts::crate_verdict(&verdicts)
     } else {
         chc::verdict(&input.answers[0].result)
     };
-    let failures: Vec<(&chc::Answer, Option<failure::Failure>)> = input
+    // Of each answer that refutes its query, the failure, or why there is none to show.
+    let failures: Vec<Option<Result<failure::Failure, String>>> = input
         .answers
         .iter()
-        .zip(&symbols)
-        .filter(|_| config.items.failure)
-        .map(|(answer, symbols)| (answer, failure::read(answer, &names, symbols)))
+        .zip(&refuted_goals)
+        .enumerate()
+        .map(|(i, (answer, goal))| {
+            let unsat = matches!(answer.result, Err(chc::CheckSatError::Unsat));
+            let refuted = input.asked.get(i).map_or(unsat, |asked| asked.refuted);
+            (config.items.failure && refuted).then(|| match goal {
+                Some(goal) => Ok(failure::read(answer, &names, goal)),
+                None => Err(failure::no_goal(answer)),
+            })
+        })
         .collect();
     let functions = if config.items.functions {
         functions::functions(tcx, config, &input, verdict)
     } else {
         Vec::new()
     };
-    let refuted_at: Vec<Option<Span>> = (0..input.answers.len())
-        .map(|i| {
-            let (_, failure) = failures.get(i)?;
-            let (_, c) = constraint_of(&entries, failure.as_ref()?.goal)?;
+    let refuted_at: Vec<Option<Span>> = failures
+        .iter()
+        .map(|failure| {
+            let failure = failure.as_ref()?.as_ref().ok()?;
+            let (_, c) = constraint_of(&entries, failure.goal)?;
             c.error_span
         })
         .collect();
@@ -524,12 +588,19 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
                 solution,
                 split,
             };
-            for (i, (answer, failure)) in failures.iter().enumerate() {
-                let asked = input.asked.get(i);
-                let part_note = asked.map(|a| input.parts[a.part - 1].error_note(tcx, input.parts));
-                human.failure(answer, asked, part_note, failure.as_ref(), &entries);
+            for (i, failure) in failures.iter().enumerate() {
+                let part = input.asked.get(i).map(|asked| asked.part);
+                let part_note = part.map(|p| input.parts[p - 1].error_note(tcx, input.parts));
+                match failure {
+                    None => {}
+                    Some(Ok(failure)) => human.failure(part_note, failure, &entries),
+                    Some(Err(why)) => human.no_failure(part, why),
+                }
             }
             human.emit(&entries);
+            if verdict == "sat" {
+                human.inferred_not_shown(&entries);
+            }
             human.functions(&functions);
         }
         Format::Json => {
@@ -541,7 +612,7 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
                 failures: failures
                     .into_iter()
                     .enumerate()
-                    .filter_map(|(i, (_, f))| Some((input.asked.get(i).map(|a| a.part), f?)))
+                    .filter_map(|(i, f)| Some((input.asked.get(i).map(|a| a.part), f?)))
                     .collect(),
                 parts: input.parts,
                 functions: &functions,

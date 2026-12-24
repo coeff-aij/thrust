@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -410,7 +410,17 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     /// function this formula is the `requires` or `ensures` of: the formula's parameters are
     /// followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
+    /// The functions, at their generic arguments, whose formulas expand the inline predicate this
+    /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
+    inlined_into: Vec<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)>,
+    /// The inline predicates expanded so far in the formula this translator is part of, shared
+    /// with the translators of the expansions and of quantifier bodies.
+    inline_expansions: Rc<Cell<usize>>,
 }
+
+/// How many inline predicates one formula may expand: nested calls grow the expanded formula
+/// exponentially (a predicate calling another twice, ten deep, expands it 1024 times).
+const INLINE_EXPANSION_LIMIT: usize = 1000;
 
 impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     pub fn new(
@@ -444,9 +454,31 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             env: HashMap::default(),
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
+            inlined_into: Vec::new(),
+            inline_expansions: Rc::default(),
         };
+        translator.reject_clause_captures();
         translator.build_env_from_params();
         translator
+    }
+
+    /// Rejects a clause closure ([`Self::signature`]) that captures a variable: the clause
+    /// named a variable of the closure's scope that `captures(..)` does not restate, so the
+    /// clause would read it where the closure is defined rather than as the closure holds it.
+    fn reject_clause_captures(&self) {
+        if !self.tcx.is_closure_like(self.local_def_id.to_def_id()) {
+            return;
+        }
+        if let Some(capture) = self.tcx.closure_captures(self.local_def_id).first() {
+            let name = capture.var_ident;
+            self.tcx.dcx().span_fatal(
+                capture.get_path_span(self.tcx),
+                format!(
+                    "the closure's contract names `{name}`, which the closure captures: restate \
+                     it with its type in `captures({name}: ..)`"
+                ),
+            );
+        }
     }
 
     /// Makes this the translation of the `requires` or `ensures` of `contract_of`, whose formula
@@ -1011,6 +1043,40 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .unwrap_or(instantiated)
     }
 
+    /// The signature of the formula: a formula function's, or that of the clause closure of a
+    /// `closure!` contract that leaves the closure's types to inference, its arguments untupled
+    /// as Creusot reads a closure's (`creusot/src/translation/specification.rs`,
+    /// `inputs_and_output`). A closure's types are over the generics of its typeck root, which
+    /// its own arguments start with.
+    fn signature(&self) -> mir_ty::EarlyBinder<'tcx, mir_ty::PolyFnSig<'tcx>> {
+        let def_id = self.local_def_id.to_def_id();
+        if !self.tcx.is_closure_like(def_id) {
+            return self.tcx.fn_sig(def_id);
+        }
+        let closure_ty = self.tcx.type_of(def_id).instantiate_identity();
+        let mir_ty::TyKind::Closure(_, closure_args) = closure_ty.kind() else {
+            panic!("a formula closure has a closure type: {closure_ty:?}");
+        };
+        let sig = self
+            .tcx
+            .signature_unclosure(closure_args.as_closure().sig(), rustc_hir::Safety::Safe);
+        mir_ty::EarlyBinder::bind(sig)
+    }
+
+    /// The names of the formula's parameters: a clause closure's from its patterns, as
+    /// `fn_arg_idents` gives a function's.
+    fn param_idents(&self) -> Vec<Option<rustc_span::symbol::Ident>> {
+        let def_id = self.local_def_id.to_def_id();
+        if !self.tcx.is_closure_like(def_id) {
+            return self.tcx.fn_arg_idents(def_id).to_vec();
+        }
+        self.body
+            .params
+            .iter()
+            .map(|param| param.pat.simple_ident())
+            .collect()
+    }
+
     /// The translation, with the `pre!` receivers it recorded, its quantifier bodies' included.
     pub fn into_formula_fn(self) -> FormulaFn<'tcx> {
         let (body, witnessed, exists) = if self.is_logic(self.local_def_id.to_def_id()) {
@@ -1026,7 +1092,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 self.exists_call_parts(self.body.value),
             )
         };
-        let fn_sig = self.tcx.fn_sig(self.local_def_id.to_def_id());
+        let fn_sig = self.signature();
         let binder = if self.generic_args.is_empty() {
             fn_sig.skip_binder()
         } else {
@@ -1034,12 +1100,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         };
         let ret = binder.skip_binder().output();
         let params = binder.skip_binder().inputs().to_vec();
-        let param_idents = self
-            .tcx
-            .fn_arg_idents(self.local_def_id.to_def_id())
-            .iter()
-            .copied()
-            .collect();
+        let param_idents = IndexVec::from_raw(self.param_idents());
         FormulaFn {
             params: IndexVec::from_raw(params),
             param_idents,
@@ -1218,14 +1279,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
         chc::Formula<rty::FunctionParamIdx>,
     ) {
-        let [closure] = args else {
-            panic!("exists takes exactly 1 argument");
-        };
-        let rustc_hir::ExprKind::Closure(closure) = closure.kind else {
-            panic!("exists argument must be a closure");
-        };
         let QuantifiedBody { vars, facts, body } =
-            self.to_formula_with_quantified_vars(self.tcx.hir_body(closure.body));
+            self.to_formula_with_quantified_vars(self.closure_arg_body("exists", args));
         let body = match facts {
             Some(facts) => facts.and(body),
             None => body,
@@ -1275,6 +1330,94 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             vars,
             body.subst_var(|idx| arg_terms[idx.as_usize()].clone()),
         )
+    }
+
+    /// The formula of a call of an inline predicate (`#[thrust::inline]`): the predicate's body,
+    /// translated at this call with its parameters bound to the call's arguments, as if it were
+    /// written out here; `None` if `instance` is no inline predicate. The body is translated
+    /// anew at each call rather than taken from [`analyze::Analyzer::formula_fn_with_args`],
+    /// which translates it once per owner: each call then binds its own quantified variables,
+    /// numbered as the written-out formula's would be.
+    fn inline_predicate_call(
+        &self,
+        instance: mir_ty::Instance<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+        span: rustc_span::Span,
+    ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
+        let local = instance.def_id().as_local()?;
+        if !analyze::annot::has_thrust_attr(
+            self.tcx,
+            local.to_def_id(),
+            &analyze::annot::inline_path(),
+        ) {
+            return None;
+        }
+        if local == self.local_def_id || self.inlined_into.iter().any(|(outer, _)| *outer == local)
+        {
+            self.tcx.dcx().span_fatal(
+                span,
+                "an inline predicate cannot call itself, also not through other inline predicates",
+            );
+        }
+        let expansions = self.inline_expansions.get() + 1;
+        if expansions > INLINE_EXPANSION_LIMIT {
+            let chain: Vec<String> = self
+                .inlined_into
+                .iter()
+                .map(|(outer, _)| *outer)
+                .chain([self.local_def_id, local])
+                .map(|f| format!("`{}`", self.tcx.def_path_str(f)))
+                .collect();
+            self.tcx
+                .dcx()
+                .struct_span_fatal(
+                    span,
+                    format!(
+                        "the formula expands inline predicates more than \
+                         {INLINE_EXPANSION_LIMIT} times"
+                    ),
+                )
+                .with_note(format!("expanding {}", chain.join(" -> ")))
+                .with_help("declare one of them without `inline`: the query defines it once")
+                .emit();
+        }
+        self.inline_expansions.set(expansions);
+        let mut translator = AnnotFnTranslator::new(
+            self.analyzer,
+            local,
+            instance.args,
+            self.type_builder.owner_fn_id(),
+        )
+        .with_def_id_cache(self.def_ids.clone());
+        translator.pre_receivers = Rc::clone(&self.pre_receivers);
+        translator.inline_expansions = Rc::clone(&self.inline_expansions);
+        translator.inlined_into = self.inlined_into.clone();
+        translator
+            .inlined_into
+            .push((self.local_def_id, self.generic_args));
+        let body = translator.to_formula(translator.body.value);
+        let arg_terms: Vec<_> = args.iter().map(|e| self.to_term(e)).collect();
+        Some(body.subst_var(|idx| arg_terms[idx.as_usize()].clone()))
+    }
+
+    /// Stops at a call, in the body of an inline predicate, of a function whose formula expands
+    /// it: the definition of that function would call itself, past the checks a call of itself
+    /// written in its own body gets.
+    fn reject_call_through_inline_predicate(
+        &self,
+        instance: mir_ty::Instance<'tcx>,
+        span: rustc_span::Span,
+    ) {
+        let calls_outer = self
+            .inlined_into
+            .iter()
+            .any(|(outer, args)| outer.to_def_id() == instance.def_id() && *args == instance.args);
+        if calls_outer {
+            self.tcx.dcx().span_fatal(
+                span,
+                "a predicate or logic function cannot call itself through an inline predicate",
+            );
+        }
     }
 
     fn not_an_exists(&self, span: rustc_span::Span) -> ! {
@@ -1420,6 +1563,54 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         expr: &'tcx rustc_hir::Expr<'tcx>,
     ) -> (mir_ty::Ty<'tcx>, chc::Term<rty::FunctionParamIdx>) {
         (self.expr_ty(expr), self.to_term(expr))
+    }
+
+    /// The value of a `ghost!` that leaves its value type to inference is compared with its term
+    /// at the types the formula is translated for, as rustc compares them for a written type: they
+    /// are one type, or the pair `LogEq` relates (two integers, a model and the type it is the
+    /// model of). Otherwise the term would be equated with a value of another sort.
+    fn check_inferred_ghost_value(
+        &self,
+        span: rustc_span::Span,
+        value_ty: mir_ty::Ty<'tcx>,
+        term_ty: mir_ty::Ty<'tcx>,
+    ) {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+        use rustc_trait_selection::traits::{Obligation, ObligationCause};
+
+        // At the analyzed item's bounds (`T: Model<Ty = Int>` makes the model of `T` an `Int`).
+        let typing_env = analyze::predicate_typing_env(
+            self.tcx,
+            self.type_builder.owner_fn_id(),
+            self.def_ids.model_ty(),
+        );
+        let normalize = |ty| {
+            self.tcx
+                .try_normalize_erasing_regions(typing_env, ty)
+                .unwrap_or(ty)
+        };
+        let (value_ty, term_ty) = (normalize(value_ty), normalize(term_ty));
+        if value_ty == term_ty {
+            return;
+        }
+        if let Some(log_eq) = self.def_ids.log_eq() {
+            let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
+            let trait_ref = mir_ty::TraitRef::new(self.tcx, log_eq, [value_ty, term_ty]);
+            let obligation =
+                Obligation::new(self.tcx, ObligationCause::dummy(), param_env, trait_ref);
+            if infcx.predicate_must_hold_modulo_regions(&obligation) {
+                return;
+            }
+        }
+        self.tcx.dcx().span_fatal(
+            span,
+            format!(
+                "this `ghost!` has no written value type, and the model type of its term, \
+                 `{term_ty}`, is not that of the value it is used as, `{value_ty}`; write the \
+                 value's type (`-> T`) or make the term the type it is used at"
+            ),
+        );
     }
 
     /// A specification's `lhs == rhs` or `lhs != rhs` (`op`), the only place these atoms are
@@ -1951,32 +2142,27 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let instance =
             mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
         let Some(instance) = instance else {
-            let known = self
-                .analyzer
-                .trait_method_contract_written(def_id)
-                .then(|| {
+            if self.analyzer.trait_method_contract_written(def_id) {
+                if let Some(fn_ty) =
                     self.analyzer
                         .known_function_ty_with_args(def_id, generic_args, owner_fn_id)
-                })
-                .flatten();
-            if let Some(fn_ty) = known {
-                return fn_ty;
+                {
+                    return fn_ty;
+                }
+                if self.analyzer.trait_contract_promised(def_id) {
+                    self.analyzer.bug_missed_trait_contract(span, def_id);
+                }
             }
-            if self.analyzer.has_def_ty(def_id) {
-                // A trait method with a contract (written or a std.rs spec) is promised it here; a miss would silently
-                // leave the call unconstrained.
-                self.tcx.dcx().span_fatal(
-                    span,
-                    format!("`pre!`/`post!` names `{def_id:?}` at its type parameters, whose contract was not found"),
-                );
-            }
-            if names_precondition {
-                self.analyzer
-                    .record_assumed_total_method(owner_fn_id, def_id, generic_args);
-            }
-            return self
-                .type_builder
-                .build_unspecified_method_type(def_id, generic_args);
+            return if names_precondition {
+                self.analyzer.unspecified_trait_method_ty_assumed_total(
+                    &self.type_builder,
+                    def_id,
+                    generic_args,
+                )
+            } else {
+                self.type_builder
+                    .build_unspecified_method_type(def_id, generic_args)
+            };
         };
         let fn_ty = self
             .analyzer
@@ -2090,14 +2276,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let sig = self.closure_sig(receiver_ty);
         let logical_args = self.spec_args("post!", args, &sig);
         let (receiver_term, final_state) = self.closure_receiver_term(receiver, &fn_ty, "post!");
-        if final_state.is_some() {
-            if let Some((closure_ty, _)) = self.receiver_closure_behind_refs(receiver_ty) {
-                if let mir_ty::TyKind::Param(param) = closure_ty.kind() {
-                    self.analyzer
-                        .record_once_post_param(self.type_builder.param_def_id(param));
-                }
-            }
-        }
         let param_args: Vec<_> = std::iter::once(receiver_term).chain(logical_args).collect();
         let result = self.post_result(result, &sig);
         let mut fresh = || {
@@ -2111,22 +2289,37 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         };
         let post = match final_state.clone() {
             Some((final_, sort)) => {
-                let relation = self.concrete_closure_final_relation(
-                    receiver_ty,
-                    self.to_term(receiver),
-                    chc::Term::UserQuantifiedVar(sort.clone(), final_),
-                );
+                let final_term = chc::Term::UserQuantifiedVar(sort.clone(), final_);
+                if let Some(param) = self.receiver_closure_param(receiver_ty) {
+                    self.analyzer
+                        .record_once_post_param(self.type_builder.param_def_id(&param));
+                }
+                let relation = match self.param_resolution(receiver_ty, final_term.clone()) {
+                    Some(resolution) => Some(resolution),
+                    None => self.concrete_closure_final_relation(
+                        receiver_ty,
+                        self.to_term(receiver),
+                        final_term,
+                    ),
+                };
                 fn_ty.once_postcondition_formula(
                     &param_args,
                     result,
                     Some((final_, sort)),
                     relation,
+                    self.drop_resolves_closure_state(receiver_ty),
                     &mut parts,
                 )
             }
             None => {
-                let post =
-                    fn_ty.once_postcondition_formula(&param_args, result, None, None, &mut parts);
+                let post = fn_ty.once_postcondition_formula(
+                    &param_args,
+                    result,
+                    None,
+                    None,
+                    true,
+                    &mut parts,
+                );
                 match self.explicit_final_state_relation(receiver, receiver_ty) {
                     Some(relation) => post.and(relation),
                     None => post,
@@ -2134,6 +2327,42 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
         };
         FormulaOrTerm::Formula(post)
+    }
+
+    /// The closure type parameter a receiver of type `receiver_ty` calls, if it calls one.
+    fn receiver_closure_param(&self, receiver_ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::ParamTy> {
+        let (closure_ty, _) = self.receiver_closure_behind_refs(receiver_ty)?;
+        match closure_ty.kind() {
+            mir_ty::TyKind::Param(param) => Some(*param),
+            _ => None,
+        }
+    }
+
+    /// The resolution of the final state `state` of a call through `post!` of a closure type
+    /// parameter held as a value ([`TypeBuilder::closure_resolve_pred`]), which the generic body
+    /// establishes where it drops the state; at a concrete closure the state's type resolves it.
+    fn param_resolution(
+        &self,
+        receiver_ty: mir_ty::Ty<'tcx>,
+        state: chc::Term<rty::FunctionParamIdx>,
+    ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
+        let param = self.receiver_closure_param(receiver_ty)?;
+        let pred = self.type_builder.closure_resolve_pred(param);
+        Some(chc::Atom::new(pred.into(), vec![state]).into())
+    }
+
+    /// Whether dropping the state of the closure a receiver of type `receiver_ty` calls resolves
+    /// it structurally, which `post!` of a state held as a value assumes of the final state: not
+    /// when the drop runs a destructor of the crate (README, destructors). A closure type
+    /// parameter has no destructor of its own; at an instance, `post!` is translated again at
+    /// the closure the parameter stands for.
+    fn drop_resolves_closure_state(&self, receiver_ty: mir_ty::Ty<'tcx>) -> bool {
+        let closure_ty = self
+            .receiver_closure_behind_refs(receiver_ty)
+            .map_or(receiver_ty, |(closure_ty, _)| closure_ty);
+        let typing_env =
+            mir_ty::TypingEnv::post_analysis(self.tcx, self.type_builder.owner_fn_id());
+        !analyze::drop_runs_local_destructor(self.tcx, typing_env, closure_ty)
     }
 
     /// The relation `post!(Mut::new(from, to)(..))` at a concrete closure states between its
@@ -2755,605 +2984,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         use rustc_hir::ExprKind;
 
         match hir.kind {
-            ExprKind::Binary(op, lhs, rhs) => {
-                if let Some(ty) = self.bit_vec_ty(lhs) {
-                    return self.bit_vec_binary_op(op.node, ty, lhs, rhs);
-                }
-                match op.node {
-                    rustc_hir::BinOpKind::Or => {
-                        let lhs = self.to_formula_or_term(lhs);
-                        let rhs = self.to_formula_or_term(rhs);
-                        return FormulaOrTerm::Or(lhs.into(), rhs.into());
-                    }
-                    rustc_hir::BinOpKind::And => {
-                        let lhs = self.to_formula_or_term(lhs);
-                        let rhs = self.to_formula_or_term(rhs);
-                        return FormulaOrTerm::And(lhs.into(), rhs.into());
-                    }
-                    rustc_hir::BinOpKind::Add => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.add(rhs));
-                    }
-                    rustc_hir::BinOpKind::Sub => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.sub(rhs));
-                    }
-                    rustc_hir::BinOpKind::Mul => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.mul(rhs));
-                    }
-                    rustc_hir::BinOpKind::Div => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.div_trunc(rhs));
-                    }
-                    rustc_hir::BinOpKind::Rem => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.rem_trunc(rhs));
-                    }
-                    _ => {}
-                }
-
-                let binop = match op.node {
-                    rustc_hir::BinOpKind::Eq | rustc_hir::BinOpKind::Ne => {
-                        let binop = if op.node == rustc_hir::BinOpKind::Eq {
-                            AmbiguousBinOp::Eq
-                        } else {
-                            AmbiguousBinOp::Ne
-                        };
-                        return self.equality(
-                            hir.span,
-                            self.plain_operand(lhs),
-                            binop,
-                            self.plain_operand(rhs),
-                        );
-                    }
-                    rustc_hir::BinOpKind::Ge => AmbiguousBinOp::Ge,
-                    rustc_hir::BinOpKind::Le => AmbiguousBinOp::Le,
-                    rustc_hir::BinOpKind::Gt => AmbiguousBinOp::Gt,
-                    rustc_hir::BinOpKind::Lt => AmbiguousBinOp::Lt,
-                    _ => unimplemented!("unsupported binary operator in formula: {:?}", op),
-                };
-                FormulaOrTerm::BinOp(self.to_term(lhs), binop, self.to_term(rhs))
-            }
+            ExprKind::Binary(op, lhs, rhs) => self.translate_binary(hir, op, lhs, rhs),
+            ExprKind::Unary(op, operand) => self.translate_unary(op, operand),
             ExprKind::If(cond, then_expr, Some(else_expr)) => {
-                // `ite` of the condition as a Boolean term; a Boolean conditional with a formula
-                // among its parts is a formula instead.
-                let cond = match cond.kind {
-                    ExprKind::DropTemps(inner) => inner,
-                    _ => cond,
-                };
-                if !self.expr_ty(hir).is_bool() {
-                    let cond_term = self.to_term(cond);
-                    let then_term = self.to_term(then_expr);
-                    let else_term = self.to_term(else_expr);
-                    return FormulaOrTerm::Term(chc::Term::ite(cond_term, then_term, else_term));
-                }
-                let [cond, then, els] =
-                    [cond, then_expr, else_expr].map(|part| self.to_formula_or_term(part));
-                match (
-                    cond.clone().into_term(),
-                    then.clone().into_term(),
-                    els.clone().into_term(),
-                ) {
-                    (Some(cond), Some(then), Some(els)) => {
-                        FormulaOrTerm::Term(chc::Term::ite(cond, then, els))
-                    }
-                    _ => FormulaOrTerm::Formula(FormulaOrTerm::formula_ite(cond, then, els)),
-                }
-            }
-            ExprKind::Unary(op, operand) => match op {
-                rustc_hir::UnOp::Neg => {
-                    let is_bit_vec = self.bit_vec_ty(operand).is_some();
-                    let operand = self.to_term(operand);
-                    if is_bit_vec {
-                        FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNEG, vec![operand]))
-                    } else {
-                        FormulaOrTerm::Term(operand.neg())
-                    }
-                }
-                rustc_hir::UnOp::Not => {
-                    let operand_ty = self.expr_ty(operand);
-                    match operand_ty.ty_adt_def() {
-                        Some(adt) if Some(adt.did()) == self.def_ids.mut_model() => {
-                            let operand = self.to_term(operand);
-                            FormulaOrTerm::Term(operand.mut_final())
-                        }
-                        Some(adt) if Some(adt.did()) == self.def_ids.bit_vec_model() => {
-                            let operand = self.to_term(operand);
-                            FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNOT, vec![operand]))
-                        }
-                        _ => {
-                            let operand = self.to_formula_or_term(operand);
-                            FormulaOrTerm::Not(Box::new(operand))
-                        }
-                    }
-                }
-                rustc_hir::UnOp::Deref => {
-                    let operand_ty = self.expr_ty(operand);
-                    let term = self.to_term(operand);
-                    if matches!(
-                        operand_ty.kind(),
-                        mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Not)
-                    ) {
-                        return FormulaOrTerm::Term(term.box_current());
-                    }
-                    let adt = operand_ty
-                        .ty_adt_def()
-                        .expect("deref operand must be a model type");
-                    if Some(adt.did()) == self.def_ids.mut_model() {
-                        FormulaOrTerm::Term(term.mut_current())
-                    } else if Some(adt.did()) == self.def_ids.box_model() {
-                        FormulaOrTerm::Term(term.box_current())
-                    } else if Some(adt.did()) == self.def_ids.ghost_model() {
-                        FormulaOrTerm::Term(term)
-                    } else {
-                        unimplemented!(
-                            "unsupported deref operand type in formula: {:?}",
-                            operand_ty
-                        )
-                    }
-                }
-            },
-            ExprKind::AddrOf(rustc_hir::BorrowKind::Ref, rustc_hir::Mutability::Not, operand) => {
-                let operand = self.to_term(operand);
-                FormulaOrTerm::Term(operand.boxed())
-            }
-            ExprKind::Lit(lit) => match lit.node {
-                rustc_ast::LitKind::Int(i, _) => FormulaOrTerm::Term(chc::Term::int(i.get())),
-                rustc_ast::LitKind::Bool(b) => FormulaOrTerm::Literal(b),
-                _ => unimplemented!("unsupported literal in formula: {:?}", lit),
-            },
-            ExprKind::Path(qpath) => match self.typeck.qpath_res(&qpath, hir.hir_id) {
-                rustc_hir::def::Res::Local(hir_id) => FormulaOrTerm::Term(
-                    self.env
-                        .get(&hir_id)
-                        .expect("unbound variable in formula")
-                        .clone(),
-                ),
-                rustc_hir::def::Res::Def(
-                    rustc_hir::def::DefKind::Ctor(rustc_hir::def::CtorOf::Variant, _),
-                    ctor_did,
-                ) => FormulaOrTerm::Term(self.variant_ctor_term(
-                    self.tcx.parent(ctor_did),
-                    self.expr_ty(hir),
-                    vec![],
-                )),
-                rustc_hir::def::Res::Def(
-                    rustc_hir::def::DefKind::Const | rustc_hir::def::DefKind::AssocConst,
-                    const_did,
-                ) => FormulaOrTerm::Term(self.const_term(const_did, hir)),
-                rustc_hir::def::Res::Def(rustc_hir::def::DefKind::ConstParam, param_did) => {
-                    let Some(term) = self.ghost_const_term(param_did) else {
-                        self.tcx.dcx().span_fatal(
-                            hir.span,
-                            "a const generic parameter can be named only in the `requires` or \
-                             `ensures` of a function or an inherent method",
-                        )
-                    };
-                    FormulaOrTerm::Term(term)
-                }
-                _ => unimplemented!("unsupported path in formula: {:?}", qpath),
-            },
-            ExprKind::Tup(exprs) => {
-                let terms = exprs.iter().map(|e| self.to_term(e)).collect();
-                FormulaOrTerm::Term(chc::Term::tuple(terms))
-            }
-            ExprKind::Struct(qpath, fields, tail) => {
-                if !matches!(tail, rustc_hir::StructTailExpr::None) {
-                    unimplemented!("struct update syntax is not supported in formulas");
-                }
-                let ty = self.expr_ty(hir);
-                let adt = ty.ty_adt_def().expect("struct literal on a non-ADT type");
-                let variant = match self.typeck.qpath_res(qpath, hir.hir_id) {
-                    rustc_hir::def::Res::Def(rustc_hir::def::DefKind::Variant, variant_did) => {
-                        adt.variant_with_id(variant_did)
-                    }
-                    _ => adt.non_enum_variant(),
-                };
-                let mut terms = Vec::new();
-                for variant_field in &variant.fields {
-                    let Some(field) = fields.iter().find(|f| f.ident.name == variant_field.name)
-                    else {
-                        self.tcx.dcx().span_fatal(
-                            hir.span,
-                            format!("missing field `{}` in struct literal", variant_field.name),
-                        );
-                    };
-                    terms.push(self.to_term(field.expr));
-                }
-                if adt.is_enum() {
-                    return FormulaOrTerm::Term(self.variant_ctor_term(variant.def_id, ty, terms));
-                }
-                FormulaOrTerm::Term(chc::Term::tuple(terms))
-            }
-            ExprKind::Field(expr, field) => {
-                // Tuples use numeric field names (`.0`); structs (represented as
-                // tuples in the logic) use named fields resolved to their position.
-                let index = match field.name.as_str().parse::<usize>() {
-                    Ok(index) => index,
-                    Err(_) => {
-                        let adt = self
-                            .ghost_deref_target_ty(self.adjusted_expr_ty(expr))
-                            .ty_adt_def()
-                            .expect("named field access on a non-ADT type");
-                        adt.non_enum_variant()
-                            .fields
-                            .iter()
-                            .position(|f| f.name == field.name)
-                            .expect("unknown named field in formula")
-                    }
-                };
-                let term = self.to_term(expr);
-                FormulaOrTerm::Term(term.tuple_proj(index))
-            }
-            ExprKind::Index(array, index, _) => {
-                let index_term = self.to_term(index);
-                let array_term = self.to_term(array);
-                let is_seq = self.is_seq_modeled(self.seq_target_ty(self.adjusted_expr_ty(array)));
-                let term = if is_seq {
-                    array_term.seq_nth(index_term)
-                } else {
-                    array_term.select(index_term)
-                };
-                FormulaOrTerm::Term(term)
-            }
-            ExprKind::MethodCall(method, receiver, args, _) => {
-                if let Some((lhs, rhs)) = self.log_eq_args(receiver) {
-                    let binop = match method.ident.as_str() {
-                        "log_eq" => AmbiguousBinOp::Eq,
-                        "log_ne" => AmbiguousBinOp::Ne,
-                        name => panic!("unknown method of log_eq_args: {name}"),
-                    };
-                    let (lhs_ty, lhs) = self.log_eq_operand(lhs);
-                    let (rhs_ty, rhs) = self.log_eq_operand(rhs);
-                    let (Some(lhs_term), Some(rhs_term)) =
-                        (lhs.clone().into_term(), rhs.clone().into_term())
-                    else {
-                        let eq = matches!(binop, AmbiguousBinOp::Eq);
-                        return FormulaOrTerm::Formula(FormulaOrTerm::formula_equality(
-                            lhs, eq, rhs,
-                        ));
-                    };
-                    return self.equality(hir.span, (lhs_ty, lhs_term), binop, (rhs_ty, rhs_term));
-                }
-                if let Some(def_id) = self.typeck.type_dependent_def_id(hir.hir_id) {
-                    if Some(def_id) == self.def_ids.array_model_store() {
-                        assert_eq!(args.len(), 2, "array_store takes exactly 2 arguments");
-                        let array_term = self.to_term(receiver);
-                        let index_term = self.to_term(&args[0]);
-                        let value_term = self.to_term(&args[1]);
-                        return FormulaOrTerm::Term(array_term.store(index_term, value_term));
-                    }
-                    if Some(def_id) == self.def_ids.fn_param_at_entry() {
-                        assert!(
-                            args.is_empty(),
-                            "FnParam::at_entry does not take any arguments"
-                        );
-                        let t = self.to_term(receiver);
-                        return FormulaOrTerm::Term(t);
-                    }
-                    if Some(def_id) == self.def_ids.bit_vec_to_int() {
-                        assert!(
-                            args.is_empty(),
-                            "BitVec::to_int does not take any arguments"
-                        );
-                        let ty = self.bit_vec_ty(receiver).unwrap();
-                        let fun = if ty.signed {
-                            chc::Function::SBV_TO_INT
-                        } else {
-                            chc::Function::UBV_TO_INT
-                        };
-                        let t = self.to_term(receiver);
-                        return FormulaOrTerm::Term(chc::Term::App(fun, vec![t]));
-                    }
-                    // The same integer under another model type: a term is not assumed in the
-                    // range of its type, so the conversion is the identity.
-                    if Some(def_id) == self.def_ids.uint_to_uint_n()
-                        || Some(def_id) == self.def_ids.uint_n_to_uint()
-                        || Some(def_id) == self.def_ids.int_to_int_n()
-                        || Some(def_id) == self.def_ids.int_n_to_int()
-                    {
-                        assert!(
-                            args.is_empty(),
-                            "the conversion does not take any arguments"
-                        );
-                        return FormulaOrTerm::Term(self.to_term(receiver));
-                    }
-                    if Some(def_id) == self.def_ids.seq_len() {
-                        assert!(args.is_empty(), "Seq::len does not take any arguments");
-                        let t = self.to_term(receiver);
-                        return FormulaOrTerm::Term(t.seq_len());
-                    }
-                    if Some(def_id) == self.def_ids.seq_push() {
-                        assert_eq!(args.len(), 1, "Seq::push takes exactly 1 argument");
-                        let t = self.to_term(receiver);
-                        let v = self.to_term(&args[0]);
-                        return FormulaOrTerm::Term(t.seq_concat(v.seq_unit()));
-                    }
-                    if Some(def_id) == self.def_ids.seq_store() {
-                        assert_eq!(args.len(), 2, "Seq::store takes exactly 2 arguments");
-                        let seq = self.to_term(receiver);
-                        let index = self.to_term(&args[0]);
-                        let value = self.to_term(&args[1]);
-                        return FormulaOrTerm::Term(seq.seq_store(index, value));
-                    }
-                    if Some(def_id) == self.def_ids.seq_subsequence() {
-                        assert_eq!(args.len(), 2, "Seq::subsequence takes exactly 2 arguments");
-                        let seq = self.to_term(receiver);
-                        let start = self.to_term(&args[0]);
-                        let end = self.to_term(&args[1]);
-                        let length = end.sub(start.clone());
-                        return FormulaOrTerm::Term(seq.seq_extract(start, length));
-                    }
-                    if Some(def_id) == self.def_ids.seq_concat() {
-                        assert_eq!(args.len(), 1, "Seq::concat takes exactly 1 argument");
-                        let seq = self.to_term(receiver);
-                        let other = self.to_term(&args[0]);
-                        return FormulaOrTerm::Term(seq.seq_concat(other));
-                    }
-                }
-                if method.ident.name == rustc_span::sym::len
-                    && args.is_empty()
-                    && self.is_seq_modeled(self.adjusted_expr_ty(receiver))
-                {
-                    let t = self.to_term(receiver);
-                    return FormulaOrTerm::Term(t.seq_len());
-                }
-                unimplemented!("unsupported method call in formula: {:?}", method)
-            }
-            ExprKind::Call(func_expr, args) => {
-                if let ExprKind::Path(qpath) = &func_expr.kind {
-                    let res = self.typeck.qpath_res(qpath, func_expr.hir_id);
-                    if let rustc_hir::def::Res::Def(def_kind, def_id) = res {
-                        if Some(def_id) == self.def_ids.closure_precondition() {
-                            let [receiver, args] = args else {
-                                panic!(
-                                    "closure_precondition takes a closure and a tuple of arguments"
-                                );
-                            };
-                            return self.translate_closure_precondition(receiver, args);
-                        }
-                        if Some(def_id) == self.def_ids.closure_postcondition() {
-                            let [receiver, args, result] = args else {
-                                panic!(
-                                    "closure_postcondition takes a closure, a tuple of arguments, and a result"
-                                );
-                            };
-                            return self.translate_closure_postcondition(receiver, args, result);
-                        }
-                        if Some(def_id) == self.def_ids.closure_hist_inv() {
-                            let [from, to] = args else {
-                                panic!("closure_hist_inv takes two closure states");
-                            };
-                            return self.translate_closure_hist_inv(from, to);
-                        }
-                        if Some(def_id) == self.def_ids.witness() {
-                            let [formula, _] = args else {
-                                panic!("witness takes a formula and its witness");
-                            };
-                            return self.to_formula_or_term(formula);
-                        }
-                        if Some(def_id) == self.def_ids.exists() {
-                            let (vars, body) = self.exists_binders_and_body(args);
-                            return FormulaOrTerm::Formula(chc::Formula::exists_over_payload(
-                                vars, body,
-                            ));
-                        }
-                        if Some(def_id) == self.def_ids.forall() {
-                            assert_eq!(args.len(), 1, "forall takes exactly 1 argument");
-                            let ExprKind::Closure(closure) = args[0].kind else {
-                                panic!("forall argument must be a closure");
-                            };
-                            let closure_body = self.tcx.hir_body(closure.body);
-
-                            let QuantifiedBody { vars, facts, body } =
-                                self.to_formula_with_quantified_vars(closure_body);
-                            let body = match facts {
-                                Some(facts) => facts.implies(body),
-                                None => body,
-                            };
-                            return FormulaOrTerm::Formula(chc::Formula::forall(vars, body));
-                        }
-                        if Some(def_id) == self.def_ids.array_model_from_fn() {
-                            assert_eq!(args.len(), 1, "Array::from_fn takes exactly 1 argument");
-                            let ExprKind::Closure(closure) = args[0].kind else {
-                                panic!("Array::from_fn argument must be a closure");
-                            };
-                            let closure_body = self.tcx.hir_body(closure.body);
-                            let (var, index_sort, body) =
-                                self.to_term_with_quantified_var(closure_body);
-                            return FormulaOrTerm::Term(chc::Term::ArrayLambda(
-                                var,
-                                index_sort,
-                                Box::new(body),
-                            ));
-                        }
-                        if Some(def_id) == self.def_ids.int_lit() {
-                            assert_eq!(args.len(), 1, "int_lit takes exactly 1 argument");
-                            return FormulaOrTerm::Term(self.to_term(&args[0]));
-                        }
-                        if Some(def_id) == self.def_ids.fn_param_at_entry() {
-                            assert_eq!(args.len(), 1, "FnParam::at_entry takes exactly 1 argument");
-                            let t = self.to_term(&args[0]);
-                            return FormulaOrTerm::Term(t);
-                        }
-                        if Some(def_id) == self.def_ids.implies() {
-                            let [lhs, rhs] = args else {
-                                panic!("implies takes exactly 2 arguments");
-                            };
-                            let lhs = self.to_formula_or_term(lhs);
-                            let rhs = self.to_formula_or_term(rhs);
-                            return FormulaOrTerm::Implies(lhs.into(), rhs.into());
-                        }
-                        if Some(def_id) == self.def_ids.mut_model_new() {
-                            assert_eq!(args.len(), 2, "Mut::new takes exactly 2 arguments");
-                            let t1 = self.to_term(&args[0]);
-                            let t2 = self.to_term(&args[1]);
-                            return FormulaOrTerm::Term(chc::Term::mut_(t1, t2));
-                        }
-                        if Some(def_id) == self.def_ids.box_model_new() {
-                            assert_eq!(args.len(), 1, "Box::new takes exactly 1 argument");
-                            let t = self.to_term(&args[0]);
-                            return FormulaOrTerm::Term(chc::Term::box_(t));
-                        }
-                        if Some(def_id) == self.def_ids.bit_vec_from_int() {
-                            assert_eq!(args.len(), 1, "BitVec::from_int takes exactly 1 argument");
-                            let width = self.bit_vec_ty(hir).unwrap().width;
-                            let t = self.to_term(&args[0]);
-                            return FormulaOrTerm::Term(t.int_to_bit_vec(width));
-                        }
-                        if Some(def_id) == self.def_ids.seq_empty() {
-                            assert!(args.is_empty(), "Seq::empty does not take any arguments");
-                            let elem_sort = self.node_arg_type_at(func_expr.hir_id, 0).to_sort();
-                            return FormulaOrTerm::Term(chc::Term::seq_empty(elem_sort));
-                        }
-                        if Some(def_id) == self.def_ids.seq_singleton() {
-                            assert_eq!(args.len(), 1, "Seq::singleton takes exactly 1 argument");
-                            let v = self.to_term(&args[0]);
-                            return FormulaOrTerm::Term(v.seq_unit());
-                        }
-                        if let rustc_hir::def::DefKind::Ctor(ctor_of, _) = def_kind {
-                            let terms = args.iter().map(|e| self.to_term(e)).collect();
-                            match ctor_of {
-                                rustc_hir::def::CtorOf::Variant => {
-                                    return FormulaOrTerm::Term(self.variant_ctor_term(
-                                        self.tcx.parent(def_id),
-                                        self.expr_ty(hir),
-                                        terms,
-                                    ));
-                                }
-                                rustc_hir::def::CtorOf::Struct => {
-                                    return FormulaOrTerm::Term(chc::Term::tuple(terms));
-                                }
-                            }
-                        }
-                        if self.is_logic(def_id) {
-                            let (generic_args, instance) =
-                                self.resolve_spec_fn_call(def_id, func_expr);
-                            let Some(instance) = instance else {
-                                return FormulaOrTerm::Term(self.trait_logic_fn_term(
-                                    def_id,
-                                    generic_args,
-                                    args,
-                                ));
-                            };
-                            if !self.is_logic(instance.def_id()) {
-                                self.tcx.dcx().span_fatal(
-                                    hir.span,
-                                    "the implementation of a logic function is a #[thrust_macros::logic] function",
-                                );
-                            }
-                            if instance.def_id() == self.local_def_id.to_def_id() {
-                                if !self.logic_body_expr().1 {
-                                    self.tcx.dcx().span_fatal(
-                                        hir.span,
-                                        "a recursive logic function needs #[thrust_macros::variant(..)]",
-                                    );
-                                }
-                                if instance.args != self.generic_args {
-                                    self.tcx.dcx().span_fatal(
-                                        hir.span,
-                                        "a logic function can call itself only at its own type arguments",
-                                    );
-                                }
-                            }
-                            let (symbol, sort) = self.analyzer.logic_fn_with_args(
-                                instance.def_id(),
-                                instance.args,
-                                self.type_builder.owner_fn_id(),
-                            );
-                            let arg_terms = args.iter().map(|e| self.to_term(e)).collect();
-                            return FormulaOrTerm::Term(chc::Term::user_defined_fn(
-                                symbol, sort, arg_terms,
-                            ));
-                        }
-                        if analyze::annot::has_thrust_attr(
-                            self.tcx,
-                            def_id,
-                            &analyze::annot::predicate_path(),
-                        ) {
-                            if let Some(formula) =
-                                self.generated_compares_call(def_id, func_expr, args)
-                            {
-                                return FormulaOrTerm::Formula(formula);
-                            }
-                            let (generic_args, instance) =
-                                self.resolve_spec_fn_call(def_id, func_expr);
-                            let pred: chc::Pred = match instance {
-                                None => {
-                                    tracing::debug!(?self.local_def_id, ?generic_args, "owner_fn_id={:?}", self.type_builder.owner_fn_id());
-                                    let type_params = generic_args
-                                        .types()
-                                        .map(|ty| self.type_builder.build(ty).to_sort())
-                                        .collect();
-
-                                    let (params, _) = self.signature_sorts(def_id, generic_args);
-
-                                    let pred = refine::trait_forall_pred(
-                                        self.tcx,
-                                        def_id,
-                                        self.type_builder.generic_args_symbol(generic_args),
-                                        type_params,
-                                        params,
-                                    );
-                                    self.register_forall_pred(pred.clone());
-                                    // Recorded so that an instantiation of the owner can
-                                    // resolve this reference to the impl's own predicate.
-                                    self.analyzer.register_forall_pred_origin(
-                                        pred.clone(),
-                                        def_id,
-                                        generic_args,
-                                        self.type_builder.owner_fn_id(),
-                                    );
-                                    pred.into()
-                                }
-                                Some(instance) => {
-                                    // A call at other type arguments, such as an adapter's
-                                    // predicate calling the same impl's at the adapted
-                                    // iterator, defines another predicate.
-                                    if instance.def_id() == self.local_def_id.to_def_id()
-                                        && instance.args == self.generic_args
-                                    {
-                                        self.tcx.dcx().span_fatal(
-                                            hir.span,
-                                            "a predicate cannot call itself; a recursive one is a #[thrust_macros::logic] function with #[thrust_macros::variant(..)]",
-                                        );
-                                    }
-                                    let owner_fn_id = self.type_builder.owner_fn_id();
-                                    let pred = self.analyzer.predicate_with_args(
-                                        instance.def_id(),
-                                        instance.args,
-                                        owner_fn_id,
-                                    );
-                                    // The `pre!`s its body reads are read here too.
-                                    // `formula_fn_with_args` returns the translation the
-                                    // definition just made, or makes one for this owner.
-                                    let body = instance.def_id().as_local().and_then(|local| {
-                                        self.analyzer.formula_fn_with_args(
-                                            local,
-                                            instance.args,
-                                            owner_fn_id,
-                                        )
-                                    });
-                                    for ty in body.iter().flat_map(|body| body.pre_receivers()) {
-                                        self.record_pre_receiver(*ty);
-                                    }
-                                    pred.into()
-                                }
-                            };
-                            tracing::debug!("resolved predicate call in formula: {:?}", pred);
-                            let arg_terms = args.iter().map(|e| self.to_term(e)).collect();
-                            let atom = chc::Atom::new(pred, arg_terms);
-                            return FormulaOrTerm::Formula(chc::Formula::Atom(atom));
-                        }
-                    }
-                }
-                unimplemented!("unsupported call in formula: {:?}", func_expr)
+                self.translate_if(hir, cond, then_expr, else_expr)
             }
             ExprKind::Match(scrutinee, arms, _) => {
                 if self.expr_ty(hir).is_bool() {
@@ -3369,6 +3003,38 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     unimplemented!("unsupported block in formula: {:?}", block);
                 }
             }
+            ExprKind::Call(func_expr, args) => self.translate_call(hir, func_expr, args),
+            ExprKind::MethodCall(method, receiver, args, _) => {
+                self.translate_method_call(hir, method, receiver, args)
+            }
+            ExprKind::Lit(lit) => match lit.node {
+                rustc_ast::LitKind::Int(i, _) => FormulaOrTerm::Term(chc::Term::int(i.get())),
+                rustc_ast::LitKind::Bool(b) => FormulaOrTerm::Literal(b),
+                // A `char` is its code point and a byte literal its `u8` value, as for constants
+                // in `scalar_const_term`.
+                rustc_ast::LitKind::Char(c) => FormulaOrTerm::Term(chc::Term::int(u32::from(c))),
+                rustc_ast::LitKind::Byte(b) => FormulaOrTerm::Term(chc::Term::int(b)),
+                _ => unimplemented!("unsupported literal in formula: {:?}", lit),
+            },
+            ExprKind::Path(qpath) => FormulaOrTerm::Term(self.path_term(hir, &qpath)),
+            ExprKind::AddrOf(rustc_hir::BorrowKind::Ref, rustc_hir::Mutability::Not, operand) => {
+                FormulaOrTerm::Term(self.to_term(operand).boxed())
+            }
+            ExprKind::Tup(exprs) => FormulaOrTerm::Term(chc::Term::tuple(self.to_terms(exprs))),
+            ExprKind::Struct(qpath, fields, tail) => {
+                FormulaOrTerm::Term(self.struct_literal_term(hir, qpath, fields, tail))
+            }
+            ExprKind::Field(expr, field) => FormulaOrTerm::Term(self.field_term(expr, field)),
+            ExprKind::Index(array, index, _) => {
+                let index_term = self.to_term(index);
+                let array_term = self.to_term(array);
+                let is_seq = self.is_seq_modeled(self.seq_target_ty(self.adjusted_expr_ty(array)));
+                FormulaOrTerm::Term(if is_seq {
+                    array_term.seq_nth(index_term)
+                } else {
+                    array_term.select(index_term)
+                })
+            }
             ExprKind::Cast(operand, _) => {
                 // A cast has no translation; its operand is checked first so that a formula
                 // (`(p(x) == q(x)) as i32`) gets the error that says it is not a value.
@@ -3383,6 +3049,641 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 "thrust: this expression is not supported in a specification",
             ),
         }
+    }
+
+    fn to_terms(
+        &self,
+        exprs: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> Vec<chc::Term<rty::FunctionParamIdx>> {
+        exprs.iter().map(|expr| self.to_term(expr)).collect()
+    }
+
+    /// The terms of the arguments of a call that takes `N`.
+    fn arg_terms<const N: usize>(
+        &self,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> [chc::Term<rty::FunctionParamIdx>; N] {
+        let args: &[_; N] = args
+            .try_into()
+            .expect("rustc checked the number of arguments");
+        args.each_ref().map(|arg| self.to_term(arg))
+    }
+
+    fn translate_binary(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        op: rustc_hir::BinOp,
+        lhs: &'tcx rustc_hir::Expr<'tcx>,
+        rhs: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        use rustc_hir::BinOpKind;
+
+        type Term = chc::Term<rty::FunctionParamIdx>;
+
+        if let Some(ty) = self.bit_vec_ty(lhs) {
+            return self.bit_vec_binary_op(op.node, ty, lhs, rhs);
+        }
+        let arithmetic = |apply: fn(Term, Term) -> Term| {
+            FormulaOrTerm::Term(apply(self.to_term(lhs), self.to_term(rhs)))
+        };
+        let equality = |binop| {
+            self.equality(
+                hir.span,
+                self.plain_operand(lhs),
+                binop,
+                self.plain_operand(rhs),
+            )
+        };
+        let comparison = |binop| FormulaOrTerm::BinOp(self.to_term(lhs), binop, self.to_term(rhs));
+        match op.node {
+            BinOpKind::Or => {
+                let lhs = self.to_formula_or_term(lhs);
+                let rhs = self.to_formula_or_term(rhs);
+                FormulaOrTerm::Or(lhs.into(), rhs.into())
+            }
+            BinOpKind::And => {
+                let lhs = self.to_formula_or_term(lhs);
+                let rhs = self.to_formula_or_term(rhs);
+                FormulaOrTerm::And(lhs.into(), rhs.into())
+            }
+            BinOpKind::Add => arithmetic(Term::add),
+            BinOpKind::Sub => arithmetic(Term::sub),
+            BinOpKind::Mul => arithmetic(Term::mul),
+            BinOpKind::Div => arithmetic(Term::div_trunc),
+            BinOpKind::Rem => arithmetic(Term::rem_trunc),
+            BinOpKind::Eq => equality(AmbiguousBinOp::Eq),
+            BinOpKind::Ne => equality(AmbiguousBinOp::Ne),
+            BinOpKind::Ge => comparison(AmbiguousBinOp::Ge),
+            BinOpKind::Le => comparison(AmbiguousBinOp::Le),
+            BinOpKind::Gt => comparison(AmbiguousBinOp::Gt),
+            BinOpKind::Lt => comparison(AmbiguousBinOp::Lt),
+            _ => unimplemented!("unsupported binary operator in formula: {:?}", op),
+        }
+    }
+
+    fn translate_unary(
+        &self,
+        op: rustc_hir::UnOp,
+        operand: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        match op {
+            rustc_hir::UnOp::Neg => {
+                let is_bit_vec = self.bit_vec_ty(operand).is_some();
+                let operand = self.to_term(operand);
+                if is_bit_vec {
+                    FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNEG, vec![operand]))
+                } else {
+                    FormulaOrTerm::Term(operand.neg())
+                }
+            }
+            rustc_hir::UnOp::Not => {
+                let operand_ty = self.expr_ty(operand);
+                match operand_ty.ty_adt_def() {
+                    Some(adt) if Some(adt.did()) == self.def_ids.mut_model() => {
+                        let operand = self.to_term(operand);
+                        FormulaOrTerm::Term(operand.mut_final())
+                    }
+                    Some(adt) if Some(adt.did()) == self.def_ids.bit_vec_model() => {
+                        let operand = self.to_term(operand);
+                        FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNOT, vec![operand]))
+                    }
+                    _ => {
+                        let operand = self.to_formula_or_term(operand);
+                        FormulaOrTerm::Not(Box::new(operand))
+                    }
+                }
+            }
+            rustc_hir::UnOp::Deref => {
+                let operand_ty = self.expr_ty(operand);
+                let term = self.to_term(operand);
+                if matches!(
+                    operand_ty.kind(),
+                    mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Not)
+                ) {
+                    return FormulaOrTerm::Term(term.box_current());
+                }
+                let adt = operand_ty
+                    .ty_adt_def()
+                    .expect("deref operand must be a model type");
+                if Some(adt.did()) == self.def_ids.mut_model() {
+                    FormulaOrTerm::Term(term.mut_current())
+                } else if Some(adt.did()) == self.def_ids.box_model() {
+                    FormulaOrTerm::Term(term.box_current())
+                } else if Some(adt.did()) == self.def_ids.ghost_model() {
+                    FormulaOrTerm::Term(term)
+                } else {
+                    unimplemented!(
+                        "unsupported deref operand type in formula: {:?}",
+                        operand_ty
+                    )
+                }
+            }
+        }
+    }
+
+    /// `ite` of the condition as a Boolean term; a Boolean conditional with a formula among its
+    /// parts is a formula instead.
+    fn translate_if(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        cond: &'tcx rustc_hir::Expr<'tcx>,
+        then_expr: &'tcx rustc_hir::Expr<'tcx>,
+        else_expr: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        let cond = match cond.kind {
+            rustc_hir::ExprKind::DropTemps(inner) => inner,
+            _ => cond,
+        };
+        let parts = [cond, then_expr, else_expr];
+        if !self.expr_ty(hir).is_bool() {
+            let [cond, then, els] = parts.map(|part| self.to_term(part));
+            return FormulaOrTerm::Term(chc::Term::ite(cond, then, els));
+        }
+        let [cond, then, els] = parts.map(|part| self.to_formula_or_term(part));
+        match (
+            cond.clone().into_term(),
+            then.clone().into_term(),
+            els.clone().into_term(),
+        ) {
+            (Some(cond), Some(then), Some(els)) => {
+                FormulaOrTerm::Term(chc::Term::ite(cond, then, els))
+            }
+            _ => FormulaOrTerm::Formula(FormulaOrTerm::formula_ite(cond, then, els)),
+        }
+    }
+
+    /// The value `qpath` names: a variable, a variant without fields or a constant.
+    fn path_term(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        qpath: &rustc_hir::QPath<'tcx>,
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        use rustc_hir::def::{CtorOf, DefKind, Res};
+
+        match self.typeck.qpath_res(qpath, hir.hir_id) {
+            Res::Local(hir_id) => self
+                .env
+                .get(&hir_id)
+                .expect("unbound variable in formula")
+                .clone(),
+            Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor_did) => {
+                self.variant_ctor_term(self.tcx.parent(ctor_did), self.expr_ty(hir), vec![])
+            }
+            Res::Def(DefKind::Const | DefKind::AssocConst, const_did) => {
+                self.const_term(const_did, hir)
+            }
+            Res::Def(DefKind::ConstParam, param_did) => {
+                self.ghost_const_term(param_did).unwrap_or_else(|| {
+                    self.tcx.dcx().span_fatal(
+                        hir.span,
+                        "a const generic parameter can be named only in the `requires` or \
+                         `ensures` of a function or an inherent method",
+                    )
+                })
+            }
+            _ => unimplemented!("unsupported path in formula: {:?}", qpath),
+        }
+    }
+
+    fn struct_literal_term(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        qpath: &rustc_hir::QPath<'tcx>,
+        fields: &'tcx [rustc_hir::ExprField<'tcx>],
+        tail: rustc_hir::StructTailExpr<'tcx>,
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        if !matches!(tail, rustc_hir::StructTailExpr::None) {
+            unimplemented!("struct update syntax is not supported in formulas");
+        }
+        let ty = self.expr_ty(hir);
+        let adt = ty.ty_adt_def().expect("struct literal on a non-ADT type");
+        let variant = match self.typeck.qpath_res(qpath, hir.hir_id) {
+            rustc_hir::def::Res::Def(rustc_hir::def::DefKind::Variant, variant_did) => {
+                adt.variant_with_id(variant_did)
+            }
+            _ => adt.non_enum_variant(),
+        };
+        let mut terms = Vec::new();
+        for variant_field in &variant.fields {
+            let Some(field) = fields.iter().find(|f| f.ident.name == variant_field.name) else {
+                self.tcx.dcx().span_fatal(
+                    hir.span,
+                    format!("missing field `{}` in struct literal", variant_field.name),
+                );
+            };
+            terms.push(self.to_term(field.expr));
+        }
+        if adt.is_enum() {
+            self.variant_ctor_term(variant.def_id, ty, terms)
+        } else {
+            chc::Term::tuple(terms)
+        }
+    }
+
+    /// Tuples use numeric field names (`.0`); structs, represented as tuples in the logic, use
+    /// named fields resolved to their position.
+    fn field_term(
+        &self,
+        expr: &'tcx rustc_hir::Expr<'tcx>,
+        field: rustc_span::symbol::Ident,
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        let index = field.name.as_str().parse::<usize>().unwrap_or_else(|_| {
+            let adt = self
+                .ghost_deref_target_ty(self.adjusted_expr_ty(expr))
+                .ty_adt_def()
+                .expect("named field access on a non-ADT type");
+            adt.non_enum_variant()
+                .fields
+                .iter()
+                .position(|f| f.name == field.name)
+                .expect("unknown named field in formula")
+        });
+        self.to_term(expr).tuple_proj(index)
+    }
+
+    fn translate_method_call(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        method: &'tcx rustc_hir::PathSegment<'tcx>,
+        receiver: &'tcx rustc_hir::Expr<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        if let Some((lhs, rhs)) = self.log_eq_args(receiver) {
+            return self.translate_log_eq(hir, method, lhs, rhs);
+        }
+        let model_method = self
+            .typeck
+            .type_dependent_def_id(hir.hir_id)
+            .and_then(|def_id| self.model_method_term(def_id, receiver, args));
+        if let Some(term) = model_method {
+            return FormulaOrTerm::Term(term);
+        }
+        if method.ident.name == rustc_span::sym::len
+            && args.is_empty()
+            && self.is_seq_modeled(self.adjusted_expr_ty(receiver))
+        {
+            return FormulaOrTerm::Term(self.to_term(receiver).seq_len());
+        }
+        unimplemented!("unsupported method call in formula: {:?}", method)
+    }
+
+    /// `method` of `log_eq_args(lhs, rhs)`, which the macros write for `==` and `!=`.
+    fn translate_log_eq(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        method: &'tcx rustc_hir::PathSegment<'tcx>,
+        lhs: &'tcx rustc_hir::Expr<'tcx>,
+        rhs: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        let (binop, inferred_value) = match method.ident.as_str() {
+            "log_eq" => (AmbiguousBinOp::Eq, false),
+            "log_ne" => (AmbiguousBinOp::Ne, false),
+            "log_eq_open" => (AmbiguousBinOp::Eq, true),
+            name => panic!("unknown method of log_eq_args: {name}"),
+        };
+        let (lhs_ty, lhs) = self.log_eq_operand(lhs);
+        let (rhs_ty, rhs) = self.log_eq_operand(rhs);
+        if inferred_value {
+            self.check_inferred_ghost_value(hir.span, lhs_ty, rhs_ty);
+        }
+        let (Some(lhs_term), Some(rhs_term)) = (lhs.clone().into_term(), rhs.clone().into_term())
+        else {
+            let eq = matches!(binop, AmbiguousBinOp::Eq);
+            return FormulaOrTerm::Formula(FormulaOrTerm::formula_equality(lhs, eq, rhs));
+        };
+        self.equality(hir.span, (lhs_ty, lhs_term), binop, (rhs_ty, rhs_term))
+    }
+
+    /// The call of `def_id` when it is a method std.rs declares on a model type.
+    fn model_method_term(
+        &self,
+        def_id: DefId,
+        receiver: &'tcx rustc_hir::Expr<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> Option<chc::Term<rty::FunctionParamIdx>> {
+        let is = |item: Option<DefId>| item == Some(def_id);
+        let term = if is(self.def_ids.array_model_store()) {
+            let array = self.to_term(receiver);
+            let [index, value] = self.arg_terms(args);
+            array.store(index, value)
+        } else if is(self.def_ids.fn_param_at_entry()) {
+            self.to_term(receiver)
+        } else if is(self.def_ids.bit_vec_to_int()) {
+            let ty = self.bit_vec_ty(receiver).unwrap();
+            let fun = if ty.signed {
+                chc::Function::SBV_TO_INT
+            } else {
+                chc::Function::UBV_TO_INT
+            };
+            chc::Term::App(fun, vec![self.to_term(receiver)])
+        } else if is(self.def_ids.uint_to_uint_n())
+            || is(self.def_ids.uint_n_to_uint())
+            || is(self.def_ids.int_to_int_n())
+            || is(self.def_ids.int_n_to_int())
+        {
+            // The same integer under another model type: a term is not assumed in the range of its
+            // type, so the conversion is the identity.
+            self.to_term(receiver)
+        } else if is(self.def_ids.seq_len()) {
+            self.to_term(receiver).seq_len()
+        } else if is(self.def_ids.seq_push()) {
+            let seq = self.to_term(receiver);
+            let [elem] = self.arg_terms(args);
+            seq.seq_concat(elem.seq_unit())
+        } else if is(self.def_ids.seq_store()) {
+            let seq = self.to_term(receiver);
+            let [index, value] = self.arg_terms(args);
+            seq.seq_store(index, value)
+        } else if is(self.def_ids.seq_subsequence()) {
+            let seq = self.to_term(receiver);
+            let [start, end] = self.arg_terms(args);
+            let length = end.sub(start.clone());
+            seq.seq_extract(start, length)
+        } else if is(self.def_ids.seq_concat()) {
+            let seq = self.to_term(receiver);
+            let [other] = self.arg_terms(args);
+            seq.seq_concat(other)
+        } else {
+            return None;
+        };
+        Some(term)
+    }
+
+    fn translate_call(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        func_expr: &'tcx rustc_hir::Expr<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        use rustc_hir::def::{CtorOf, DefKind, Res};
+
+        let res = match &func_expr.kind {
+            rustc_hir::ExprKind::Path(qpath) => self.typeck.qpath_res(qpath, func_expr.hir_id),
+            _ => Res::Err,
+        };
+        let Res::Def(def_kind, def_id) = res else {
+            unimplemented!("unsupported call in formula: {:?}", func_expr)
+        };
+        if crate::analyze::block_contract::is_branch_marker(self.tcx, def_id) {
+            self.tcx.dcx().span_fatal(
+                func_expr.span,
+                crate::analyze::block_contract::MARKER_USE_ERROR,
+            );
+        }
+        if let Some(formula) = self.translate_spec_item_call(def_id, args) {
+            return formula;
+        }
+        if let Some(term) = self.model_fn_term(def_id, hir, func_expr, args) {
+            return FormulaOrTerm::Term(term);
+        }
+        if let DefKind::Ctor(ctor_of, _) = def_kind {
+            let terms = self.to_terms(args);
+            return FormulaOrTerm::Term(match ctor_of {
+                CtorOf::Variant => {
+                    self.variant_ctor_term(self.tcx.parent(def_id), self.expr_ty(hir), terms)
+                }
+                CtorOf::Struct => chc::Term::tuple(terms),
+            });
+        }
+        if self.is_logic(def_id) {
+            return FormulaOrTerm::Term(self.logic_call_term(hir, def_id, func_expr, args));
+        }
+        if analyze::annot::has_thrust_attr(self.tcx, def_id, &analyze::annot::predicate_path()) {
+            return FormulaOrTerm::Formula(self.predicate_call(hir, def_id, func_expr, args));
+        }
+        unimplemented!("unsupported call in formula: {:?}", func_expr)
+    }
+
+    /// The call of `def_id` when it is an item std.rs declares for the forms of the
+    /// specification language that rustc has no syntax for: contracts of closures, quantifiers and
+    /// `==>`.
+    fn translate_spec_item_call(
+        &self,
+        def_id: DefId,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> Option<FormulaOrTerm<rty::FunctionParamIdx>> {
+        let is = |item: Option<DefId>| item == Some(def_id);
+        let formula = if is(self.def_ids.closure_precondition()) {
+            let [receiver, args] = args else {
+                panic!("closure_precondition takes a closure and a tuple of arguments");
+            };
+            self.translate_closure_precondition(receiver, args)
+        } else if is(self.def_ids.closure_postcondition()) {
+            let [receiver, args, result] = args else {
+                panic!("closure_postcondition takes a closure, a tuple of arguments, and a result");
+            };
+            self.translate_closure_postcondition(receiver, args, result)
+        } else if is(self.def_ids.closure_hist_inv()) {
+            let [from, to] = args else {
+                panic!("closure_hist_inv takes two closure states");
+            };
+            self.translate_closure_hist_inv(from, to)
+        } else if is(self.def_ids.witness()) {
+            let [formula, _] = args else {
+                panic!("witness takes a formula and its witness");
+            };
+            self.to_formula_or_term(formula)
+        } else if is(self.def_ids.exists()) {
+            let (vars, body) = self.exists_binders_and_body(args);
+            FormulaOrTerm::Formula(chc::Formula::exists_over_payload(vars, body))
+        } else if is(self.def_ids.forall()) {
+            let QuantifiedBody { vars, facts, body } =
+                self.to_formula_with_quantified_vars(self.closure_arg_body("forall", args));
+            let body = match facts {
+                Some(facts) => facts.implies(body),
+                None => body,
+            };
+            FormulaOrTerm::Formula(chc::Formula::forall(vars, body))
+        } else if is(self.def_ids.implies()) {
+            let [lhs, rhs] = args else {
+                panic!("implies takes exactly 2 arguments");
+            };
+            let lhs = self.to_formula_or_term(lhs);
+            let rhs = self.to_formula_or_term(rhs);
+            FormulaOrTerm::Implies(lhs.into(), rhs.into())
+        } else {
+            return None;
+        };
+        Some(formula)
+    }
+
+    /// The body of the closure that is the only argument of a call of `callee`.
+    fn closure_arg_body(
+        &self,
+        callee: &str,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> &'tcx rustc_hir::Body<'tcx> {
+        let [rustc_hir::Expr {
+            kind: rustc_hir::ExprKind::Closure(closure),
+            ..
+        }] = args
+        else {
+            panic!("the argument of {callee} must be a closure");
+        };
+        self.tcx.hir_body(closure.body)
+    }
+
+    /// The call of `def_id` when it is a function std.rs declares to build a value of a model
+    /// type.
+    fn model_fn_term(
+        &self,
+        def_id: DefId,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        func_expr: &'tcx rustc_hir::Expr<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> Option<chc::Term<rty::FunctionParamIdx>> {
+        let is = |item: Option<DefId>| item == Some(def_id);
+        let term = if is(self.def_ids.array_model_from_fn()) {
+            let (var, index_sort, body) =
+                self.to_term_with_quantified_var(self.closure_arg_body("Array::from_fn", args));
+            chc::Term::ArrayLambda(var, index_sort, Box::new(body))
+        } else if is(self.def_ids.int_lit()) || is(self.def_ids.fn_param_at_entry()) {
+            let [value] = self.arg_terms(args);
+            value
+        } else if is(self.def_ids.mut_model_new()) {
+            let [current, final_] = self.arg_terms(args);
+            chc::Term::mut_(current, final_)
+        } else if is(self.def_ids.box_model_new()) {
+            let [content] = self.arg_terms(args);
+            chc::Term::box_(content)
+        } else if is(self.def_ids.bit_vec_from_int()) {
+            let width = self.bit_vec_ty(hir).unwrap().width;
+            let [int] = self.arg_terms(args);
+            int.int_to_bit_vec(width)
+        } else if is(self.def_ids.seq_empty()) {
+            chc::Term::seq_empty(self.node_arg_type_at(func_expr.hir_id, 0).to_sort())
+        } else if is(self.def_ids.seq_singleton()) {
+            let [elem] = self.arg_terms(args);
+            elem.seq_unit()
+        } else {
+            return None;
+        };
+        Some(term)
+    }
+
+    fn logic_call_term(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        def_id: DefId,
+        func_expr: &'tcx rustc_hir::Expr<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        let (generic_args, instance) = self.resolve_spec_fn_call(def_id, func_expr);
+        let Some(instance) = instance else {
+            return self.trait_logic_fn_term(def_id, generic_args, args);
+        };
+        if !self.is_logic(instance.def_id()) {
+            self.tcx.dcx().span_fatal(
+                hir.span,
+                "the implementation of a logic function is a #[thrust_macros::logic] function",
+            );
+        }
+        self.reject_call_through_inline_predicate(instance, hir.span);
+        if instance.def_id() == self.local_def_id.to_def_id() {
+            if !self.logic_body_expr().1 {
+                self.tcx.dcx().span_fatal(
+                    hir.span,
+                    "a recursive logic function needs #[thrust_macros::variant(..)]",
+                );
+            }
+            if instance.args != self.generic_args {
+                self.tcx.dcx().span_fatal(
+                    hir.span,
+                    "a logic function can call itself only at its own type arguments",
+                );
+            }
+        }
+        let (symbol, sort) = self.analyzer.logic_fn_with_args(
+            instance.def_id(),
+            instance.args,
+            self.type_builder.owner_fn_id(),
+        );
+        chc::Term::user_defined_fn(symbol, sort, self.to_terms(args))
+    }
+
+    fn predicate_call(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        def_id: DefId,
+        func_expr: &'tcx rustc_hir::Expr<'tcx>,
+        args: &'tcx [rustc_hir::Expr<'tcx>],
+    ) -> chc::Formula<rty::FunctionParamIdx> {
+        if let Some(formula) = self.generated_compares_call(def_id, func_expr, args) {
+            return formula;
+        }
+        let (generic_args, instance) = self.resolve_spec_fn_call(def_id, func_expr);
+        let pred: chc::Pred = match instance {
+            None => self.trait_predicate(def_id, generic_args).into(),
+            Some(instance) => {
+                if let Some(formula) = self.inline_predicate_call(instance, args, hir.span) {
+                    return formula;
+                }
+                self.instance_predicate(instance, hir.span).into()
+            }
+        };
+        tracing::debug!("resolved predicate call in formula: {:?}", pred);
+        chc::Formula::Atom(chc::Atom::new(pred, self.to_terms(args)))
+    }
+
+    /// The universal predicate that stands for the trait's predicate `def_id` at `generic_args`,
+    /// where no impl is known.
+    fn trait_predicate(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> chc::ForallPred {
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        tracing::debug!(?self.local_def_id, ?generic_args, "owner_fn_id={:?}", owner_fn_id);
+        let type_params = generic_args
+            .types()
+            .map(|ty| self.type_builder.build(ty).to_sort())
+            .collect();
+        let (params, _) = self.signature_sorts(def_id, generic_args);
+        let pred = refine::trait_forall_pred(
+            self.tcx,
+            def_id,
+            self.type_builder.generic_args_symbol(generic_args),
+            type_params,
+            params,
+        );
+        self.register_forall_pred(pred.clone());
+        // Recorded so that an instantiation of the owner can resolve this reference to the impl's
+        // own predicate.
+        self.analyzer
+            .register_forall_pred_origin(pred.clone(), def_id, generic_args, owner_fn_id);
+        pred
+    }
+
+    /// The predicate `instance` defines, called at `span`.
+    fn instance_predicate(
+        &self,
+        instance: mir_ty::Instance<'tcx>,
+        span: rustc_span::Span,
+    ) -> chc::UserDefinedPred {
+        self.reject_call_through_inline_predicate(instance, span);
+        // A call at other type arguments, such as an adapter's predicate calling the same impl's
+        // at the adapted iterator, defines another predicate.
+        if instance.def_id() == self.local_def_id.to_def_id() && instance.args == self.generic_args
+        {
+            self.tcx.dcx().span_fatal(
+                span,
+                "a predicate cannot call itself; a recursive one is a #[thrust_macros::logic] function with #[thrust_macros::variant(..)]",
+            );
+        }
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        let pred = self
+            .analyzer
+            .predicate_with_args(instance.def_id(), instance.args, owner_fn_id);
+        // The `pre!`s its body reads are read here too. `formula_fn_with_args` returns the
+        // translation the definition just made, or makes one for this owner.
+        let body = instance.def_id().as_local().and_then(|local| {
+            self.analyzer
+                .formula_fn_with_args(local, instance.args, owner_fn_id)
+        });
+        for ty in body.iter().flat_map(|body| body.pre_receivers()) {
+            self.record_pre_receiver(*ty);
+        }
+        pred
     }
 }
 

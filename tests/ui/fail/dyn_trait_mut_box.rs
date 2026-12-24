@@ -4,10 +4,10 @@
 
 // After the call through `&mut dyn Counter` the lender's value is unknown, as after a call whose
 // contract leaves the final value free, so `c.n == 0` is not proved.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -30,12 +30,12 @@ impl Counter for C {
     }
 }
 
-#[thrust_macros::ensures(result <= 100)]
+#[ensures(result <= 100)]
 fn via_mut(c: &mut dyn Counter) -> u32 {
     c.bump()
 }
 
-#[thrust_macros::ensures(result <= 100)]
+#[ensures(result <= 100)]
 fn via_box(mut c: Box<dyn Counter>) -> u32 {
     c.bump()
 }

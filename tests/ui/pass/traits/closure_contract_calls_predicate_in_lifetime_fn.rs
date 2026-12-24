@@ -4,23 +4,22 @@
 // A closure written in an impl method with a lifetime parameter, whose contract calls a predicate
 // with a `post!` in its body: the formula function re-declares the method's parameters before the
 // impl's, so the predicate is read at the closure spec's arguments, not at the analysis's.
+use thrust_macros::predicate;
 use thrust_models::Model;
 
-#[thrust_macros::predicate]
+#[predicate]
 fn rel<A: Clone>(x: A, y: A) -> bool {
     thrust_macros::post!(<A as Clone>::clone(&x), y)
 }
 
 struct S<T>(T);
 
-#[thrust_macros::context]
 impl<T: Model> S<T> {
     fn m<'a, U: Clone + Model>(_t: T, _r: &'a i32, u: U) -> U {
-        let g = thrust_macros::closure!(
-            requires(true),
-            ensures(rel::<U>(x, result)),
-            |x: U| -> U { x.clone() },
-        );
+        let g =
+            #[thrust_macros::requires(true)]
+            #[thrust_macros::ensures(rel::<U>(x, result))]
+            |x: U| -> U { x.clone() };
         g(u)
     }
 }

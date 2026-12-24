@@ -7,21 +7,21 @@
 // does. Accepting it would prove the law, which does not hold of `i64`, and `f(&1i64, &2i64)`
 // would verify and panic.
 
+use thrust_macros::{context, ensures, law, lemma, predicate, requires};
 use thrust_models::Model;
 
-#[thrust_macros::context]
 trait Tagged
 where
     Self: Model,
 {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn small(self) -> bool {
         true
     }
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::small(*a) && *a == *b)]
+    #[law]
+    #[requires(true)]
+    #[ensures(Self::small(*a) && *a == *b)]
     fn all_small(a: &Self, b: &Self) {}
 }
 
@@ -36,30 +36,30 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = Wrap<T::Ty>;
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(B::small(*b) && *b == *c)]
+#[lemma]
+#[requires(true)]
+#[ensures(B::small(*b) && *b == *c)]
 fn inner<A, B: Tagged>(a: &A, b: &B, c: &B) {
     <B as Tagged>::all_small(b, c)
 }
 
-#[thrust_macros::lemma]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(T::small(*a) && *a == *b)]
+#[lemma]
+#[requires(true)]
+#[ensures(T::small(*a) && *a == *b)]
 fn helper<T: Tagged>(a: &T, b: &T) {
     inner::<i64, T>(&0i64, a, b)
 }
 
-#[thrust_macros::context]
+#[context]
 impl<T: Base + Model> Tagged for T {
     fn all_small(a: &T, b: &T) {
         helper::<T>(a, b) //~ ERROR: a law's proof uses a law only at a type parameter strictly inside the impl's self type
     }
 }
 
-#[thrust_macros::context]
-#[thrust_macros::requires(T::small(*a))]
-#[thrust_macros::ensures(true)]
+#[context]
+#[requires(T::small(*a))]
+#[ensures(true)]
 fn f<T: Tagged + PartialEq>(a: &T, b: &T) {
     assert!(*a == *b);
 }

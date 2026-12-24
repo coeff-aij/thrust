@@ -16,8 +16,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use proc_macro::TokenStream;
-use quote::{format_ident, ToTokens};
+use proc_macro2::TokenStream;
+use quote::format_ident;
 use syn::FnArg;
 
 use crate::formula_fn_lifting::{self, ClosureWithContext, EnclosingContext, LiftedFormulaFn};
@@ -49,8 +49,14 @@ impl Form {
     }
 
     /// The body of the formula function relating `value` to the closure's `body`.
-    fn relation(self, value: &syn::Ident, body: &syn::Expr) -> syn::Expr {
+    ///
+    /// `inferred_value` is whether the value's type is left to inference: its `==` then asks
+    /// nothing of the types in rustc, and the analyzer compares them (`log_eq_open`).
+    fn relation(self, value: &syn::Ident, body: &syn::Expr, inferred_value: bool) -> syn::Expr {
         match self {
+            Form::Term if inferred_value => syn::parse_quote!(
+                crate::thrust_models::log_eq_args(&#value, &(#body)).log_eq_open()
+            ),
             Form::Term => {
                 syn::parse_quote!(crate::thrust_models::log_eq_args(&#value, &(#body)).log_eq())
             }
@@ -60,33 +66,18 @@ impl Form {
 }
 
 /// Expands `ghost!(CLOSURE)` or `choose!(CLOSURE)`: a bare ghost term with no threaded context.
-pub fn expand(input: TokenStream, form: Form) -> TokenStream {
-    if let Some(e) = crate::loop_label::outside_context_error(&input.clone().into()) {
-        return e.to_compile_error().into();
-    }
-    let input = crate::formula::wrap_closure_body(input.into());
-    let closure = match syn::parse2::<syn::ExprClosure>(input) {
-        Ok(closure) => closure,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_ghost(&closure, None, form) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand(input: TokenStream, form: Form) -> syn::Result<syn::Expr> {
+    crate::check_outside_context(&input)?;
+    let closure = syn::parse2(crate::formula::wrap_closure_body(input))?;
+    expand_ghost(&closure, None, form)
 }
 
 /// Expands `_ghost_with_context!(#outer_attr #sig; CLOSURE)`, the form
 /// `#[thrust_macros::context]` rewrites each `ghost!` into, or `_choose_with_context!`.
-pub fn expand_with_context(input: TokenStream, form: Form) -> TokenStream {
-    let input = crate::formula::wrap_closure_body(input.into());
-    let ClosureWithContext { closure, context } = match syn::parse2::<ClosureWithContext>(input) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_ghost(&closure, Some(&context), form) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand_with_context(input: TokenStream, form: Form) -> syn::Result<syn::Expr> {
+    let ClosureWithContext { closure, context } =
+        syn::parse2(crate::formula::wrap_closure_body(input))?;
+    expand_ghost(&closure, Some(&context), form)
 }
 
 fn expand_ghost(
@@ -94,40 +85,54 @@ fn expand_ghost(
     context: Option<&EnclosingContext>,
     form: Form,
 ) -> syn::Result<syn::Expr> {
-    let syn::ReturnType::Type(_, value_ty) = &closure.output else {
+    let written_ty = match &closure.output {
+        syn::ReturnType::Type(_, value_ty) => Some((**value_ty).clone()),
+        syn::ReturnType::Default => None,
+    };
+    if written_ty.is_none() && matches!(form, Form::Witness) {
         return Err(syn::Error::new_spanned(
             closure,
-            "ghost expression must have an explicit type, e.g. `|x: i64| -> Seq<Int> { .. }`",
+            "choose expression must have an explicit type, e.g. `|x: i64| -> Seq<Int> { .. }`",
         ));
-    };
+    }
+    // Left out, the value's type is a hole the analyzer fills with the marker's value type, which
+    // rustc infers from where the `Ghost<_>` is used.
+    let value_ty: syn::Type = written_ty.clone().unwrap_or_else(|| {
+        let hole = syn::Ident::new(
+            formula_fn_lifting::GHOST_VALUE_HOLE,
+            proc_macro2::Span::call_site(),
+        );
+        syn::parse_quote!(#hole)
+    });
+    let value_ty = &value_ty;
 
     // Synthetic, so that a term may name a live variable called `result`; mixed-site, so that the
     // user's tokens cannot name it.
     let value = syn::Ident::new("__thrust_ghost_value", proc_macro2::Span::mixed_site());
     let mut params: Vec<FnArg> = vec![syn::parse_quote!(#value: #value_ty)];
-    for param in &closure.inputs {
-        let syn::Pat::Type(pt) = param else {
-            return Err(syn::Error::new_spanned(
-                param,
-                "ghost expression parameters must have explicit types, e.g. `|x: i64| ...`",
-            ));
-        };
-        let pat = &pt.pat;
-        let ty = &pt.ty;
-        params.push(syn::parse_quote!(#pat: #ty));
-    }
+    params.extend(crate::typed_params(
+        closure,
+        "ghost expression parameters must have explicit types, e.g. `|x: i64| ...`",
+    )?);
 
-    let body = form.relation(&value, &closure.body);
+    let body = form.relation(&value, &closure.body, written_ty.is_none());
 
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format_ident!("{}_{}", form.item_prefix(), id);
-    let LiftedFormulaFn { item, reference } =
-        formula_fn_lifting::lift(&name, &params, &body, context)?;
+    let LiftedFormulaFn { item, reference } = if written_ty.is_some() {
+        formula_fn_lifting::lift(&name, &params, &body, context)?
+    } else {
+        formula_fn_lifting::lift_with_inferred_value(&name, &params, &body, context)?
+    };
     let marker = form.marker();
+    let marker_value_ty: syn::Type = match &written_ty {
+        Some(ty) => ty.clone(),
+        None => syn::parse_quote!(_),
+    };
 
     Ok(syn::parse_quote!({
         #item
 
-        crate::thrust_models::#marker::<_, #value_ty>(#reference)
+        crate::thrust_models::#marker::<_, #marker_value_ty>(#reference)
     }))
 }

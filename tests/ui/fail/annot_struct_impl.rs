@@ -1,4 +1,5 @@
 //@error-in-other-file: Unsat
+use thrust_macros::{ensures, requires};
 use thrust_models::{Model, model::{Array, Int}};
 struct VecWrap<T> {
     inner: Vec<T>
@@ -14,30 +15,29 @@ impl<T> Model for VecWrap<T> where T: Model {
   );
 }
 
-#[thrust_macros::context]
 impl<T> VecWrap<T> {
   #[thrust::trusted]
-  #[thrust_macros::ensures(result.1 == 0)]
+  #[ensures(result.1 == 0)]
   fn new() -> Self {
       VecWrap { inner: Vec::new() }
   }
 
   #[thrust::trusted]
-  #[thrust_macros::ensures((!self).0 == (*self).0.store((*self).1, elem))]
-  #[thrust_macros::ensures((!self).1 == (*self).1)]
+  #[ensures((!self).0 == (*self).0.store((*self).1, elem))]
+  #[ensures((!self).1 == (*self).1)]
   fn push(&mut self, elem: T) {
       self.inner.push(elem);
   }
 
   #[thrust::trusted]
-  #[thrust_macros::ensures(result == (*self).1)]
+  #[ensures(result == (*self).1)]
   fn len(&self) -> usize {
       self.inner.len()
   }
 
   #[thrust::trusted]
-  #[thrust_macros::requires(index < (*self).1)]
-  #[thrust_macros::ensures(*result == (*self).0[index])]
+  #[requires(index < (*self).1)]
+  #[ensures(*result == (*self).0[index])]
   fn get(&self, index: usize) -> &T {
       &self.inner[index]
   }

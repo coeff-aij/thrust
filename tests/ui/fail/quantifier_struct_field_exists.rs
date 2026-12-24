@@ -3,6 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A checked `exists` over a struct needs a value of the struct: no `u64` field is negative.
+use thrust_macros::ensures;
 use thrust_models::exists;
 
 #[derive(Clone, Copy)]
@@ -16,7 +17,7 @@ struct Layout {
     pow2: u64,
 }
 
-#[thrust_macros::ensures(exists(|x: Layout| x.size.raw + 1 == 0))]
+#[ensures(exists(|x: Layout| x.size.raw + 1 == 0))]
 fn weights() {}
 
 fn main() {}

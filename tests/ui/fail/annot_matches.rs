@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -13,8 +14,8 @@ impl Model for Kind {
     type Ty = Self;
 }
 
-#[thrust_macros::requires(matches!(kind, Kind::Unsized) ==> n > 0)]
-#[thrust_macros::ensures(matches!(result, Kind::Prefixed(..) | Kind::Sized))]
+#[requires(matches!(kind, Kind::Unsized) ==> n > 0)]
+#[ensures(matches!(result, Kind::Prefixed(..) | Kind::Sized))]
 fn check(kind: Kind, n: i64) -> Kind {
     if let Kind::Unsized = kind {
         assert!(n > 0);

@@ -5,22 +5,24 @@
 // `nat_bound`'s precondition, and the use says nothing of `x` (`pass/lemma_forall.rs` requires
 // `x >= 0`).
 
-#[thrust_macros::predicate]
+use thrust_macros::{ensures, lemma, predicate, requires};
+use thrust_models::model::Int;
+#[predicate]
 #[thrust::opaque]
-fn nonneg(x: thrust_models::model::Int) -> bool {
+fn nonneg(x: Int) -> bool {
     x >= 0
 }
 
 #[thrust::reveal]
-#[thrust_macros::lemma]
-#[thrust_macros::requires(x <= n && n <= x)]
-#[thrust_macros::ensures(nonneg(x))]
+#[lemma]
+#[requires(x <= n && n <= x)]
+#[ensures(nonneg(x))]
 fn nat_bound(n: usize, x: i64) {}
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(nonneg(x))]
+#[requires(true)]
+#[ensures(nonneg(x))]
 fn any_sign(x: i64) {
-    thrust_macros::proof!(forall(|m: usize| nat_bound(m, x)));
+    thrust_macros::use_lemma!(forall(|m: usize| nat_bound(m, x)));
 }
 
 fn main() {

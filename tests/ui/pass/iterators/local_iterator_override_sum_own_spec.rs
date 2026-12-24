@@ -5,6 +5,8 @@
 // `Up`'s `sum` has a spec of its own at `S = usize`, an extern spec. `sum_all`, verified once over
 // `I`, takes std.rs's `sum` contract at `usize`; at `I = Up` the call runs the override, whose own
 // spec must refine that contract there.
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::{exists, forall, Model, model::{Int, Mut, Seq}};
 #[derive(PartialEq)]
 struct Up {
@@ -33,24 +35,20 @@ impl Iterator for Up {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Up {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.n <= 3
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<usize>, o: Self) -> bool {
-        self.n <= o.n
-            && o.n <= 3
-            && visited.len() == o.n - self.n
-            && forall(|i: Int| {
-                !(0 <= i && i < visited.len()) || visited[i] == self.n + i
-            })
+        self.n <= o.n && o.n <= 3
+        && visited.len() == o.n - self.n
+        && forall(|i: Int| { implies(0 <= i && i < visited.len(), visited[i] == self.n + i) })
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).n >= 3 && *self == !self
     }
@@ -67,15 +65,11 @@ impl IteratorSpec for Up {
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(
-    exists(|prod: Seq<<usize as Model>::Ty>,
-                           done: <I as Model>::Ty,
-                           fin: <I as Model>::Ty|
-        I::produces(it, prod, done)
-            && I::completed(Mut::new(done, fin))
-            && result == seq_sum(prod, prod.len()))
-)]
+#[requires(I::inv(it))]
+#[ensures(exists(|prod: Seq<<usize as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
+    I::produces(it, prod, done)
+    && I::completed(Mut::new(done, fin))
+    && result == seq_sum(prod, prod.len())))]
 fn _extern_spec_usize_sum<I>(it: I) -> usize
 where
     I: IteratorSpec<Item = usize>,
@@ -84,24 +78,20 @@ where
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(it.n <= 3)]
-#[thrust_macros::ensures(
-    exists(|prod: Seq<<usize as Model>::Ty>, done: Up, fin: Up|
-        <Up as IteratorSpec>::produces(it, prod, done)
-            && <Up as IteratorSpec>::completed(Mut::new(done, fin))
-            && result == seq_sum(prod, prod.len()))
-)]
+#[requires(it.n <= 3)]
+#[ensures(exists(|prod: Seq<<usize as Model>::Ty>, done: Up, fin: Up|
+    <Up as IteratorSpec>::produces(it, prod, done)
+    && <Up as IteratorSpec>::completed(Mut::new(done, fin))
+    && result == seq_sum(prod, prod.len())))]
 fn _extern_spec_up_sum(it: Up) -> usize {
     <Up as Iterator>::sum::<usize>(it)
 }
 
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(
-    exists(|prod: Seq<<usize as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
-        I::produces(it, prod, done)
-            && I::fold_completed(Mut::new(done, fin))
-            && result == seq_sum(prod, prod.len()))
-)]
+#[requires(I::inv(it))]
+#[ensures(exists(|prod: Seq<<usize as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
+    I::produces(it, prod, done)
+    && I::fold_completed(Mut::new(done, fin))
+    && result == seq_sum(prod, prod.len())))]
 fn sum_all<I: IteratorSpec<Item = usize>>(it: I) -> usize {
     it.sum()
 }

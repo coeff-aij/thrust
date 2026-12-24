@@ -4,12 +4,12 @@
 
 // An `Fn` bound on the impl that declares the parameter makes its `hist_inv!` relation the
 // equality of states in every method.
+use thrust_macros::{ensures, requires};
 struct W<F>(F);
 
-#[thrust_macros::context]
 impl<F: Fn() -> i64> W<F> {
-    #[thrust_macros::requires(thrust_macros::hist_inv!(f, g))]
-    #[thrust_macros::ensures(f == g)]
+    #[requires(thrust_macros::hist_inv!(f, g))]
+    #[ensures(f == g)]
     fn same(f: F, g: F) {}
 }
 

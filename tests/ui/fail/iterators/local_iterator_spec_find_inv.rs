@@ -4,6 +4,8 @@
 
 // The pass twin asserting the counter is short of its end, which a `find` that finds nothing
 // leaves it at.
+use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 #[derive(PartialEq)]
 struct Counter {
@@ -29,23 +31,21 @@ impl Iterator for Counter {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Counter {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         self.cur <= self.end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         self.end == o.end
-            && self.cur <= o.cur
-            && visited.len() == o.cur - self.cur
-            && forall(|i: Int|
-                !(0 <= i && i < visited.len()) || visited[i] == self.cur + i)
+        && self.cur <= o.cur
+        && visited.len() == o.cur - self.cur
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.cur + i))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         (*self).cur >= (*self).end && *self == !self
     }
@@ -64,10 +64,9 @@ impl IteratorSpec for Counter {
 
 fn main() {
     let mut c = Counter { cur: 0, end: 3 };
-    let _ = c.find(thrust_macros::closure!(
-        requires(true),
-        ensures(result == (*x == 5)),
-        |x: &i64| -> bool { *x == 5 },
-    ));
+    let _ = c.find(
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(result == (*x == 5))]
+        |x: &i64| -> bool { *x == 5 });
     assert!(c.cur < c.end);
 }

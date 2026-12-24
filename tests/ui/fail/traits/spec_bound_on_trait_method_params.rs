@@ -3,6 +3,7 @@
 // Rejected, not Unsat. `<S as Tr>::m` calls `k.enumerate()`, whose spec needs `K: IteratorSpec`,
 // a bound on the method's own type parameter; the help names the trait's declaration of `m`.
 
+use thrust_macros::predicate;
 use thrust_models::{Model, model::Seq};
 #[derive(PartialEq)]
 struct Good;
@@ -19,19 +20,18 @@ impl Iterator for Good {
     }
 }
 
-#[thrust_macros::context]
 impl IteratorSpec for Good {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn inv(self) -> bool {
         true
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         visited.len() == 0
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self
     }

@@ -1,6 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
+use thrust_macros::ensures;
 use thrust_models::Model;
 use thrust_models::forall;
 
@@ -12,10 +13,9 @@ impl Model for Fz {
     type Ty = Fz;
 }
 
-#[thrust_macros::context]
 impl Fz {
-    #[thrust_macros::ensures((*self).iter == None ==> (!self).iter == None)]
-    #[thrust_macros::ensures(forall(|v| (*self).iter == Some(v) ==> (!self).iter == Some(v + 1)))]
+    #[ensures((*self).iter == None ==> (!self).iter == None)]
+    #[ensures(forall(|v| (*self).iter == Some(v) ==> (!self).iter == Some(v + 1)))]
     fn inc(&mut self) {
         match &mut self.iter {
             None => {}

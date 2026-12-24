@@ -5,8 +5,9 @@
 // An annotated generic function contributes its contract at a call site whose type
 // arguments are still type parameters, where an inferred contract would not.
 
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(result == 5)]
+use thrust_macros::{ensures, requires};
+#[requires(true)]
+#[ensures(result == 5)]
 fn five<T>(_t: T) -> i64 {
     5
 }

@@ -4,6 +4,7 @@
 
 // A trait method's inherited `ensures` holds at a concrete call whichever of the call and a
 // generic caller (`get`) is analyzed first.
+use thrust_macros::{context, ensures, requires};
 use thrust_models::Model;
 #[derive(PartialEq)]
 enum Tag<V> {
@@ -15,14 +16,13 @@ impl<V> Model for Tag<V> {
     type Ty = Tag<V>;
 }
 
-#[thrust_macros::context]
 trait Tagged {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == 1)]
+    #[requires(true)]
+    #[ensures(result == 1)]
     fn tag(&self) -> i64;
 }
 
-#[thrust_macros::context]
+#[context]
 impl<V> Tagged for Tag<V> {
     fn tag(&self) -> i64 {
         1

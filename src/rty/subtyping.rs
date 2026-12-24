@@ -396,10 +396,10 @@ where
         // arguments (a type parameter, an alias, another integer type) is checked against them
         // when the type has any; without the enums' definitions that cannot be told, which no
         // analysis scope lacks.
-        (Type::Enum(got), Type::Enum(expected))
+        (Type::Enum(_), Type::Enum(_))
             if got.clone().strip_refinement() != expected.clone().strip_refinement() =>
         {
-            let expected = Type::Enum(expected.clone().strip_refinement());
+            let expected = expected.clone().strip_refinement();
             let Some(defs) = enum_defs else {
                 unimplemented!(
                     "a value of {} entering {} without the enums' definitions",
@@ -508,6 +508,8 @@ pub fn relate_refining_function_type(
     }
 
     let mut clauses = Vec::new();
+    // The two spans tell the report which way a clause goes.
+    let requires = tracing::info_span!("refining_requires").entered();
     for ((param_idx, got_rty), expected_rty) in got.params.iter_enumerated().zip(&expected.params) {
         let scope = ScopedBuilder {
             builder: builder.clone(),
@@ -528,6 +530,8 @@ pub fn relate_refining_function_type(
             );
         }
     }
+    drop(requires);
+    let _ensures = tracing::info_span!("refining_ensures").entered();
     let scope = ScopedBuilder {
         builder: builder.clone(),
         enum_defs,

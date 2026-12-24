@@ -4,10 +4,10 @@
 
 // The impl breaks the contract of a trait with auto-trait supertraits, which still binds the
 // impls of a trait used as a trait object.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape: Send + Sync {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
@@ -23,7 +23,7 @@ impl Shape for Square {
     }
 }
 
-#[thrust_macros::ensures(result >= 3)]
+#[ensures(result >= 3)]
 fn min_sides(s: &dyn Shape) -> u32 {
     s.sides()
 }

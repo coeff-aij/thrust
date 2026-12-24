@@ -1349,6 +1349,26 @@ impl<'tcx> TypeBuilder<'tcx> {
         Some((call, output))
     }
 
+    /// The resolution of a value of the closure type parameter `param_ty` that is dropped:
+    /// Creusot's `resolve` at a type parameter (`is_resolve_trivial` in
+    /// `creusot/src/backend/resolve.rs`), an opaque predicate. A generic body assumes it where it
+    /// drops such a value, and `post!` of a state held as a value states it of the call's final
+    /// state; at a concrete closure both are the closure's own resolution. One symbol per
+    /// parameter, as its contract is.
+    pub fn closure_resolve_pred(&self, param_ty: mir_ty::ParamTy) -> chc::ForallPred {
+        let param = param_ty.to_ty(self.tcx);
+        let sort = self.build(param).to_sort();
+        let pred = refine::closure_resolve_forall_pred(
+            self.tcx,
+            self.param_def_id(&param_ty),
+            self.generic_args_symbol(self.tcx.mk_args(&[param.into()])),
+            vec![sort.clone()],
+            vec![sort],
+        );
+        self.system.borrow_mut().register_forall_pred(pred.clone());
+        pred
+    }
+
     /// Builds the contract of a closure-typed parameter from its `Fn` bound.
     ///
     /// `param_ty` must already be resolved for the current analysis

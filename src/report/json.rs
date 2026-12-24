@@ -35,25 +35,29 @@ enum Line<'a> {
         /// What `z3`, asked for the run of the whole query the solver refuted, answered instead
         /// (`sat`: the solvers disagree).
         z3_answer: Option<String>,
+        /// Why the whole query, refuted, has no failure line.
+        no_failure: Option<&'a str>,
     },
     Part {
         id: usize,
         clauses: usize,
         functions: Vec<FnSpan>,
         /// Where each goal the part checks is in the source (`file:line:col`).
-        goals: &'a [String],
+        goals: Vec<&'a str>,
         verdict: &'a str,
         /// What the solver answered when it is neither `sat` nor `unsat`.
         message: Option<&'a str>,
         cached: bool,
         /// What `z3`, asked for the run of the part the solver refuted, answered instead.
         z3_answer: Option<String>,
+        /// Why the part, refuted, has no failure line.
+        no_failure: Option<&'a str>,
     },
     /// A function of the crate and what the analysis did with its body.
     Function {
         r#fn: &'a str,
         span: Range,
-        /// `checked`, `trusted`, `ignored`, `unselected` or `not_analyzed`.
+        /// `checked`, `trusted`, `unselected` or `not_analyzed`.
         body: &'static str,
         /// Why the body is not checked.
         reason: Option<&'static str>,
@@ -61,6 +65,9 @@ enum Line<'a> {
         parts: Option<&'a [usize]>,
         /// Of a checked body, the verdict of the query or of the parts its clauses are in.
         verdict: Option<&'static str>,
+        /// Of a checked body, whether any clause made at it (or at a closure in it) is derivable:
+        /// false when a goal in the body would be dropped, nothing analysed entering it.
+        entered: Option<bool>,
         /// Of a checked body, where the `assume!`s in it and in its closures are written; left
         /// out when there is none.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -99,6 +106,11 @@ enum Line<'a> {
         run: Vec<Step<'a>>,
         /// Whether the run is `z3`'s, asked of a query the solver refuted without one.
         run_by_z3: bool,
+        /// Why there is no run and no value, when the solver gives no refutation.
+        no_run: Option<&'a str>,
+        /// Whether the obligation is only known as the one the solver does not decide on its
+        /// own, the others being satisfied.
+        by_elimination: bool,
         truncated: bool,
         values: Vec<Value>,
         /// The functions whose inferred contract the run goes through.
@@ -170,8 +182,9 @@ pub(super) struct Json<'a, 'tcx> {
     pub(super) items: Items,
     pub(super) names: &'a Names,
     pub(super) solution: Option<Solution>,
-    /// Each failure, with the number of its part (`THRUST_SPLIT`).
-    pub(super) failures: Vec<(Option<usize>, Failure)>,
+    /// Each failure, or why a refuted query has none to show, with the number of its part
+    /// (`THRUST_SPLIT`).
+    pub(super) failures: Vec<(Option<usize>, Result<Failure, String>)>,
     pub(super) parts: &'a [super::Part],
     pub(super) functions: &'a [super::functions::Function],
     pub(super) verdict: &'a str,
@@ -284,6 +297,8 @@ impl Json<'_, '_> {
             conclusion: found.map(|(_, c)| c.conclusion.as_str()),
             run,
             run_by_z3: failure.by_z3,
+            no_run: failure.no_run.as_deref(),
+            by_elimination: failure.by_elimination,
             truncated: failure.truncated,
             values: found
                 .map(|(_, c)| failure.named_values(c))
@@ -329,6 +344,11 @@ impl Json<'_, '_> {
         found.map(|(_, answer)| answer.clone())
     }
 
+    fn no_failure(&self, part: Option<usize>) -> Option<&str> {
+        let found = self.failures.iter().find(|(p, _)| *p == part);
+        found.and_then(|(_, failure)| Some(failure.as_ref().err()?.as_str()))
+    }
+
     fn fn_spans(&self, functions: &[super::parts::PartCode]) -> Vec<FnSpan> {
         functions
             .iter()
@@ -346,7 +366,7 @@ impl Json<'_, '_> {
     ) -> std::io::Result<()> {
         let mut line = |line: Line<'_>| writeln!(out, "{}", serde_json::to_string(&line)?);
         line(Line::Report {
-            version: 3,
+            version: 4,
             root: std::env::current_dir()
                 .unwrap_or_default()
                 .display()
@@ -370,17 +390,19 @@ impl Json<'_, '_> {
                 .as_ref()
                 .map(|functions| self.fn_spans(functions)),
             z3_answer: self.z3_answer(None),
+            no_failure: self.no_failure(None),
         })?;
         for part in self.parts {
             line(Line::Part {
                 id: part.id,
                 clauses: part.clauses,
                 functions: self.fn_spans(&part.functions),
-                goals: &part.goals,
+                goals: part.goals.iter().map(|goal| goal.shown.as_str()).collect(),
                 verdict: part.verdict,
                 message: part.message.as_deref(),
                 cached: part.cached,
                 z3_answer: self.z3_answer(Some(part.id)),
+                no_failure: self.no_failure(Some(part.id)),
             })?;
         }
         for f in self.functions {
@@ -391,6 +413,7 @@ impl Json<'_, '_> {
                 reason: f.check.reason(),
                 parts: f.parts.as_deref(),
                 verdict: f.verdict,
+                entered: f.entered,
                 assumes: f
                     .assumptions
                     .iter()
@@ -407,14 +430,16 @@ impl Json<'_, '_> {
             })?;
         }
         for (part, failure) in &self.failures {
-            line(self.failure(entries, *part, failure))?;
+            if let Ok(failure) = failure {
+                line(self.failure(entries, *part, failure))?;
+            }
         }
         // Without a solution, a site has only its template to show, if that was asked for.
         let shown = |site: &Site| {
             let solved = self.solution.as_ref().is_some_and(|s| s.solves(site));
             self.items.template || (solved && (self.items.solution || self.items.inferred))
         };
-        for entry in entries {
+        for entry in entries.iter().filter(|entry| entry.listed) {
             let loop_sites = entry.loops.values().filter_map(|(site, _)| site.as_ref());
             let internal = entry.blocks.iter().filter(|_| self.items.internal);
             let entry_sites = entry.contract.iter().chain(loop_sites).chain(internal);

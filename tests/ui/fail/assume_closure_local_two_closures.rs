@@ -1,5 +1,6 @@
 //@compile-flags: -C debug-assertions=off
 // One declared type parameter cannot stand for two closures.
+use thrust_macros::assume;
 use thrust_models::{Model, model::Closure};
 pub struct Wrap<F> {
     n: i64,
@@ -13,7 +14,7 @@ impl<F> Model for Wrap<F> {
 fn run(n: i64) -> i64 {
     let v = Wrap { n, f: |x: i64| x + 1 };
     let w = Wrap { n, f: |x: i64| x };
-    thrust_macros::assume!(<P: Fn(i64) -> i64> |v: Wrap<P>, w: Wrap<P>| true); //~ ERROR: `P` stands for two closures' types
+    assume!(<P: Fn(i64) -> i64> |v: Wrap<P>, w: Wrap<P>| true); //~ ERROR: `P` stands for two closures' types
     w.n
 }
 

@@ -20,7 +20,7 @@ pub enum InvariantMarker {
     ForLoopHistory,
 }
 
-/// The definitions of the `#[thrust::def::..]` items of std.rs (the model, sequence, logic and marker
+/// The definitions of the items of std.rs marked `thrust::def::<name>` (the model, sequence, logic and marker
 /// library), each found once by its attribute: `$name` is the accessor, `$path` the attribute's
 /// path from [`crate::analyze::annot`].
 macro_rules! annotated_defs {
@@ -73,7 +73,7 @@ annotated_defs! {
     seq_singleton => seq_singleton_path;
     int_to_int_n => int_to_int_n_path;
     proof_branch => proof_branch_path;
-    /// The marker of `proof!(forall(|xs| lemma(args)))` (`analyze::lemma::QuantifiedUse`).
+    /// The marker of `use_lemma!(forall(|xs| lemma(args)))` (`analyze::lemma::QuantifiedUse`).
     lemma_forall_marker => lemma_forall_marker_path;
     int_lit => int_lit_path;
     int_n_to_int => int_n_to_int_path;
@@ -88,6 +88,8 @@ annotated_defs! {
     forall => forall_path;
     implies => implies_path;
     log_eq_args => log_eq_args_path;
+    /// The trait relating the operand types of `log_eq_args` besides a type with itself.
+    log_eq => log_eq_path;
     invariant_marker => invariant_marker_path;
     partial_invariant_marker => partial_invariant_marker_path;
     for_loop_history_marker => for_loop_history_marker_path;
@@ -106,8 +108,6 @@ annotated_defs! {
     witness => witness_path;
     assert_marker => assert_marker_path;
     assume_marker => assume_marker_path;
-    block_region_open_marker => block_region_open_marker_path;
-    block_region_close_marker => block_region_close_marker_path;
     fn_param_wrapper => fn_param_wrapper_path;
     fn_param_at_entry => fn_param_at_entry_path;
     closure_precondition => closure_precondition_path;

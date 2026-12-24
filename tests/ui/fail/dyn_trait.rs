@@ -3,10 +3,10 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The trait's contract does not give 4 sides, which `min_sides` claims.
+use thrust_macros::ensures;
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Shape {
-    #[thrust_macros::ensures(result >= 3)]
+    #[ensures(result >= 3)]
     fn sides(&self) -> u32;
 }
 
@@ -34,7 +34,7 @@ impl Shape for Square {
     }
 }
 
-#[thrust_macros::ensures(result >= 4)]
+#[ensures(result >= 4)]
 fn min_sides(s: &dyn Shape) -> u32 {
     s.sides()
 }

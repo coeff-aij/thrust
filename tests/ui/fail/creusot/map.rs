@@ -8,6 +8,8 @@
 // none. `produces` relates the closure states as a sequence `fs` of `visited.len() + 1` states,
 // equivalent to Creusot's `fs: Seq<&mut F>`; Creusot's form gives no answer within 300 s here
 // (fork issue #156).
+use thrust_macros::{context, ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Closure, Int, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -24,36 +26,38 @@ impl<I: Model, F> Model for Map<I, F> {
     type Ty = Map<<I as Model>::Ty, Closure<F>>;
 }
 
-#[thrust_macros::context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Iterator for Map<I, F> {
     type Item = B;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         Self::reinitialize()
-            && Self::preservation(self.iter, self.func)
-            && Self::next_precondition(self.iter, self.func)
-            && I::invariant(self.iter)
+        && Self::preservation(self.iter, self.func)
+        && Self::next_precondition(self.iter, self.func)
+        && I::invariant(self.iter)
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         I::completed(Mut::new((*self).iter, (!self).iter)) && (*self).func == (!self).func
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, succ: Self) -> bool {
         thrust_macros::hist_inv!(self.func, succ.func)
-            && exists(|fs: Seq<Closure<F>>| exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
-            fs.len() == visited.len() + 1
+        && exists(|fs: Seq<Closure<F>>|
+            exists(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
+                fs.len() == visited.len() + 1
                 && s.len() == visited.len()
                 && I::produces(self.iter, s, succ.iter)
                 && fs[0] == self.func
                 && fs[visited.len()] == succ.func
                 && forall(|i: Int|
-                    !(0 <= i && i < visited.len())
-                        || (thrust_macros::hist_inv!(self.func, fs[i])
-                            && thrust_macros::post!(Mut::new(fs[i], fs[i + 1])(s[i]), visited[i])))))
+                    implies(
+                        0 <= i && i < visited.len(),
+                        thrust_macros::hist_inv!(self.func, fs[i])
+                        && thrust_macros::post!(Mut::new(fs[i], fs[i + 1])(s[i]), visited[i])
+                    ))))
     }
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -69,48 +73,55 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Iterator for Map<I, F> {
     }
 }
 
-#[thrust_macros::context]
 impl<I: Iterator, B: Model, F: FnMut(I::Item) -> B> Map<I, F> {
-    #[thrust_macros::predicate]
+    #[predicate]
     pub fn next_precondition(iter: I, func: F) -> bool {
-        forall(|e: <<I as Iterator>::Item as Model>::Ty| forall(|i: <I as Model>::Ty|
-            !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e))))
+        forall(|e: <<I as Iterator>::Item as Model>::Ty|
+            forall(|i: <I as Model>::Ty|
+                implies(I::produces(iter, Seq::singleton(e), i), thrust_macros::pre!(func(e)))))
     }
 
     // Creusot's `f: &mut F` is the pair of closure states `f1` (`*f`) and `f2` (`^f`).
-    #[thrust_macros::predicate]
+    #[predicate]
     pub fn preservation(iter: I, func: F) -> bool {
         forall(|s: Seq<<<I as Iterator>::Item as Model>::Ty>|
-        forall(|e1: <<I as Iterator>::Item as Model>::Ty|
-        forall(|e2: <<I as Iterator>::Item as Model>::Ty|
-        forall(|f1: Closure<F>|
-        forall(|f2: Closure<F>|
-        forall(|b: <B as Model>::Ty|
-        forall(|i: <I as Model>::Ty|
-            !(thrust_macros::hist_inv!(func, f1)
-                && I::produces(iter, s.push(e1).push(e2), i)
-                && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
-                || thrust_macros::pre!(f2(e2)))))))))
+            forall(|e1: <<I as Iterator>::Item as Model>::Ty|
+                forall(|e2: <<I as Iterator>::Item as Model>::Ty|
+                    forall(|f1: Closure<F>|
+                        forall(|f2: Closure<F>|
+                            forall(|b: <B as Model>::Ty|
+                                forall(|i: <I as Model>::Ty|
+                                    implies(
+                                        thrust_macros::hist_inv!(func, f1)
+                                        && I::produces(iter, s.push(e1).push(e2), i)
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b),
+                                        thrust_macros::pre!(f2(e2))
+                                    ))))))))
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     pub fn reinitialize() -> bool {
-        forall(|cur: <I as Model>::Ty| forall(|fin: <I as Model>::Ty| forall(|func: Closure<F>|
-            !I::completed(Mut::new(cur, fin))
-                || (Self::next_precondition(fin, func) && Self::preservation(fin, func)))))
+        forall(|cur: <I as Model>::Ty|
+            forall(|fin: <I as Model>::Ty|
+                forall(|func: Closure<F>|
+                    implies(
+                        I::completed(Mut::new(cur, fin)),
+                        Self::next_precondition(fin, func) && Self::preservation(fin, func)
+                    ))))
     }
 }
 
 // The type invariant Creusot checks of the result is stated as `ensures`, with the inner
 // iterator's, which Creusot assumes of `iter`, as `requires`.
-#[thrust_macros::context]
-#[thrust_macros::requires(I::invariant(iter))]
-#[thrust_macros::requires(forall(|e: <<I as Iterator>::Item as Model>::Ty| forall(|i2: <I as Model>::Ty|
-    !I::produces(iter, Seq::singleton(e), i2) || thrust_macros::pre!(func(e)))))]
-#[thrust_macros::requires(Map::<I, F>::reinitialize())]
-#[thrust_macros::requires(Map::<I, F>::preservation(iter, func))]
-#[thrust_macros::ensures(result.iter == iter && result.func == func)]
-#[thrust_macros::ensures(<Map<I, F> as Iterator>::invariant(result))]
+#[context]
+#[requires(I::invariant(iter))]
+#[requires(forall(|e: <<I as Iterator>::Item as Model>::Ty|
+    forall(|i2: <I as Model>::Ty|
+        I::produces(iter, Seq::singleton(e), i2) ==> thrust_macros::pre!(func(e)))))]
+#[requires(Map::<I, F>::reinitialize())]
+#[requires(Map::<I, F>::preservation(iter, func))]
+#[ensures(result.iter == iter && result.func == func)]
+#[ensures(<Map<I, F> as Iterator>::invariant(result))]
 pub fn map<I: Iterator, B: Model, F: FnMut(I::Item) -> B>(iter: I, func: F) -> Map<I, F> {
     Map { iter, func }
 }

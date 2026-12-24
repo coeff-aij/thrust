@@ -1,6 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+use thrust_macros::{context, ensures, law, predicate, requires};
+use thrust_models::implies;
 use thrust_models::FnParam;
 use thrust_models::{exists, forall};
 use thrust_models::model::{Closure, Mut};
@@ -15,7 +17,6 @@ use thrust_models::Model;
 // the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
 // inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
 // `next` with Creusot's contract.
-#[thrust_macros::context]
 trait Iterator
 where
     Self: Model,
@@ -23,32 +24,32 @@ where
 {
     type Item;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool;
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::invariant(*a))]
-    #[thrust_macros::ensures(Self::produces(*a, Seq::empty(), *a))]
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
     fn produces_refl(a: &Self) {}
 
-    #[thrust_macros::law]
-    #[thrust_macros::requires(Self::produces(*a, ab, *b))]
-    #[thrust_macros::requires(Self::produces(*b, bc, *c))]
-    #[thrust_macros::ensures(Self::produces(*a, ab.concat(bc), *c))]
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         true
     }
 
-    #[thrust_macros::requires(Self::invariant(*self))]
-    #[thrust_macros::ensures(Self::invariant(!self))]
-    #[thrust_macros::ensures(result == None ==> Self::completed(self))]
-    #[thrust_macros::ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
     fn next(&mut self) -> Option<Self::Item>;
 }
 
@@ -62,7 +63,6 @@ impl Model for Range {
     type Ty = Range;
 }
 
-#[thrust_macros::context]
 impl Iterator for Range {
     type Item = isize;
 
@@ -78,18 +78,18 @@ impl Iterator for Range {
 
 
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn completed(&mut self) -> bool {
         *self == !self && (*self).start >= (*self).end
     }
 
-    #[thrust_macros::predicate]
+    #[predicate]
     fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
         self.end == o.end
-            && self.start <= o.start
-            && (!(visited.len() > 0) || o.start <= o.end)
-            && visited.len() == o.start - self.start
-            && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && self.start <= o.start
+        && implies(visited.len() > 0, o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.start + i))
     }
 }
 
@@ -115,10 +115,14 @@ impl<B> ControlFlow<B> {
 // std's default `try_fold` with the `Try` type fixed to `ControlFlow<I::Item>`: the closure may be
 // called on every item in every state, and a `Break` result is one some call of it returned from a
 // state reachable from `f`.
-#[thrust_macros::context]
-#[thrust_macros::requires(I::invariant(*iter))]
-#[thrust_macros::requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c((), x))))]
-#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty| result == ControlFlow::Break(v) ==> exists(|c: Closure<F>, d: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::hist_inv!(f, c) && thrust_macros::post!(Mut::new(c, d)((), x), ControlFlow::Break(v)))))]
+#[requires(I::invariant(*iter))]
+#[requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c((), x))))]
+#[ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty|
+    result == ControlFlow::Break(v)
+    ==> exists(|c: Closure<F>, d: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+        thrust_macros::hist_inv!(f, c)
+        && thrust_macros::post!(Mut::new(c, d)((), x), ControlFlow::Break(v)))))]
 fn try_fold<I, F>(iter: &mut I, init: (), f: F) -> ControlFlow<I::Item>
 where
     I: Iterator + Model,
@@ -130,12 +134,11 @@ where
     let it = iter;
     let mut g = f;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(
-            |it: &mut I, g: F, f: FnParam<F>|
+        thrust_macros::invariant!(|it: &mut I, g: F, f: FnParam<F>|
             I::invariant(*it)
-                && thrust_macros::hist_inv!(f.at_entry(), g)
-                && forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c((), x)))
-        );
+            && thrust_macros::hist_inv!(f.at_entry(), g)
+            && forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+                thrust_macros::pre!(c((), x))));
         match g(init, x) {
             ControlFlow::Continue(()) => {}
             ControlFlow::Break(b) => return ControlFlow::Break(b),
@@ -145,10 +148,14 @@ where
 }
 
 // std's `find`: `check` breaks with an item exactly when the predicate accepts it.
-#[thrust_macros::context]
-#[thrust_macros::requires(I::invariant(*iter))]
-#[thrust_macros::requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty| thrust_macros::pre!(c(x))))]
-#[thrust_macros::ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty| result == Some(v) ==> exists(|c: Closure<P>, d: Closure<P>| thrust_macros::hist_inv!(predicate, c) && thrust_macros::post!(Mut::new(c, d)(v), true))))]
+#[context]
+#[requires(I::invariant(*iter))]
+#[requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c(x))))]
+#[ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty|
+    result == Some(v)
+    ==> exists(|c: Closure<P>, d: Closure<P>|
+        thrust_macros::hist_inv!(predicate, c) && thrust_macros::post!(Mut::new(c, d)(v), true))))]
 fn find<I, P>(iter: &mut I, mut predicate: P) -> Option<I::Item>
 where
     I: Iterator + Model,
@@ -164,11 +171,10 @@ where
 }
 
 fn main() {
-    let c = thrust_macros::closure!(
-        requires(true),
-        ensures(result == (*x >= 5)),
-        |x: &isize| -> bool { *x >= 5 },
-    );
+    let c =
+        #[requires(true)]
+        #[ensures(result == (*x >= 5))]
+        |x: &isize| -> bool { *x >= 5 };
     let mut it = Range { start: 0, end: 10 };
     let r = find(&mut it, c);
     assert!(match r { Some(v) => v >= 5, None => true });

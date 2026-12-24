@@ -6,16 +6,14 @@
 // ergonomics, as in `|(_, y)| ..`, where `y` is a reference to it.
 fn main() {
     let p = (-1i64, 4i64);
-    let f = thrust_macros::closure!(
-        requires(x > 0),
-        ensures(result == x + 1),
-        |&(_, x): &(i64, i64)| -> i64 { x + 1 },
-    );
-    let g = thrust_macros::closure!(
-        requires(*y > 0),
-        ensures(result == *y + 1),
-        |(_, y): &(i64, i64)| -> i64 { *y + 1 },
-    );
+    let f =
+        #[thrust_macros::requires(x > 0)]
+        #[thrust_macros::ensures(result == x + 1)]
+        |&(_, x): &(i64, i64)| -> i64 { x + 1 };
+    let g =
+        #[thrust_macros::requires(*y > 0)]
+        #[thrust_macros::ensures(result == *y + 1)]
+        |(_, y): &(i64, i64)| -> i64 { *y + 1 };
     let r = f(&p);
     let s = g(&p);
     assert!(r == s && s == 5);

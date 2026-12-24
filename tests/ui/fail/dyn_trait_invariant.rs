@@ -4,10 +4,10 @@
 
 // `C { n: 1 }` breaks `C`'s invariant, under which `bump` keeps its result at most 100, so it
 // cannot be packed into a trait object.
+use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
-#[thrust_macros::context]
 trait Counter {
-    #[thrust_macros::ensures(result <= 100)]
+    #[ensures(result <= 100)]
     fn bump(&mut self) -> u32;
 }
 
@@ -19,9 +19,8 @@ impl Model for C {
     type Ty = Self;
 }
 
-#[thrust_macros::context]
 impl Invariant for C {
-    #[thrust_macros::predicate]
+    #[predicate]
     fn invariant(self) -> bool {
         self.n % 2 == 0
     }
