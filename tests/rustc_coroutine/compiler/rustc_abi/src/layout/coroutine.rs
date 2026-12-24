@@ -1504,6 +1504,18 @@ fn object_size_bound(dl: TargetDataLayout, b: USize) -> bool {
     || (dl.default_address_space_pointer_spec.pointer_size.raw == 8 && b == 2305843009213693952u64)
 }
 
+/// `layout()`'s size bound for layouts that weigh `weight` in all: with the bytes of the aggregate
+/// and the `i8` alignment added, three times that weight and those bytes once more are below the
+/// object size bound.
+#[predicate(inline)]
+fn weight_within_size_bound<C: HasDataLayout>(calc: LayoutCalculator<C>, weight: Int) -> bool {
+    exists(|b: USize, qa: USize, qi: USize|
+        qa == C::dl(calc).aggregate_align.pow2
+        && qi == C::dl(calc).i8_align.pow2
+        && object_size_bound(C::dl(calc), b)
+        && ((3 * (weight + pow2(qa) + pow2(qi)) + pow2(qa) + pow2(qi)) < b))
+}
+
 // `variant_fits_wf` of a variant from the weights: the fields of a selection of the variant's
 // Assigned entries weigh, with the promoted locals, at most all of `local_layouts`
 // (`selection_weight_bound`, as the last `requires`), and the prefix after the promotion weighs `ww`
@@ -1513,13 +1525,9 @@ fn object_size_bound(dl: TargetDataLayout, b: USize) -> bool {
 // 2^qi where S_p = the prefix's weight + 2^qa + 2^qi, which `layout()`'s size bound (the first
 // `requires`) keeps below the object size bound.
 #[lemma]
-#[requires(exists(|b: USize, qa: USize, qi: USize|
-    qa == C::dl(*calc).aggregate_align.pow2
-    && qi == C::dl(*calc).i8_align.pow2
-    && object_size_bound(C::dl(*calc), b)
-    && ((3 * (ww + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi))
-        + pow2(qa) + pow2(qi))
-        < b)))]
+#[requires(
+    weight_within_size_bound::<C>(*calc, ww + super::weight_total::<LocalIdx, F>(local_layouts))
+)]
 #[requires(forall(|s: USize, q: USize|
     (LayoutCalculator::<C>::weighs::<FieldIdx, VariantIdx, F>(
             new,
@@ -1668,21 +1676,16 @@ fn variant_weights_ok<
                 !((*assignments)[<LocalIdx as Idx>::index_logic((*picked)[j])]
                     == SavedLocalEligibility::Assigned(vi)))
         ))
-    && exists(|b: USize, qa: USize, qi: USize|
-        qa == C::dl(calc).aggregate_align.pow2
-        && qi == C::dl(calc).i8_align.pow2
-        && object_size_bound(C::dl(calc), b)
-        && ((3 * (
-            super::weight_total::<FieldIdx, F>(new)
-                - weight_at::<IndexVec<u32, LocalIdx>>(
-                    super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
-                    *picked,
-                    (*picked).len()
-                )
-                + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
-        )
-            + pow2(qa) + pow2(qi))
-            < b))
+    && weight_within_size_bound::<C>(
+        calc,
+        super::weight_total::<FieldIdx, F>(new)
+            - weight_at::<IndexVec<u32, LocalIdx>>(
+                super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
+                *picked,
+                (*picked).len()
+            )
+            + super::weight_total::<LocalIdx, F>(local_layouts)
+    )
     && (*repr).align == None
     && forall(|s: USize, q: USize|
         implies(
@@ -1913,30 +1916,22 @@ fn size_bound_ok<
     tag_layout: F,
     local_layouts: &IndexSlice<LocalIdx, F>,
 ) -> bool {
-    exists(|b: USize, qa: USize, qi: USize|
-        qa == C::dl(calc).aggregate_align.pow2
-        && qi == C::dl(calc).i8_align.pow2
-        && object_size_bound(C::dl(calc), b)
-        && ((3 * (
-            super::weight_total::<FieldIdx, F>(entry) + F::weight_of(tag_layout)
-                + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
-        )
-            + pow2(qa) + pow2(qi))
-            < b))
+    weight_within_size_bound::<C>(
+        calc,
+        super::weight_total::<FieldIdx, F>(entry) + F::weight_of(tag_layout)
+            + super::weight_total::<LocalIdx, F>(local_layouts)
+    )
 }
 
 // `size_bound_ok` from the bound it states.
 #[lemma]
-#[requires(exists(|b: USize, qa: USize, qi: USize|
-    qa == C::dl(*calc).aggregate_align.pow2
-    && qi == C::dl(*calc).i8_align.pow2
-    && object_size_bound(C::dl(*calc), b)
-    && ((3 * (
+#[requires(
+    weight_within_size_bound::<C>(
+        *calc,
         super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-            + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
+            + super::weight_total::<LocalIdx, F>(local_layouts)
     )
-        + pow2(qa) + pow2(qi))
-        < b)))]
+)]
 #[ensures(
     size_bound_ok::<F, FieldIdx, VariantIdx, LocalIdx, C>(*calc, &entry, tag_layout, local_layouts)
 )]
@@ -3616,16 +3611,11 @@ pub fn layout<
     // prefix's weighs sum below b. The tag's weight is that of the layout `deref` returns for it
     // (`deref_functional`), which `layout()`'s `requires` says exists.
     thrust_macros::proof_assert!(|tag_layout: F|
-        exists(|b: USize, qa: USize, qi: USize|
-            qa == C::dl(*calc).aggregate_align.pow2
-            && qi == C::dl(*calc).i8_align.pow2
-            && object_size_bound(C::dl(*calc), b)
-            && ((3 * (
-                super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
-                    + super::weight_total::<LocalIdx, F>(local_layouts) + pow2(qa) + pow2(qi)
-            )
-                + pow2(qa) + pow2(qi))
-                < b)));
+        weight_within_size_bound::<C>(
+            *calc,
+            super::weight_total::<FieldIdx, F>(&entry) + F::weight_of(tag_layout)
+                + super::weight_total::<LocalIdx, F>(local_layouts)
+        ));
     thrust_macros::use_lemma!(
         size_bound_ok_intro::<F, FieldIdx, VariantIdx, LocalIdx, C>(
             calc,
