@@ -648,6 +648,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 trait_ty = %trait_ty.display(),
                 "impl refinement"
             );
+            let span = tracing::info_span!(
+                "impl_refinement",
+                def = %self.tcx.def_path_str(def_id),
+                def_index = def_id.expect_local().local_def_index.as_u32()
+            );
+            let _guard = span.enter();
             let clauses = crate::rty::relate_refining_function_type(
                 impl_ty.ty.as_function().unwrap(),
                 trait_ty.ty.as_function().unwrap(),
