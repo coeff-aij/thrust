@@ -88,26 +88,12 @@ impl Entry {
         });
     }
 
-    pub fn value_var_mapping(mut self, chc_var: TermVarIdx) -> Self {
-        self.add_value_var_mapping(chc_var);
-        self
-    }
-
     pub fn add_value_var_mapping(&mut self, chc_var: TermVarIdx) {
         self.mappings.push(VarMapping {
             source: "ν".to_owned(),
             chc_var,
             var: None,
         });
-    }
-
-    pub fn existential_var_mapping(
-        mut self,
-        variable: ExistentialVarIdx,
-        chc_var: TermVarIdx,
-    ) -> Self {
-        self.add_existential_var_mapping(variable, chc_var);
-        self
     }
 
     pub fn add_existential_var_mapping(
