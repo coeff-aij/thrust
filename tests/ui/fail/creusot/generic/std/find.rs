@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{closure, ensures, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::{FnParam, Ghost};
+use thrust_models::FnParam;
 use thrust_models::{exists, forall};
 use thrust_models::model::{Closure, Mut};
 use thrust_models::model::{Int, Seq};
@@ -157,13 +157,7 @@ where
         Seq::empty()
     });
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|
-            it: &mut I,
-            g: F,
-            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-            f: FnParam<F>,
-            iter: FnParam<&mut I>
-        |
+        thrust_macros::invariant!(|f: FnParam<F>, iter: FnParam<&mut I>|
             !it == !iter.at_entry()
             && I::invariant(*it)
             && I::produces(*iter.at_entry(), gs, *it)
@@ -175,10 +169,7 @@ where
             ControlFlow::Continue(()) => {}
             ControlFlow::Break(b) => return ControlFlow::Break(b),
         }
-        gs = thrust_macros::ghost!(|
-            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-            gx: Ghost<<I as Iterator>::Item>
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
+        gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
     }
     ControlFlow::Continue(())
 }

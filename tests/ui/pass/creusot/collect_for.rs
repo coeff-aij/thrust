@@ -10,7 +10,7 @@
 // have no `resolve` predicate, and the client does not use it.
 use thrust_macros::{ensures, requires};
 use thrust_models::model::{Int, Mut, Seq};
-use thrust_models::{exists, forall, FnParam, Ghost, Model};
+use thrust_models::{exists, forall, FnParam, Model};
 
 #[requires(I::inv(it))]
 #[ensures(exists(|done: <I as Model>::Ty|
@@ -22,13 +22,7 @@ where
 {
     let mut res = Vec::new();
     for x in it {
-        thrust_macros::invariant!(|
-            iter: I,
-            iter_old: Ghost<I>,
-            produced: Ghost<Seq<<I::Item as Model>::Ty>>,
-            res: Vec<I::Item>,
-            it: FnParam<I>
-        |
+        thrust_macros::invariant!(|iter: I, res: Vec<I::Item>, it: FnParam<I>|
             iter_old == it.at_entry() && res == produced);
         res.push(x);
     }
@@ -40,6 +34,5 @@ where
     I::produces(it, prod, fin) ==> forall(|i: Int| 0 <= i && i < prod.len() ==> prod[i] == i)))]
 fn collect_example<I: IteratorSpec<Item = u32>>(it: I) {
     let v: Vec<u32> = collect(it);
-    thrust_macros::proof_assert!(|v: Vec<u32>|
-        forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i));
+    thrust_macros::proof_assert!(forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i));
 }

@@ -152,7 +152,7 @@ fn take_count(start: isize, end: isize, n: usize) -> usize {
     let mut t = Take { iter: Range { start, end }, n };
     let mut cnt: usize = 0;
     while let Some(_x) = t.next() {
-        invariant!(|t: Take<Range>, cnt: usize, n: FnParam<usize>|
+        invariant!(|t: Take<Range>, n: FnParam<usize>|
             cnt + t.1 == n.at_entry() && Take::<Range>::invariant(t));
         cnt += 1;
     }

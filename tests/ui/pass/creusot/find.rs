@@ -100,7 +100,7 @@ impl Iterator for Range {
 fn find(start: isize, end: isize, k: isize) -> Option<isize> {
     let mut it = Range { start, end };
     while let Some(x) = it.next() {
-        invariant!(|it: Range, start: FnParam<isize>, end: FnParam<isize>, k: isize|
+        invariant!(|it: Range, start: FnParam<isize>, end: FnParam<isize>|
             it.start >= start.at_entry()
             && it.end == end.at_entry()
             && (it.start <= start.at_entry() || it.start <= k));

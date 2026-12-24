@@ -30,7 +30,7 @@ where
     I::produces_refl(&iter);
     let mut res = Vec::new();
     while let Some(x) = iter.next() {
-        thrust_macros::invariant!(|iter: I, res: Vec<I::Item>, it: FnParam<I>|
+        thrust_macros::invariant!(|res: Vec<I::Item>, it: FnParam<I>|
             I::invariant(iter) && I::produces(it.at_entry(), res, iter));
         res.push(x);
     }
@@ -42,6 +42,5 @@ where
     I::produces(it, prod, fin) ==> forall(|i: Int| 0 <= i && i < prod.len() ==> prod[i] == i)))]
 pub fn collect_example<I: Iterator<Item = u32>>(it: I) {
     let v: Vec<u32> = collect(it);
-    thrust_macros::proof_assert!(|v: Vec<u32>|
-        forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i));
+    thrust_macros::proof_assert!(forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i));
 }

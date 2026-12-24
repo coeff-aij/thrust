@@ -107,7 +107,7 @@ fn fold<F: Fn(isize, isize) -> isize>(start: isize, end: isize, init: isize, f: 
     let mut it = Range { start, end };
     let mut acc = init;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|it: Range, acc: isize, f: FnParam<F>|
+        thrust_macros::invariant!(|it: Range, f: FnParam<F>|
             0 <= it.start && it.start <= it.end
             && acc >= 0
             && forall(|a: isize|

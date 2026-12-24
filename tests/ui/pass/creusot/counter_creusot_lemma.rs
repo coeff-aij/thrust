@@ -310,17 +310,14 @@ where
     // Creusot's `next`: the closure is called with the history before `v`, then `v` is pushed;
     // on `None` the history is reset.
     fn next(&mut self) -> Option<B> {
-        let pre = ghost!(|self: &mut Self| -> Self { *self });
+        let pre = ghost!(|| -> Self { *self });
         let r = self.iter.next();
         match r {
             Some(v) => {
                 let e = ghost!(|v: <I as Iterator>::Item| -> <I as Iterator>::Item { v });
                 let b = (self.func)(v, self.produced);
-                self.produced =
-                    ghost!(|self: &mut Self, e: Ghost<<I as Iterator>::Item>| -> Seq<A> {
-                        (*self).2.push(e)
-                    });
-                let post = ghost!(|self: &mut Self| -> Self { *self });
+                self.produced = ghost!(|| -> Seq<A> { (*self).2.push(e) });
+                let post = ghost!(|| -> Self { *self });
                 let bm = ghost!(|b: B| -> B { b });
                 Self::produces_one_produces(pre, e, bm, post);
                 Some(b)
@@ -334,11 +331,11 @@ where
 
 
     fn produces_trans(a: &Map<I, A, F>, ab: Seq<<Self::Item as Model>::Ty>, b: &Map<I, A, F>, bc: Seq<<Self::Item as Model>::Ty>, c: &Map<I, A, F>) {
-        let ga = ghost!(|a: &Self| -> Self { *a });
-        let gb = ghost!(|b: &Self| -> Self { *b });
-        let gc = ghost!(|c: &Self| -> Self { *c });
-        let gab = ghost!(|ab: Seq<<B as Model>::Ty>| -> Seq<<B as Model>::Ty> { ab });
-        let gbc = ghost!(|bc: Seq<<B as Model>::Ty>| -> Seq<<B as Model>::Ty> { bc });
+        let ga = ghost!(|| -> Self { *a });
+        let gb = ghost!(|| -> Self { *b });
+        let gc = ghost!(|| -> Self { *c });
+        let gab = ghost!(|| -> Seq<<B as Model>::Ty> { ab });
+        let gbc = ghost!(|| -> Seq<<B as Model>::Ty> { bc });
         Self::produces_trans_split(ga, gab, gb, gbc, gc);
     }
 
@@ -423,7 +420,7 @@ impl FromIterator<u32> for Vec<u32> {
         let it = iter;
         let mut v: Vec<u32> = Vec::new();
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(|it: &mut I, v: Vec<u32>, iter: FnParam<&mut I>|
+            thrust_macros::invariant!(|iter: FnParam<&mut I>|
                 !it == !iter.at_entry()
                 && I::invariant(*it)
                 && I::produces(*iter.at_entry(), v, *it));

@@ -9,7 +9,7 @@ use thrust_models::model::{UInt, UIntN};
 use thrust_models::{exists, forall};
 use thrust_models::model::{Closure, Mut};
 use thrust_models::model::{Int, Seq};
-use thrust_models::{Ghost, Model};
+use thrust_models::Model;
 
 /// The model of `usize`, which carries its width while `THRUST_CHECK_OVERFLOW` is set: `Seq::len`
 /// returns it, and the ghost `idx` holds lengths.
@@ -178,25 +178,19 @@ where
         Seq::empty()
     });
     let mut gbs = thrust_macros::ghost!(|| -> Seq<bool> { Seq::empty() });
-    let mut gfs = thrust_macros::ghost!(|q: P| -> Seq<Closure<P>> { Seq::singleton(q) });
+    let mut gfs = thrust_macros::ghost!(|| -> Seq<Closure<P>> { Seq::singleton(q) });
     let mut gidx = thrust_macros::ghost!(|| -> Seq<USize> { Seq::empty() });
     while let Some(x) = it.next() {
         let b = q(x);
         if b {
             out.push(x);
-            gidx = thrust_macros::ghost!(|
-                gidx: Ghost<Seq<USize>>,
-                gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>
-            | -> Seq<USize> { gidx.push(gs.len()) });
+            gidx = thrust_macros::ghost!(|| -> Seq<USize> { gidx.push(gs.len()) });
         }
-        gs = thrust_macros::ghost!(|
-            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-            x: I::Item
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(x) });
-        gbs = thrust_macros::ghost!(|gbs: Ghost<Seq<bool>>, b: bool| -> Seq<bool> { gbs.push(b) });
-        gfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<P>>>, q: P| -> Seq<Closure<P>> {
-            gfs.push(q)
+        gs = thrust_macros::ghost!(|x: I::Item| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+            gs.push(x)
         });
+        gbs = thrust_macros::ghost!(|b: bool| -> Seq<bool> { gbs.push(b) });
+        gfs = thrust_macros::ghost!(|| -> Seq<Closure<P>> { gfs.push(q) });
     }
     out
 }

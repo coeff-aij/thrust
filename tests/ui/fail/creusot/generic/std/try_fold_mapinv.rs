@@ -215,22 +215,10 @@ where
     let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
         Seq::empty()
     });
-    let mut gaccs = thrust_macros::ghost!(|accum: B| -> Seq<<B as Model>::Ty> {
-        Seq::singleton(accum)
-    });
-    let mut gfs = thrust_macros::ghost!(|g: F| -> Seq<Closure<F>> { Seq::singleton(g) });
+    let mut gaccs = thrust_macros::ghost!(|| -> Seq<<B as Model>::Ty> { Seq::singleton(accum) });
+    let mut gfs = thrust_macros::ghost!(|| -> Seq<Closure<F>> { Seq::singleton(g) });
     loop {
-        thrust_macros::invariant!(|
-            it: &mut I,
-            accum: B,
-            g: F,
-            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-            gaccs: Ghost<Seq<<B as Model>::Ty>>,
-            gfs: Ghost<Seq<Closure<F>>>,
-            iter: FnParam<&mut I>,
-            init: FnParam<B>,
-            f: FnParam<F>
-        |
+        thrust_macros::invariant!(|iter: FnParam<&mut I>, init: FnParam<B>, f: FnParam<F>|
             !it == !iter.at_entry()
             && I::invariant(*it)
             && forall(|
@@ -275,18 +263,13 @@ where
                 });
                 accum = g(accum, x, gs)?;
                 try_fold_chain_push::<I, B, F>();
-                let ngs = thrust_macros::ghost!(|
-                    gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-                    gx: Ghost<<I as Iterator>::Item>
-                | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
-                let ngaccs = thrust_macros::ghost!(|
-                    gaccs: Ghost<Seq<<B as Model>::Ty>>,
-                    accum: B
-                | -> Seq<<B as Model>::Ty> { gaccs.push(accum) });
-                let ngfs = thrust_macros::ghost!(|
-                    gfs: Ghost<Seq<Closure<F>>>,
-                    g: F
-                | -> Seq<Closure<F>> { gfs.push(g) });
+                let ngs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+                    gs.push(gx)
+                });
+                let ngaccs = thrust_macros::ghost!(|| -> Seq<<B as Model>::Ty> {
+                    gaccs.push(accum)
+                });
+                let ngfs = thrust_macros::ghost!(|| -> Seq<Closure<F>> { gfs.push(g) });
                 // Keeps the previous chain live at the snapshots above.
                 let _live = (&gs, &gaccs, &gfs, &gx);
                 gs = ngs;

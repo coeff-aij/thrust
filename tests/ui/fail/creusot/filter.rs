@@ -100,13 +100,7 @@ fn filter(start: isize, end: isize, k: isize) -> Vec<isize> {
     let mut it = Range { start, end };
     let mut out: Vec<isize> = Vec::new();
     while let Some(x) = it.next() {
-        invariant!(|
-            it: Range,
-            out: Vec<isize>,
-            start: FnParam<isize>,
-            end: FnParam<isize>,
-            k: isize
-        |
+        invariant!(|it: Range, start: FnParam<isize>, end: FnParam<isize>|
             it.start >= start.at_entry() && it.start <= end.at_entry()
             && it.end == end.at_entry()
             && out.len() <= it.start - start.at_entry()
