@@ -962,15 +962,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         self.instantiated(self.typeck.expr_ty(expr))
     }
 
+    /// `ty` with the projections resolved that need no bound of the owner's type parameters.
+    fn normalize(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        let typing_env = analyze::const_param_typing_env(self.tcx, self.type_builder.owner_fn_id());
+        self.tcx
+            .try_normalize_erasing_regions(typing_env, ty)
+            .unwrap_or(ty)
+    }
+
     /// `ty`, a type of the formula function's typeck results, at its generic arguments.
     fn instantiated(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
         let instantiated = self
             .instantiate_generics(ty, self.generic_args)
             .unwrap_or(ty);
-        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
-        self.tcx
-            .try_normalize_erasing_regions(typing_env, instantiated)
-            .unwrap_or(instantiated)
+        self.normalize(instantiated)
     }
 
     fn bit_vec_ty(&self, expr: &'tcx rustc_hir::Expr<'tcx>) -> Option<rty::BitVecType> {
@@ -1059,10 +1064,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let instantiated = self
             .instantiate_generics(ty, self.generic_args)
             .unwrap_or(ty);
-        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
-        self.tcx
-            .try_normalize_erasing_regions(typing_env, instantiated)
-            .unwrap_or(instantiated)
+        self.normalize(instantiated)
     }
 
     /// The type `ty` before the formula's type parameters are instantiated, with `!` for them.
@@ -1879,14 +1881,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ) -> (Vec<chc::Sort>, chc::Sort) {
         let sig = self.tcx.fn_sig(def_id).instantiate(self.tcx, generic_args);
         let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
-        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
-        let sort = |ty: mir_ty::Ty<'tcx>| {
-            let ty = self
-                .tcx
-                .try_normalize_erasing_regions(typing_env, ty)
-                .unwrap_or(ty);
-            self.type_builder.build(ty).to_sort()
-        };
+        let sort = |ty: mir_ty::Ty<'tcx>| self.type_builder.build(self.normalize(ty)).to_sort();
         (
             sig.inputs().iter().map(|ty| sort(*ty)).collect(),
             sort(sig.output()),
@@ -1907,8 +1902,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .collect();
         let (params, result) = self.signature_sorts(def_id, generic_args);
         let type_args = self.type_builder.generic_args_symbol(generic_args);
-        let pred =
-            refine::trait_forall_fn(self.tcx, def_id, type_args, type_params, params, result);
+        let pred = refine::trait_forall_fn(
+            self.tcx,
+            def_id,
+            self.type_builder.owner_fn_id(),
+            type_args,
+            type_params,
+            params,
+            result,
+        );
         self.register_forall_pred(pred.clone());
         self.analyzer.register_forall_pred_origin(
             pred.clone(),
@@ -2563,12 +2565,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         // Normalize before the type builder swaps a closure for its model: once that has
         // happened an `Fn`-bounded impl no longer applies and a projection through it
         // cannot be resolved any more.
-        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
-        let elem_ty = self
-            .tcx
-            .try_normalize_erasing_regions(typing_env, elem_ty)
-            .unwrap_or(elem_ty);
-        self.type_builder.build(elem_ty).ty
+        self.type_builder.build(self.normalize(elem_ty)).ty
     }
 
     fn variant_ctor_term(
@@ -3728,6 +3725,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let pred = refine::trait_forall_pred(
             self.tcx,
             def_id,
+            "q",
+            owner_fn_id,
             self.type_builder.generic_args_symbol(generic_args),
             type_params,
             params,

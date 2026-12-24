@@ -814,10 +814,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // An impl's own proof is analyzed only here; reading the contract as a call site does
         // would analyze the trait's default body there as well.
         let own = body.to_def_id() != law_def_id;
+        // The parameters a law may have beside its trait's are lifetimes (`register_trait_laws`).
+        let law_args = trait_args.extend_to(self.tcx, law_def_id, |_, _| {
+            self.tcx.lifetimes.re_erased.into()
+        });
         let expected = if own {
-            self.ctx.contract_with_args(law_def_id, trait_args, owner)
+            self.ctx.contract_with_args(law_def_id, law_args, owner)
         } else {
-            self.ctx.def_ty_with_args(law_def_id, trait_args, owner)
+            self.ctx.def_ty_with_args(law_def_id, law_args, owner)
         };
         let Some(expected) = expected else {
             tracing::warn!(?law_def_id, ?trait_args, "law has no contract");
@@ -1178,6 +1182,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.analyze_raw_command_annot();
         self.register_trait_laws();
         self.check_restated_laws();
+        self.check_law_clauses();
         self.report_unmatched_selection();
         self.refine_local_defs();
         self.ctx.record_trait_spec_premises();
@@ -1389,6 +1394,76 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 );
             }
         }
+    }
+
+    /// Refuses a clause that a law states for itself, on the trait's law or on an impl's proof of
+    /// it. A use of the law does not check the clause, so what the proof takes from it need not
+    /// hold there: a law of `R` for `U: R`, or the law being proved for `Self: Tr`. Creusot refuses
+    /// such laws too (`validate/traits.rs`, `validate_traits`).
+    fn check_law_clauses(&self) {
+        let items = self.tcx.hir_crate_items(());
+        let trait_laws = items
+            .trait_items()
+            .map(|item| item.owner_id.def_id)
+            .filter(|law| self.is_trait_law(*law));
+        let proofs = items
+            .impl_items()
+            .map(|item| item.owner_id.def_id)
+            .filter(|proof| self.is_law_impl(*proof));
+        for law in trait_laws.chain(proofs) {
+            for (clause, span) in self.tcx.predicates_of(law).predicates {
+                if self.is_assumed_of_every_type(*clause) {
+                    continue;
+                }
+                self.tcx
+                    .dcx()
+                    .struct_span_err(
+                        *span,
+                        format!(
+                            "the law `{}` has the bound `{clause}` of its own, which is not \
+                             checked where the law is used",
+                            self.tcx.def_path_str(law)
+                        ),
+                    )
+                    .with_help(
+                        "a law holds wherever its trait is implemented: state the bound on the \
+                         trait, or leave it out",
+                    )
+                    .emit();
+            }
+        }
+    }
+
+    /// Whether `clause` says of a type only what a specification takes to hold of every type: that
+    /// it is sized, outlives a lifetime, has a model, or has a model with `PartialEq`. The last
+    /// two are the clauses `#[thrust_macros::context]` adds to a function. Where the crate may
+    /// specialize its impls, a sized type may have another impl than an unsized one, so there it
+    /// matters whether a type is sized.
+    fn is_assumed_of_every_type(&self, clause: mir_ty::Clause<'tcx>) -> bool {
+        let pred = match clause.kind().skip_binder() {
+            mir_ty::ClauseKind::TypeOutlives(_) | mir_ty::ClauseKind::RegionOutlives(_) => {
+                return true
+            }
+            mir_ty::ClauseKind::Trait(pred) => pred,
+            _ => return false,
+        };
+        let lang_items = self.tcx.lang_items();
+        if Some(pred.def_id()) == lang_items.sized_trait() {
+            return !crate::CRATE_ENABLES_SPECIALIZATION.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        let Some(model_ty) = self.ctx.def_ids().model_ty() else {
+            return false;
+        };
+        if pred.def_id() == self.tcx.parent(model_ty) {
+            return true;
+        }
+        let self_is_model = matches!(
+            pred.self_ty().kind(),
+            mir_ty::Alias(mir_ty::Projection, alias) if alias.def_id == model_ty
+        );
+        self_is_model
+            && Some(pred.def_id()) == lang_items.eq_trait()
+            && pred.trait_ref.args.type_at(1) == pred.self_ty()
     }
 
     /// Checks that no code Thrust does not analyze runs crate code that relies on a type's
@@ -1719,6 +1794,24 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                          arguments and returns `()`; an implementation proves it with its body, \
                          whose result is not named in the law",
                         self.tcx.def_path_str(def_id)
+                    ),
+                );
+            }
+            // A use has the trait's arguments alone. Creusot refuses such laws too (`validate_traits`).
+            let own_param = self
+                .tcx
+                .generics_of(def_id)
+                .own_params
+                .iter()
+                .find(|param| !matches!(param.kind, mir_ty::GenericParamDefKind::Lifetime));
+            if let Some(param) = own_param {
+                self.tcx.dcx().span_fatal(
+                    self.tcx.def_span(param.def_id),
+                    format!(
+                        "the trait law `{}` has the generic parameter `{}` of its own, for which \
+                         a use of the law has no argument: declare it on the trait",
+                        self.tcx.def_path_str(def_id),
+                        param.name
                     ),
                 );
             }
