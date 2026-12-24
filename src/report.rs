@@ -558,6 +558,9 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
                 human.failure(answer, asked, part_note, failure.as_ref(), &entries);
             }
             human.emit(&entries);
+            if verdict == "sat" {
+                human.inferred_not_shown(&entries);
+            }
             human.functions(&functions);
         }
         Format::Json => {
