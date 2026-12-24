@@ -1337,6 +1337,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
+    /// The type of a constant struct or tuple of the value `val`, a scalar or nothing: it is a
+    /// scalar only when exactly one field is not zero-sized, which then holds the scalar.
+    fn const_fields_ty(
+        &self,
+        val: &mir::ConstValue,
+        fields: impl Iterator<Item = mir_ty::Ty<'tcx>>,
+    ) -> PlaceType {
+        let fields = fields
+            .map(|ty| {
+                let layout = self.tcx.layout_of(self.typing_env.as_query_input(ty));
+                let val = if layout.unwrap().is_zst() {
+                    &mir::ConstValue::ZeroSized
+                } else {
+                    val
+                };
+                self.const_value_ty(val, &ty).boxed()
+            })
+            .collect();
+        PlaceType::tuple(fields)
+    }
+
     fn const_value_ty(&self, val: &mir::ConstValue, ty: &mir_ty::Ty<'tcx>) -> PlaceType {
         if let Some((scalar_ty, term)) = analyze::scalar_const_term(*ty, val) {
             return PlaceType::with_ty_and_term(scalar_ty, term);
@@ -1353,56 +1374,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.reject_ghost_fn_item(*def_id, args);
                 PlaceType::with_ty_and_term(rty::Type::unit(), chc::Term::tuple(vec![]))
             }
-            (mir_ty::TyKind::Tuple(tys), ConstValue::ZeroSized) => {
-                let pts = tys
-                    .iter()
-                    .map(|ty| self.const_value_ty(&ConstValue::ZeroSized, &ty).boxed())
-                    .collect();
-                PlaceType::tuple(pts)
-            }
-            (mir_ty::TyKind::Tuple(tys), ConstValue::Scalar(_)) => {
-                // the value is a scalar only when the tuple has exactly one non-ZST field, which
-                // holds the scalar
-                let typing_env = self.typing_env;
-                let pts = tys
-                    .iter()
-                    .map(|field_ty| {
-                        let field_layout = self
-                            .tcx
-                            .layout_of(typing_env.as_query_input(field_ty))
-                            .unwrap();
-                        let field_val = if field_layout.is_zst() {
-                            ConstValue::ZeroSized
-                        } else {
-                            *val
-                        };
-                        self.const_value_ty(&field_val, &field_ty).boxed()
-                    })
-                    .collect();
-                PlaceType::tuple(pts)
+            (mir_ty::TyKind::Tuple(tys), ConstValue::Scalar(_) | ConstValue::ZeroSized) => {
+                self.const_fields_ty(val, tys.iter())
             }
             (mir_ty::TyKind::Adt(def, args), ConstValue::Scalar(_) | ConstValue::ZeroSized)
                 if def.is_struct() =>
             {
-                // the value is a scalar only when the struct has exactly one non-ZST field,
-                // which holds the scalar
-                let typing_env = self.typing_env;
-                let mut pts = Vec::new();
-                for field_def in def.all_fields() {
-                    let field_ty = field_def.ty(self.tcx, args);
-                    let field_layout = self
-                        .tcx
-                        .layout_of(typing_env.as_query_input(field_ty))
-                        .unwrap();
-                    let field_val = if field_layout.is_zst() {
-                        ConstValue::ZeroSized
-                    } else {
-                        *val
-                    };
-                    let pt = self.const_value_ty(&field_val, &field_ty);
-                    pts.push(pt.boxed());
-                }
-                PlaceType::tuple(pts)
+                self.const_fields_ty(val, def.all_fields().map(|field| field.ty(self.tcx, args)))
             }
             (mir_ty::TyKind::Adt(def, _), ConstValue::Scalar(Scalar::Int(int)))
                 if def.is_enum() =>
