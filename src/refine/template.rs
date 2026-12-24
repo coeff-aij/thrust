@@ -978,6 +978,18 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
 
         if Some(adt.did()) == self.def_ids.array_model() {
+            use mir_ty::TypeVisitableExt as _;
+            // Over the parameter, arrays that agree at every value of it are equal, and a predicate
+            // says the same of both. At an instance they may differ at an index that is no value of
+            // the type (`-1`, for `usize`).
+            if args.type_at(0).has_non_region_param() {
+                self.tcx.dcx().span_fatal(
+                    self.tcx.def_span(self.owner_fn_id),
+                    "thrust: a model `Array` indexed by a type parameter is not supported: arrays \
+                     that agree at every value of the parameter would be equal, also at a type \
+                     whose model has other values",
+                );
+            }
             let idx_ty = self.build_ty_in(m, args.type_at(0));
             let elem_ty = self.build_ty_in(m, args.type_at(1));
             return Some(rty::ArrayType::new(idx_ty, elem_ty).into());
