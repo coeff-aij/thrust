@@ -11,7 +11,7 @@ use rustc_span::Span;
 use crate::analyze::{AssumeSite, BodyCheck};
 use crate::chc;
 
-use super::{parts, Config, Input};
+use super::{parts, signature_span, Config, Input};
 
 /// A function of the crate, with what the analysis did with its body.
 pub struct Function {
@@ -123,7 +123,7 @@ fn function(
     Function {
         name: tcx.def_path_str(def.to_def_id()),
         span,
-        head: tcx.def_span(def.to_def_id()).source_callsite(),
+        head: signature_span(tcx, def),
         check,
         parts: (checked && split).then(|| in_parts.iter().map(|p| p.id).collect()),
         verdict: checked.then_some(verdict),
