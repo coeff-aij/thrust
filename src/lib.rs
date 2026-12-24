@@ -41,8 +41,15 @@ pub mod spec_style;
 
 pub use analyze::mir_borrowck_skip_formula_fn;
 pub use analyze::mir_built_erase_formula_closure;
-pub use analyze::Analyzer;
 pub use chc::debug::SpanFieldsLayer;
+
+/// Verifies the crate, reporting what does not hold as errors of the compiler.
+pub fn verify_crate(tcx: rustc_middle::ty::TyCtxt<'_>) {
+    let mut analyzer = analyze::Analyzer::new(tcx);
+    analyzer.register_well_known_defs();
+    analyzer.crate_analyzer().run();
+    analyzer.solve();
+}
 
 /// The file name `std.rs` is parsed under when it is injected into the analyzed crate.
 pub const INJECTED_STD_FILE_NAME: &str = "thrust std injected";

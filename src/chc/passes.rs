@@ -259,20 +259,14 @@ impl System {
         pruned_query(self, config.capabilities(), options).with_comments(config.comments)
     }
 
-    /// Solves the CHC using an external SMT solver.
+    /// Solves the CHC using an external SMT solver, also asking it for the evidence `requests`
+    /// names (see [`Config::answers`]).
     ///
     /// This method first performs some optimization of the CHC,
     /// then formats it to SMT-LIB2, and finally calls the configured CHC solver.
     /// The solver and its arguments can be configured using environment
     /// variables
     /// (see <https://github.com/coord-e/thrust?tab=readme-ov-file#configuration>).
-    pub fn solve(&self) -> Result<(), CheckSatError> {
-        self.solve_with(Requests::default(), &Options::from_env())
-            .result
-    }
-
-    /// Solves the system, also asking the solver for the evidence `requests` names (see
-    /// [`Config::answers`]).
     pub fn solve_with(&self, requests: Requests, options: &Options) -> Answer {
         let config = Config::from_env();
         let system = self.clone().prepared(options);
