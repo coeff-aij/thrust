@@ -3014,261 +3014,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         use rustc_hir::ExprKind;
 
         match hir.kind {
-            ExprKind::Binary(op, lhs, rhs) => {
-                if let Some(ty) = self.bit_vec_ty(lhs) {
-                    return self.bit_vec_binary_op(op.node, ty, lhs, rhs);
-                }
-                match op.node {
-                    rustc_hir::BinOpKind::Or => {
-                        let lhs = self.to_formula_or_term(lhs);
-                        let rhs = self.to_formula_or_term(rhs);
-                        return FormulaOrTerm::Or(lhs.into(), rhs.into());
-                    }
-                    rustc_hir::BinOpKind::And => {
-                        let lhs = self.to_formula_or_term(lhs);
-                        let rhs = self.to_formula_or_term(rhs);
-                        return FormulaOrTerm::And(lhs.into(), rhs.into());
-                    }
-                    rustc_hir::BinOpKind::Add => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.add(rhs));
-                    }
-                    rustc_hir::BinOpKind::Sub => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.sub(rhs));
-                    }
-                    rustc_hir::BinOpKind::Mul => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.mul(rhs));
-                    }
-                    rustc_hir::BinOpKind::Div => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.div_trunc(rhs));
-                    }
-                    rustc_hir::BinOpKind::Rem => {
-                        let lhs = self.to_term(lhs);
-                        let rhs = self.to_term(rhs);
-                        return FormulaOrTerm::Term(lhs.rem_trunc(rhs));
-                    }
-                    _ => {}
-                }
-
-                let binop = match op.node {
-                    rustc_hir::BinOpKind::Eq | rustc_hir::BinOpKind::Ne => {
-                        let binop = if op.node == rustc_hir::BinOpKind::Eq {
-                            AmbiguousBinOp::Eq
-                        } else {
-                            AmbiguousBinOp::Ne
-                        };
-                        return self.equality(
-                            hir.span,
-                            self.plain_operand(lhs),
-                            binop,
-                            self.plain_operand(rhs),
-                        );
-                    }
-                    rustc_hir::BinOpKind::Ge => AmbiguousBinOp::Ge,
-                    rustc_hir::BinOpKind::Le => AmbiguousBinOp::Le,
-                    rustc_hir::BinOpKind::Gt => AmbiguousBinOp::Gt,
-                    rustc_hir::BinOpKind::Lt => AmbiguousBinOp::Lt,
-                    _ => unimplemented!("unsupported binary operator in formula: {:?}", op),
-                };
-                FormulaOrTerm::BinOp(self.to_term(lhs), binop, self.to_term(rhs))
-            }
+            ExprKind::Binary(op, lhs, rhs) => self.translate_binary(hir, op, lhs, rhs),
+            ExprKind::Unary(op, operand) => self.translate_unary(op, operand),
             ExprKind::If(cond, then_expr, Some(else_expr)) => {
-                // `ite` of the condition as a Boolean term; a Boolean conditional with a formula
-                // among its parts is a formula instead.
-                let cond = match cond.kind {
-                    ExprKind::DropTemps(inner) => inner,
-                    _ => cond,
-                };
-                if !self.expr_ty(hir).is_bool() {
-                    let cond_term = self.to_term(cond);
-                    let then_term = self.to_term(then_expr);
-                    let else_term = self.to_term(else_expr);
-                    return FormulaOrTerm::Term(chc::Term::ite(cond_term, then_term, else_term));
-                }
-                let [cond, then, els] =
-                    [cond, then_expr, else_expr].map(|part| self.to_formula_or_term(part));
-                match (
-                    cond.clone().into_term(),
-                    then.clone().into_term(),
-                    els.clone().into_term(),
-                ) {
-                    (Some(cond), Some(then), Some(els)) => {
-                        FormulaOrTerm::Term(chc::Term::ite(cond, then, els))
-                    }
-                    _ => FormulaOrTerm::Formula(FormulaOrTerm::formula_ite(cond, then, els)),
-                }
+                self.translate_if(hir, cond, then_expr, else_expr)
             }
-            ExprKind::Unary(op, operand) => match op {
-                rustc_hir::UnOp::Neg => {
-                    let is_bit_vec = self.bit_vec_ty(operand).is_some();
-                    let operand = self.to_term(operand);
-                    if is_bit_vec {
-                        FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNEG, vec![operand]))
-                    } else {
-                        FormulaOrTerm::Term(operand.neg())
-                    }
-                }
-                rustc_hir::UnOp::Not => {
-                    let operand_ty = self.expr_ty(operand);
-                    match operand_ty.ty_adt_def() {
-                        Some(adt) if Some(adt.did()) == self.def_ids.mut_model() => {
-                            let operand = self.to_term(operand);
-                            FormulaOrTerm::Term(operand.mut_final())
-                        }
-                        Some(adt) if Some(adt.did()) == self.def_ids.bit_vec_model() => {
-                            let operand = self.to_term(operand);
-                            FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNOT, vec![operand]))
-                        }
-                        _ => {
-                            let operand = self.to_formula_or_term(operand);
-                            FormulaOrTerm::Not(Box::new(operand))
-                        }
-                    }
-                }
-                rustc_hir::UnOp::Deref => {
-                    let operand_ty = self.expr_ty(operand);
-                    let term = self.to_term(operand);
-                    if matches!(
-                        operand_ty.kind(),
-                        mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Not)
-                    ) {
-                        return FormulaOrTerm::Term(term.box_current());
-                    }
-                    let adt = operand_ty
-                        .ty_adt_def()
-                        .expect("deref operand must be a model type");
-                    if Some(adt.did()) == self.def_ids.mut_model() {
-                        FormulaOrTerm::Term(term.mut_current())
-                    } else if Some(adt.did()) == self.def_ids.box_model() {
-                        FormulaOrTerm::Term(term.box_current())
-                    } else if Some(adt.did()) == self.def_ids.ghost_model() {
-                        FormulaOrTerm::Term(term)
-                    } else {
-                        unimplemented!(
-                            "unsupported deref operand type in formula: {:?}",
-                            operand_ty
-                        )
-                    }
-                }
-            },
-            ExprKind::AddrOf(rustc_hir::BorrowKind::Ref, rustc_hir::Mutability::Not, operand) => {
-                let operand = self.to_term(operand);
-                FormulaOrTerm::Term(operand.boxed())
-            }
-            ExprKind::Lit(lit) => match lit.node {
-                rustc_ast::LitKind::Int(i, _) => FormulaOrTerm::Term(chc::Term::int(i.get())),
-                rustc_ast::LitKind::Bool(b) => FormulaOrTerm::Literal(b),
-                // A `char` is its code point and a byte literal its `u8` value, as for constants
-                // in `scalar_const_term`.
-                rustc_ast::LitKind::Char(c) => FormulaOrTerm::Term(chc::Term::int(u32::from(c))),
-                rustc_ast::LitKind::Byte(b) => FormulaOrTerm::Term(chc::Term::int(b)),
-                _ => unimplemented!("unsupported literal in formula: {:?}", lit),
-            },
-            ExprKind::Path(qpath) => match self.typeck.qpath_res(&qpath, hir.hir_id) {
-                rustc_hir::def::Res::Local(hir_id) => FormulaOrTerm::Term(
-                    self.env
-                        .get(&hir_id)
-                        .expect("unbound variable in formula")
-                        .clone(),
-                ),
-                rustc_hir::def::Res::Def(
-                    rustc_hir::def::DefKind::Ctor(rustc_hir::def::CtorOf::Variant, _),
-                    ctor_did,
-                ) => FormulaOrTerm::Term(self.variant_ctor_term(
-                    self.tcx.parent(ctor_did),
-                    self.expr_ty(hir),
-                    vec![],
-                )),
-                rustc_hir::def::Res::Def(
-                    rustc_hir::def::DefKind::Const | rustc_hir::def::DefKind::AssocConst,
-                    const_did,
-                ) => FormulaOrTerm::Term(self.const_term(const_did, hir)),
-                rustc_hir::def::Res::Def(rustc_hir::def::DefKind::ConstParam, param_did) => {
-                    let Some(term) = self.ghost_const_term(param_did) else {
-                        self.tcx.dcx().span_fatal(
-                            hir.span,
-                            "a const generic parameter can be named only in the `requires` or \
-                             `ensures` of a function or an inherent method",
-                        )
-                    };
-                    FormulaOrTerm::Term(term)
-                }
-                _ => unimplemented!("unsupported path in formula: {:?}", qpath),
-            },
-            ExprKind::Tup(exprs) => {
-                let terms = exprs.iter().map(|e| self.to_term(e)).collect();
-                FormulaOrTerm::Term(chc::Term::tuple(terms))
-            }
-            ExprKind::Struct(qpath, fields, tail) => {
-                if !matches!(tail, rustc_hir::StructTailExpr::None) {
-                    unimplemented!("struct update syntax is not supported in formulas");
-                }
-                let ty = self.expr_ty(hir);
-                let adt = ty.ty_adt_def().expect("struct literal on a non-ADT type");
-                let variant = match self.typeck.qpath_res(qpath, hir.hir_id) {
-                    rustc_hir::def::Res::Def(rustc_hir::def::DefKind::Variant, variant_did) => {
-                        adt.variant_with_id(variant_did)
-                    }
-                    _ => adt.non_enum_variant(),
-                };
-                let mut terms = Vec::new();
-                for variant_field in &variant.fields {
-                    let Some(field) = fields.iter().find(|f| f.ident.name == variant_field.name)
-                    else {
-                        self.tcx.dcx().span_fatal(
-                            hir.span,
-                            format!("missing field `{}` in struct literal", variant_field.name),
-                        );
-                    };
-                    terms.push(self.to_term(field.expr));
-                }
-                if adt.is_enum() {
-                    return FormulaOrTerm::Term(self.variant_ctor_term(variant.def_id, ty, terms));
-                }
-                FormulaOrTerm::Term(chc::Term::tuple(terms))
-            }
-            ExprKind::Field(expr, field) => {
-                // Tuples use numeric field names (`.0`); structs (represented as
-                // tuples in the logic) use named fields resolved to their position.
-                let index = match field.name.as_str().parse::<usize>() {
-                    Ok(index) => index,
-                    Err(_) => {
-                        let adt = self
-                            .ghost_deref_target_ty(self.adjusted_expr_ty(expr))
-                            .ty_adt_def()
-                            .expect("named field access on a non-ADT type");
-                        adt.non_enum_variant()
-                            .fields
-                            .iter()
-                            .position(|f| f.name == field.name)
-                            .expect("unknown named field in formula")
-                    }
-                };
-                let term = self.to_term(expr);
-                FormulaOrTerm::Term(term.tuple_proj(index))
-            }
-            ExprKind::Index(array, index, _) => {
-                let index_term = self.to_term(index);
-                let array_term = self.to_term(array);
-                let is_seq = self.is_seq_modeled(self.seq_target_ty(self.adjusted_expr_ty(array)));
-                let term = if is_seq {
-                    array_term.seq_nth(index_term)
-                } else {
-                    array_term.select(index_term)
-                };
-                FormulaOrTerm::Term(term)
-            }
-            ExprKind::MethodCall(method, receiver, args, _) => {
-                self.translate_method_call(hir, method, receiver, args)
-            }
-            ExprKind::Call(func_expr, args) => self.translate_call(hir, func_expr, args),
             ExprKind::Match(scrutinee, arms, _) => {
                 if self.expr_ty(hir).is_bool() {
                     FormulaOrTerm::Formula(self.match_formula(scrutinee, arms))
@@ -3282,6 +3032,38 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 } else {
                     unimplemented!("unsupported block in formula: {:?}", block);
                 }
+            }
+            ExprKind::Call(func_expr, args) => self.translate_call(hir, func_expr, args),
+            ExprKind::MethodCall(method, receiver, args, _) => {
+                self.translate_method_call(hir, method, receiver, args)
+            }
+            ExprKind::Lit(lit) => match lit.node {
+                rustc_ast::LitKind::Int(i, _) => FormulaOrTerm::Term(chc::Term::int(i.get())),
+                rustc_ast::LitKind::Bool(b) => FormulaOrTerm::Literal(b),
+                // A `char` is its code point and a byte literal its `u8` value, as for constants
+                // in `scalar_const_term`.
+                rustc_ast::LitKind::Char(c) => FormulaOrTerm::Term(chc::Term::int(u32::from(c))),
+                rustc_ast::LitKind::Byte(b) => FormulaOrTerm::Term(chc::Term::int(b)),
+                _ => unimplemented!("unsupported literal in formula: {:?}", lit),
+            },
+            ExprKind::Path(qpath) => FormulaOrTerm::Term(self.path_term(hir, &qpath)),
+            ExprKind::AddrOf(rustc_hir::BorrowKind::Ref, rustc_hir::Mutability::Not, operand) => {
+                FormulaOrTerm::Term(self.to_term(operand).boxed())
+            }
+            ExprKind::Tup(exprs) => FormulaOrTerm::Term(chc::Term::tuple(self.to_terms(exprs))),
+            ExprKind::Struct(qpath, fields, tail) => {
+                FormulaOrTerm::Term(self.struct_literal_term(hir, qpath, fields, tail))
+            }
+            ExprKind::Field(expr, field) => FormulaOrTerm::Term(self.field_term(expr, field)),
+            ExprKind::Index(array, index, _) => {
+                let index_term = self.to_term(index);
+                let array_term = self.to_term(array);
+                let is_seq = self.is_seq_modeled(self.seq_target_ty(self.adjusted_expr_ty(array)));
+                FormulaOrTerm::Term(if is_seq {
+                    array_term.seq_nth(index_term)
+                } else {
+                    array_term.select(index_term)
+                })
             }
             ExprKind::Cast(operand, _) => {
                 // A cast has no translation; its operand is checked first so that a formula
@@ -3315,6 +3097,238 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .try_into()
             .expect("rustc checked the number of arguments");
         args.each_ref().map(|arg| self.to_term(arg))
+    }
+
+    fn translate_binary(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        op: rustc_hir::BinOp,
+        lhs: &'tcx rustc_hir::Expr<'tcx>,
+        rhs: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        use rustc_hir::BinOpKind;
+
+        type Term = chc::Term<rty::FunctionParamIdx>;
+
+        if let Some(ty) = self.bit_vec_ty(lhs) {
+            return self.bit_vec_binary_op(op.node, ty, lhs, rhs);
+        }
+        let arithmetic = |apply: fn(Term, Term) -> Term| {
+            FormulaOrTerm::Term(apply(self.to_term(lhs), self.to_term(rhs)))
+        };
+        let equality = |binop| {
+            self.equality(
+                hir.span,
+                self.plain_operand(lhs),
+                binop,
+                self.plain_operand(rhs),
+            )
+        };
+        let comparison = |binop| FormulaOrTerm::BinOp(self.to_term(lhs), binop, self.to_term(rhs));
+        match op.node {
+            BinOpKind::Or => {
+                let lhs = self.to_formula_or_term(lhs);
+                let rhs = self.to_formula_or_term(rhs);
+                FormulaOrTerm::Or(lhs.into(), rhs.into())
+            }
+            BinOpKind::And => {
+                let lhs = self.to_formula_or_term(lhs);
+                let rhs = self.to_formula_or_term(rhs);
+                FormulaOrTerm::And(lhs.into(), rhs.into())
+            }
+            BinOpKind::Add => arithmetic(Term::add),
+            BinOpKind::Sub => arithmetic(Term::sub),
+            BinOpKind::Mul => arithmetic(Term::mul),
+            BinOpKind::Div => arithmetic(Term::div_trunc),
+            BinOpKind::Rem => arithmetic(Term::rem_trunc),
+            BinOpKind::Eq => equality(AmbiguousBinOp::Eq),
+            BinOpKind::Ne => equality(AmbiguousBinOp::Ne),
+            BinOpKind::Ge => comparison(AmbiguousBinOp::Ge),
+            BinOpKind::Le => comparison(AmbiguousBinOp::Le),
+            BinOpKind::Gt => comparison(AmbiguousBinOp::Gt),
+            BinOpKind::Lt => comparison(AmbiguousBinOp::Lt),
+            _ => unimplemented!("unsupported binary operator in formula: {:?}", op),
+        }
+    }
+
+    fn translate_unary(
+        &self,
+        op: rustc_hir::UnOp,
+        operand: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        match op {
+            rustc_hir::UnOp::Neg => {
+                let is_bit_vec = self.bit_vec_ty(operand).is_some();
+                let operand = self.to_term(operand);
+                if is_bit_vec {
+                    FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNEG, vec![operand]))
+                } else {
+                    FormulaOrTerm::Term(operand.neg())
+                }
+            }
+            rustc_hir::UnOp::Not => {
+                let operand_ty = self.expr_ty(operand);
+                match operand_ty.ty_adt_def() {
+                    Some(adt) if Some(adt.did()) == self.def_ids.mut_model() => {
+                        let operand = self.to_term(operand);
+                        FormulaOrTerm::Term(operand.mut_final())
+                    }
+                    Some(adt) if Some(adt.did()) == self.def_ids.bit_vec_model() => {
+                        let operand = self.to_term(operand);
+                        FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNOT, vec![operand]))
+                    }
+                    _ => {
+                        let operand = self.to_formula_or_term(operand);
+                        FormulaOrTerm::Not(Box::new(operand))
+                    }
+                }
+            }
+            rustc_hir::UnOp::Deref => {
+                let operand_ty = self.expr_ty(operand);
+                let term = self.to_term(operand);
+                if matches!(
+                    operand_ty.kind(),
+                    mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Not)
+                ) {
+                    return FormulaOrTerm::Term(term.box_current());
+                }
+                let adt = operand_ty
+                    .ty_adt_def()
+                    .expect("deref operand must be a model type");
+                if Some(adt.did()) == self.def_ids.mut_model() {
+                    FormulaOrTerm::Term(term.mut_current())
+                } else if Some(adt.did()) == self.def_ids.box_model() {
+                    FormulaOrTerm::Term(term.box_current())
+                } else if Some(adt.did()) == self.def_ids.ghost_model() {
+                    FormulaOrTerm::Term(term)
+                } else {
+                    unimplemented!(
+                        "unsupported deref operand type in formula: {:?}",
+                        operand_ty
+                    )
+                }
+            }
+        }
+    }
+
+    /// `ite` of the condition as a Boolean term; a Boolean conditional with a formula among its
+    /// parts is a formula instead.
+    fn translate_if(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        cond: &'tcx rustc_hir::Expr<'tcx>,
+        then_expr: &'tcx rustc_hir::Expr<'tcx>,
+        else_expr: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> FormulaOrTerm<rty::FunctionParamIdx> {
+        let cond = match cond.kind {
+            rustc_hir::ExprKind::DropTemps(inner) => inner,
+            _ => cond,
+        };
+        let parts = [cond, then_expr, else_expr];
+        if !self.expr_ty(hir).is_bool() {
+            let [cond, then, els] = parts.map(|part| self.to_term(part));
+            return FormulaOrTerm::Term(chc::Term::ite(cond, then, els));
+        }
+        let [cond, then, els] = parts.map(|part| self.to_formula_or_term(part));
+        match (
+            cond.clone().into_term(),
+            then.clone().into_term(),
+            els.clone().into_term(),
+        ) {
+            (Some(cond), Some(then), Some(els)) => {
+                FormulaOrTerm::Term(chc::Term::ite(cond, then, els))
+            }
+            _ => FormulaOrTerm::Formula(FormulaOrTerm::formula_ite(cond, then, els)),
+        }
+    }
+
+    /// The value `qpath` names: a variable, a variant without fields or a constant.
+    fn path_term(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        qpath: &rustc_hir::QPath<'tcx>,
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        use rustc_hir::def::{CtorOf, DefKind, Res};
+
+        match self.typeck.qpath_res(qpath, hir.hir_id) {
+            Res::Local(hir_id) => self
+                .env
+                .get(&hir_id)
+                .expect("unbound variable in formula")
+                .clone(),
+            Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor_did) => {
+                self.variant_ctor_term(self.tcx.parent(ctor_did), self.expr_ty(hir), vec![])
+            }
+            Res::Def(DefKind::Const | DefKind::AssocConst, const_did) => {
+                self.const_term(const_did, hir)
+            }
+            Res::Def(DefKind::ConstParam, param_did) => {
+                self.ghost_const_term(param_did).unwrap_or_else(|| {
+                    self.tcx.dcx().span_fatal(
+                        hir.span,
+                        "a const generic parameter can be named only in the `requires` or \
+                         `ensures` of a function or an inherent method",
+                    )
+                })
+            }
+            _ => unimplemented!("unsupported path in formula: {:?}", qpath),
+        }
+    }
+
+    fn struct_literal_term(
+        &self,
+        hir: &'tcx rustc_hir::Expr<'tcx>,
+        qpath: &rustc_hir::QPath<'tcx>,
+        fields: &'tcx [rustc_hir::ExprField<'tcx>],
+        tail: rustc_hir::StructTailExpr<'tcx>,
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        if !matches!(tail, rustc_hir::StructTailExpr::None) {
+            unimplemented!("struct update syntax is not supported in formulas");
+        }
+        let ty = self.expr_ty(hir);
+        let adt = ty.ty_adt_def().expect("struct literal on a non-ADT type");
+        let variant = match self.typeck.qpath_res(qpath, hir.hir_id) {
+            rustc_hir::def::Res::Def(rustc_hir::def::DefKind::Variant, variant_did) => {
+                adt.variant_with_id(variant_did)
+            }
+            _ => adt.non_enum_variant(),
+        };
+        let mut terms = Vec::new();
+        for variant_field in &variant.fields {
+            let Some(field) = fields.iter().find(|f| f.ident.name == variant_field.name) else {
+                self.tcx.dcx().span_fatal(
+                    hir.span,
+                    format!("missing field `{}` in struct literal", variant_field.name),
+                );
+            };
+            terms.push(self.to_term(field.expr));
+        }
+        if adt.is_enum() {
+            self.variant_ctor_term(variant.def_id, ty, terms)
+        } else {
+            chc::Term::tuple(terms)
+        }
+    }
+
+    /// Tuples use numeric field names (`.0`); structs, represented as tuples in the logic, use
+    /// named fields resolved to their position.
+    fn field_term(
+        &self,
+        expr: &'tcx rustc_hir::Expr<'tcx>,
+        field: rustc_span::symbol::Ident,
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        let index = field.name.as_str().parse::<usize>().unwrap_or_else(|_| {
+            let adt = self
+                .ghost_deref_target_ty(self.adjusted_expr_ty(expr))
+                .ty_adt_def()
+                .expect("named field access on a non-ADT type");
+            adt.non_enum_variant()
+                .fields
+                .iter()
+                .position(|f| f.name == field.name)
+                .expect("unknown named field in formula")
+        });
+        self.to_term(expr).tuple_proj(index)
     }
 
     fn translate_method_call(
