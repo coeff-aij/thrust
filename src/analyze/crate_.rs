@@ -814,10 +814,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // An impl's own proof is analyzed only here; reading the contract as a call site does
         // would analyze the trait's default body there as well.
         let own = body.to_def_id() != law_def_id;
+        // The parameters a law may have beside its trait's are lifetimes (`register_trait_laws`).
+        let law_args = trait_args.extend_to(self.tcx, law_def_id, |_, _| {
+            self.tcx.lifetimes.re_erased.into()
+        });
         let expected = if own {
-            self.ctx.contract_with_args(law_def_id, trait_args, owner)
+            self.ctx.contract_with_args(law_def_id, law_args, owner)
         } else {
-            self.ctx.def_ty_with_args(law_def_id, trait_args, owner)
+            self.ctx.def_ty_with_args(law_def_id, law_args, owner)
         };
         let Some(expected) = expected else {
             tracing::warn!(?law_def_id, ?trait_args, "law has no contract");
@@ -1788,6 +1792,24 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                          arguments and returns `()`; an implementation proves it with its body, \
                          whose result is not named in the law",
                         self.tcx.def_path_str(def_id)
+                    ),
+                );
+            }
+            // A use has the trait's arguments alone. Creusot refuses such laws too (`validate_traits`).
+            let own_param = self
+                .tcx
+                .generics_of(def_id)
+                .own_params
+                .iter()
+                .find(|param| !matches!(param.kind, mir_ty::GenericParamDefKind::Lifetime));
+            if let Some(param) = own_param {
+                self.tcx.dcx().span_fatal(
+                    self.tcx.def_span(param.def_id),
+                    format!(
+                        "the trait law `{}` has the generic parameter `{}` of its own, for which \
+                         a use of the law has no argument: declare it on the trait",
+                        self.tcx.def_path_str(def_id),
+                        param.name
                     ),
                 );
             }
