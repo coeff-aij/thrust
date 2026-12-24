@@ -499,6 +499,27 @@ pub struct Requests {
     pub proof: bool,
 }
 
+/// What a solver that refutes a system says of its goals, each solved on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalSearch {
+    /// It refutes this one, or the system has no other.
+    Refuted(crate::chc::ClauseId),
+    /// It satisfies every other goal and does not decide this one.
+    Left(crate::chc::ClauseId),
+    /// It satisfies every goal, though it refutes the system.
+    AllSatisfied,
+}
+
+impl GoalSearch {
+    /// The goal that fails.
+    pub fn goal(self) -> Option<crate::chc::ClauseId> {
+        match self {
+            GoalSearch::Refuted(goal) | GoalSearch::Left(goal) => Some(goal),
+            GoalSearch::AllSatisfied => None,
+        }
+    }
+}
+
 /// The verdict, with the model of a `sat` answer or the refutation of an `unsat` one as the
 /// solver printed them, read as s-expressions, if asked for and given.
 #[derive(Debug)]
@@ -518,10 +539,10 @@ pub struct Answer {
     pub proof_by_z3: bool,
     /// What `z3`, asked for a refutation, answered instead.
     pub z3_refused: Option<Refused>,
-    /// The goal refuted, found by solving the goals apart when no refutation names it (see
+    /// What solving the goals apart told, when no refutation names the one refuted (see
     /// [`crate::chc::System::explain_refutation`]).
-    pub refuted_goal: Option<crate::chc::ClauseId>,
-    /// The clauses `z3` was asked to refute, when only those of [`Answer::refuted_goal`].
+    pub goal_search: Option<GoalSearch>,
+    /// The clauses `z3` was asked to refute, when only those of the goal `goal_search` names.
     pub refuted_cone: Option<Vec<crate::chc::ClauseId>>,
 }
 
@@ -537,7 +558,7 @@ impl Answer {
             query: None,
             proof_by_z3: false,
             z3_refused: None,
-            refuted_goal: None,
+            goal_search: None,
             refuted_cone: None,
         }
     }

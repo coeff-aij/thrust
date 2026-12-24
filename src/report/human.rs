@@ -3,8 +3,6 @@
 use rustc_middle::ty::TyCtxt;
 use rustc_span::Span;
 
-use crate::chc;
-
 use super::constraints::{Annotation, Constraint};
 use super::failure::Failure;
 use super::formula::Formula;
@@ -18,33 +16,6 @@ pub(super) fn constraint_line(tcx: TyCtxt<'_>, c: &Constraint) -> String {
         .map(|span| format!(" ({})", location(tcx, span)))
         .unwrap_or_default();
     format!("{:?} {}{at}: {}", c.id, c.kind, c.formula)
-}
-
-/// Why there is no refutation of `answer`, which refutes its query, to read a run from.
-fn why_no_refutation(answer: &chc::Answer) -> String {
-    let refused = match &answer.z3_refused {
-        Some(refused) => refused.to_string(),
-        None => "none".to_owned(),
-    };
-    let disagrees = answer.z3_refused == Some(chc::Refused::Sat);
-    match (&answer.proof, answer.goal_markers.is_empty()) {
-        (None, true) => "the solver gives no refutation, and `z3`, asked in its place, does not \
-                         read the query (it has forall sorts or sequences)"
-            .to_owned(),
-        // A `sat` here contradicts the solver's verdict.
-        (None, false) if answer.proof_by_z3 && disagrees => {
-            "`z3`, asked for the run as the solver gives none, answers `sat`: the two solvers \
-             disagree on the query"
-                .to_owned()
-        }
-        (None, false) if answer.proof_by_z3 => {
-            format!("`z3`, asked for the run as the solver gives none, gave none ({refused})")
-        }
-        (None, false) => {
-            format!("the second run, asked for a refutation, gave none ({refused})")
-        }
-        (Some(_), _) => "the refutation derives no goal of the system".to_owned(),
-    }
 }
 
 pub(super) struct Human<'a, 'tcx> {
@@ -187,38 +158,21 @@ impl Human<'_, '_> {
         diag.emit();
     }
 
+    /// Why no failure of the query, or of the part, is shown.
+    pub(super) fn no_failure(&self, part: Option<usize>, why: &str) {
+        let part = part.map(|p| format!(" for part {p}")).unwrap_or_default();
+        self.tcx.dcx().note(format!(
+            "thrust: no failing obligation to show{part}: {why}"
+        ));
+    }
+
     /// The refuted goal at its span, with the run reaching it.
     pub(super) fn failure(
         &self,
-        answer: &chc::Answer,
-        asked: Option<&super::Asked>,
         part_note: Option<String>,
-        failure: Option<&Failure>,
+        failure: &Failure,
         entries: &[Entry<'_>],
     ) {
-        let unsat = matches!(answer.result, Err(chc::CheckSatError::Unsat));
-        if !self.items.failure || !asked.map_or(unsat, |a| a.refuted) {
-            return;
-        }
-        if let (Some(asked), false) = (asked, unsat) {
-            self.tcx.dcx().note(format!(
-                "thrust: no failing obligation to show for part {}: the second run, asked for a \
-                 refutation, gave none ({})",
-                asked.part,
-                chc::verdict(&answer.result)
-            ));
-            return;
-        }
-        let Some(failure) = failure else {
-            let why = why_no_refutation(answer);
-            let part = asked
-                .map(|a| format!(" for part {}", a.part))
-                .unwrap_or_default();
-            self.tcx.dcx().note(format!(
-                "thrust: no failing obligation to show{part}: {why}"
-            ));
-            return;
-        };
         let found = constraint_of(entries, failure.goal);
         let title = match found {
             Some((entry, c)) => format!("thrust: refuted: {} in `{}`", c.kind, entry.name),
@@ -236,11 +190,15 @@ impl Human<'_, '_> {
                 notes.push(format!("where it fails: {}", values.join(", ")));
             }
         }
-        if answer.proof.is_none() {
-            notes.push(format!(
-                "no values or run to show: {}",
-                why_no_refutation(answer)
-            ));
+        if failure.by_elimination {
+            notes.push(
+                "found by elimination: the solver satisfies every other obligation on its own, \
+                 and does not decide this one"
+                    .to_owned(),
+            );
+        }
+        if let Some(why) = &failure.no_run {
+            notes.push(format!("no values or run to show: {why}"));
         }
         let mut lines = Vec::new();
         for step in &failure.run {
@@ -323,10 +281,7 @@ impl Human<'_, '_> {
                 diag.emit();
             }
             None => {
-                let mut diag = match entries.first() {
-                    Some(entry) => self.tcx.dcx().struct_span_note(entry.span, title),
-                    None => self.tcx.dcx().struct_note(title),
-                };
+                let mut diag = self.tcx.dcx().struct_note(title);
                 for note in notes {
                     diag.note(note);
                 }
@@ -364,7 +319,7 @@ impl Human<'_, '_> {
     }
 
     pub(super) fn emit(&self, entries: &[Entry<'_>]) {
-        for entry in entries {
+        for entry in entries.iter().filter(|entry| entry.listed) {
             let mut notes = Vec::new();
             if let Some(site) = &entry.contract {
                 self.site_notes(&mut notes, entry, site);

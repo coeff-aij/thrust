@@ -359,14 +359,15 @@ impl System {
         if answer.proof.is_some() {
             return;
         }
-        let Some(refuted) = self.refuted_goal(config, options) else {
+        let Some((search, cone)) = self.refuted_goal(config, options) else {
             return;
         };
-        answer.refuted_goal = Some(refuted.goal);
-        let part = self.part(&refuted.cone, options);
-        if !self.z3_reads_same_query() && part.z3_reads_same_query() {
+        let named = search.goal().is_some();
+        answer.goal_search = Some(search);
+        let part = self.part(&cone, options);
+        if named && !self.z3_reads_same_query() && part.z3_reads_same_query() {
             part.refute_by_z3(answer, options);
-            answer.refuted_cone = Some(refuted.cone);
+            answer.refuted_cone = Some(cone);
         }
     }
 
