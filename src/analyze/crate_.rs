@@ -1436,18 +1436,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Whether `clause` says of a type only what a specification takes to hold of every type: that
     /// it is sized, outlives a lifetime, has a model, or has a model with `PartialEq`. The last
-    /// two are the clauses `#[thrust_macros::context]` adds to a function.
+    /// two are the clauses `#[thrust_macros::context]` adds to a function. Where the crate may
+    /// specialize its impls, a sized type may have another impl than an unsized one, so there it
+    /// matters whether a type is sized.
     fn is_assumed_of_every_type(&self, clause: mir_ty::Clause<'tcx>) -> bool {
         let pred = match clause.kind().skip_binder() {
-            mir_ty::ClauseKind::TypeOutlives(_)
-            | mir_ty::ClauseKind::RegionOutlives(_)
-            | mir_ty::ClauseKind::ConstArgHasType(..) => return true,
+            mir_ty::ClauseKind::TypeOutlives(_) | mir_ty::ClauseKind::RegionOutlives(_) => {
+                return true
+            }
             mir_ty::ClauseKind::Trait(pred) => pred,
             _ => return false,
         };
         let lang_items = self.tcx.lang_items();
         if Some(pred.def_id()) == lang_items.sized_trait() {
-            return true;
+            return !crate::CRATE_ENABLES_SPECIALIZATION.load(std::sync::atomic::Ordering::Relaxed);
         }
         let Some(model_ty) = self.ctx.def_ids().model_ty() else {
             return false;
