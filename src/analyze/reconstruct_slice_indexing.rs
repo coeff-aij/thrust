@@ -689,6 +689,13 @@ fn is_read(body: &Body<'_>, local: Local) -> bool {
     finder.found
 }
 
+/// Whether a call of `func` is the mutable borrow of an element, as [`reconstruct`] writes it.
+pub fn is_element_borrow<'tcx>(tcx: TyCtxt<'tcx>, func: &Operand<'tcx>) -> bool {
+    let index_mut = lang_item_method(tcx, LangItem::IndexMut, sym::index_mut);
+    func.const_fn_def()
+        .is_some_and(|(callee, _)| callee == index_mut)
+}
+
 fn lang_item_method(tcx: TyCtxt<'_>, item: LangItem, name: Symbol) -> DefId {
     let trait_id = tcx.lang_items().get(item).unwrap();
     tcx.associated_items(trait_id)

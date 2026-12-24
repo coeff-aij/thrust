@@ -592,6 +592,19 @@ impl PlaceType {
         builder.build(ty, term)
     }
 
+    /// Whether the value is of the variant `variant_idx` of its enum, as a bool.
+    pub fn variant_test<T>(self, variant_idx: VariantIdx, enum_defs: T) -> PlaceType
+    where
+        T: EnumDefProvider,
+    {
+        let mut builder = PlaceTypeBuilder::default();
+        let (inner_ty, inner_term) = builder.subsume(self);
+        let def = enum_defs.enum_def(&inner_ty.into_enum().unwrap().symbol);
+        let discr = chc::Term::int(def.variants[variant_idx].discr.clone());
+        let is_variant = chc::Term::datatype_discr(def.name.clone(), inner_term).eq(discr);
+        builder.build(rty::Type::bool(), is_variant)
+    }
+
     pub fn boxed(self) -> PlaceType {
         let mut builder = PlaceTypeBuilder::default();
         let (inner_ty, inner_term) = builder.subsume(self);
