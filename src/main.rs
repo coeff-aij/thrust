@@ -168,10 +168,7 @@ impl Callbacks for CompilerCalls {
         if tcx.dcx().has_errors().is_some() {
             return Compilation::Stop;
         }
-        let mut ctx = thrust::Analyzer::new(tcx);
-        ctx.register_well_known_defs();
-        ctx.crate_analyzer().run();
-        ctx.solve();
+        thrust::verify_crate(tcx);
         // `cargo check` of a crate that verifies writes its metadata; no code is generated with
         // the MIR passes turned off above.
         if tcx.dcx().has_errors().is_some() || !only_metadata(&tcx.sess.opts) {
