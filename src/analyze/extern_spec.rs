@@ -1226,13 +1226,14 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Runs `check` on each assumption that `recorded` keeps for the typeck root of a reused
-    /// instance's def, read at the instance's arguments by `instantiate`, with the instance, once
-    /// per assumption and caller (`seen`), until no check reports that it recorded something and
-    /// no instance is added. The assumptions a caller records for itself are checked at its own
-    /// instances in turn. A def that reuses its own contract at a larger type (polymorphic
-    /// recursion, `f::<T>` calling `f::<W<T>>`) would record its assumptions at ever larger
-    /// types, so an assumption whose generic arguments (`type_args`) nest deeper than the crate's
-    /// recursion limit stops the analysis, as rustc stops instantiating such a function.
+    /// instance's def, or for the impl that has it, read at the instance's arguments by
+    /// `instantiate`, with the instance, once per assumption and caller (`seen`), until no check
+    /// reports that it recorded something and no instance is added. The assumptions a caller
+    /// records for itself are checked at its own instances in turn. A def that reuses its own
+    /// contract at a larger type (polymorphic recursion, `f::<T>` calling `f::<W<T>>`) would
+    /// record its assumptions at ever larger types, so an assumption whose generic arguments
+    /// (`type_args`) nest deeper than the crate's recursion limit stops the analysis, as rustc
+    /// stops instantiating such a function.
     #[allow(clippy::too_many_arguments)]
     fn propagate_reused<T: Clone + Eq + std::hash::Hash>(
         &mut self,
@@ -1250,11 +1251,12 @@ impl<'tcx> Analyzer<'tcx> {
             for instance in instances {
                 let (def_id, generic_args, caller_def_id) = instance;
                 let root = self.tcx.typeck_root_def_id(def_id);
-                let assumed = recorded(self)
-                    .borrow()
-                    .get(&root)
-                    .cloned()
-                    .unwrap_or_default();
+                // The laws an impl inherits are proved under the impl itself.
+                let assumed: Vec<T> = std::iter::once(root)
+                    .chain(self.tcx.impl_of_assoc(root))
+                    .filter_map(|owner| recorded(self).borrow().get(&owner).cloned())
+                    .flatten()
+                    .collect();
                 for assumption in assumed {
                     let assumption = instantiate(self.tcx, assumption, generic_args);
                     let limit = self.tcx.recursion_limit().0;
