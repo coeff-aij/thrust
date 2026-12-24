@@ -381,21 +381,32 @@ impl<V: Clone + PartialEq> Definition<V> {
     }
 }
 
-/// The `define-fun`s of a model as `z3` prints it after `(get-model)`, by name.
+/// The items of a list, those of a model being its definitions.
+fn model_items(model: &Sexp) -> &[Sexp] {
+    let items = model.list().unwrap_or_default();
+    // Some versions of `z3` print `(model (define-fun ...) ...)`.
+    match items.first().and_then(Sexp::atom) {
+        Some("model") => &items[1..],
+        _ => items,
+    }
+}
+
+/// Whether `s` is a model as a solver prints it after `(get-model)`: a list of `define-fun`s.
+pub fn is_model(s: &Sexp) -> bool {
+    let defines = |item: &Sexp| {
+        let head = item.list().and_then(<[Sexp]>::first);
+        head.and_then(Sexp::atom) == Some("define-fun")
+    };
+    s.list().is_some() && model_items(s).iter().all(defines)
+}
+
+/// The `define-fun`s of a model as a solver prints it after `(get-model)`, by name.
 pub fn definitions<V: Clone>(
     model: &Sexp,
     symbols: &Symbols,
     var: fn(&str) -> V,
 ) -> HashMap<String, Definition<V>> {
-    let Sexp::List(items) = model else {
-        return HashMap::new();
-    };
-    // Some versions print `(model (define-fun ...) ...)`.
-    let items = match items.first().and_then(Sexp::atom) {
-        Some("model") => &items[1..],
-        _ => &items[..],
-    };
-    items
+    model_items(model)
         .iter()
         .filter_map(|item| match item {
             Sexp::List(parts) => match parts.as_slice() {
@@ -445,6 +456,20 @@ mod tests {
         let mut f = definitions(model, symbols, v)[pred].apply(&args);
         f.simplify();
         f.display().to_string()
+    }
+
+    #[test]
+    fn a_model_is_a_list_of_define_funs() {
+        for text in ["()", "(model)", "((define-fun p0 () Bool true))"] {
+            assert!(is_model(&model(text)), "{text}");
+        }
+        for text in [
+            "p0",
+            "(error \"line 3\")",
+            "((define-fun p0 () Bool true) (error \"line 3\"))",
+        ] {
+            assert!(!is_model(&model(text)), "{text}");
+        }
     }
 
     #[test]

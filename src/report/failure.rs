@@ -319,12 +319,6 @@ fn no_refutation(answer: &chc::Answer) -> Option<String> {
 
 /// Why `answer`, asked for the refutation of a refuted query, names no goal.
 pub fn no_goal(answer: &chc::Answer) -> String {
-    if !matches!(answer.result, Err(chc::CheckSatError::Unsat)) {
-        return format!(
-            "the second run, asked for a refutation, gave none ({})",
-            chc::verdict(&answer.result)
-        );
-    }
     let Some(why) = no_refutation(answer) else {
         return "the refutation derives no goal of the system".to_owned();
     };
