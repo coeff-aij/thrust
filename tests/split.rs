@@ -338,6 +338,48 @@ fn the_model_of_another_solver_gives_the_inferred_contracts() {
     }
 }
 
+/// Asking for the model changes no verdict: whatever a solver does with `(get-model)`, the crate
+/// is verified, or not, as without the report, and the report says what came instead of a model.
+#[test]
+fn asking_for_the_model_leaves_the_verdict() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sat = "echo sat";
+    let error = "echo sat; echo '(error \"line 3: assert ignored\")'";
+    let warning = "echo sat; echo '(warning \"line 3\")'";
+    let fails = "echo sat; echo 'unknown command' >&2; exit 1";
+    let endless = "echo sat; exec sleep 60";
+    // What the solver does with the query alone, and with `(get-model)`, and what the run says.
+    let cases = [
+        (error, error, "verification error: UnsoundSat"),
+        (warning, warning, "verification error: UnsoundSat"),
+        (sat, fails, "gave none (error: unknown command)"),
+        (sat, endless, "gave none (Timeout(3s))"),
+    ];
+    let check = |(alone, with_model, said): (&str, &str, &str)| {
+        let dir = tempfile::tempdir().unwrap();
+        let solver = dir.path().join("solver");
+        let script = format!(
+            "#!/bin/sh\nif grep -q get-model \"$1\"; then {with_model}; else {alone}; fi\n"
+        );
+        std::fs::write(&solver, script).unwrap();
+        std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = [
+            ("THRUST_REPORT", "1"),
+            ("THRUST_SOLVER", solver.to_str().unwrap()),
+            ("THRUST_SOLVER_TIMEOUT_SECS", "3"),
+        ];
+        let output = run_with("../report/inferred_pass.rs", None, &env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), alone == sat, "{stderr}");
+        assert!(stderr.contains(said), "{stderr}");
+    };
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || check(case));
+        }
+    });
+}
+
 /// When `z3`, asked in place of a solver that gives no refutation, finds a part the solver
 /// refutes satisfiable, the report says the solvers disagree rather than showing nothing.
 #[test]
@@ -362,7 +404,10 @@ fn z3_finding_a_refuted_part_sat_is_a_disagreement() {
         .lines()
         .find(|l| l.contains(r#""kind":"part","id":1,"#))
         .unwrap_or_default();
-    assert!(part.ends_with(r#""z3_answer":"sat"}"#), "{stdout}");
+    assert!(
+        part.ends_with(r#""z3_answer":"sat","no_failure":null}"#),
+        "{stdout}"
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
@@ -383,7 +428,7 @@ fn a_split_failure_names_its_part() {
         &[("THRUST_REPORT", "1"), ("THRUST_REPORT_FORMAT", "json")],
     );
     let stdout = String::from_utf8_lossy(&json.stdout);
-    let verdict = r#"{"kind":"verdict","verdict":"unsat","refutations":"one per part","message":null,"functions":null,"z3_answer":null}"#;
+    let verdict = r#"{"kind":"verdict","verdict":"unsat","refutations":"one per part","message":null,"functions":null,"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
     assert!(
         stdout.contains(r#"{"kind":"failure","part":2,"constraint":"#),
@@ -416,6 +461,30 @@ fn a_part_of_one_goal_fails_at_the_goal() {
         1,
         "{stderr}"
     );
+}
+
+/// A refuted part and an undecided one each have the option that says more of them named, whichever
+/// fails first.
+#[test]
+fn every_kind_of_failure_has_its_option_named() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("thrust-two-failures-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let solver = dir.join("one-undecided");
+    let script = "#!/bin/sh\nif grep -q '(+ ' \"$1\"; then echo unsat; else echo unknown; fi\n";
+    std::fs::write(&solver, script).unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("THRUST_SOLVER", solver.to_str().unwrap())];
+    let output = run_with("two_parts.rs", Some("1"), &env);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let refuted = stderr.find("error: verification error: Unsat\n");
+    let undecided = stderr.find("error: verification error: Unknown");
+    assert!(refuted.is_some() && refuted < undecided, "{stderr}");
+    for option in ["THRUST_REPORT=1", "THRUST_SPLIT=1"] {
+        let hint = format!("note: thrust: set `{option}`");
+        assert_eq!(stderr.matches(&hint).count(), 1, "{stderr}");
+    }
 }
 
 /// What needs no answer of the solver, the templates and the constraints, is shown of every part
@@ -511,11 +580,11 @@ fn a_part_without_an_answer_gives_the_solver_s_limit() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per part","message":"part 1: Timeout(1s)","functions":null,"z3_answer":null}"#;
+    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per part","message":"part 1: Timeout(1s)","functions":null,"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
     assert!(
         stdout.contains(
-            r#""verdict":"timeout","message":"Timeout(1s)","cached":false,"z3_answer":null}"#
+            r#""verdict":"timeout","message":"Timeout(1s)","cached":false,"z3_answer":null,"no_failure":null}"#
         ),
         "{stdout}"
     );

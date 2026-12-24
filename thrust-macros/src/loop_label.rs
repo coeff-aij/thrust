@@ -85,35 +85,12 @@ pub fn references(tokens: &TokenStream) -> Vec<Reference> {
 /// `tokens` with each reference to `label` replaced by the name `renames` gives its ghost,
 /// spanned as the reference's ghost name.
 fn rename(tokens: TokenStream, label: &str, renames: &[(&str, &Ident)]) -> TokenStream {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut renamed = Vec::with_capacity(tokens.len());
-    let mut i = 0;
-    while i < tokens.len() {
-        let target = reference_at(&tokens[i..])
-            .filter(|reference| reference.label == label)
-            .and_then(|reference| {
-                let (_, to) = renames.iter().find(|(from, _)| *from == reference.ghost)?;
-                Some(Ident::new(&to.to_string(), reference.span))
-            });
-        if let Some(target) = target {
-            renamed.push(TokenTree::Ident(target));
-            i += 3;
-            continue;
-        }
-        renamed.push(match &tokens[i] {
-            TokenTree::Group(group) => {
-                let mut inner = proc_macro2::Group::new(
-                    group.delimiter(),
-                    rename(group.stream(), label, renames),
-                );
-                inner.set_span(group.span());
-                TokenTree::Group(inner)
-            }
-            token => token.clone(),
-        });
-        i += 1;
-    }
-    renamed.into_iter().collect()
+    crate::map_tokens(tokens, &mut |tokens, i| {
+        let reference = reference_at(&tokens[i..]).filter(|reference| reference.label == label)?;
+        let (_, to) = renames.iter().find(|(from, _)| *from == reference.ghost)?;
+        let to = Ident::new(&to.to_string(), reference.span);
+        Some((TokenTree::Ident(to).into(), 3))
+    })
 }
 
 /// Whether `path` names a specification macro whose formula names live variables, where a

@@ -911,16 +911,6 @@ impl BodyChecks {
     pub fn snapshot(&self) -> HashMap<LocalDefId, BodyCheck> {
         self.0.borrow().clone()
     }
-
-    /// The functions whose bodies were analyzed.
-    pub fn checked(&self) -> Vec<LocalDefId> {
-        self.0
-            .borrow()
-            .iter()
-            .filter(|(_, check)| **check == BodyCheck::Checked)
-            .map(|(def, _)| *def)
-            .collect()
-    }
 }
 
 /// The functions each body calls, by the caller's own def (a closure's calls are its own).
@@ -2918,12 +2908,6 @@ impl<'tcx> Analyzer<'tcx> {
         reach
     }
 
-    /// Whether `def_id` has a type of its own: a written contract, a spec, or a type inferred from
-    /// its body (a trait method's default body included).
-    pub fn has_def_ty(&self, def_id: DefId) -> bool {
-        self.defs.contains_key(&def_id)
-    }
-
     /// Whether the trait method `def_id` of a local trait has a contract that holds at every
     /// type: written on the method, or an extern spec generic over `Self`. A lookup of it at type
     /// parameters always finds it, so a miss is a defect of Thrust. A method specified only at
@@ -3172,7 +3156,7 @@ impl<'tcx> Analyzer<'tcx> {
         };
         self.verification_error(&self.system.borrow(), &err, at)
             .emit();
-        self.note_option_saying_more(&err, config.is_some(), false);
+        self.note_options_saying_more(&[&err], requests.proof, false);
     }
 
     /// Makes each `#[thrust::opaque]` predicate or logic function opaque in the system
@@ -3530,22 +3514,35 @@ impl<'tcx> Analyzer<'tcx> {
         diag
     }
 
-    /// Names the option that says more of the failure `err`: which obligation is refuted, unless
-    /// the report shows it (`reported`), or which is not decided, unless each goal is a part
-    /// (`by_goal`).
-    fn note_option_saying_more(&self, err: &chc::CheckSatError, reported: bool, by_goal: bool) {
-        match err {
-            chc::CheckSatError::Unsat if !reported => self.tcx.dcx().note(
-                "thrust: set `THRUST_REPORT=1` to see which obligation fails, where, and the values it \
-                 fails at",
-            ),
-            chc::CheckSatError::Timeout(_) | chc::CheckSatError::Unknown { .. } if !by_goal => {
-                self.tcx.dcx().note(
-                    "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on \
-                     its own and see which is not decided",
-                )
-            }
-            _ => {}
+    /// Names the options that say more of the failures `errs`: which obligation is refuted, unless
+    /// the report shows it (`refutations_shown`), and which is not decided, unless each goal is a
+    /// part (`by_goal`).
+    fn note_options_saying_more(
+        &self,
+        errs: &[&chc::CheckSatError],
+        refutations_shown: bool,
+        by_goal: bool,
+    ) {
+        let refuted = errs
+            .iter()
+            .any(|err| matches!(err, chc::CheckSatError::Unsat));
+        if refuted && !refutations_shown {
+            self.tcx.dcx().note(
+                "thrust: set `THRUST_REPORT=1` to see which obligation fails, where, and, if `z3` \
+                 reads the query, the values it fails at",
+            );
+        }
+        let undecided = errs.iter().any(|err| {
+            matches!(
+                err,
+                chc::CheckSatError::Timeout(_) | chc::CheckSatError::Unknown { .. }
+            )
+        });
+        if undecided && !by_goal {
+            self.tcx.dcx().note(
+                "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on \
+                 its own and see which is not decided",
+            );
         }
     }
 
@@ -3582,12 +3579,12 @@ impl<'tcx> Analyzer<'tcx> {
             Some(config) => self.report_parts(config, jobs, &system, &parts, &summaries),
             None => vec![crate::report::Refuted::No; parts.len()],
         };
-        let mut failed = None;
+        let mut failed = Vec::new();
         for ((part, summary), refuted) in parts.iter().zip(&summaries).zip(refuted) {
             let Err(err) = &part.result else {
                 continue;
             };
-            failed.get_or_insert(err);
+            failed.push(err);
             let refuted = match refuted {
                 crate::report::Refuted::AsError => continue,
                 crate::report::Refuted::At(span) => Some(span),
@@ -3611,10 +3608,9 @@ impl<'tcx> Analyzer<'tcx> {
                 .emit();
         }
         crate::report::emit_part_notes(self.tcx, &summaries, kind);
-        if let Some(err) = failed {
-            let by_goal = kind == crate::report::Parts::GoalCones;
-            self.note_option_saying_more(err, report.is_some(), by_goal);
-        }
+        let refutations_shown = report.is_some_and(|config| config.requests().proof);
+        let by_goal = kind == crate::report::Parts::GoalCones;
+        self.note_options_saying_more(&failed, refutations_shown, by_goal);
     }
 
     /// The parts of `system` to solve on their own ([`chc::passes::split`]), each goal of a
@@ -3646,9 +3642,10 @@ impl<'tcx> Analyzer<'tcx> {
         parts: &[chc::passes::Part],
         summaries: &[crate::report::Part],
     ) -> Vec<crate::report::Refuted> {
-        // Each part refuted is solved once more on its own, for its refutation, and each part
-        // solved for its model when the report shows its unknowns; the report reads them over the
-        // whole system, whose parts keep the clause ids.
+        // Each part refuted is solved once more on its own, for its refutation (by `z3` when it
+        // reads the part and the solver gives none), and each part solved for its model when the
+        // report shows its unknowns; the report reads them over the whole system, whose parts keep
+        // the clause ids.
         let requests = config.requests();
         let solver = chc::Config::from_env();
         let shown = |part: &chc::passes::Part| {
@@ -3674,18 +3671,14 @@ impl<'tcx> Analyzer<'tcx> {
                 })
             })
             .collect();
-        // A refuted part of a solver that gives no refutation is refuted by `z3` when it reads it.
         let options = &self.pass_options;
         let mut answers = chc::passes::in_parallel(jobs, asked.len(), |i| {
+            let result = match asked[i].refuted {
+                true => Err(chc::CheckSatError::Unsat),
+                false => Ok(()),
+            };
             let part = system.part(&asked[i].clauses, options);
-            if !asked[i].refuted || solver.asks_for_proof(requests) {
-                return part.solve_part_with(&solver, requests, options);
-            }
-            let mut answer = chc::Answer::of(Err(chc::CheckSatError::Unsat));
-            if solver.asks_z3_to_refute(requests) {
-                part.explain_refutation(&solver, &mut answer, options);
-            }
-            answer
+            part.evidence_of_part(&solver, result, requests, options)
         });
         if answers.is_empty() {
             answers.push(chc::Answer::of(Ok(())));

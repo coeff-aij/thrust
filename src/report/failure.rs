@@ -41,21 +41,14 @@ pub struct Failure {
     pub inferred: Vec<LocalDefId>,
     /// Whether the run is `z3`'s, asked of a query the solver refuted without one.
     pub by_z3: bool,
+    /// Why there are no values and no run, when there is no refutation to read them from.
+    pub no_run: Option<String>,
+    /// Whether the goal is only known as the one the solver does not decide, the others being
+    /// satisfied.
+    pub by_elimination: bool,
 }
 
 impl Failure {
-    /// The goal alone, refuted by a solver that gives no refutation.
-    fn without_run(goal: chc::ClauseId) -> Self {
-        Failure {
-            goal,
-            run: Vec::new(),
-            truncated: false,
-            values: Vec::new(),
-            inferred: Vec::new(),
-            by_z3: false,
-        }
-    }
-
     /// The values where the goal fails of the variables of `goal` the program names, and of those
     /// it does not name that its formula still reads, once each.
     pub fn named_values(&self, goal: &super::constraints::Constraint) -> Vec<(String, String)> {
@@ -229,21 +222,35 @@ fn single_same(fact: &Fact) -> Option<&Fact> {
     same.next().is_none().then_some(next)
 }
 
-/// The refuted goal and its run, if the answer is a refutation that derives a goal's marker, or
-/// the goal alone when it was found without a refutation.
-pub fn read(
+/// The goal an answer refutes.
+pub struct RefutedGoal {
+    pub goal: chc::ClauseId,
+    /// The fact of the refutation that derives the goal's marker, when the answer has one.
+    marker: Option<Fact>,
+}
+
+/// The goal of `answer`, if it is a refutation that derives a goal's marker, or names the goal
+/// without one.
+pub fn refuted_goal(
     answer: &chc::Answer,
-    names: &Names,
     symbols: &crate::chc::answer::Symbols,
-) -> Option<Failure> {
+) -> Option<RefutedGoal> {
     let Some(proof) = &answer.proof else {
-        return answer.refuted_goal.map(Failure::without_run);
+        let goal = answer.goal_search?.goal()?;
+        return Some(RefutedGoal { goal, marker: None });
     };
     let facts = proof::read(proof, symbols);
-    let (marker, goal) = answer
-        .goal_markers
-        .iter()
-        .find_map(|(marker, goal)| Some((proof::find(&facts, &marker.to_string())?, *goal)))?;
+    answer.goal_markers.iter().find_map(|(marker, goal)| {
+        let marker = proof::find(&facts, &marker.to_string())?.clone();
+        Some(RefutedGoal {
+            goal: *goal,
+            marker: Some(marker),
+        })
+    })
+}
+
+/// The failure of `refuted`, the goal of `answer`, with the run its refutation gives.
+pub fn read(answer: &chc::Answer, names: &Names, refuted: &RefutedGoal) -> Failure {
     let preds = names
         .preds
         .iter()
@@ -264,17 +271,62 @@ pub fn read(
         inferred: Vec::new(),
     };
     // Shown from the run's end: the premises of the goal, the facts below them, and so on.
-    for premise in &marker.premises {
+    let marker = refuted.marker.as_ref();
+    for premise in marker.map_or(&[][..], |marker| &marker.premises) {
         if !reader.is_tag(premise) {
             reader.walk(premise, 0);
         }
     }
-    Some(Failure {
-        goal,
+    Failure {
+        goal: refuted.goal,
         run: reader.run,
         truncated: reader.truncated,
-        values: marker.args.clone(),
+        values: marker.map(|marker| marker.args.clone()).unwrap_or_default(),
         inferred: reader.inferred,
-        by_z3: answer.proof_by_z3,
+        by_z3: answer.proof_by_z3 && answer.proof.is_some(),
+        no_run: no_refutation(answer),
+        by_elimination: answer.proof.is_none()
+            && matches!(answer.goal_search, Some(chc::GoalSearch::Left(_))),
+    }
+}
+
+/// Why `answer`, which refutes its query, has no refutation to read a run from, if it has none.
+fn no_refutation(answer: &chc::Answer) -> Option<String> {
+    if answer.proof.is_some() {
+        return None;
+    }
+    let refused = match &answer.z3_refused {
+        Some(refused) => refused.to_string(),
+        None => "none".to_owned(),
+    };
+    let disagrees = answer.z3_refused == Some(chc::Refused::Sat);
+    Some(match answer.goal_markers.is_empty() {
+        true => "the solver gives no refutation, and `z3`, asked in its place, does not read the \
+                 query (it has forall sorts or sequences)"
+            .to_owned(),
+        // A `sat` here contradicts the solver's verdict.
+        false if answer.proof_by_z3 && disagrees => {
+            "`z3`, asked for the run as the solver gives none, answers `sat`: the two solvers \
+             disagree on the query"
+                .to_owned()
+        }
+        false if answer.proof_by_z3 => {
+            format!("`z3`, asked for the run as the solver gives none, gave none ({refused})")
+        }
+        false => format!("the second run, asked for a refutation, gave none ({refused})"),
     })
+}
+
+/// Why `answer`, asked for the refutation of a refuted query, names no goal.
+pub fn no_goal(answer: &chc::Answer) -> String {
+    let Some(why) = no_refutation(answer) else {
+        return "the refutation derives no goal of the system".to_owned();
+    };
+    match answer.goal_search {
+        Some(chc::GoalSearch::AllSatisfied) => format!(
+            "{why}; on its own the solver satisfies every obligation, against its `unsat` of them \
+             together"
+        ),
+        Some(chc::GoalSearch::Refuted(_) | chc::GoalSearch::Left(_)) | None => why,
+    }
 }

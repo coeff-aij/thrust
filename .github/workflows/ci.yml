@@ -90,6 +90,10 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 25
+    # Every ui test compiles std.rs anew, a large part of it in Thrust's own macros: optimised, they
+    # shorten the tests by more than their build takes longer.
+    env:
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_OPT_LEVEL: 3
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-z3

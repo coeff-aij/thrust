@@ -252,20 +252,14 @@ impl System {
         pruned_query(self, config.capabilities(), options).with_comments(config.comments)
     }
 
-    /// Solves the CHC using an external SMT solver.
+    /// Solves the CHC using an external SMT solver, also asking it for the evidence `requests`
+    /// names (see [`Config::answers`]).
     ///
     /// This method first performs some optimization of the CHC,
     /// then formats it to SMT-LIB2, and finally calls the configured CHC solver.
     /// The solver and its arguments can be configured using environment
     /// variables
     /// (see <https://github.com/coord-e/thrust?tab=readme-ov-file#configuration>).
-    pub fn solve(&self) -> Result<(), CheckSatError> {
-        self.solve_with(Requests::default(), &Options::from_env())
-            .result
-    }
-
-    /// Solves the system, also asking the solver for the evidence `requests` names (see
-    /// [`Config::answers`]).
     pub fn solve_with(&self, requests: Requests, options: &Options) -> Answer {
         let config = Config::from_env();
         let system = self.clone().prepared(options);
@@ -285,17 +279,18 @@ impl System {
         self.answer(&config, query, requests, options)
     }
 
-    /// Solves a part of the system (see [`System::part`]) once more for the evidence `requests`
-    /// names. Its query was saved when its verdict was taken ([`System::solve_parts`]), so this
-    /// writes no file.
-    pub fn solve_part_with(
+    /// The evidence `requests` names of a part of the system (see [`System::part`]) that `config`'s
+    /// solver decided (`result`). Its query was saved when its verdict was taken
+    /// ([`System::solve_parts`]), so this writes no file.
+    pub fn evidence_of_part(
         &self,
         config: &Config,
+        result: Result<(), CheckSatError>,
         requests: Requests,
         options: &Options,
     ) -> Answer {
         let query = self.clone().part_query(config, options);
-        self.answer(config, query, requests, options)
+        self.with_evidence(config, Answer::of(result), query, requests, options)
     }
 
     /// The query `config`'s solver is given for a part ([`System::part`]) and for a refutation,
@@ -317,21 +312,31 @@ impl System {
         requests: Requests,
         options: &Options,
     ) -> Answer {
-        // A verdict alone may be that of an earlier run (`THRUST_CACHE_DIR`); the cache keeps no
-        // model or refutation.
-        let mut answer = if config.answers(requests) {
-            config.check_sat_with(&query.text, requests)
-        } else {
-            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query.text).result)
-        };
-        answer.model = answer
-            .model
-            .map(|model| query.unknowns.in_system_names(&model));
+        // The verdict may be that of an earlier run (`THRUST_CACHE_DIR`).
+        let verdict = cache::solve(config, cache::Cache::from_env().as_ref(), &query.text);
+        self.with_evidence(config, Answer::of(verdict.result), query, requests, options)
+    }
+
+    /// `answer`, the verdict of `config`'s solver on `query`, the system's, with the evidence
+    /// `requests` names. A model is asked of a second run on the query, and a refutation on the
+    /// system with its goals marked, so that the verdict is the one the query alone gets.
+    fn with_evidence(
+        &self,
+        config: &Config,
+        mut answer: Answer,
+        query: Query,
+        requests: Requests,
+        options: &Options,
+    ) -> Answer {
+        if answer.result.is_ok() && config.asks_for_model(requests) {
+            match config.model(&query.text) {
+                Ok(model) => answer.model = Some(query.unknowns.in_system_names(&model)),
+                Err(refused) => answer.model_refused = Some(refused),
+            }
+        }
         if requests.model {
             answer.query = Some(query.text);
         }
-        // The refutation is asked of a second run on the system with its goals marked, so that
-        // the verdict is the one the query alone gets.
         let refuted = matches!(answer.result, Err(CheckSatError::Unsat));
         if refuted && config.asks_for_proof(requests) {
             self.refute(config, &mut answer, options);
@@ -360,19 +365,20 @@ impl System {
     /// Finds what the report shows of the system, which `config`'s solver refuted without a
     /// refutation (PCSat gives none): `z3`'s refutation, or else the goal the solver refutes on
     /// its own ([`refuted_goal`]), with `z3`'s refutation of its cone when `z3` reads only that.
-    pub fn explain_refutation(&self, config: &Config, answer: &mut Answer, options: &Options) {
+    fn explain_refutation(&self, config: &Config, answer: &mut Answer, options: &Options) {
         self.refute_by_z3(answer, options);
         if answer.proof.is_some() {
             return;
         }
-        let Some(refuted) = self.refuted_goal(config, options) else {
+        let Some((search, cone)) = self.refuted_goal(config, options) else {
             return;
         };
-        answer.refuted_goal = Some(refuted.goal);
-        let part = self.part(&refuted.cone, options);
-        if !self.z3_reads_same_query() && part.z3_reads_same_query() {
+        let named = search.goal().is_some();
+        answer.goal_search = Some(search);
+        let part = self.part(&cone, options);
+        if named && !self.z3_reads_same_query() && part.z3_reads_same_query() {
             part.refute_by_z3(answer, options);
-            answer.refuted_cone = Some(refuted.cone);
+            answer.refuted_cone = Some(cone);
         }
     }
 

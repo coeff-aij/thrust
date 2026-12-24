@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::path::PathBuf;
 
-use super::solver::{CheckSatError, Config, Requests};
+use super::solver::{CheckSatError, Config};
 
 pub struct Cache {
     dir: PathBuf,
@@ -118,10 +118,9 @@ pub struct Verdict {
 
 /// The verdict of `config`'s solver on `query`, from `cache` when it keeps one.
 pub fn solve(config: &Config, cache: Option<&Cache>, query: &str) -> Verdict {
-    let check_sat = || config.check_sat_with(query, Requests::default()).result;
     let Some(cache) = cache else {
         return Verdict {
-            result: check_sat(),
+            result: config.check_sat(query),
             cached: false,
         };
     };
@@ -132,7 +131,7 @@ pub fn solve(config: &Config, cache: Option<&Cache>, query: &str) -> Verdict {
             cached: true,
         };
     }
-    let result = check_sat();
+    let result = config.check_sat(query);
     cache.store(&key, &result);
     Verdict {
         result,
