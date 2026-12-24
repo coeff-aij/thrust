@@ -355,11 +355,39 @@ fn find_slice_access<'tcx>(
         finder.visit_basic_block_data(block, &body.basic_blocks[block]);
     }
     let mutable = !finder.mutating_locations.is_empty();
-    let access = slice_access(tcx, body, finder.found?, mutable)?;
+    let mut access = slice_access(tcx, body, finder.found?, mutable)?;
     let uses = AccessUses {
         locations: finder.use_locations,
     };
+    if let Some(source) = receiver_loaded_after(body, bounds_check, &access, uses.locations[0]) {
+        access.receiver = source;
+    }
     Some((access, uses))
+}
+
+/// The place that the reference to the slice is loaded from between the bounds check and the first
+/// use of the access, as optimized MIR does for `s[i][k]`: the call that replaces the check reads
+/// that place, since the reference has no value there yet. `None` when the reference is not loaded
+/// there, when it is a `&mut`, which cannot be copied, and when the place may be written before the
+/// load.
+fn receiver_loaded_after<'tcx>(
+    body: &Body<'tcx>,
+    bounds_check: &BoundsCheck<'tcx>,
+    access: &SliceAccess<'tcx>,
+    first_use: mir::Location,
+) -> Option<mir::Place<'tcx>> {
+    if access.receiver_is_array || access.receiver_mutability.is_mut() {
+        return None;
+    }
+    let statements = &body.basic_blocks[bounds_check.target].statements;
+    let before_use = if first_use.block == bounds_check.target {
+        &statements[..first_use.statement_index]
+    } else {
+        &statements[..]
+    };
+    let (load, rvalue) = last_assignment(before_use, access.receiver.as_local()?)?;
+    let source = copied_place(rvalue)?;
+    keep_place(&statements[..load], source).then_some(source)
 }
 
 /// The access to `indexed_place`, which ends in an index.
