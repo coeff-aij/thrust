@@ -2355,11 +2355,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     #[requires(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
         thrust_macros::post!(<F as Deref>::deref(field), d)
         ==> Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl)))]
-    #[requires(
-        (*dl).default_address_space_pointer_spec.pointer_size.raw == 2
-        || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
-        || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8
-    )]
+    #[requires(supported_pointer_size(*dl))]
     #[requires((*offset).raw <= 4611686018427387904u64)]
     #[requires(forall(|j: USize| <FieldIdx as Idx>::index_is(i, j) ==> j < (*offsets).len()))]
     #[requires(niche_ends_by(*largest_niche, *dl, *offset))]
@@ -2501,11 +2497,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// bytes grow by at most the fields' weight. With `Start` a niche comes from some field's, and
     /// with `End` any field's niche gives one.
     #[requires(Self::deref_functional::<FieldIdx, VariantIdx, F>())]
-    #[requires(
-        (*dl).default_address_space_pointer_spec.pointer_size.raw == 2
-        || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
-        || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8
-    )]
+    #[requires(supported_pointer_size(*dl))]
     #[requires(Self::fields_ok::<FieldIdx, VariantIdx, F>(fields, *dl))]
     #[requires(Self::order_ok::<FieldIdx>(*in_memory_order, (*fields).len(), kind))]
     #[requires((*offsets).len() == (*fields).len())]
@@ -2625,9 +2617,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 && (*old!(offsets)).len() == (*fields).len()
                 && !largest_niche == !old!(largest_niche)
                 && Self::deref_functional::<FieldIdx, VariantIdx, F>()
-                && ((*dl).default_address_space_pointer_spec.pointer_size.raw == 2
-                    || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
-                    || (*dl).default_address_space_pointer_spec.pointer_size.raw == 8)
+                && supported_pointer_size(*dl)
                 && Self::fields_ok::<FieldIdx, VariantIdx, F>(fields, *dl)
                 && Self::order_ok::<FieldIdx>(*in_memory_order.at_entry(), (*fields).len(), kind)
                 && forall(|ts: Seq<Int>, k: USize|
