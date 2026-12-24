@@ -354,25 +354,13 @@ pub fn may_hold_mut_ref<'tcx>(
     })
 }
 
-/// Whether a value of `ty` may hold a value of the type `ghost` (`thrust_models::Ghost`), not
-/// counting those behind a reference, which its drop does not reach.
-pub fn may_hold_ghost<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typing_env: mir_ty::TypingEnv<'tcx>,
-    ty: mir_ty::Ty<'tcx>,
-    ghost: DefId,
-) -> bool {
-    reaches(tcx, typing_env, ty, |ty| match ty.kind() {
-        mir_ty::TyKind::Adt(adt, _) if adt.did() == ghost => Reach::Found,
-        mir_ty::TyKind::Ref(..) | mir_ty::TyKind::RawPtr(..) => Reach::Stop,
-        _ => Reach::Parts,
-    })
-}
-
 /// What [`reaches`] does at a type.
-enum Reach {
+pub enum Reach<'tcx> {
     Found,
+    /// Looks at the types it holds.
     Parts,
+    /// Looks at the types it holds and at this one, its model.
+    PartsAndModel(mir_ty::Ty<'tcx>),
     Stop,
 }
 
@@ -391,11 +379,11 @@ const MAX_GROWING_FN_MUT_INSTANCES: usize = 3;
 /// parts of a type where it says so. An associated type that rustc cannot normalize may stand for
 /// any type, so the answer is yes there too. One that is known only to be the associated type of a
 /// type parameter holds nothing here, as the parameter itself: the logic has both as opaque sorts.
-fn reaches<'tcx>(
+pub fn reaches<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     ty: mir_ty::Ty<'tcx>,
-    mut visit: impl FnMut(mir_ty::Ty<'tcx>) -> Reach,
+    mut visit: impl FnMut(mir_ty::Ty<'tcx>) -> Reach<'tcx>,
 ) -> bool {
     let mut visited = HashSet::new();
     let mut pending = vec![ty];
@@ -409,6 +397,10 @@ fn reaches<'tcx>(
         match visit(ty) {
             Reach::Found => return true,
             Reach::Parts => pending.extend(held_tys(tcx, typing_env, ty)),
+            Reach::PartsAndModel(model) => {
+                pending.extend(held_tys(tcx, typing_env, ty));
+                pending.push(model);
+            }
             Reach::Stop => {}
         }
     }

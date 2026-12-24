@@ -9,7 +9,7 @@ use rustc_middle::ty as mir_ty;
 use rustc_span::def_id::DefId;
 
 use super::basic_block::BasicBlockType;
-use crate::analyze::{self, DefIdCache, EnumDefs, TypeParam, TypeParamMap};
+use crate::analyze::{self, DefIdCache, EnumDefs, Reach, TypeParam, TypeParamMap};
 use crate::chc;
 use crate::refine;
 use crate::rty;
@@ -756,13 +756,19 @@ impl<'tcx> TypeBuilder<'tcx> {
     }
 
     /// Whether the logic has a value of `ty` as the tuple of the values of `part_tys`.
+    ///
+    /// The type of a part is built only while the parts before it agree: a written `Model` may
+    /// stand for a field whose type the logic does not have (a `MaybeUninit`).
     fn is_tuple_of(&self, ty: mir_ty::Ty<'tcx>, part_tys: &[mir_ty::Ty<'tcx>]) -> bool {
+        let built = self.build(ty).ty;
+        let Some(tuple) = built.as_tuple() else {
+            return false;
+        };
         // elaboration: all fields are boxed
-        let elem_sorts = part_tys
-            .iter()
-            .map(|part_ty| chc::Sort::box_(self.build(*part_ty).to_sort()))
-            .collect();
-        self.build(ty).to_sort() == chc::Sort::tuple(elem_sorts)
+        tuple.elems.len() == part_tys.len()
+            && tuple.elems.iter().zip(part_tys).all(|(elem, part_ty)| {
+                elem.ty.to_sort() == chc::Sort::box_(self.build(*part_ty).to_sort())
+            })
     }
 
     /// The parts of a value of `ty` that are ghosts, as [`rty::Type::resolution`] takes the parts
@@ -772,26 +778,24 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// (`creusot/src/backend/resolve.rs`) stops at: a `&mut` in it is a second name of a borrow
     /// that the program still uses, whose final value the end of the ghost says nothing about.
     /// The type the logic gives a value has the content of a ghost in its place, so the ghosts are
-    /// found in the Rust type. A value that may hold one and that the logic does not have as Rust
-    /// does (a written `Model`, a std type's model) is left unresolved as a whole.
+    /// found in the Rust type. A value that the logic does not have as Rust does (a written
+    /// `Model`, a std type's model) is left unresolved as a whole, unless the ghosts it may hold
+    /// have nothing to resolve.
     pub fn ghost_parts(&self, ty: mir_ty::Ty<'tcx>) -> Vec<rty::PartPath> {
-        let Some(ghost) = self.def_ids.ghost_model() else {
-            return Vec::new();
-        };
-        if !analyze::may_hold_ghost(self.tcx, self.typing_env, ty, ghost) {
+        if self.ghost_content(ty).is_some() {
+            return vec![rty::PartPath::new()];
+        }
+        if !self.may_hold_resolvable_ghost(ty) {
             return Vec::new();
         }
         if let Some(content) = ty.boxed_ty() {
             return self.ghost_parts(content);
         }
-        let adt = ty.ty_adt_def();
-        if adt.is_some_and(|adt| adt.did() == ghost) {
-            return vec![rty::PartPath::new()];
-        }
         let Some(part_tys) = self.resolved_part_tys(ty) else {
             return vec![rty::PartPath::new()];
         };
         // `resolution` does not go from an enum into the enum itself.
+        let adt = ty.ty_adt_def();
         let is_enum_itself = |part_ty: mir_ty::Ty<'tcx>| {
             let content_adt = part_ty.boxed_ty().and_then(|content| content.ty_adt_def());
             content_adt.is_some() && content_adt == adt
@@ -805,6 +809,50 @@ impl<'tcx> TypeBuilder<'tcx> {
                 within.map(move |path| [vec![idx], path].concat())
             })
             .collect()
+    }
+
+    /// The type a ghost of type `ty` is a snapshot of; `None` where `ty` is no ghost.
+    fn ghost_content(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+        match ty.kind() {
+            mir_ty::TyKind::Adt(adt, args) if Some(adt.did()) == self.def_ids.ghost_model() => {
+                Some(args.type_at(0))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a value of `ty` may hold a ghost, not counting those behind a reference, whose
+    /// content has something that dropping the value would resolve.
+    fn may_hold_resolvable_ghost(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        analyze::reaches(self.tcx, self.typing_env, ty, |ty| {
+            if let Some(content) = self.ghost_content(ty) {
+                return if self.may_be_resolved(content) {
+                    Reach::Found
+                } else {
+                    Reach::Stop
+                };
+            }
+            match ty.kind() {
+                mir_ty::TyKind::Ref(..) | mir_ty::TyKind::RawPtr(..) => Reach::Stop,
+                _ => Reach::Parts,
+            }
+        })
+    }
+
+    /// Whether [`rty::Type::resolution`] may say something of a value of `ty`: the logic may have
+    /// a `&mut` in it, by its Rust type or by a written `Model`, or a value of a type parameter,
+    /// which an opaque predicate resolves. An associated type may be the model of a parameter.
+    fn may_be_resolved(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        analyze::reaches(self.tcx, self.typing_env, ty, |ty| match ty.kind() {
+            mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Mut)
+            | mir_ty::TyKind::Param(_)
+            | mir_ty::TyKind::Alias(..) => Reach::Found,
+            mir_ty::TyKind::Ref(..) | mir_ty::TyKind::RawPtr(..) => Reach::Stop,
+            mir_ty::TyKind::Adt(adt, _) if Some(adt.did()) == self.def_ids.mut_model() => {
+                Reach::Found
+            }
+            _ => Reach::PartsAndModel(self.resolve_model_ty(ty)),
+        })
     }
 
     /// The parts of a value of `ty` that a specification does not take as resolved when the value
