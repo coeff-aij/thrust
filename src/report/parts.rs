@@ -10,7 +10,7 @@ use rustc_span::Span;
 use crate::chc;
 
 use super::constraints::Provenance;
-use super::file_name;
+use super::{file_name, signature_span};
 
 /// A part of the system solved on its own.
 pub struct Part {
@@ -154,7 +154,7 @@ pub fn code(tcx: TyCtxt<'_>, system: &chc::System, ids: &[chc::ClauseId]) -> Vec
             span: tcx
                 .hir_span_with_body(tcx.local_def_id_to_hir_id(def))
                 .source_callsite(),
-            head: tcx.def_span(def.to_def_id()).source_callsite(),
+            head: signature_span(tcx, def),
             clauses,
         })
         .collect();

@@ -2013,22 +2013,33 @@ impl<'tcx> Analyzer<'tcx> {
                 let body = term
                     .clone()
                     .map_var(|idx| chc::TermVarIdx::from(idx.index()));
-                let (termination, decreases) = self.termination_clauses(
-                    local_def_id,
-                    generic_args,
-                    owner_fn_id,
-                    &pred,
-                    &arg_sorts,
-                    &body,
+                // Without a parent: the first use of the instance, wherever it is, defines it.
+                let definition = tracing::info_span!(
+                    parent: None,
+                    "logic_fn_definition",
+                    def = %self.tcx.def_path_str(local_def_id),
+                    def_index = local_def_id.local_def_index.as_u32()
                 );
+                let (termination, decreases) = definition.in_scope(|| {
+                    let _variant = tracing::info_span!("logic_fn_variant").entered();
+                    self.termination_clauses(
+                        local_def_id,
+                        generic_args,
+                        owner_fn_id,
+                        &pred,
+                        &arg_sorts,
+                        &body,
+                    )
+                });
                 let params: Vec<_> = formula_fn
                     .params()
                     .iter()
                     .map(|ty| type_builder.build(*ty).ty)
                     .collect();
                 let ret = type_builder.build(formula_fn.ret()).ty;
-                let (checks, definition, elem_law) =
-                    self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body);
+                let (checks, definition, elem_law) = definition.in_scope(|| {
+                    self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body)
+                });
                 self.logic_fn_checks(local_def_id, || {
                     let mut system = self.system.borrow_mut();
                     for clause in termination.into_iter().chain(checks) {

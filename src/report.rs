@@ -324,6 +324,15 @@ fn in_injected_std(tcx: TyCtxt<'_>, span: Span) -> bool {
     )
 }
 
+/// The signature of `def`, or its name where an attribute macro (`#[logic]`) made the signature,
+/// which is then all at the attribute.
+fn signature_span(tcx: TyCtxt<'_>, def: LocalDefId) -> Span {
+    let signature = tcx.def_span(def.to_def_id());
+    let name = tcx.def_ident_span(def.to_def_id());
+    name.filter(|name| signature.from_expansion() && !name.from_expansion())
+        .unwrap_or_else(|| signature.source_callsite())
+}
+
 /// `file:line:column` of `span`.
 fn location(tcx: TyCtxt<'_>, span: Span) -> String {
     let loc = tcx.sess.source_map().lookup_char_pos(span.lo());
@@ -364,14 +373,19 @@ fn entries<'tcx>(
 ) -> (Vec<Entry<'tcx>>, Names) {
     let selected = |def: LocalDefId| config.reports(tcx, def);
     let mut entries: HashMap<LocalDefId, Entry<'tcx>> = HashMap::new();
-    for (def, _, _) in &input.blocks {
+    // A function whose body is not analyzed has clauses when its contract is related to a trait's.
+    let clauses = input.system.clauses.iter();
+    let clause_defs = clauses.filter_map(|c| constraints::Provenance::of(&c.debug_info).def);
+    let block_defs = input.blocks.iter().map(|(def, _, _)| *def);
+    for def in block_defs.chain(clause_defs) {
+        let def = &def;
         if entries.contains_key(def) || !selected(*def) {
             continue;
         }
         let entry = Entry {
             def: *def,
             name: tcx.def_path_str(def.to_def_id()),
-            span: tcx.def_span(def.to_def_id()).source_callsite(),
+            span: signature_span(tcx, *def),
             body: DefBody::new(tcx, *def),
             contract: None,
             constraints: Vec::new(),
