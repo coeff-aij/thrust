@@ -192,7 +192,8 @@ impl<'tcx> Checker<'tcx> {
     }
 
     /// A lemma takes nothing it could change the program's state through, so that not running
-    /// it changes nothing.
+    /// it changes nothing. A type parameter may stand for a type that holds a `&mut`: the body
+    /// cannot write through it, and the analysis resolves nothing at its drop.
     fn check_signature(&self, lemma: LocalDefId) {
         let sig = self.tcx.fn_sig(lemma).instantiate_identity().skip_binder();
         let takes_mut = sig.inputs().iter().any(|ty| {
