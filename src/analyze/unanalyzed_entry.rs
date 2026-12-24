@@ -37,7 +37,7 @@ use std::collections::{HashSet, VecDeque};
 use rustc_middle::ty::{self as mir_ty};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze;
+use crate::analyze::{self, annot_fn};
 use crate::chc;
 use crate::rty;
 
@@ -52,6 +52,14 @@ pub struct StatedFunctionPre<'tcx> {
     pub callee_args: mir_ty::GenericArgsRef<'tcx>,
     pub function: DefId,
     pub function_args: mir_ty::GenericArgsRef<'tcx>,
+}
+
+/// Which parts of a contract speak only of values that have the facts of what a type parameter
+/// stands for ([`Analyzer::contract_restricts_binders`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RestrictedParts {
+    pub requires: bool,
+    pub ensures: bool,
 }
 
 /// What a `requires` reads the precondition of with `pre!`, as its translation records it
@@ -180,24 +188,38 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         }
     }
 
-    /// Whether the `ensures` a call of `def_id` at `args` assumes, translated for `owner_fn_id`,
-    /// speaks only of values that have the facts of what a type parameter stands for
+    /// Which parts of the contract a call of `def_id` at `args` takes, translated for
+    /// `owner_fn_id`, speak only of values that have the facts of what a type parameter stands for
     /// ([`annot_fn::FormulaFn::restricts_binders`]).
-    pub fn ensures_restricts_binders(
+    pub fn contract_restricts_binders(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> RestrictedParts {
+        let contract = || {
+            let (contract_def_id, args) = self.contract_of(def_id, args)?;
+            Some(self.contract_formulas_at(contract_def_id.as_local()?, args, owner_fn_id))
+        };
+        let restricts = |formulas: &[annot_fn::FormulaFn<'tcx>]| {
+            formulas.iter().any(annot_fn::FormulaFn::restricts_binders)
+        };
+        contract().map_or_else(RestrictedParts::default, |contract| RestrictedParts {
+            requires: restricts(&contract.requires),
+            ensures: restricts(&contract.ensures),
+        })
+    }
+
+    /// Whether nothing proves the contract that a call of `def_id` at `args` in `owner_fn_id` takes
+    /// ([`analyze::Analyzer::is_unproved_contract`]).
+    pub fn takes_unproved_contract(
         &self,
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
     ) -> bool {
-        let formula_fn = || {
-            let (contract_def_id, args) = self.contract_of(def_id, args)?;
-            let local = contract_def_id.as_local()?;
-            let formula_def_id = self
-                .extract_path_with_attr(local, &analyze::annot::ensures_path_path())?
-                .as_local()?;
-            self.contract_formula_fn_with_args(formula_def_id, args, owner_fn_id, local)
-        };
-        formula_fn().is_some_and(|formula_fn| formula_fn.restricts_binders())
+        self.contract_of(def_id, args)
+            .is_some_and(|(carrier, args)| self.is_unproved_contract(carrier, args, owner_fn_id))
     }
 
     /// The contract a call of `def_id` at `args` from an analyzed body is checked against when

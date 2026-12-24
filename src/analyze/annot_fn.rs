@@ -39,6 +39,7 @@ pub struct FormulaFn<'tcx> {
     exists: Option<ExistsParts>,
     pre_receivers: Vec<mir_ty::Ty<'tcx>>,
     restricts_binders: bool,
+    unrestricted: Option<Unrestricted>,
 }
 
 /// The binders of an `exists` and its body.
@@ -143,9 +144,16 @@ impl<'tcx> FormulaFn<'tcx> {
     }
 
     /// Whether a variable the formula quantifies over ranges only over the values that have the
-    /// facts of what a type parameter stands for ([`rty::premise_formula`]).
+    /// facts of what a type parameter stands for ([`rty::premise_formula`]), in it or in a predicate
+    /// it calls.
     pub fn restricts_binders(&self) -> bool {
         self.restricts_binders
+    }
+
+    /// The first variable the formula, or a predicate it calls, binds without the facts of what a
+    /// type parameter stands for, if there is one.
+    pub fn unrestricted(&self) -> Option<&Unrestricted> {
+        self.unrestricted.as_ref()
     }
 
     pub fn params(&self) -> &IndexVec<rty::FunctionParamIdx, mir_ty::Ty<'tcx>> {
@@ -189,10 +197,32 @@ impl<'tcx> FormulaFn<'tcx> {
         value_refinement(self.formula().clone())
     }
 
+    /// The term of a `ghost!`, whose formula equates it with the value, parameter `0`.
+    pub fn ghost_term(&self) -> Option<&chc::Term<rty::FunctionParamIdx>> {
+        let chc::Formula::Atom(atom) = self.formula() else {
+            return None;
+        };
+        let equates = atom.pred == chc::KnownPred::EQUAL.into() && atom.guard.is_none();
+        match &atom.args[..] {
+            [chc::Term::Var(value), term] if equates && value.as_usize() == 0 => Some(term),
+            _ => None,
+        }
+    }
+
     /// [`Self::witnessed_formula`] as a refinement, laid out as [`Self::to_refinement`].
     pub fn to_witnessed_refinement(&self) -> rty::Refinement<rty::FunctionParamIdx> {
         value_refinement(self.witnessed_formula().clone())
     }
+}
+
+/// A variable that a formula binds as it is written, because no finite formula states the facts of
+/// what a type parameter in its type stands for. A proof of the formula over the type parameters does
+/// not show it at such types (`Analyzer::refuse_unrestricted_contract`); a contract that nothing
+/// proves, or a formula shown and used at the same types, holds as it is written.
+#[derive(Debug, Clone)]
+pub struct Unrestricted {
+    pub span: rustc_span::Span,
+    pub reason: String,
 }
 
 /// `formula` as a refinement of its parameter `0`, with the parameters after it as its free
@@ -418,6 +448,8 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
     /// [`FormulaFn::restricts_binders`], shared likewise.
     restricts_binders: Rc<Cell<bool>>,
+    /// [`FormulaFn::unrestricted`], shared likewise.
+    unrestricted: Rc<RefCell<Option<Unrestricted>>>,
     /// The generic parameter indices of the const parameters taken as ghost arguments by the
     /// function this formula is the `requires` or `ensures` of: the formula's parameters are
     /// followed by them, in this order.
@@ -469,6 +501,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             env: HashMap::default(),
             pre_receivers: Rc::default(),
             restricts_binders: Rc::default(),
+            unrestricted: Rc::default(),
             ghost_consts: Vec::new(),
             unproved: false,
             inlined_into: Vec::new(),
@@ -1082,6 +1115,22 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .strip_refinement()
     }
 
+    /// Records that the formula reads `body`, the formula of a predicate it calls, whose variables
+    /// range as its own do.
+    fn take_over_binders(&self, body: &FormulaFn<'tcx>) {
+        if body.restricts_binders() {
+            self.restricts_binders.set(true);
+        }
+        if let Some(unrestricted) = body.unrestricted() {
+            self.record_unrestricted(unrestricted.clone());
+        }
+    }
+
+    /// Records the first variable of the formula that is [`Unrestricted`].
+    fn record_unrestricted(&self, unrestricted: Unrestricted) {
+        self.unrestricted.borrow_mut().get_or_insert(unrestricted);
+    }
+
     /// The signature of the formula: a formula function's, or that of the clause closure of a
     /// `closure!` contract that leaves the closure's types to inference, its arguments untupled
     /// as Creusot reads a closure's (`creusot/src/translation/specification.rs`,
@@ -1149,6 +1198,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             exists,
             pre_receivers: self.pre_receivers.borrow().clone(),
             restricts_binders: self.restricts_binders.get(),
+            unrestricted: self.unrestricted.borrow().clone(),
         }
     }
 
@@ -1369,6 +1419,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .analyzer
             .formula_fn_with_args(local, instance_args, self.type_builder.owner_fn_id())
             .expect("predicate formula function is not registered");
+        self.take_over_binders(&definition);
         let Some((vars, body)) = definition.exists_parts().cloned() else {
             self.not_an_exists(formula.span)
         };
@@ -1438,6 +1489,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         .with_def_id_cache(self.def_ids.clone());
         translator.pre_receivers = Rc::clone(&self.pre_receivers);
         translator.restricts_binders = Rc::clone(&self.restricts_binders);
+        translator.unrestricted = Rc::clone(&self.unrestricted);
         translator.inline_expansions = Rc::clone(&self.inline_expansions);
         translator.inlined_into = self.inlined_into.clone();
         translator
@@ -2651,7 +2703,16 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .analyzer
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
-            let closed_ty = param_rty.ty.clone().strip_refinement();
+            let generic_ty = self.typeck.pat_ty(param.pat);
+            let mut closed_ty = param_rty.ty.clone().strip_refinement();
+            if !self.unproved {
+                closed_ty = self.analyzer.facts_ty(
+                    generic_ty,
+                    self.generic_args,
+                    self.type_builder.owner_fn_id(),
+                    closed_ty,
+                );
+            }
             let fresh = || {
                 self.analyzer
                     .generate_user_quantified_var(format!("a payload of {ident}"))
@@ -2676,20 +2737,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             // A formula over a type parameter is proved for a type of any values and holds at an
             // instance of the values of the type there, whose facts are then all stated. A
             // contract that nothing proves holds as it is written.
-            let generic_ty = self.typeck.pat_ty(param.pat);
             if generic_ty.has_non_region_param() && !self.unproved {
                 let generic_ty = Some(self.uninstantiated_ty(generic_ty));
                 let defs = &self.analyzer.enum_defs;
-                let premise = rty::premise_formula(&closed_ty, generic_ty, term, fresh, defs)
-                    .unwrap_or_else(|enum_ty| {
-                        self.tcx
-                            .dcx()
-                            .span_fatal(param.pat.span, rty::premise_error(&closed_ty, &enum_ty))
-                    });
-                if premise.is_some() {
-                    self.restricts_binders.set(true);
+                match rty::premise_formula(&closed_ty, generic_ty, term, fresh, defs) {
+                    Ok(None) => {}
+                    Ok(premise) => {
+                        self.restricts_binders.set(true);
+                        binder_facts.push(premise);
+                    }
+                    Err(enum_ty) => self.record_unrestricted(Unrestricted {
+                        span: param.pat.span,
+                        reason: rty::premise_error(&closed_ty, &enum_ty),
+                    }),
                 }
-                binder_facts.push(premise);
             }
             for (payloads, fact) in binder_facts.into_iter().flatten() {
                 fact_vars.extend(payloads);
@@ -3765,8 +3826,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             self.analyzer
                 .formula_fn_with_args(local, instance.args, owner_fn_id)
         });
-        for ty in body.iter().flat_map(|body| body.pre_receivers()) {
-            self.record_pre_receiver(*ty);
+        if let Some(body) = &body {
+            self.take_over_binders(body);
+            for ty in body.pre_receivers() {
+                self.record_pre_receiver(*ty);
+            }
         }
         pred
     }

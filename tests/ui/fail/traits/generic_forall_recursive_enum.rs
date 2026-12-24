@@ -36,9 +36,9 @@ impl Good for usize {
 #[context]
 #[requires(true)]
 #[ensures(forall(|t: Tree<T::Ty>, x: T::Ty, n: u64| t == Tree::Leaf(x, n) ==> T::good(x)))]
-//~^ ERROR: cannot all be stated
 fn every_leaf<T: Good>(_: T) {}
 
 fn main() {
+    //~^ ERROR: `main` uses the contract of `every_leaf::<usize>` at types where it is not proved
     every_leaf(3usize);
 }

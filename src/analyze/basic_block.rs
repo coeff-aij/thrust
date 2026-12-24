@@ -974,15 +974,25 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// The clauses that a ghost term's value, `term` of the arguments `args` of the types `params`,
     /// has `checks`, the facts of its type `value_ty`, which its value is not assumed to have: the
-    /// term's arithmetic is unbounded.
+    /// term's arithmetic is unbounded. The arguments, live variables, have all the facts of their
+    /// types; those their bindings go without are stated where the check needs such facts too.
     fn check_ghost_term(
         &mut self,
         params: IndexVec<rty::FunctionParamIdx, rty::RefinedType<rty::FunctionParamIdx>>,
-        args: IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>>,
+        mut args: IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>>,
         value_ty: &rty::Type<rty::Closed>,
         term: rty::Refinement<rty::FunctionParamIdx>,
-        checks: rty::Refinement<rty::Closed>,
+        checks: rty::Refinement<rty::FunctionParamIdx>,
     ) -> Vec<chc::Clause> {
+        let defs = &self.ctx.enum_defs;
+        let beyond_binding = rty::facts_beyond_binding::<rty::Closed>(value_ty, None, defs);
+        if !beyond_binding.is_top() {
+            for arg in &mut args {
+                let arg_ty = arg.ty.clone().strip_refinement();
+                arg.refinement
+                    .push_conj(rty::facts_beyond_binding(&arg_ty, None, defs));
+            }
+        }
         let term = rty::RefinedType::new(value_ty.clone().vacuous(), term);
         let term = subst_singleton_params(term, &singleton_params(&params)).refinement;
         let mut builder = self.env.build_clause();
@@ -2925,46 +2935,103 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             func_ty.ret.ty = func_ty.ret.ty.without_width();
         }
         if let Some((def_id, generic_args)) = func.const_fn_def() {
-            self.state_facts_at_params(def_id, generic_args, &mut func_ty);
+            if !self.tcx.is_closure_like(def_id) {
+                let span = func.span(&*self.body);
+                let required =
+                    self.require_facts_of_models(def_id, generic_args, &mut func_ty, span);
+                self.state_facts_at_params(
+                    def_id,
+                    generic_args,
+                    &mut func_ty,
+                    &mut expected_args,
+                    required,
+                );
+            }
         }
         (func_ty, expected_args)
     }
 
-    /// States of the result and the arguments of a call of `def_id` the facts that their bindings
-    /// go without of the parts that stand for a type parameter, where the `ensures` speaks only of
-    /// values that have them: a run's values do.
+    /// Requires of an argument that `def_id` takes at the model of a type parameter `T`, a `T::Ty` or
+    /// a `Ghost<T>`, the facts of the type that stands for `T`, where they are more than those of its
+    /// model ([`analyze::Analyzer::facts_ty`]): the contract was proved for the model of a value of
+    /// `T`. Returns whether there is such an argument.
+    fn require_facts_of_models(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        func_ty: &mut rty::FunctionType,
+        span: rustc_span::Span,
+    ) -> bool {
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        let facts_tys =
+            self.ctx
+                .facts_tys_of_params(def_id, generic_args, owner_fn_id, &func_ty.params);
+        let mut required = false;
+        for (param, facts_ty) in func_ty.params.iter_mut().zip(facts_tys) {
+            if facts_ty == param.ty.clone().strip_refinement()
+                || self
+                    .ctx
+                    .takes_unproved_contract(def_id, generic_args, owner_fn_id)
+            {
+                continue;
+            }
+            let checks = rty::chosen_value_checks(&facts_ty, &self.ctx.enum_defs)
+                .unwrap_or_else(|ty| self.unstatable_checks(&ty, "an argument", span));
+            param
+                .refinement
+                .push_conj(checks.map_free_var(|v| match v {}));
+            required = true;
+        }
+        required
+    }
+
+    /// States of the arguments and the result of a call of `def_id` the facts that their bindings
+    /// go without of the parts that stand for a type parameter, where the contract speaks only of
+    /// values that have them, or an argument is `required` to have them: a run's values do, and a
+    /// ghost value is checked to. Those of the arguments are known where the precondition is checked.
     fn state_facts_at_params(
         &self,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         func_ty: &mut rty::FunctionType,
+        args: &mut IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>>,
+        required: bool,
     ) {
-        if self.tcx.is_closure_like(def_id) {
-            return;
-        }
         let sig = self.tcx.fn_sig(def_id).instantiate_identity().skip_binder();
         let builder = self
             .ctx
             .type_builder(self.ctx.def_ids(), def_id)
             .erasing_params();
-        let facts = |ty: &rty::Type<rty::FunctionParamIdx>, generic: mir_ty::Ty<'tcx>| {
-            let generic = builder.build(generic).strip_refinement();
-            rty::facts_at_params(ty, generic, &self.ctx.enum_defs)
-        };
-        let mut stated = facts(&func_ty.ret.ty, sig.output());
-        for ((idx, param), generic) in func_ty.params.iter_enumerated().zip(sig.inputs()) {
-            let param = facts(&param.ty, *generic);
-            stated.push_conj(
-                param.subst_value_var(|| chc::Term::var(rty::RefinedTypeVar::Free(idx))),
-            );
+        let generic = |ty: mir_ty::Ty<'tcx>| builder.build(ty).strip_refinement();
+        let defs = &self.ctx.enum_defs;
+        let of_ret: rty::Refinement<rty::FunctionParamIdx> = rty::facts_beyond_binding(
+            &func_ty.ret.ty.clone().strip_refinement(),
+            Some(generic(sig.output())),
+            defs,
+        );
+        let of_args: Vec<rty::Refinement<Var>> = func_ty
+            .params
+            .iter()
+            .zip(sig.inputs())
+            .map(|(param, ty)| {
+                let param_ty = param.ty.clone().strip_refinement();
+                rty::facts_beyond_binding(&param_ty, Some(generic(*ty)), defs)
+            })
+            .collect();
+        if of_ret.is_top() && of_args.iter().all(rty::Refinement::is_top) {
+            return;
         }
         let owner_fn_id = self.type_builder.owner_fn_id();
-        if !stated.is_top()
-            && self
-                .ctx
-                .ensures_restricts_binders(def_id, generic_args, owner_fn_id)
-        {
-            func_ty.ret.refinement.push_conj(stated);
+        let restricts = self
+            .ctx
+            .contract_restricts_binders(def_id, generic_args, owner_fn_id);
+        if required || restricts.requires || restricts.ensures {
+            for (arg, facts) in args.iter_mut().zip(of_args) {
+                arg.refinement.push_conj(facts);
+            }
+        }
+        if restricts.ensures {
+            func_ty.ret.refinement.push_conj(of_ret);
         }
     }
 
@@ -3293,17 +3360,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             fresh: &mut fresh,
         };
         let mut pre = fn_ty.precondition_formula(&args.raw, &mut parts);
+        let facts_tys = self.ctx.facts_tys_of_params(
+            def_id,
+            generic_args,
+            self.type_builder.owner_fn_id(),
+            &fn_ty.params,
+        );
         for (idx, arg) in quantified.args.iter().enumerate() {
-            if !matches!(arg, analyze::lemma::QuantifiedArg::Bound(_)) {
+            let idx = rty::FunctionParamIdx::from(idx);
+            let param_ty = &facts_tys[idx];
+            // A captured argument has the facts of the parameter's type, which are not all of them
+            // where the parameter is written over a model (`Analyzer::facts_ty`).
+            if matches!(arg, analyze::lemma::QuantifiedArg::Captured(_))
+                && *param_ty == fn_ty.params[idx].ty.clone().strip_refinement()
+            {
                 continue;
             }
-            let idx = rty::FunctionParamIdx::from(idx);
             let payload = || {
                 self.ctx.generate_user_quantified_var(format!(
                     "a payload of a value use_lemma!(forall(..)) binds at {span:?}"
                 ))
             };
-            let param_ty = &fn_ty.params[idx].ty;
             let facts = rty::premise_formula(
                 param_ty,
                 None,
@@ -3312,9 +3389,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 &self.ctx.enum_defs,
             )
             .unwrap_or_else(|enum_ty| {
-                self.tcx
-                    .dcx()
-                    .span_fatal(span, rty::premise_error(param_ty, &enum_ty))
+                let error = rty::premise_error(param_ty, &enum_ty);
+                self.tcx.dcx().span_fatal(span, format!("thrust: {error}"))
             });
             if let Some((payloads, facts)) = facts {
                 vars.extend(payloads);
@@ -3516,14 +3592,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         value_rty.refinement.push_conj(formula_fn.to_refinement());
         // The term itself is logical: model arithmetic is unbounded, so the integers in a value
         // made from it are required here to have the facts its type states of them, as an
-        // unchecked subtraction is.
+        // unchecked subtraction is. All of them, also those a binding of a run is not assumed to
+        // have: a contract proved over a type parameter takes the value for one of the type.
         let value_ty = value_rty.ty.clone().strip_refinement();
         let terminator_span = self.body.basic_blocks[self.basic_block]
             .terminator()
             .source_info
             .span;
-        let checks = rty::type_fact_checks(&value_ty, &self.ctx.enum_defs)
-            .unwrap_or_else(|ty| self.unstatable_checks(&ty, "a ghost term", terminator_span));
+        let checks = match rty::chosen_value_checks(&value_ty, &self.ctx.enum_defs) {
+            Ok(checks) => checks.map_free_var(|v| match v {}),
+            Err(enum_ty) => {
+                self.recursive_enum_checks(&formula_fn, &value_ty, &enum_ty, terminator_span)
+            }
+        };
         let term_check = (!checks.is_top()).then(|| (params.clone(), formula_fn.to_refinement()));
         let func_ty = rty::FunctionType::new(params, value_rty);
         let args =
@@ -3614,12 +3695,34 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .unwrap_or_else(|ty| self.unstatable_checks(&ty, "a chosen value", span));
         let witnessed = formula_fn.to_witnessed_refinement();
         if !checks.is_top() {
+            let checks = checks.map_free_var(|v| match v {});
             let clauses = self.check_ghost_term(params, args, &value_ty, witnessed.clone(), checks);
             self.ctx.extend_clauses(clauses);
         }
 
         let value = rty::RefinedType::new(value_ty.vacuous(), witnessed);
         self.with_type_facts(value.subst_var(|idx| chc::Term::var(vars[idx])))
+    }
+
+    /// The check of a ghost term of type `value_ty`, which holds the recursive enum `enum_ty`, whose
+    /// facts no finite formula states: the facts of the parts the term computes.
+    fn recursive_enum_checks(
+        &self,
+        formula_fn: &FormulaFn<'tcx>,
+        value_ty: &rty::Type<rty::Closed>,
+        enum_ty: &rty::Type<rty::Closed>,
+        span: rustc_span::Span,
+    ) -> rty::Refinement<rty::FunctionParamIdx> {
+        let term = formula_fn.ghost_term();
+        let checks =
+            term.and_then(|term| rty::term_fact_checks(term, value_ty, &self.ctx.enum_defs));
+        let Some(checks) = checks else {
+            self.unstatable_checks(enum_ty, "a ghost term", span)
+        };
+        rty::Refinement::from(checks.map_var(|v| match v.as_usize() {
+            0 => rty::RefinedTypeVar::Value,
+            param => rty::RefinedTypeVar::Free(rty::FunctionParamIdx::from(param - 1)),
+        }))
     }
 
     /// Stops because no finite formula states the facts of `ty`, met in the type of a ghost term or a
@@ -3630,14 +3733,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         what: &str,
         span: rustc_span::Span,
     ) -> ! {
-        self.tcx.dcx().span_fatal(
-            span,
-            format!(
-                "{what} of type {}: the ranges of the integers a recursive enum holds cannot \
-                 be checked",
-                ty.display()
-            ),
-        )
+        self.tcx
+            .dcx()
+            .struct_span_fatal(
+                span,
+                format!(
+                    "{what} of type {}: the ranges of the integers a recursive enum holds cannot \
+                     be checked",
+                    ty.display()
+                ),
+            )
+            .with_help(
+                "a `ghost!` may take such a value from a variable, or make it from variables by \
+                 constructors and `Seq` operations",
+            )
+            .emit()
     }
 
     /// `value` with the facts of its type in its refinement, as a binding takes them; a value of a

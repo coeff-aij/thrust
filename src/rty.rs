@@ -1572,9 +1572,9 @@ where
 /// which what a proof shows of a parameter of type `ty` is assumed of `value`, for a law's variable
 /// and a variable of `use_lemma!(forall(..))`. The proof assumes the facts of the type of each part
 /// it reads, also of an enum's payload, and what it uses of other laws holds only of values that have
-/// them, so the premise states every one, as Verus states `has_type` of a bound variable and
-/// Creusot the invariant of a lemma's parameter. A binding of a run is assumed to have fewer
-/// ([`RefinedType::formula_with`]), which weakens only what is known of it.
+/// them, so the premise states every one, as Verus states `has_type` of a bound variable. A binding
+/// of a run is assumed to have fewer ([`RefinedType::formula_with`]), which weakens only what is
+/// known of it.
 ///
 /// `generic` is given for a formula that a proof shows at type parameters: `ty` before they are
 /// instantiated, with `!` for them (`TypeBuilder::erasing_params`). The premise then states only
@@ -1599,7 +1599,6 @@ where
     let facts_of = |stated| {
         let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
         cx.stated = stated;
-        cx.array_facts = true;
         cx.generic = generic.clone();
         let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
         cx.unsupported.map_or(Ok(facts), Err)
@@ -1612,18 +1611,21 @@ where
     Ok(facts_formula(facts, value, fresh))
 }
 
-/// The facts of the parts of a value of `ty` that stand for a type parameter, as [`premise_formula`]
-/// states them given `generic`, to assume of a value of a run: those that its binding goes without.
-/// Those of an enum that recurs in its own payload are left out inside it.
-pub fn facts_at_params<FV: chc::Var>(
-    ty: &Type<FV>,
-    generic: Type<Closed>,
+/// The facts of a value of `ty` that its binding goes without ([`StatedFacts::BeyondBinding`]), to
+/// assume of a value of a run, which has them, or of a ghost value, which is checked to have them
+/// ([`chosen_value_checks`]). Given `generic`, only those of the parts that stand for a type
+/// parameter, as [`premise_formula`] states them. Those of an enum that recurs in its own payload are
+/// left out inside it.
+pub fn facts_beyond_binding<FV: chc::Var>(
+    ty: &Type<Closed>,
+    generic: Option<Type<Closed>>,
     defs: &dyn EnumDefProvider,
 ) -> Refinement<FV> {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
     cx.stated = StatedFacts::BeyondBinding;
-    cx.generic = Some(generic);
-    RefinedType::unrefined(ty.clone()).facts(&mut cx)
+    cx.generic = generic;
+    let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+    facts.map_free_var(|v| match v {})
 }
 
 /// The error of a variable of type `ty` whose facts [`premise_formula`] cannot state, because of
@@ -1631,7 +1633,7 @@ pub fn facts_at_params<FV: chc::Var>(
 pub fn premise_error<T: chc::Var>(ty: &Type<T>, enum_ty: &Type<Closed>) -> String {
     use crate::pretty::PrettyDisplayExt as _;
     format!(
-        "thrust: the facts of a variable of type `{}` cannot all be stated: `{}` recurs in its own \
+        "the facts of a variable of type `{}` cannot all be stated: `{}` recurs in its own \
          payload or is nested too deep",
         ty.clone().strip_refinement().display(),
         enum_ty.display()
@@ -1778,9 +1780,6 @@ struct FactsCx<'a> {
     /// Whether only the facts of `char`s are stated, of no integer.
     chars_only: bool,
     stated: StatedFacts,
-    /// Whether the facts of the elements of a model `Array` are stated: in a premise only, since
-    /// nothing checks those of an array a term makes.
-    array_facts: bool,
     /// The type at the position before its type parameters are instantiated, when only the facts
     /// of what stands for a type parameter are stated ([`premise_formula`]); none inside such a
     /// part.
@@ -1795,8 +1794,8 @@ struct FactsCx<'a> {
 }
 
 /// Which facts of a type a traversal states. A binding of a run is assumed to have all but those of
-/// the integers in an enum's payload when [`check_overflow_mode`] is off, and the length of an array
-/// inside an element of a sequence.
+/// the integers in an enum's payload when [`check_overflow_mode`] is off, the length of an array
+/// inside an element of a sequence, and those of the elements of a model `Array`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatedFacts {
     OfBinding,
@@ -1818,7 +1817,6 @@ impl<'a> FactsCx<'a> {
             seq_depth: 0,
             chars_only: false,
             stated: StatedFacts::OfBinding,
-            array_facts: false,
             generic: None,
             seq_elems: SeqElems::With,
             recurring: Vec::new(),
@@ -1894,9 +1892,10 @@ pub fn type_fact_checks(
     fact_checks(ty, FactsCx::new(FactsUse::Checked, Some(defs)))
 }
 
-/// [`type_fact_checks`] of a value that a formula alone describes (a `choose!`), with all its facts
-/// ([`StatedFacts::All`]): rustc's types make the payloads and the elements of any other value
-/// made from a term ones that have them.
+/// [`type_fact_checks`] with all the facts of a value ([`StatedFacts::All`]): the check of a value
+/// that a formula describes and no run computes, a ghost value or a chosen one. A contract proved
+/// over a type parameter is assumed of such a value too, and the proof takes it for a value of the
+/// type, with the facts of its payloads and elements.
 pub fn chosen_value_checks(
     ty: &Type<Closed>,
     defs: &dyn EnumDefProvider,
@@ -1904,6 +1903,95 @@ pub fn chosen_value_checks(
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
     cx.stated = StatedFacts::All;
     fact_checks(ty, cx)
+}
+
+/// What makes the value of `term`, of type `ty`, have all the facts of its type
+/// ([`StatedFacts::All`]) where no finite formula states them, because of a recursive enum: the facts
+/// of the parts of `term` that it computes. A part that `term` takes whole from a variable has its
+/// facts, as each variable of a run and each ghost value has, and so has a value made of parts that
+/// have them. `None` when `term` has a part it neither takes nor makes so, such as the value of a
+/// logic function or an element at an index, whose facts nothing states.
+pub fn term_fact_checks<V: chc::Var>(
+    term: &chc::Term<V>,
+    ty: &Type<Closed>,
+    defs: &dyn EnumDefProvider,
+) -> Option<chc::Formula<V>> {
+    use chc::{Function, Term};
+    if let Ok(checks) = chosen_value_checks(ty, defs) {
+        let facts = checks.body.subst_var(|v| match v {
+            RefinedTypeVar::Value => term.clone(),
+            RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
+            RefinedTypeVar::Free(v) => match v {},
+        });
+        return Some(facts.into_formula());
+    }
+    if is_part_of_var(term) {
+        return Some(chc::Formula::top());
+    }
+    let all = |parts: Vec<(&Term<V>, &Type<Closed>)>| {
+        let mut parts = parts.into_iter();
+        parts.try_fold(chc::Formula::top(), |checks, (part, ty)| {
+            Some(checks.and(term_fact_checks(part, ty, defs)?))
+        })
+    };
+    match (term, ty) {
+        (Term::App(Function::ITE, args), _) => {
+            let is = |value| chc::Formula::Atom(args[0].clone().equal_to(Term::bool(value)));
+            let then_ = term_fact_checks(&args[1], ty, defs)?;
+            let else_ = term_fact_checks(&args[2], ty, defs)?;
+            Some(is(true).implies(then_).and(is(false).implies(else_)))
+        }
+        (Term::Tuple(parts), Type::Tuple(ty)) => all(parts
+            .iter()
+            .zip(ty.elems.iter().map(|elem| &elem.ty))
+            .collect()),
+        (Term::Box(part), Type::Pointer(ty)) => all(vec![(&**part, &ty.elem.ty)]),
+        (Term::Mut(current, final_), Type::Pointer(ty)) => {
+            all(vec![(&**current, &ty.elem.ty), (&**final_, &ty.elem.ty)])
+        }
+        (Term::DatatypeCtor(_, ctor, parts), Type::Enum(ty)) => {
+            let variants = ty.variants(defs);
+            let variant = variants.iter().find(|variant| variant.ctor == *ctor)?;
+            all(parts.iter().zip(&variant.field_tys).collect())
+        }
+        (_, Type::Seq { elem, fixed_len }) => {
+            let seq = Type::Seq {
+                elem: elem.clone(),
+                fixed_len: None,
+            };
+            let elems = match term {
+                Term::SeqEmpty(_) => chc::Formula::top(),
+                Term::App(Function::SEQ_UNIT, args) => all(vec![(&args[0], &elem.ty)])?,
+                Term::App(Function::SEQ_CONCAT, args) => {
+                    all(args.iter().map(|arg| (arg, &seq)).collect())?
+                }
+                Term::App(Function::SEQ_EXTRACT, args) => all(vec![(&args[0], &seq)])?,
+                Term::App(Function::SEQ_STORE, args) => {
+                    all(vec![(&args[0], &seq), (&args[2], &elem.ty)])?
+                }
+                _ => return None,
+            };
+            Some(match fixed_len {
+                Some(len) => elems.and(chc::Formula::Atom(seq_len_atom(*len, term.clone()))),
+                None => elems,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether `term` is a variable or a part of one that its type gives: a field, what a pointer points
+/// to, or the payload of an enum, which a formula reads under the test of its variant.
+fn is_part_of_var<V>(term: &chc::Term<V>) -> bool {
+    match term {
+        chc::Term::Var(_) => true,
+        chc::Term::BoxCurrent(whole)
+        | chc::Term::MutCurrent(whole)
+        | chc::Term::MutFinal(whole)
+        | chc::Term::TupleProj(whole, _)
+        | chc::Term::DatatypeSelector(_, whole) => is_part_of_var(whole),
+        _ => false,
+    }
 }
 
 /// The facts of a value of `ty` that `cx` states, or the enum whose facts no finite formula states.
@@ -1980,12 +2068,11 @@ pub fn fact_check_clauses<FV>(
     builder: &mut chc::ClauseBuilder,
     ty: &Type<Closed>,
     value: Refinement<FV>,
-    checks: Refinement<Closed>,
+    checks: Refinement<FV>,
 ) -> Vec<chc::Clause>
 where
     FV: chc::Var,
 {
-    let checks: Refinement<FV> = checks.map_free_var(|v| match v {});
     builder.with_value_var(ty).add_body(value).head(checks)
 }
 
@@ -3578,7 +3665,7 @@ impl<FV> RefinedType<FV> {
                 // existential under the element's quantifier.
                 formula.push_conj(elem.facts_under_quantifier(0, cx, seq_elem_facts));
             }
-            Type::Array(ty) if cx.array_facts => {
+            Type::Array(ty) if cx.stated != StatedFacts::OfBinding => {
                 let index = ty.index.ty.to_sort();
                 let elems = |facts, depth| array_elem_facts(facts, index, depth);
                 // A binding has none of these.
