@@ -413,7 +413,7 @@ impl System {
     }
 
     /// Each goal with its cone, in the order of the goals, each cone in the order of its clauses.
-    fn goals_with_cones(&self) -> Result<Vec<(ClauseId, Vec<ClauseId>)>, NotHorn> {
+    pub(super) fn goals_with_cones(&self) -> Result<Vec<(ClauseId, Vec<ClauseId>)>, NotHorn> {
         let (goals, occurrences) = self.goals_with_occurrences()?;
         // Once every clause is definite, its unknowns in head positions are those it derives.
         let defining = deriving(&occurrences);

@@ -110,7 +110,7 @@ fn report_states_the_verdict_and_one_refutation_per_query() {
     let stdout = String::from_utf8_lossy(&json.stdout);
     assert!(
         stdout.contains(
-            r#"{"kind":"verdict","verdict":"unsat","refutations":"one per query","message":null,"functions":null,"z3_answer":null}"#
+            r#"{"kind":"verdict","verdict":"unsat","refutations":"one per query","message":null,"functions":null,"z3_answer":null,"no_failure":null}"#
         ),
         "{stdout}"
     );
@@ -455,7 +455,7 @@ fn json_states_columns_facts_and_the_solver_s_limit() {
     std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&slow.stdout);
     // A whole query without an answer names the functions of its clauses, as a part does.
-    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per query","message":"Timeout(1s)","functions":[{"fn":"main","span":{"file":"tests/report/loop_fail.rs","line":6,"column":1,"end_line":16,"end_column":2}}],"z3_answer":null}"#;
+    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per query","message":"Timeout(1s)","functions":[{"fn":"main","span":{"file":"tests/report/loop_fail.rs","line":6,"column":1,"end_line":16,"end_column":2}}],"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
 }
 
@@ -981,6 +981,176 @@ fn a_function_line_lists_the_functions_its_body_calls() {
     }
 }
 
+/// A specification that uses a type without a model says which impl gives it one, as it is written
+/// in any module, and only for a type of the program: Thrust cannot analyze every other type.
+#[test]
+fn a_struct_without_a_model_is_told_the_impl_to_write() {
+    let output = report("no_model.rs", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for ty in ["bank::Account", "f64"] {
+        let note = format!(
+            "note: if `{ty}` is a struct or enum of yours, \
+             `impl crate::thrust_models::Model for {ty} {{ type Ty = Self; }}`"
+        );
+        assert!(stderr.contains(&note), "{stderr}");
+    }
+}
+
+/// A solver without refutations that refutes a query of several goals, and answers one of a single
+/// goal `with_70707` when that number is in it and `other` when not. It lasts as long as its
+/// directory, the first returned.
+fn refutes_together(with_70707: &str, other: &str) -> (tempfile::TempDir, String) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let solver = dir.path().join("solver");
+    let script = format!(
+        "#!/bin/sh\n\
+         for file; do :; done\n\
+         if [ \"$(grep -c ' false)))$' \"$file\")\" -gt 1 ]; then echo unsat\n\
+         elif grep -q 70707 \"$file\"; then echo {with_70707}\n\
+         else echo {other}; fi\n"
+    );
+    std::fs::write(&solver, script).unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = solver.to_str().unwrap().to_owned();
+    (dir, path)
+}
+
+/// Of a query refuted by a solver that gives no refutation, and that `z3` does not read, the goal
+/// refuted is found by solving the goals apart, and is the error, without values or a run.
+#[test]
+fn the_goal_is_named_without_a_refutation() {
+    let (_dir, solver) = refutes_together("unsat", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let human = report_with("goal_without_refutation.rs", "failure", &env);
+    let json_env = [env[0], ("THRUST_REPORT_FORMAT", "json")];
+    let json = report_with("goal_without_refutation.rs", "failure", &json_env);
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(
+        stderr.contains("verification error: Unsat (thrust: refuted: assertion in `main`)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tests/report/goal_without_refutation.rs:5:5"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("no values or run to show: the solver gives no refutation, and `z3`"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    let failure = stdout.lines().last().unwrap_or_default();
+    assert!(
+        failure.contains(r#""line":5,"column":5,"#) && failure.contains(r#""run":[]"#),
+        "{stdout}"
+    );
+    let why = r#""no_run":"the solver gives no refutation, and `z3`"#;
+    assert!(failure.contains(why), "{stdout}");
+}
+
+/// A goal the solver does not decide, here the first asked, does not hide the one it refutes.
+#[test]
+fn an_undecided_goal_does_not_end_the_search() {
+    let (_dir, solver) = refutes_together("unknown", "unsat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let output = report_with("goal_without_refutation.rs", "failure", &env);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("tests/report/goal_without_refutation.rs:4:5"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("by elimination"), "{stderr}");
+}
+
+/// The one goal the solver does not decide, the others being satisfied, is named, as what is left.
+#[test]
+fn a_goal_found_by_elimination_is_said_to_be() {
+    let (_dir, solver) = refutes_together("unknown", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let output = report_with("goal_without_refutation.rs", "failure", &env);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("tests/report/goal_without_refutation.rs:5:5"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("note: found by elimination"), "{stderr}");
+}
+
+/// A solver that satisfies each goal of a query it refutes contradicts itself, which is said.
+#[test]
+fn a_solver_against_its_own_refutation_is_told() {
+    let (_dir, solver) = refutes_together("sat", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let human = report_with("goal_without_refutation.rs", "failure", &env);
+    let json_env = [env[0], ("THRUST_REPORT_FORMAT", "json")];
+    let json = report_with("goal_without_refutation.rs", "failure", &json_env);
+    let told = "on its own the solver satisfies every obligation, against its `unsat`";
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(stderr.contains(told), "{stderr}");
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    assert!(stdout.contains(told), "{stdout}");
+}
+
+/// The search leaves `THRUST_OUTPUT_DIR` as the run without the report does: the preprocessor's
+/// output there is that of the whole query.
+#[test]
+fn the_search_does_not_overwrite_the_preprocessor_s_output() {
+    let (dir, solver) = refutes_together("unsat", "sat");
+    let written = |items: &str| {
+        let out = dir.path().join(format!("out-{items}"));
+        std::fs::create_dir(&out).unwrap();
+        let env = [
+            ("THRUST_SOLVER", solver.as_str()),
+            ("THRUST_PREPROCESSOR", "cat"),
+            ("THRUST_OUTPUT_DIR", out.to_str().unwrap()),
+        ];
+        let output = report_with("goal_without_refutation.rs", items, &env);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let query = std::fs::read_to_string(out.join("preproc_output.smt2")).unwrap();
+        (query, stderr)
+    };
+    let (searched, stderr) = written("failure");
+    assert!(stderr.contains("refuted: assertion in `main`"), "{stderr}");
+    assert_eq!(searched, written("functions").0);
+}
+
+/// A failure in a function the report does not list, one a macro writes or one outside
+/// `THRUST_REPORT_ONLY`, is shown where it is.
+#[test]
+fn a_failure_in_an_unlisted_function_is_at_its_place() {
+    let refuted = "Unsat (thrust: refuted: assertion in `over_five`)";
+    let place = "tests/report/failure_in_macro_fn.rs:15:1\n";
+    let output = report("failure_in_macro_fn.rs", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(refuted), "{stderr}");
+    assert!(stderr.contains(place), "{stderr}");
+    assert!(stderr.contains("over_five.bb0(x = 1"), "{stderr}");
+    assert!(stderr.contains("2 functions: 2 checked"), "{stderr}");
+    let only = [("THRUST_REPORT_ONLY", "innocent")];
+    let output = report_with("failure_in_macro_fn.rs", "template,failure", &only);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(place), "{stderr}");
+    assert!(!stderr.contains("thrust: `over_five`"), "{stderr}");
+}
+
+/// The run of a goal whose clauses `z3` reads is `z3`'s, though `z3` does not read the query.
+#[test]
+fn z3_gives_the_run_of_a_goal_found_apart() {
+    let (_dir, solver) = refutes_together("unsat", "sat");
+    let env = [("THRUST_SOLVER", solver.as_str())];
+    let output = report_with("goal_z3_reads.rs", "failure", &env);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("verification error: Unsat (thrust: refuted: ensures in `twice`)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("where it fails: "), "{stderr}");
+    assert!(
+        stderr.contains("how `z3` (asked for the run, as the solver gives none) reaches it"),
+        "{stderr}"
+    );
+}
+
 /// A solver that gives no model leaves the inferred contracts and invariants out: the report
 /// names the functions they are of and says why, once, rather than nothing.
 #[test]
@@ -1058,4 +1228,24 @@ fn an_underflow_is_an_overflow_check() {
         "{stderr}"
     );
     assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
+}
+
+/// A report of other items leaves a failure without its obligation, so the option showing it is
+/// named; one that shows failures does not name it.
+#[test]
+fn the_option_showing_failures_is_named_until_it_is_set() {
+    for (items, named) in [
+        ("functions", true),
+        ("inferred", true),
+        ("failure", false),
+        ("1", false),
+    ] {
+        let output = report("underflow.rs", items);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.contains("thrust: set `THRUST_REPORT=1`"),
+            named,
+            "{items}: {stderr}"
+        );
+    }
 }

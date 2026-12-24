@@ -13,7 +13,8 @@
 //!    a copy of the system with the other clauses made empty ([`System::part`]).
 //! 3. For a refutation ([`refutation`]): each clause tagged and each goal marked, on the system or
 //!    the part before step 4, so that the refutation's names are those of the query its verdict
-//!    was taken of.
+//!    was taken of. For a solver that gives none, the goals' cones are solved apart
+//!    ([`refuted_goal`]).
 //! 4. For each query, on a copy of the system, a part or a marked system, in `prepared`:
 //!    [`mod@unbox`]; [`flatten`] (`THRUST_FLAT_PRED_ARGS`); [`dedup`]
 //!    (`THRUST_DEDUP_PRED_ARGS`); the entry atoms of the candidate atoms
@@ -43,6 +44,7 @@ mod defined_vars;
 mod flatten;
 mod prune;
 mod refutation;
+mod refuted_goal;
 mod standalone;
 mod unbox;
 
@@ -338,7 +340,7 @@ impl System {
             self.refute(config, &mut answer, options);
         }
         if refuted && config.asks_z3_to_refute(requests) {
-            self.refute_by_z3(&mut answer, options);
+            self.explain_refutation(config, &mut answer, options);
         }
         answer
     }
@@ -358,9 +360,29 @@ impl System {
         }
     }
 
-    /// Asks `z3` for the refutation of the system, which another solver refuted (PCSat, which
-    /// gives none), when `z3` reads its query.
-    pub fn refute_by_z3(&self, answer: &mut Answer, options: &Options) {
+    /// Finds what the report shows of the system, which `config`'s solver refuted without a
+    /// refutation (PCSat gives none): `z3`'s refutation, or else the goal the solver refutes on
+    /// its own ([`refuted_goal`]), with `z3`'s refutation of its cone when `z3` reads only that.
+    pub fn explain_refutation(&self, config: &Config, answer: &mut Answer, options: &Options) {
+        self.refute_by_z3(answer, options);
+        if answer.proof.is_some() {
+            return;
+        }
+        let Some((search, cone)) = self.refuted_goal(config, options) else {
+            return;
+        };
+        let named = search.goal().is_some();
+        answer.goal_search = Some(search);
+        let part = self.part(&cone, options);
+        if named && !self.z3_reads_same_query() && part.z3_reads_same_query() {
+            part.refute_by_z3(answer, options);
+            answer.refuted_cone = Some(cone);
+        }
+    }
+
+    /// Asks `z3` for the refutation of the system, which another solver refuted, when `z3` reads
+    /// its query.
+    fn refute_by_z3(&self, answer: &mut Answer, options: &Options) {
         if !self.z3_reads_same_query() {
             return;
         }

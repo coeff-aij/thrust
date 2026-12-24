@@ -1,6 +1,10 @@
 // This file is injected to source code by Thrust
 
 mod thrust_models {
+    #[diagnostic::on_unimplemented(
+        label = "`{Self}` has no model, which a specification using it needs",
+        note = "if `{Self}` is a struct or enum of yours, `impl crate::thrust_models::Model for {Self} {{ type Ty = Self; }}` makes it its own model, with its type parameters after `impl`; if it is a type parameter, it needs the bound `crate::thrust_models::Model`"
+    )]
     pub trait Model {
         #[thrust::def::model_ty]
         type Ty;

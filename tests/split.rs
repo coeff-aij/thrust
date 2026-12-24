@@ -348,12 +348,15 @@ fn z3_finding_a_refuted_part_sat_is_a_disagreement() {
         .lines()
         .find(|l| l.contains(r#""kind":"part","id":1,"#))
         .unwrap_or_default();
-    assert!(part.ends_with(r#""z3_answer":"sat"}"#), "{stdout}");
+    assert!(
+        part.ends_with(r#""z3_answer":"sat","no_failure":null}"#),
+        "{stdout}"
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "thrust: no failing obligation to show for part 1: `z3`, asked for the run as the \
-             solver gives none, answers `sat`: the two solvers disagree on the query"
+            "no values or run to show: `z3`, asked for the run as the solver gives none, answers \
+             `sat`: the two solvers disagree on the query"
         ),
         "{stderr}"
     );
@@ -369,7 +372,7 @@ fn a_split_failure_names_its_part() {
         &[("THRUST_REPORT", "1"), ("THRUST_REPORT_FORMAT", "json")],
     );
     let stdout = String::from_utf8_lossy(&json.stdout);
-    let verdict = r#"{"kind":"verdict","verdict":"unsat","refutations":"one per part","message":null,"functions":null,"z3_answer":null}"#;
+    let verdict = r#"{"kind":"verdict","verdict":"unsat","refutations":"one per part","message":null,"functions":null,"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
     assert!(
         stdout.contains(r#"{"kind":"failure","part":2,"constraint":"#),
@@ -383,6 +386,49 @@ fn a_split_failure_names_its_part() {
         .and_then(|rest| rest.lines().next())
         .unwrap_or_default();
     assert!(at.ends_with("two_parts.rs:9:1"), "{stderr}");
+}
+
+/// Without the report, a failing part that checks one goal has its error at the goal, and the
+/// option that shows more is named once, after the errors.
+#[test]
+fn a_part_of_one_goal_fails_at_the_goal() {
+    let output = run_with("goal_cones.rs", Some("2"), &[("THRUST_SPLIT_GOALS", "1")]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let error = stderr
+        .split("error: verification error: Unsat\n")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .unwrap_or_default();
+    assert!(error.ends_with("goal_cones.rs:9:5"), "{stderr}");
+    assert_eq!(
+        stderr.matches("thrust: set `THRUST_REPORT=1`").count(),
+        1,
+        "{stderr}"
+    );
+}
+
+/// A refuted part and an undecided one each have the option that says more of them named, whichever
+/// fails first.
+#[test]
+fn every_kind_of_failure_has_its_option_named() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("thrust-two-failures-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let solver = dir.join("one-undecided");
+    let script = "#!/bin/sh\nif grep -q '(+ ' \"$1\"; then echo unsat; else echo unknown; fi\n";
+    std::fs::write(&solver, script).unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("THRUST_SOLVER", solver.to_str().unwrap())];
+    let output = run_with("two_parts.rs", Some("1"), &env);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let refuted = stderr.find("error: verification error: Unsat\n");
+    let undecided = stderr.find("error: verification error: Unknown");
+    assert!(refuted.is_some() && refuted < undecided, "{stderr}");
+    for option in ["THRUST_REPORT=1", "THRUST_SPLIT=1"] {
+        let hint = format!("note: thrust: set `{option}`");
+        assert_eq!(stderr.matches(&hint).count(), 1, "{stderr}");
+    }
 }
 
 /// What needs no answer of the solver, the templates and the constraints, is shown of every part
@@ -478,14 +524,17 @@ fn a_part_without_an_answer_gives_the_solver_s_limit() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per part","message":"part 1: Timeout(1s)","functions":null,"z3_answer":null}"#;
+    let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per part","message":"part 1: Timeout(1s)","functions":null,"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
     assert!(
         stdout.contains(
-            r#""verdict":"timeout","message":"Timeout(1s)","cached":false,"z3_answer":null}"#
+            r#""verdict":"timeout","message":"Timeout(1s)","cached":false,"z3_answer":null,"no_failure":null}"#
         ),
         "{stdout}"
     );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let option = "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1`";
+    assert_eq!(stderr.matches(option).count(), 1, "{stderr}");
 }
 
 /// With the JSON report, a split run's error of a refuted part is a plain error at the refuted
