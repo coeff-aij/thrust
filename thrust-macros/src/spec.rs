@@ -1051,16 +1051,26 @@ pub fn generic_params_tokens(generics: &Generics) -> TokenStream2 {
     quote!(<#params>)
 }
 
+/// A parameter passed on as a generic argument; `None` for a lifetime, which is left to inference.
+/// A const parameter is in braces: rustc reads a bare `N` as a type where the crate has one of
+/// that name.
+pub fn generic_argument(param: &GenericParam) -> Option<TokenStream2> {
+    match param {
+        GenericParam::Type(tp) => Some(tp.ident.to_token_stream()),
+        GenericParam::Const(cp) => {
+            let name = &cp.ident;
+            Some(quote!({ #name }))
+        }
+        GenericParam::Lifetime(_) => None,
+    }
+}
+
 /// Returns `::<T, U>` for turbofish use, or nothing if no generic params.
 pub fn generic_turbofish(generics: &Generics) -> TokenStream2 {
     let args: Vec<TokenStream2> = generics
         .params
         .iter()
-        .flat_map(|p| match p {
-            GenericParam::Type(tp) => Some(tp.ident.to_token_stream()),
-            GenericParam::Lifetime(_) => None,
-            GenericParam::Const(cp) => Some(cp.ident.to_token_stream()),
-        })
+        .filter_map(generic_argument)
         .collect();
     if args.is_empty() {
         return quote!();

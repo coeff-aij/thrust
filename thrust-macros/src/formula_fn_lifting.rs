@@ -506,11 +506,7 @@ pub(crate) fn redeclare_generics(context: Option<&EnclosingContext>) -> Redeclar
         .flat_map(EnclosingContext::generic_params)
     {
         params.push(param.to_token_stream());
-        match param {
-            GenericParam::Type(tp) => arguments.push(tp.ident.to_token_stream()),
-            GenericParam::Const(cp) => arguments.push(cp.ident.to_token_stream()),
-            GenericParam::Lifetime(_) => {}
-        }
+        arguments.extend(crate::spec::generic_argument(param));
     }
     let wheres = context
         .into_iter()
