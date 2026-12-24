@@ -2882,29 +2882,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.generic_args = generic_args;
         let generic_args =
             analyze::body_args(self.tcx, self.local_def_id.to_def_id(), generic_args);
-        let body = mir_ty::EarlyBinder::bind(self.body.clone());
+        let body = mir_ty::EarlyBinder::bind(self.body.clone()).instantiate(self.tcx, generic_args);
         // Substitution on its own leaves `<I as Iterator>::Item` behind as
         // `<Range as Iterator>::Item`. Resolving that projection has to happen here, while
         // the arguments still carry the real closure type: once the type builder has
         // swapped a closure for its model the impl no longer applies, the projection can
         // never be resolved, and it degrades into a fresh abstract sort that the rest of
-        // the signature disagrees with.
-        //
-        // Arguments that still mention type parameters describe the generic template,
-        // where there is nothing to resolve and a monomorphized environment would not
-        // apply, so those keep the plain substitution.
-        let resolved = if generic_args.has_param() {
-            None
+        // the signature disagrees with. What reads the types of the body (the `&mut`s to
+        // reborrow, the moves, the destructors) would also see nothing in the projection where
+        // the type builder sees the type it stands for.
+        let typing_env = if generic_args.has_param() {
+            self.analysis_key().typing_env(self.tcx)
         } else {
-            self.tcx
-                .try_instantiate_and_normalize_erasing_regions(
-                    generic_args,
-                    mir_ty::TypingEnv::fully_monomorphized(),
-                    body.clone(),
-                )
-                .ok()
+            mir_ty::TypingEnv::fully_monomorphized()
         };
-        self.body = resolved.unwrap_or_else(|| body.instantiate(self.tcx, generic_args));
+        self.body = analyze::normalize(self.tcx, typing_env, body);
         self
     }
 
