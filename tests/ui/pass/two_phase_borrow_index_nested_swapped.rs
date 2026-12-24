@@ -16,7 +16,9 @@ impl Bump for i64 {
     }
 }
 
-#[thrust_macros::requires(i < (*s).len() && j < (*s).len() && j < (*(*s)[i]).len() && i < (*(*s)[j]).len())]
+#[thrust_macros::requires(
+    i < (*s).len() && j < (*s).len() && j < (*(*s)[i]).len() && i < (*(*s)[j]).len()
+)]
 fn bump_swapped(s: &mut [&mut [i64]], i: usize, j: usize) {
     let x = s[j][i];
     s[i][j].bump(x);
