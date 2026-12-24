@@ -2353,7 +2353,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     result,
                     Some((final_, sort)),
                     relation,
-                    self.drop_resolves_closure_state(receiver_ty),
+                    &self.unresolved_closure_state(receiver_ty),
                     &mut parts,
                 )
             }
@@ -2363,7 +2363,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     result,
                     None,
                     None,
-                    true,
+                    &[],
                     &mut parts,
                 );
                 match self.explicit_final_state_relation(receiver, receiver_ty) {
@@ -2397,18 +2397,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         Some(chc::Atom::new(pred.into(), vec![state]).into())
     }
 
-    /// Whether dropping the state of the closure a receiver of type `receiver_ty` calls resolves
-    /// it structurally, which `post!` of a state held as a value assumes of the final state: not
-    /// when the drop runs a destructor of the crate (README, destructors). A closure type
-    /// parameter has no destructor of its own; at an instance, `post!` is translated again at
-    /// the closure the parameter stands for.
-    fn drop_resolves_closure_state(&self, receiver_ty: mir_ty::Ty<'tcx>) -> bool {
+    /// The parts that dropping the state of the closure a receiver of type `receiver_ty` calls
+    /// leaves unresolved, which `post!` of a state held as a value does not assume resolved in the
+    /// final state. A closure type parameter has none; at an instance, `post!` is translated again
+    /// at the closure the parameter stands for.
+    fn unresolved_closure_state(&self, receiver_ty: mir_ty::Ty<'tcx>) -> Vec<rty::PartPath> {
         let closure_ty = self
             .receiver_closure_behind_refs(receiver_ty)
             .map_or(receiver_ty, |(closure_ty, _)| closure_ty);
-        let typing_env =
-            mir_ty::TypingEnv::post_analysis(self.tcx, self.type_builder.owner_fn_id());
-        !analyze::drop_runs_local_destructor(self.tcx, typing_env, closure_ty)
+        self.type_builder.unresolved_by_drop(closure_ty)
     }
 
     /// The relation `post!(Mut::new(from, to)(..))` at a concrete closure states between its

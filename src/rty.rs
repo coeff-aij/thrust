@@ -390,10 +390,9 @@ impl FunctionType {
     /// receiver `Mut::new(state, f)` when the closure is `FnMut` and its state is held as a value:
     /// such a call ends in some final state and drops it, as Creusot's `postcondition_once` of an
     /// `FnMut` closure is `exists s. postcondition_mut(self, args, s, res) && resolve(s)` (the
-    /// `fn_mut_once` law). The dropped state is resolved ([`Type::resolution`]), the payloads of
-    /// its enums through variables `parts` makes, bound with the final state, unless
-    /// `drop_resolves_state` is false: when the drop runs a destructor of the crate, whose effect
-    /// a specification does not see, the prophecies the state holds are left unresolved.
+    /// `fn_mut_once` law). The dropped state is resolved ([`Type::resolution`]) but for its parts
+    /// `unresolved`, the payloads of its enums through variables `parts` makes, bound with the
+    /// final state.
     /// `final_state_relation`, if any, holds of the final state too: Creusot's
     /// `postcondition_mut_hist_inv` at a concrete closure, the opaque resolution at a closure type
     /// parameter, whose state's type resolves nothing.
@@ -403,7 +402,7 @@ impl FunctionType {
         result: chc::Term<W>,
         final_state: Option<(chc::UserQuantifiedVarId, chc::Sort)>,
         final_state_relation: Option<chc::Formula<W>>,
-        drop_resolves_state: bool,
+        unresolved: &[PartPath],
         parts: &mut PartVars<'_>,
     ) -> chc::Formula<W>
     where
@@ -417,9 +416,6 @@ impl FunctionType {
             Some(relation) => post.and(relation),
             None => post,
         };
-        if !drop_resolves_state {
-            return chc::Formula::exists(vec![(final_, sort)], post);
-        }
         let state_ty = &self.params[FunctionParamIdx::from_usize(0)]
             .ty
             .as_pointer()
@@ -430,7 +426,7 @@ impl FunctionType {
         let mut vars = vec![(final_, sort)];
         // A value of a type parameter among the state's captures is not resolved here; the
         // resolution of the state itself at a type parameter is `final_state_relation`.
-        let dropped = state_ty.resolution(state, parts.defs, &|_| None, &mut |sort| {
+        let dropped = state_ty.resolution(state, unresolved, parts.defs, &|_| None, &mut |sort| {
             parts.fresh_term(sort, &mut vars)
         });
         let post = dropped
@@ -2400,6 +2396,19 @@ fn has_facts_within(
     }
 }
 
+/// A part of a value: the position to take at each tuple and enum on the way to it, among the
+/// elements of the tuple or the fields of all variants of the enum in order; a box is no step.
+pub type PartPath = Vec<usize>;
+
+/// The rest of each of `paths` that goes through the position `idx`.
+fn paths_within(paths: &[PartPath], idx: usize) -> Vec<PartPath> {
+    paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(&[idx]))
+        .map(<[usize]>::to_vec)
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type<T> {
     /// An integer, with the width in bits of the signed Rust type it comes from; the model type
@@ -2726,7 +2735,8 @@ impl<T> Type<T> {
 
     /// The resolution of the mutable references a value `term` of this type holds, directly or in
     /// boxes, tuples and the payloads of enums: each one's final value is its current one, as
-    /// dropping the value makes it. Those behind a shared reference are left unresolved.
+    /// dropping the value makes it. Those behind a shared reference and in the parts `unresolved`
+    /// are left unresolved.
     ///
     /// An enum is resolved as Creusot resolves one, by resolving the fields of its variant:
     /// `fresh` gives a variable of each field of each variant, which the caller binds
@@ -2740,6 +2750,7 @@ impl<T> Type<T> {
     pub fn resolution<V>(
         &self,
         term: chc::Term<V>,
+        unresolved: &[PartPath],
         defs: &dyn EnumDefProvider,
         params: &dyn Fn(&ParamType) -> Option<chc::Pred>,
         fresh: &mut impl FnMut(chc::Sort) -> chc::Term<V>,
@@ -2748,6 +2759,9 @@ impl<T> Type<T> {
         T: chc::Var,
         V: Clone,
     {
+        if unresolved.iter().any(|path| path.is_empty()) {
+            return chc::Body::default();
+        }
         if let Type::Param(param) = self {
             return match params(param) {
                 Some(pred) => chc::Atom::new(pred, vec![term]).into(),
@@ -2759,15 +2773,18 @@ impl<T> Type<T> {
         }
         if self.is_own() {
             let inner = &self.as_pointer().unwrap().elem.ty;
-            return inner.resolution(term.box_current(), defs, params, fresh);
+            return inner.resolution(term.box_current(), unresolved, defs, params, fresh);
         }
         if let Some(tuple) = self.as_tuple() {
             let mut body = chc::Body::default();
             for (i, elem) in tuple.elems.iter().enumerate() {
-                body.push_conj(
-                    elem.ty
-                        .resolution(term.clone().tuple_proj(i), defs, params, fresh),
-                );
+                body.push_conj(elem.ty.resolution(
+                    term.clone().tuple_proj(i),
+                    &paths_within(unresolved, i),
+                    defs,
+                    params,
+                    fresh,
+                ));
             }
             return body;
         }
@@ -2776,7 +2793,7 @@ impl<T> Type<T> {
         };
         let mut body = chc::Body::default();
         let mut pred_args = vec![];
-        for field_ty in defs.enum_def(&ety.symbol).field_tys() {
+        for (i, field_ty) in defs.enum_def(&ety.symbol).field_tys().enumerate() {
             let mut field_rty = field_ty.clone().vacuous();
             field_rty.instantiate_ty_params(ety.args.clone());
             let field_type = field_rty.ty;
@@ -2792,7 +2809,8 @@ impl<T> Type<T> {
                 }
             }
 
-            body.push_conj(field_type.resolution(field_term, defs, params, fresh));
+            let unresolved = paths_within(unresolved, i);
+            body.push_conj(field_type.resolution(field_term, &unresolved, defs, params, fresh));
         }
         pred_args.push(term);
         let matcher_pred = chc::MatcherPred::new(ety.symbol.clone(), ety.arg_sorts());

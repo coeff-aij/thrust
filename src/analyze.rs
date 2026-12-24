@@ -355,9 +355,12 @@ pub fn may_hold_mut_ref<'tcx>(
 }
 
 /// What [`reaches`] does at a type.
-enum Reach {
+pub enum Reach<'tcx> {
     Found,
+    /// Looks at the types it holds.
     Parts,
+    /// Looks at the types it holds and at this one, its model.
+    PartsAndModel(mir_ty::Ty<'tcx>),
     Stop,
 }
 
@@ -373,12 +376,14 @@ const MAX_REACHED_TYS: usize = 1024;
 const MAX_GROWING_FN_MUT_INSTANCES: usize = 3;
 
 /// Whether `visit` finds a type among `ty` and the types it holds ([`held_tys`]), looking into the
-/// parts of a type where it says so.
-fn reaches<'tcx>(
+/// parts of a type where it says so. An associated type that rustc cannot normalize may stand for
+/// any type, so the answer is yes there too. One that is known only to be the associated type of a
+/// type parameter holds nothing here, as the parameter itself: the logic has both as opaque sorts.
+pub fn reaches<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     ty: mir_ty::Ty<'tcx>,
-    mut visit: impl FnMut(mir_ty::Ty<'tcx>) -> Reach,
+    mut visit: impl FnMut(mir_ty::Ty<'tcx>) -> Reach<'tcx>,
 ) -> bool {
     let mut visited = HashSet::new();
     let mut pending = vec![ty];
@@ -386,16 +391,29 @@ fn reaches<'tcx>(
         if !visited.insert(ty) {
             continue;
         }
-        if visited.len() > MAX_REACHED_TYS {
+        if visited.len() > MAX_REACHED_TYS || !is_normalizable(tcx, typing_env, ty) {
             return true;
         }
         match visit(ty) {
             Reach::Found => return true,
             Reach::Parts => pending.extend(held_tys(tcx, typing_env, ty)),
+            Reach::PartsAndModel(model) => {
+                pending.extend(held_tys(tcx, typing_env, ty));
+                pending.push(model);
+            }
             Reach::Stop => {}
         }
     }
     false
+}
+
+fn is_normalizable<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+) -> bool {
+    !matches!(ty.kind(), mir_ty::TyKind::Alias(..))
+        || tcx.try_normalize_erasing_regions(typing_env, ty).is_ok()
 }
 
 /// The types of the values a value of `ty` holds or refers to: the fields of every variant of an
@@ -408,17 +426,29 @@ pub fn held_tys<'tcx>(
     ty: mir_ty::Ty<'tcx>,
 ) -> Vec<mir_ty::Ty<'tcx>> {
     match ty.kind() {
-        mir_ty::TyKind::Adt(adt, args) => adt
-            .all_fields()
-            .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
-            .chain(args.types())
-            .collect(),
+        mir_ty::TyKind::Adt(adt, args) => {
+            let mut tys = adt_field_tys(tcx, typing_env, *adt, args);
+            tys.extend(args.types());
+            tys
+        }
         mir_ty::TyKind::Tuple(tys) => tys.to_vec(),
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
         _ => Vec::new(),
     }
+}
+
+/// The types of the fields of every variant of `adt` at `args`, normalized.
+pub fn adt_field_tys<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    adt: mir_ty::AdtDef<'tcx>,
+    args: mir_ty::GenericArgsRef<'tcx>,
+) -> Vec<mir_ty::Ty<'tcx>> {
+    adt.all_fields()
+        .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
+        .collect()
 }
 
 /// The types of the fields of a tuple or a struct, normalized.
@@ -429,22 +459,45 @@ pub fn field_tys<'tcx>(
 ) -> Option<Vec<mir_ty::Ty<'tcx>>> {
     match ty.kind() {
         mir_ty::TyKind::Tuple(tys) => Some(tys.to_vec()),
-        mir_ty::TyKind::Adt(adt, args) if adt.is_struct() => Some(
-            adt.all_fields()
-                .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
-                .collect(),
-        ),
+        mir_ty::TyKind::Adt(adt, args) if adt.is_struct() => {
+            Some(adt_field_tys(tcx, typing_env, *adt, args))
+        }
         _ => None,
     }
 }
 
-fn normalize<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    typing_env: mir_ty::TypingEnv<'tcx>,
-    ty: mir_ty::Ty<'tcx>,
-) -> mir_ty::Ty<'tcx> {
-    tcx.try_normalize_erasing_regions(typing_env, ty)
-        .unwrap_or(ty)
+/// `value` with its regions erased and its types normalized, as
+/// `TyCtxt::try_normalize_erasing_regions` does, except that a type rustc cannot normalize in
+/// `typing_env` is left as it is instead of making the whole of `value` fail.
+pub fn normalize<'tcx, T>(tcx: TyCtxt<'tcx>, typing_env: mir_ty::TypingEnv<'tcx>, value: T) -> T
+where
+    T: mir_ty::TypeFoldable<TyCtxt<'tcx>>,
+{
+    use mir_ty::TypeSuperFoldable as _;
+
+    struct Normalize<'tcx> {
+        tcx: TyCtxt<'tcx>,
+        typing_env: mir_ty::TypingEnv<'tcx>,
+    }
+    impl<'tcx> mir_ty::TypeFolder<TyCtxt<'tcx>> for Normalize<'tcx> {
+        fn cx(&self) -> TyCtxt<'tcx> {
+            self.tcx
+        }
+
+        fn fold_ty(&mut self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+            self.tcx
+                .try_normalize_erasing_regions(self.typing_env, ty)
+                .unwrap_or_else(|_| ty.super_fold_with(self))
+        }
+
+        fn fold_const(&mut self, ct: mir_ty::Const<'tcx>) -> mir_ty::Const<'tcx> {
+            self.tcx
+                .try_normalize_erasing_regions(self.typing_env, ct)
+                .unwrap_or_else(|_| ct.super_fold_with(self))
+        }
+    }
+    tcx.erase_regions(value)
+        .fold_with(&mut Normalize { tcx, typing_env })
 }
 
 #[derive(Debug, Clone)]
@@ -639,17 +692,19 @@ impl<'tcx> AnalysisKey<'tcx> {
     }
 
     /// The typing environment for resolving associated types, layouts and instances in the
-    /// analyzed body. When the body is instantiated at a caller's generic arguments that still
-    /// mention the caller's type parameters, only the caller's (`owner_fn_id`'s) where-clauses
-    /// can resolve a projection over them, so its environment is used; otherwise the body's own.
+    /// analyzed body. The type parameters that the arguments mention are the owner's: a caller's
+    /// where the body is analyzed at a call's arguments, the def's own where it is analyzed over
+    /// them. So only the owner's where-clauses can resolve a projection over them. That the
+    /// arguments are equal to the def's identity arguments does not tell the two apart, as a
+    /// caller's parameter may have the name and the index of the def's.
     pub fn typing_env(&self, tcx: TyCtxt<'tcx>) -> mir_ty::TypingEnv<'tcx> {
         use mir_ty::TypeVisitableExt as _;
-        let identity = mir_ty::GenericArgs::identity_for_item(tcx, self.local_def_id);
-        if self.generic_args.has_param() && self.generic_args != identity {
-            mir_ty::TypingEnv::post_analysis(tcx, self.owner_fn_id)
+        let params_of = if self.generic_args.has_param() {
+            self.owner_fn_id
         } else {
-            mir_ty::TypingEnv::post_analysis(tcx, self.local_def_id)
-        }
+            self.local_def_id.to_def_id()
+        };
+        mir_ty::TypingEnv::post_analysis(tcx, params_of)
     }
 }
 

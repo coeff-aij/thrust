@@ -3783,12 +3783,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// A ghost is a snapshot and is never resolved, as in Creusot: a `&mut` it holds is a second
-    /// name of a borrow that the program still uses, whose final value the ghost's death says
-    /// nothing about.
-    ///
     /// The parts `moved_out` of the local went with their moves, as a move consumes ownership in
-    /// RustHornBelt and Creusot resolves per move path: only what is left is resolved.
+    /// RustHornBelt and Creusot resolves per move path: only what is left is resolved, but for the
+    /// ghosts in it ([`TypeBuilder::ghost_parts`]).
     /// A local without a value, live only for a drop that its drop flag skips, resolves nothing.
     ///
     /// A proof resolves only a `&mut` that its body borrows, whose final value is the body's to
@@ -3797,14 +3794,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if self.in_proof && !self.is_borrowed_in_body(local) {
             return;
         }
-        let ghost_model = self.ctx.def_ids().ghost_model();
-        let is_ghost = ghost_model.is_some()
-            && self.local_decls[local].ty.ty_adt_def().map(|adt| adt.did()) == ghost_model;
-        if is_ghost || !self.env.contains_local(local) {
+        if !self.env.contains_local(local) {
             return;
         }
         if moved_out.is_empty() {
-            self.env.drop_local(local);
+            let ghosts = self.type_builder.ghost_parts(self.local_decls[local].ty);
+            self.env.drop_local(local, &ghosts);
             return;
         }
         self.drop_remaining(local.into(), &moved_out);
@@ -3852,12 +3847,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if moved_out.iter().any(|part| part.is_empty()) {
             return;
         }
+        let ty = place.ty(&self.local_decls, self.tcx).ty;
         if moved_out.is_empty() {
+            let ghosts = self.type_builder.ghost_parts(ty);
             let place = self.elaborate_place(&place);
-            self.env.drop_place(place);
+            self.env.drop_place(place, &ghosts);
             return;
         }
-        let Some(field_tys) = self.tuple_fields(&place) else {
+        let Some(field_tys) = self.type_builder.tuple_fields(ty) else {
             return;
         };
         for (idx, field_ty) in field_tys.into_iter().enumerate() {
@@ -3870,19 +3867,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let field = self.tcx.mk_place_field(place, idx, field_ty);
             self.drop_remaining(field, &rest);
         }
-    }
-
-    /// The types of the fields of `place`, when the logic has its value as a tuple of them.
-    fn tuple_fields(&self, place: &mir::Place<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
-        let ty = place.ty(&self.local_decls, self.tcx).ty;
-        let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty)?;
-        let is_tuple = self
-            .type_builder
-            .build(ty)
-            .ty
-            .as_tuple()
-            .is_some_and(|tuple| tuple.elems.len() == field_tys.len());
-        (is_tuple && self.type_builder.transparent_field(ty).is_none()).then_some(field_tys)
     }
 
     /// Types the calls of the crate's destructors that dropping `place` runs, as its drop glue
@@ -3920,7 +3904,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.call_destructors_through(field_glue, field_ty);
             }
         }
-        self.env.drop_local(glue);
+        self.env.drop_local(glue, &[]);
     }
 
     /// The fields that the drop glue of `ty` drops after its destructor.
