@@ -797,8 +797,17 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// The type the logic gives a value has the content of a ghost in its place, so the ghosts are
     /// found in the Rust type. A value that the logic does not have as Rust does (a written
     /// `Model`, a std type's model) is left unresolved as a whole, unless the ghosts it may hold
-    /// have nothing to resolve.
+    /// have nothing to resolve. So is an enum where `resolution` stops ([`rty::stops_at_enum`]).
     pub fn ghost_parts(&self, ty: mir_ty::Ty<'tcx>) -> Vec<rty::PartPath> {
+        self.ghost_parts_within(ty, &mut Vec::new())
+    }
+
+    /// [`Self::ghost_parts`] of a value inside the payloads of the enums `enclosing`.
+    fn ghost_parts_within(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        enclosing: &mut Vec<mir_ty::Ty<'tcx>>,
+    ) -> Vec<rty::PartPath> {
         if self.ghost_content(ty).is_some() {
             return vec![rty::PartPath::new()];
         }
@@ -806,26 +815,27 @@ impl<'tcx> TypeBuilder<'tcx> {
             return Vec::new();
         }
         if let Some(content) = ty.boxed_ty() {
-            return self.ghost_parts(content);
+            return self.ghost_parts_within(content, enclosing);
+        }
+        let is_enum = ty.is_enum();
+        if is_enum && rty::stops_at_enum(enclosing, &ty) {
+            return vec![rty::PartPath::new()];
         }
         let Some(part_tys) = self.resolved_part_tys(ty) else {
             return vec![rty::PartPath::new()];
         };
-        // `resolution` does not go from an enum into the enum itself.
-        let adt = ty.ty_adt_def();
-        let is_enum_itself = |part_ty: mir_ty::Ty<'tcx>| {
-            let content_adt = part_ty.boxed_ty().and_then(|content| content.ty_adt_def());
-            content_adt.is_some() && content_adt == adt
-        };
-        part_tys
-            .into_iter()
-            .enumerate()
-            .filter(|(_, part_ty)| !is_enum_itself(*part_ty))
-            .flat_map(|(idx, part_ty)| {
-                let within = self.ghost_parts(part_ty).into_iter();
-                within.map(move |path| [vec![idx], path].concat())
-            })
-            .collect()
+        if is_enum {
+            enclosing.push(ty);
+        }
+        let mut ghosts = Vec::new();
+        for (idx, part_ty) in part_tys.into_iter().enumerate() {
+            let within = self.ghost_parts_within(part_ty, enclosing).into_iter();
+            ghosts.extend(within.map(|path| [vec![idx], path].concat()));
+        }
+        if is_enum {
+            enclosing.pop();
+        }
+        ghosts
     }
 
     /// The type a ghost of type `ty` is a snapshot of; `None` where `ty` is no ghost.
