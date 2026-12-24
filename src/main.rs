@@ -168,14 +168,25 @@ impl Callbacks for CompilerCalls {
         if tcx.dcx().has_errors().is_some() {
             return Compilation::Stop;
         }
+        if compile_only() {
+            tcx.dcx()
+                .warn("nothing is verified: `THRUST_COMPILE_ONLY=1` only compiles the program");
+            return Compilation::Continue;
+        }
         thrust::verify_crate(tcx);
-        // `cargo check` of a crate that verifies writes its metadata; no code is generated with
-        // the MIR passes turned off above.
+        // `cargo check` of a crate that verifies writes its metadata; a program is written only
+        // where `THRUST_COMPILE_ONLY` asks for one.
         if tcx.dcx().has_errors().is_some() || !only_metadata(&tcx.sess.opts) {
             return Compilation::Stop;
         }
         Compilation::Continue
     }
+}
+
+/// Whether `THRUST_COMPILE_ONLY` is set to `1`: an annotated program is then compiled, not verified,
+/// so that it can be run.
+fn compile_only() -> bool {
+    matches!(std::env::var("THRUST_COMPILE_ONLY").as_deref(), Ok("1"))
 }
 
 /// Whether the compilation emits only metadata and dep-info.

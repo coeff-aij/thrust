@@ -1135,16 +1135,12 @@ mod thrust_models {
     #[thrust::def::invariant_marker]
     #[thrust::def::model_operation]
     #[inline(never)]
-    pub fn __invariant_marker<F>(_f: F) {
-        unimplemented!()
-    }
+    pub fn __invariant_marker<F>(_f: F) {}
 
     #[thrust::def::partial_invariant_marker]
     #[thrust::def::model_operation]
     #[inline(never)]
-    pub fn __partial_invariant_marker<F>(_f: F) {
-        unimplemented!()
-    }
+    pub fn __partial_invariant_marker<F>(_f: F) {}
 
     #[doc(hidden)]
     #[thrust::def::assert_marker]
