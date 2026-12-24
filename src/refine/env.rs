@@ -529,20 +529,27 @@ impl PlaceType {
     }
 
     /// The subslice that a slice pattern takes out of this sequence from `from` to `to`, `to`
-    /// counted from the end when `from_end`. The pattern's length test guards the access.
+    /// counted from the end when `from_end`. The pattern's length test guards the access. Out of an
+    /// array it is an array too, of the length that is left.
     pub fn seq_subslice(self, from: u64, to: u64, from_end: bool) -> PlaceType {
         let mut builder = PlaceTypeBuilder::default();
         let (seq_ty, seq) = builder.subsume(self);
+        let rty::Type::Seq { elem, fixed_len } = seq_ty else {
+            panic!("slice pattern on a value that is not a sequence: {seq_ty:?}")
+        };
         let start = chc::Term::int(from);
-        let length = if from_end {
-            seq.clone()
+        let (length, fixed_len) = if from_end {
+            let length = seq
+                .clone()
                 .seq_len()
                 .sub(start.clone())
-                .sub(chc::Term::int(to))
+                .sub(chc::Term::int(to));
+            (length, fixed_len.map(|len| len - from - to))
         } else {
-            chc::Term::int(to - from)
+            (chc::Term::int(to - from), Some(to - from))
         };
-        builder.build(seq_ty, seq.seq_extract(start, length))
+        let ty = rty::Type::Seq { elem, fixed_len };
+        builder.build(ty, seq.seq_extract(start, length))
     }
 
     pub fn downcast<T>(
