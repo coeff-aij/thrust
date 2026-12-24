@@ -4,7 +4,7 @@
 
 // A trait method whose `&mut self` is `#[thrust::open_inv]` does not ensure `C`'s invariant of
 // the final value, which later calls through the trait object would assume, so packing `C` is
-// rejected.
+// rejected. Without the attribute it is accepted: `pass/dyn_trait_invariant.rs`.
 use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {

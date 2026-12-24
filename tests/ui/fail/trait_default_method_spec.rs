@@ -4,7 +4,9 @@
 
 // A default method's postcondition is checked once against the abstract predicate, so it
 // has to hold for every implementor: `produces` is non-empty in the only impl here, but
-// nothing in the trait says so, and the empty default body cannot establish it.
+// nothing in the trait says so, and the empty default body cannot establish it. As a required
+// method, whose postcondition each impl proves, `nonempty` is accepted:
+// `pass/trait_assoc_type_spec.rs`.
 use thrust_macros::{ensures, predicate};
 use thrust_models::{exists, Model};
 trait Source {

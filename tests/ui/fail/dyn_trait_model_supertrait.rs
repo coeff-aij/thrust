@@ -3,7 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A `Model` supertrait fixes the receiver's model to `C` in the trait's contracts, while a trait
-// object's model is opaque, so a trait object of such a trait is rejected.
+// object's model is opaque, so a trait object of such a trait is rejected. Without the supertrait
+// it is accepted: `pass/dyn_trait_self_contract.rs`.
 use thrust_macros::ensures;
 use thrust_models::Model;
 #[derive(PartialEq)]
