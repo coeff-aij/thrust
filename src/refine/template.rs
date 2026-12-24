@@ -752,12 +752,17 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// them.
     pub fn tuple_fields(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
         let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty)?;
-        let is_tuple = self
-            .build(ty)
-            .ty
-            .as_tuple()
-            .is_some_and(|tuple| tuple.elems.len() == field_tys.len());
-        (is_tuple && self.transparent_field(ty).is_none()).then_some(field_tys)
+        self.is_tuple_of(ty, &field_tys).then_some(field_tys)
+    }
+
+    /// Whether the logic has a value of `ty` as the tuple of the values of `part_tys`.
+    fn is_tuple_of(&self, ty: mir_ty::Ty<'tcx>, part_tys: &[mir_ty::Ty<'tcx>]) -> bool {
+        // elaboration: all fields are boxed
+        let elem_sorts = part_tys
+            .iter()
+            .map(|part_ty| chc::Sort::box_(self.build(*part_ty).to_sort()))
+            .collect();
+        self.build(ty).to_sort() == chc::Sort::tuple(elem_sorts)
     }
 
     /// The parts of a value of `ty` that are ghosts, as [`rty::Type::resolution`] takes the parts
@@ -780,23 +785,26 @@ impl<'tcx> TypeBuilder<'tcx> {
             return self.ghost_parts(content);
         }
         let adt = ty.ty_adt_def();
-        let is_ghost = adt.is_some_and(|adt| adt.did() == ghost);
-        let Some(part_tys) = (!is_ghost).then(|| self.resolved_part_tys(ty)).flatten() else {
+        if adt.is_some_and(|adt| adt.did() == ghost) {
+            return vec![rty::PartPath::new()];
+        }
+        let Some(part_tys) = self.resolved_part_tys(ty) else {
             return vec![rty::PartPath::new()];
         };
-        let mut ghosts = Vec::new();
-        for (idx, part_ty) in part_tys.into_iter().enumerate() {
-            let is_enum_itself =
-                adt.is_some() && part_ty.boxed_ty().map(|ty| ty.ty_adt_def()) == Some(adt);
-            if is_enum_itself {
-                continue;
-            }
-            ghosts.extend(self.ghost_parts(part_ty).into_iter().map(|mut path| {
-                path.insert(0, idx);
-                path
-            }));
-        }
-        ghosts
+        // `resolution` does not go from an enum into the enum itself.
+        let is_enum_itself = |part_ty: mir_ty::Ty<'tcx>| {
+            let content_adt = part_ty.boxed_ty().and_then(|content| content.ty_adt_def());
+            content_adt.is_some() && content_adt == adt
+        };
+        part_tys
+            .into_iter()
+            .enumerate()
+            .filter(|(_, part_ty)| !is_enum_itself(*part_ty))
+            .flat_map(|(idx, part_ty)| {
+                let within = self.ghost_parts(part_ty).into_iter();
+                within.map(move |path| [vec![idx], path].concat())
+            })
+            .collect()
     }
 
     /// The parts of a value of `ty` that a specification does not take as resolved when the value
@@ -813,15 +821,15 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// [`rty::Type::resolution`]; `None` where the logic does not have the value as Rust does.
     fn resolved_part_tys(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
         match ty.kind() {
-            mir_ty::TyKind::Closure(_, args) => Some(args.as_closure().upvar_tys().to_vec()),
+            mir_ty::TyKind::Closure(_, args) => {
+                let captures = args.as_closure().upvar_tys();
+                self.is_tuple_of(ty, captures).then(|| captures.to_vec())
+            }
             mir_ty::TyKind::Adt(adt, args) if adt.is_enum() => {
                 let symbol = refine::datatype_symbol(self.tcx, adt.did());
-                let is_datatype = self
-                    .build(ty)
-                    .ty
-                    .as_enum()
-                    .is_some_and(|enum_ty| *enum_ty.symbol() == symbol);
-                is_datatype.then(|| analyze::adt_field_tys(self.tcx, self.typing_env, *adt, args))
+                let arg_sorts = args.types().map(|arg| self.build(arg).to_sort()).collect();
+                (self.build(ty).to_sort() == chc::Sort::datatype(symbol, arg_sorts))
+                    .then(|| analyze::adt_field_tys(self.tcx, self.typing_env, *adt, args))
             }
             _ => self.tuple_fields(ty),
         }

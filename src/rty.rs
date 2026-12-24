@@ -2399,7 +2399,7 @@ fn has_facts_within(
 pub type PartPath = Vec<usize>;
 
 /// The rest of each of `paths` that goes through the position `idx`.
-pub fn paths_within(paths: &[PartPath], idx: usize) -> Vec<PartPath> {
+fn paths_within(paths: &[PartPath], idx: usize) -> Vec<PartPath> {
     paths
         .iter()
         .filter_map(|path| path.strip_prefix(&[idx]))
