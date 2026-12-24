@@ -3172,6 +3172,7 @@ impl<'tcx> Analyzer<'tcx> {
         };
         self.verification_error(&self.system.borrow(), &err, at)
             .emit();
+        self.note_option_saying_more(&err, config.is_some(), false);
     }
 
     /// Makes each `#[thrust::opaque]` predicate or logic function opaque in the system
@@ -3529,14 +3530,33 @@ impl<'tcx> Analyzer<'tcx> {
         diag
     }
 
+    /// Names the option that says more of the failure `err`: which obligation is refuted, unless
+    /// the report shows it (`reported`), or which is not decided, unless each goal is a part
+    /// (`by_goal`).
+    fn note_option_saying_more(&self, err: &chc::CheckSatError, reported: bool, by_goal: bool) {
+        match err {
+            chc::CheckSatError::Unsat if !reported => self.tcx.dcx().note(
+                "thrust: set `THRUST_REPORT=1` to see which obligation fails, where, and the values it \
+                 fails at",
+            ),
+            chc::CheckSatError::Timeout(_) | chc::CheckSatError::Unknown { .. } if !by_goal => {
+                self.tcx.dcx().note(
+                    "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on \
+                     its own and see which is not decided",
+                )
+            }
+            _ => {}
+        }
+    }
+
     /// Solves each part of the system that shares no unknown with the rest on its own
     /// (`THRUST_SPLIT`), reports the failing ones with the code their clauses come from and, with
     /// `report`, reports the parts as without `THRUST_SPLIT`.
     fn solve_parts(&self, jobs: usize, report: Option<&crate::report::Config>) {
         let system = self.system.borrow();
         let (clauses, kind) = self.parts_to_solve(&system);
-        let goals: Vec<Vec<String>> = match kind {
-            crate::report::Parts::Classes => vec![Vec::new(); clauses.len()],
+        let goals: Vec<Vec<crate::report::GoalLocation>> = match kind {
+            crate::report::Parts::Classes => clauses.iter().map(|_| Vec::new()).collect(),
             crate::report::Parts::GoalCones | crate::report::Parts::GoalsApart => {
                 let all = system
                     .goal_clauses()
@@ -3547,7 +3567,11 @@ impl<'tcx> Analyzer<'tcx> {
                 clauses.iter().map(locate).collect()
             }
         };
-        let parts = system.solve_parts(jobs, clauses, &goals, &self.pass_options);
+        let shown: Vec<Vec<String>> = goals
+            .iter()
+            .map(|goals| goals.iter().map(|goal| goal.shown.clone()).collect())
+            .collect();
+        let parts = system.solve_parts(jobs, clauses, &shown, &self.pass_options);
         let summaries: Vec<crate::report::Part> = parts
             .iter()
             .zip(goals)
@@ -3558,24 +3582,27 @@ impl<'tcx> Analyzer<'tcx> {
             Some(config) => self.report_parts(config, jobs, &system, &parts, &summaries),
             None => vec![crate::report::Refuted::No; parts.len()],
         };
+        let mut failed = None;
         for ((part, summary), refuted) in parts.iter().zip(&summaries).zip(refuted) {
             let Err(err) = &part.result else {
                 continue;
             };
+            failed.get_or_insert(err);
             let refuted = match refuted {
                 crate::report::Refuted::AsError => continue,
                 crate::report::Refuted::At(span) => Some(span),
                 crate::report::Refuted::No => None,
             };
-            // Without a refutation, the error is at the code of the part: its first function,
-            // the others labelled.
+            // Without a refutation, the error is at the one goal of the part, or at the code of
+            // the part: its first function, the others labelled.
+            let goal = refuted.or_else(|| summary.only_goal());
             let code = summary.functions.first().map(|f| f.head);
             let mut diag = self.verification_error(
                 &system.part(&part.clauses, &self.pass_options),
                 err,
-                refuted.or(code),
+                goal.or(code),
             );
-            if refuted.is_none() {
+            if goal.is_none() {
                 for f in summary.functions.iter().skip(1) {
                     diag.span_label(f.head, format!("`{}` is in this part too", f.r#fn));
                 }
@@ -3584,6 +3611,10 @@ impl<'tcx> Analyzer<'tcx> {
                 .emit();
         }
         crate::report::emit_part_notes(self.tcx, &summaries, kind);
+        if let Some(err) = failed {
+            let by_goal = kind == crate::report::Parts::GoalCones;
+            self.note_option_saying_more(err, report.is_some(), by_goal);
+        }
     }
 
     /// The parts of `system` to solve on their own ([`chc::passes::split`]), each goal of a

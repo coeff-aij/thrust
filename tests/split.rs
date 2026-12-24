@@ -385,6 +385,25 @@ fn a_split_failure_names_its_part() {
     assert!(at.ends_with("two_parts.rs:9:1"), "{stderr}");
 }
 
+/// Without the report, a failing part that checks one goal has its error at the goal, and the
+/// option that shows more is named once, after the errors.
+#[test]
+fn a_part_of_one_goal_fails_at_the_goal() {
+    let output = run_with("goal_cones.rs", Some("2"), &[("THRUST_SPLIT_GOALS", "1")]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let error = stderr
+        .split("error: verification error: Unsat\n")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .unwrap_or_default();
+    assert!(error.ends_with("goal_cones.rs:9:5"), "{stderr}");
+    assert_eq!(
+        stderr.matches("thrust: set `THRUST_REPORT=1`").count(),
+        1,
+        "{stderr}"
+    );
+}
+
 /// What needs no answer of the solver, the templates and the constraints, is shown of every part
 /// as without `THRUST_SPLIT`.
 #[test]
@@ -486,6 +505,9 @@ fn a_part_without_an_answer_gives_the_solver_s_limit() {
         ),
         "{stdout}"
     );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let option = "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1`";
+    assert_eq!(stderr.matches(option).count(), 1, "{stderr}");
 }
 
 /// With the JSON report, a split run's error of a refuted part is a plain error at the refuted
