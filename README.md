@@ -406,6 +406,10 @@ The suggestions of the first two lints are machine-applicable in the JSON diagno
 
 The ui tests and the case study are kept formatted and clean of three of the lints. CI's `spec-style` job runs `thrust-spec-fmt --check` over `tests/rustc_coroutine/` and `tests/ui/` (except `tests/ui/fail/closure_attribute_misuse.rs`, a test of a syntax error, which does not parse), and `tests/ui.rs` passes `-D thrust::negated_implication`, `-D thrust::noncanonical_bounds` and `-D thrust::repeated_formula` to every ui test; a test's own level, such as those of the `spec_style_*` tests, takes precedence. A formula repeated in the case study, which a predicate would change in the emitted clauses, is allowed with a reason in its module. `thrust::qualified_path` is not denied: 44 of the 768 tests that run without CoAR still write module-qualified paths (`thrust_macros::requires`, `thrust_macros::proof_assert`, ...), which they would have to import first. The `#[thrust_macros::context]` the driver inserts is marked (`INJECTED_MARK` in [src/context_inject.rs](src/context_inject.rs)) and the lint skips it.
 
+### Using the report in VS Code
+
+[`editors/vscode`](editors/vscode) is a VS Code extension that runs Thrust on the open file or cargo workspace and shows the JSON report (`THRUST_REPORT_FORMAT=json`) in the editor: a refuted obligation as an error at its clause's span, each function as passed or failed in the Testing view, the inferred contracts and loop invariants as inlay hints, and the verdict in the status bar. Build it with `npm install && npm run compile && npm run package` in that directory and install the `.vsix`; its README gives the settings.
+
 ## Configuration
 
 Several environment variables are used by Thrust to configure its behavior:
