@@ -1,0 +1,182 @@
+//@error-in-other-file: Unsat
+//@compile-flags: -C debug-assertions=off -A unused-variables
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+use thrust_macros::{context, ensures, law, predicate, requires};
+use thrust_models::implies;
+use thrust_models::FnParam;
+use thrust_models::{exists, forall};
+use thrust_models::model::{Closure, Mut};
+use thrust_models::model::{Int, Seq};
+use thrust_models::Model;
+
+// `fail/creusot/generic/std/find.rs` without `check`'s `hist_inv` clause: `check`'s relation
+// through the predicate it owns is left to inference. The postcondition claims the predicate
+// refused the item found.
+
+// Creusot's `common.rs`, the iterator specification every case shares: the trait predicates
+// `produces(self, visited, o)`, `completed` and `invariant` (`true` unless the impl says otherwise),
+// the laws `produces_refl` and `produces_trans` in Creusot's concatenation form, which every impl
+// inherits and Thrust checks at each impl (Creusot restates them per impl with empty bodies), and
+// `next` with Creusot's contract.
+trait Iterator
+where
+    Self: Model,
+    Self::Item: Model,
+{
+    type Item;
+
+    #[predicate]
+    fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool;
+
+    #[predicate]
+    fn completed(&mut self) -> bool;
+
+    #[law]
+    #[requires(Self::invariant(*a))]
+    #[ensures(Self::produces(*a, Seq::empty(), *a))]
+    fn produces_refl(a: &Self) {}
+
+    #[law]
+    #[requires(Self::produces(*a, ab, *b))]
+    #[requires(Self::produces(*b, bc, *c))]
+    #[ensures(Self::produces(*a, ab.concat(bc), *c))]
+    fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {}
+
+    #[predicate]
+    fn invariant(self) -> bool {
+        true
+    }
+
+    #[requires(Self::invariant(*self))]
+    #[ensures(Self::invariant(!self))]
+    #[ensures(result == None ==> Self::completed(self))]
+    #[ensures(forall(|i| result == Some(i) ==> Self::produces(*self, Seq::singleton(i), !self)))]
+    fn next(&mut self) -> Option<Self::Item>;
+}
+
+#[derive(PartialEq)]
+struct Range {
+    start: isize,
+    end: isize,
+}
+
+impl Model for Range {
+    type Ty = Range;
+}
+
+impl Iterator for Range {
+    type Item = isize;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.start < self.end {
+            let item = self.start;
+            self.start += 1;
+            Some(item)
+        } else {
+            None
+        }
+    }
+
+
+
+    #[predicate]
+    fn completed(&mut self) -> bool {
+        *self == !self && (*self).start >= (*self).end
+    }
+
+    #[predicate]
+    fn produces(self, visited: Seq<<Self::Item as Model>::Ty>, o: Self) -> bool {
+        self.end == o.end
+        && self.start <= o.start
+        && implies(visited.len() > 0, o.start <= o.end)
+        && visited.len() == o.start - self.start
+        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+    }
+}
+
+#[derive(PartialEq)]
+enum ControlFlow<B> {
+    Continue(()),
+    Break(B),
+}
+
+impl<B: Model> Model for ControlFlow<B> {
+    type Ty = ControlFlow<<B as Model>::Ty>;
+}
+
+impl<B> ControlFlow<B> {
+    fn break_value(self) -> Option<B> {
+        match self {
+            ControlFlow::Continue(..) => None,
+            ControlFlow::Break(x) => Some(x),
+        }
+    }
+}
+
+// std's default `try_fold` with the `Try` type fixed to `ControlFlow<I::Item>`: the closure may be
+// called on every item in every state, and a `Break` result is one some call of it returned from a
+// state reachable from `f`.
+#[requires(I::invariant(*iter))]
+#[requires(forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c((), x))))]
+#[ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty|
+    result == ControlFlow::Break(v)
+    ==> exists(|c: Closure<F>, d: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+        thrust_macros::hist_inv!(f, c)
+        && thrust_macros::post!(Mut::new(c, d)((), x), ControlFlow::Break(v)))))]
+fn try_fold<I, F>(iter: &mut I, init: (), f: F) -> ControlFlow<I::Item>
+where
+    I: Iterator + Model,
+    F: FnMut((), I::Item) -> ControlFlow<I::Item>,
+    <I as Iterator>::Item: Model,
+    <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
+    <<I as Iterator>::Item as Model>::Ty: Model<Ty = <<I as Iterator>::Item as Model>::Ty>,
+{
+    let it = iter;
+    let mut g = f;
+    while let Some(x) = it.next() {
+        thrust_macros::invariant!(|it: &mut I, g: F, f: FnParam<F>|
+            I::invariant(*it)
+            && thrust_macros::hist_inv!(f.at_entry(), g)
+            && forall(|c: Closure<F>, x: <<I as Iterator>::Item as Model>::Ty|
+                thrust_macros::pre!(c((), x))));
+        match g(init, x) {
+            ControlFlow::Continue(()) => {}
+            ControlFlow::Break(b) => return ControlFlow::Break(b),
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+// std's `find`: `check` breaks with an item exactly when the predicate accepts it.
+#[context]
+#[requires(I::invariant(*iter))]
+#[requires(forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
+    thrust_macros::pre!(c(x))))]
+#[ensures(forall(|v: <<I as Iterator>::Item as Model>::Ty|
+    result == Some(v)
+    ==> exists(|c: Closure<P>, d: Closure<P>|
+        thrust_macros::hist_inv!(predicate, c) && thrust_macros::post!(Mut::new(c, d)(v), false))))]
+fn find<I, P>(iter: &mut I, mut predicate: P) -> Option<I::Item>
+where
+    I: Iterator + Model,
+    P: FnMut(&I::Item) -> bool,
+    <I as Iterator>::Item: Model,
+    <I as Model>::Ty: Model<Ty = <I as Model>::Ty> + PartialEq,
+    <<I as Iterator>::Item as Model>::Ty: Model<Ty = <<I as Iterator>::Item as Model>::Ty> + PartialEq,
+{
+    let check = move |(): (), x: I::Item| -> ControlFlow<I::Item> {
+        if predicate(&x) { ControlFlow::Break(x) } else { ControlFlow::Continue(()) }
+    };
+    try_fold(iter, (), check).break_value()
+}
+
+fn main() {
+    let c =
+        #[requires(true)]
+        #[ensures(result == (*x >= 5))]
+        |x: &isize| -> bool { *x >= 5 };
+    let mut it = Range { start: 0, end: 10 };
+    let r = find(&mut it, c);
+    assert!(match r { Some(v) => v >= 5, None => true });
+}

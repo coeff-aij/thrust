@@ -12,6 +12,7 @@ const SPEC_STYLE_DENIED: [&str; 3] = [
 ];
 
 fn main() {
+    reject_unsorted_tests();
     let mut config = ui_test::Config::rustc("tests/ui/");
     config.program.program = env!("CARGO_BIN_EXE_thrust-rustc").into();
     config.output_conflict_handling = ui_test::ignore_output_conflict;
@@ -82,6 +83,20 @@ fn main() {
             .push(("THRUST_CACHE_SALT".into(), Some(salt.into())));
     }
     ui_test::run_tests(config).unwrap();
+}
+
+/// Fails when a test lies outside the directory of the feature it checks (`tests/ui/README.md`).
+fn reject_unsorted_tests() {
+    let unsorted: Vec<PathBuf> = ["tests/ui", "tests/ui/pass", "tests/ui/fail"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(dir).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    assert!(
+        unsorted.is_empty(),
+        "move these tests into the directory of their feature (tests/ui/README.md): {unsorted:?}"
+    );
 }
 
 /// What decides a verdict besides the query and the solver command that Thrust's cache already

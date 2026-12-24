@@ -1,0 +1,58 @@
+//@check-pass
+//@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+
+// The twin of `fail/dyn_trait/dyn_trait_generic_pack_written.rs`: `pack`, with a written contract,
+// packs at `T = C` a value whose invariant holds.
+use thrust_macros::{ensures, predicate};
+use thrust_models::Model;
+trait Counter {
+    #[ensures(result <= 100)]
+    fn bump(&mut self) -> u32;
+
+    #[ensures(true)]
+    fn spoil(#[thrust::open_inv] &mut self)
+    where
+        Self: Sized;
+}
+
+struct C {
+    n: u32,
+}
+
+impl Model for C {
+    type Ty = Self;
+}
+
+impl Invariant for C {
+    #[predicate]
+    fn invariant(self) -> bool {
+        self.n % 2 == 0
+    }
+}
+
+impl Counter for C {
+    fn spoil(&mut self) {
+        self.n = 1;
+    }
+
+    fn bump(&mut self) -> u32 {
+        if self.n % 2 == 1 {
+            1000
+        } else {
+            0
+        }
+    }
+}
+
+#[thrust::callable]
+fn pack<'a, T: Counter + 'a>(x: &'a mut T) -> &'a mut dyn Counter {
+    x
+}
+
+fn main() {
+    let mut c = C { n: 2 };
+    let d = pack(&mut c);
+    let r = d.bump();
+    assert!(r <= 100);
+}

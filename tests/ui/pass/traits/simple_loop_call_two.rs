@@ -2,9 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
-// Section 3.2 of the paper: the generic `target` of `simple_loop.rs`, verified once, called at two
-// implementations whose predicates differ (`x > 0` and `x < 0`); each call uses the contract of
-// `target` with `T::p` replaced by that implementation's definition.
+// Section 3.2 of the paper: the generic `target` of `pass/paper/simple_loop.rs`, verified once,
+// called at two implementations whose predicates differ (`x > 0` and `x < 0`); each call uses the
+// contract of `target` with `T::p` replaced by that implementation's definition.
 use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 trait A {

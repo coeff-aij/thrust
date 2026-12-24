@@ -6,10 +6,10 @@ records only what is easy to get wrong.
 
 ## Adding test cases
 
-UI tests live in `tests/ui/`.
+UI tests live in `tests/ui/{pass,fail}/<feature>/`; `tests/ui/README.md` lists the features.
 
-Add a test as a pair of files sharing one name: `tests/ui/pass/<name>.rs` headed by
-`//@check-pass`, and `tests/ui/fail/<name>.rs` headed by `//@error-in-other-file: Unsat`.
+Add a test as a pair of files sharing one path: `tests/ui/pass/<feature>/<name>.rs` headed by
+`//@check-pass`, and `tests/ui/fail/<feature>/<name>.rs` headed by `//@error-in-other-file: Unsat`.
 The `fail` file is the `pass` file with the verified property broken as narrowly as
 possible, so that the pair pins down both directions of the check.
 

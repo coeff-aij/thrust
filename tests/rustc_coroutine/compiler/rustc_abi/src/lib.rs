@@ -241,7 +241,8 @@ impl TargetDataLayout {
         }
 
         // The closure's contract is written: inferred, its postcondition sits under the `forall` of
-        // `find`'s contract over the rejected items (tests/ui/pass/closure_find_first_unannotated.rs).
+        // `find`'s contract over the rejected items
+        // (tests/ui/pass/closures/closure_find_first_unannotated.rs).
         if let Some(e) = self.address_space_info.iter().find(thrust_macros::closure!(
             captures(c: &mut &AddressSpace),
             requires(true),
