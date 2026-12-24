@@ -981,6 +981,21 @@ fn a_function_line_lists_the_functions_its_body_calls() {
     }
 }
 
+/// A specification that uses a type without a model says which impl gives it one, as it is written
+/// in any module, and only for a type of the program: Thrust cannot analyze every other type.
+#[test]
+fn a_struct_without_a_model_is_told_the_impl_to_write() {
+    let output = report("no_model.rs", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for ty in ["bank::Account", "f64"] {
+        let note = format!(
+            "note: if `{ty}` is a struct or enum of yours, \
+             `impl crate::thrust_models::Model for {ty} {{ type Ty = Self; }}`"
+        );
+        assert!(stderr.contains(&note), "{stderr}");
+    }
+}
+
 /// A solver without refutations that refutes a query of several goals, and answers one of a single
 /// goal `with_70707` when that number is in it and `other` when not. It lasts as long as its
 /// directory, the first returned.
