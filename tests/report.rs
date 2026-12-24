@@ -986,12 +986,16 @@ fn a_function_line_lists_the_functions_its_body_calls() {
 #[test]
 fn contracts_the_solver_gives_no_model_of_are_named() {
     let solver = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/answer-sat.sh");
-    let output = report_with("inferred_pass.rs", "1", &[("THRUST_SOLVER", solver)]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
     let note = "note: thrust: what the solver inferred for `uncalled`, `double` is not shown: the \
-                solver gave no model (only `z3` is asked for one)";
-    assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+                second run, asked for a model, gave none (no model)";
+    let whole = [("THRUST_SOLVER", solver)];
+    let split = [("THRUST_SOLVER", solver), ("THRUST_SPLIT", "2")];
+    for env in [&whole[..], &split] {
+        let output = report_with("inferred_pass.rs", "1", env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+    }
 }
 
 /// The contract of an impl's method that does not refine the trait's fails at the method, with

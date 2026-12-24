@@ -246,10 +246,10 @@ fn a_failed_second_run_is_reported_with_its_verdict() {
     );
 }
 
-/// A solver that gives no model or refutation (any but `z3`) is not asked again by the report:
-/// each part is solved once.
+/// The report asks a solver once more for the model of each part it solves; one that gives none
+/// leaves the verdicts as they are.
 #[test]
-fn a_solver_without_evidence_solves_each_part_once() {
+fn a_solver_without_models_is_asked_once_more_for_each_part() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = std::env::temp_dir().join(format!("thrust-sat-solver-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -276,16 +276,16 @@ fn a_solver_without_evidence_solves_each_part_once() {
         stderr.contains("thrust: 3 parts solved on their own"),
         "{stderr}"
     );
-    assert_eq!(runs, 3, "{stderr}");
+    assert_eq!(runs, 6, "{stderr}");
 }
 
 /// A solver other than `z3` that reads PCSat's declarations: the stand-in turns them into
-/// `z3`'s and runs `z3`, so that it refutes as PCSat would and gives no refutation.
-fn pcsat_stand_in() -> std::path::PathBuf {
+/// `z3`'s and runs `z3`, so that it refutes as PCSat would and gives no refutation. It lasts as
+/// long as its directory, the first returned.
+fn pcsat_stand_in() -> (tempfile::TempDir, String) {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-pcsat-stand-in-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let solver = dir.join("pcsat");
+    let dir = tempfile::tempdir().unwrap();
+    let solver = dir.path().join("pcsat");
     let script = "#!/bin/sh\n\
         file=\"\"; for a in \"$@\"; do file=\"$a\"; done\n\
         sed 's/(declare-dep-exists-fun \\([^ ]*\\) () /(declare-fun \\1 /' \"$file\" > \"$file.z3\"\n\
@@ -293,23 +293,20 @@ fn pcsat_stand_in() -> std::path::PathBuf {
         rm -f \"$file.z3\"; exit $status\n";
     std::fs::write(&solver, script).unwrap();
     std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    solver
+    let path = solver.to_str().unwrap().to_owned();
+    (dir, path)
 }
 
 /// A part a solver without refutations refutes is refuted by `z3` for the report when `z3` reads
 /// it, which the run says; so is the whole query.
 #[test]
 fn z3_gives_the_run_of_a_part_another_solver_refutes() {
-    let solver = pcsat_stand_in();
-    let env = [
-        ("THRUST_REPORT", "1"),
-        ("THRUST_SOLVER", solver.to_str().unwrap()),
-    ];
+    let (_dir, solver) = pcsat_stand_in();
+    let env = [("THRUST_REPORT", "1"), ("THRUST_SOLVER", &solver)];
     let split = run_with("two_parts.rs", Some("2"), &env);
     let mut json_env = env.to_vec();
     json_env.push(("THRUST_REPORT_FORMAT", "json"));
     let whole = run_with("two_parts.rs", None, &json_env);
-    std::fs::remove_dir_all(solver.parent().unwrap()).unwrap();
     let stderr = String::from_utf8_lossy(&split.stderr);
     assert!(
         stderr.contains("thrust: refuted: ensures in `bad`"),
@@ -322,6 +319,65 @@ fn z3_gives_the_run_of_a_part_another_solver_refutes() {
     assert!(stderr.contains("bad.bb0(x = 0, old(x) = 0)"), "{stderr}");
     let stdout = String::from_utf8_lossy(&whole.stdout);
     assert!(stdout.contains(r#""run_by_z3":true"#), "{stdout}");
+}
+
+/// A solver other than `z3` that answers `(get-model)` gives the contracts it inferred as `z3`
+/// does, for the whole query and for its parts.
+#[test]
+fn the_model_of_another_solver_gives_the_inferred_contracts() {
+    let (_dir, solver) = pcsat_stand_in();
+    let fixture = "../report/inferred_pass.rs";
+    let report = ("THRUST_REPORT", "inferred");
+    for split in [None, Some("2")] {
+        let by_z3 = run_with(fixture, split, &[report]);
+        let env = [report, ("THRUST_SOLVER", &solver)];
+        let by_other = run_with(fixture, split, &env);
+        let stderr = String::from_utf8_lossy(&by_other.stderr);
+        assert!(stderr.contains("inferred: fn double("), "{stderr}");
+        assert_eq!(stderr, String::from_utf8_lossy(&by_z3.stderr));
+    }
+}
+
+/// Asking for the model changes no verdict: whatever a solver does with `(get-model)`, the crate
+/// is verified, or not, as without the report, and the report says what came instead of a model.
+#[test]
+fn asking_for_the_model_leaves_the_verdict() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sat = "echo sat";
+    let error = "echo sat; echo '(error \"line 3: assert ignored\")'";
+    let warning = "echo sat; echo '(warning \"line 3\")'";
+    let fails = "echo sat; echo 'unknown command' >&2; exit 1";
+    let endless = "echo sat; exec sleep 60";
+    // What the solver does with the query alone, and with `(get-model)`, and what the run says.
+    let cases = [
+        (error, error, "verification error: UnsoundSat"),
+        (warning, warning, "verification error: UnsoundSat"),
+        (sat, fails, "gave none (error: unknown command)"),
+        (sat, endless, "gave none (Timeout(3s))"),
+    ];
+    let check = |(alone, with_model, said): (&str, &str, &str)| {
+        let dir = tempfile::tempdir().unwrap();
+        let solver = dir.path().join("solver");
+        let script = format!(
+            "#!/bin/sh\nif grep -q get-model \"$1\"; then {with_model}; else {alone}; fi\n"
+        );
+        std::fs::write(&solver, script).unwrap();
+        std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = [
+            ("THRUST_REPORT", "1"),
+            ("THRUST_SOLVER", solver.to_str().unwrap()),
+            ("THRUST_SOLVER_TIMEOUT_SECS", "3"),
+        ];
+        let output = run_with("../report/inferred_pass.rs", None, &env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), alone == sat, "{stderr}");
+        assert!(stderr.contains(said), "{stderr}");
+    };
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || check(case));
+        }
+    });
 }
 
 /// When `z3`, asked in place of a solver that gives no refutation, finds a part the solver

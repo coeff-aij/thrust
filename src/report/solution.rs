@@ -41,13 +41,13 @@ impl Solution {
         run: impl Fn(&str) -> Option<String>,
     ) -> Self {
         let mut model = answer::definitions(model, symbols, Name::new);
-        // `z3`'s model of a system of clauses interprets the predicate variables by formulas over
-        // their arguments; a function it made up besides would need its definition shown.
-        if let Some(name) = model.keys().find(|name| symbols.pred(name).is_none()) {
-            unimplemented!("a model defining `{name}`, which is no predicate variable");
-        }
-        // Only the predicate variables the report names are shown.
-        model.retain(|name, _| names.preds.contains_key(&symbols.pred(name).unwrap()));
+        // Only the predicate variables the report names are shown. A solver may define others in
+        // its model, such as those its preprocessing made.
+        model.retain(|name, _| {
+            symbols
+                .pred(name)
+                .is_some_and(|pred| names.preds.contains_key(&pred))
+        });
         super::simplify::simplify(&mut model, query, symbols, run);
         let by_pred = model
             .into_iter()
@@ -72,7 +72,8 @@ impl Solution {
         names: &Names,
         models_map_back: bool,
     ) -> Result<Self, String> {
-        let config = chc::Config::from_env();
+        // Whichever solver gave the model, `z3` simplifies it.
+        let config = chc::Config::z3_in_place_of_solver();
         let deriving = system.deriving_clauses();
         let mut left_out = Vec::new();
         let solutions: Vec<Solution> = answers
@@ -107,7 +108,8 @@ impl Solution {
             .collect();
         let mut solutions = solutions.into_iter();
         let first = solutions.next();
-        if first.is_none() && asked.is_empty() {
+        let all_sat = answers.iter().all(|answer| answer.result.is_ok());
+        if first.is_none() && (asked.is_empty() || all_sat) {
             let why = solution_unavailable(&answers[0], models_map_back);
             return Err(why.unwrap_or_else(|| "the solver gave none".to_owned()));
         }
@@ -144,15 +146,14 @@ impl Solution {
             }
         }
         for (answer, asked) in answers.iter().zip(asked) {
-            if asked.refuted || answer.result.is_ok() {
+            if asked.refuted {
                 continue;
             }
-            let why = format!(
-                "no solution: the second run, asked for a model, gave none ({})",
-                chc::verdict(&answer.result)
-            );
+            let Some(why) = solution_unavailable(answer, models_map_back) else {
+                continue;
+            };
             for p in system.pred_vars_of(&asked.clauses) {
-                solution.unanswered.insert(p, why.clone());
+                solution.unanswered.insert(p, format!("no solution: {why}"));
             }
         }
         Ok(solution)
@@ -240,10 +241,15 @@ pub(super) fn solution_unavailable(answer: &chc::Answer, models_map_back: bool) 
                 .to_owned(),
         );
     }
-    if answer.model.is_none() {
-        return Some("the solver gave no model (only `z3` is asked for one)".to_owned());
+    if answer.model.is_some() {
+        return None;
     }
-    None
+    Some(match &answer.model_refused {
+        Some(refused) => {
+            format!("the second run, asked for a model, gave none ({refused})")
+        }
+        None => "the solver was not asked for a model".to_owned(),
+    })
 }
 
 fn refined(param: &SiteParam, refinement: Formula, names: &Names) -> String {

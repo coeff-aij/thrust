@@ -3599,13 +3599,12 @@ impl<'tcx> Analyzer<'tcx> {
         parts: &[chc::passes::Part],
         summaries: &[crate::report::Part],
     ) -> Vec<crate::report::Refuted> {
-        // Each part refuted is solved once more on its own, for its refutation, and each part
-        // solved for its model when the report shows its unknowns; the report reads them over the
-        // whole system, whose parts keep the clause ids. A solver that gives neither is not
-        // asked again.
+        // Each part refuted is solved once more on its own, for its refutation (by `z3` when it
+        // reads the part and the solver gives none), and each part solved for its model when the
+        // report shows its unknowns; the report reads them over the whole system, whose parts keep
+        // the clause ids.
         let requests = config.requests();
         let solver = chc::Config::from_env();
-        let evidence = solver.answers(requests);
         let shown = |part: &chc::passes::Part| {
             let defs = system
                 .pred_vars_of(&part.clauses)
@@ -3618,7 +3617,7 @@ impl<'tcx> Analyzer<'tcx> {
             .enumerate()
             .filter_map(|(i, part)| {
                 let refuted = match part.result {
-                    Ok(()) if requests.model && evidence && shown(part) => false,
+                    Ok(()) if solver.asks_for_model(requests) && shown(part) => false,
                     Err(chc::CheckSatError::Unsat) if requests.proof => true,
                     _ => return None,
                 };
@@ -3629,18 +3628,14 @@ impl<'tcx> Analyzer<'tcx> {
                 })
             })
             .collect();
-        // A refuted part of a solver that gives no refutation is refuted by `z3` when it reads it.
         let options = &self.pass_options;
         let mut answers = chc::passes::in_parallel(jobs, asked.len(), |i| {
+            let result = match asked[i].refuted {
+                true => Err(chc::CheckSatError::Unsat),
+                false => Ok(()),
+            };
             let part = system.part(&asked[i].clauses, options);
-            if evidence {
-                return part.solve_part_with(&solver, requests, options);
-            }
-            let mut answer = chc::Answer::of(Err(chc::CheckSatError::Unsat));
-            if solver.asks_z3_to_refute(requests) {
-                part.refute_by_z3(&mut answer, options);
-            }
-            answer
+            part.evidence_of_part(&solver, result, requests, options)
         });
         if answers.is_empty() {
             answers.push(chc::Answer::of(Ok(())));
