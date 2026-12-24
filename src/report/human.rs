@@ -174,16 +174,7 @@ impl Human<'_, '_> {
         entries: &[Entry<'_>],
     ) {
         let unsat = matches!(answer.result, Err(chc::CheckSatError::Unsat));
-        if !self.items.failure || !asked.map_or(unsat, |a| a.refuted) {
-            return;
-        }
-        if let (Some(asked), false) = (asked, unsat) {
-            self.tcx.dcx().note(format!(
-                "thrust: no failing obligation to show for part {}: the second run, asked for a \
-                 refutation, gave none ({})",
-                asked.part,
-                chc::verdict(&answer.result)
-            ));
+        if !self.items.failure || !unsat {
             return;
         }
         let Some(failure) = failure else {

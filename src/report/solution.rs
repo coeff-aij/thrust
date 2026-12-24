@@ -149,16 +149,11 @@ impl Solution {
             if asked.refuted {
                 continue;
             }
-            let why = match solution_unavailable(answer, models_map_back) {
-                None => continue,
-                Some(why) if answer.result.is_ok() => format!("no solution: {why}"),
-                Some(_) => format!(
-                    "no solution: the second run, asked for a model, gave none ({})",
-                    chc::verdict(&answer.result)
-                ),
+            let Some(why) = solution_unavailable(answer, models_map_back) else {
+                continue;
             };
             for p in system.pred_vars_of(&asked.clauses) {
-                solution.unanswered.insert(p, why.clone());
+                solution.unanswered.insert(p, format!("no solution: {why}"));
             }
         }
         Ok(solution)
@@ -246,10 +241,15 @@ pub(super) fn solution_unavailable(answer: &chc::Answer, models_map_back: bool) 
                 .to_owned(),
         );
     }
-    if answer.model.is_none() {
-        return Some("the solver gave no model after `(get-model)`".to_owned());
+    if answer.model.is_some() {
+        return None;
     }
-    None
+    Some(match &answer.model_refused {
+        Some(refused) => {
+            format!("the second run, asked for a model, gave none ({refused})")
+        }
+        None => "the solver was not asked for a model".to_owned(),
+    })
 }
 
 fn refined(param: &SiteParam, refinement: Formula, names: &Names) -> String {

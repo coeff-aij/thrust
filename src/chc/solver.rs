@@ -318,9 +318,8 @@ impl Config {
         }
     }
 
-    /// Whether the solver is asked for the model of the query it satisfies, by `(get-model)` after
-    /// `(check-sat)`: any solver that reads the query itself. One that skips the command gives
-    /// none, and its verdict is the same.
+    /// Whether the solver is asked for the model of the query it satisfies ([`Config::model`]):
+    /// any solver that reads the query itself.
     pub fn asks_for_model(&self, requests: Requests) -> bool {
         requests.model && self.preprocessor.is_none()
     }
@@ -331,46 +330,51 @@ impl Config {
         requests.proof && self.solver.is_z3() && self.preprocessor.is_none()
     }
 
-    /// Whether the solver is asked for some of the evidence `requests` names.
-    pub fn answers(&self, requests: Requests) -> bool {
-        self.asks_for_model(requests) || self.asks_for_proof(requests)
+    /// Solves `problem`.
+    pub fn check_sat(&self, problem: impl std::fmt::Display) -> Result<(), CheckSatError> {
+        interpret_verdict(self.run_check_sat(problem)?)
     }
 
-    /// Solves `problem`, also asking for the evidence `requests` names when the solver gives it
-    /// (see [`Config::answers`]).
-    pub fn check_sat_with(&self, problem: impl std::fmt::Display, requests: Requests) -> Answer {
-        let mut answer = Answer::of(Ok(()));
-        let evidence = match self.run_check_sat(problem, requests) {
-            Ok(output) => {
-                let (verdict, evidence) = split_evidence(&output, self.answers(requests));
-                answer.result = interpret_verdict(verdict);
-                evidence
-            }
-            Err(err) => {
-                answer.result = Err(err);
-                Vec::new()
-            }
+    /// The solver's model of `problem`, which it answers `sat`, asked for in a run of its own, so
+    /// that a solver that does not take `(get-model)`, or does not end after it, keeps the verdict
+    /// it gives the query alone. The run has the solver's time limit, or 30 s when it has none.
+    /// Without a model, what the solver answered instead.
+    pub fn model(&self, problem: impl std::fmt::Display) -> Result<Sexp, Refused> {
+        let mut solver = self.solver.clone();
+        solver.timeout = solver.timeout.or(Config::default().solver.timeout);
+        let file = query_file(format_args!("{problem}\n(check-sat)\n(get-model)\n"))
+            .map_err(|err| Refused::Failed(err.to_string()))?;
+        let output = solver
+            .run(file.path(), std::process::Stdio::piped())
+            .map_err(|err| match err {
+                CheckSatError::Error { stderr, .. } => {
+                    let message = stderr.lines().next().unwrap_or("no message");
+                    Refused::Failed(format!("error: {message}"))
+                }
+                err => Refused::Failed(format!("{err:?}")),
+            })?;
+        let (answered, evidence) = split_evidence(&output);
+        let rejected = match read_verdict(&answered) {
+            Some((Verdict::Sat, rejected)) => rejected,
+            Some((Verdict::Unsat, _)) => return Err(Refused::Unsat),
+            Some((Verdict::Unknown, _)) => return Err(Refused::Unknown),
+            None => return Err(Refused::NoVerdict),
         };
-        if answer.result.is_ok() {
-            answer.model = evidence.into_iter().find(|e| !e.is_error());
+        // Whatever else the solver prints, such as `(error …)` or that its solution fails its
+        // check, leaves it unknown what the definitions are worth.
+        match <[Sexp; 1]>::try_from(evidence) {
+            Ok([model]) if rejected.is_empty() && super::answer::is_model(&model) => Ok(model),
+            _ => Err(Refused::NoModel),
         }
-        answer
     }
 
     /// What `z3` prints for `script`, when the solver is `z3`; also when some command of the script
     /// failed, which `z3` reports in its output.
     pub fn run_script(&self, script: &str) -> Option<String> {
-        use std::io::Write as _;
         if !self.solver.is_z3() {
             return None;
         }
-        let mut file = tempfile::Builder::new()
-            .prefix("thrust_tmp_")
-            .suffix(".smt2")
-            .tempfile()
-            .ok()?;
-        file.write_all(script.as_bytes()).ok()?;
-        file.flush().ok()?;
+        let file = query_file(script).ok()?;
         match self.solver.run(file.path(), std::process::Stdio::piped()) {
             Ok(output) | Err(CheckSatError::Error { stdout: output, .. }) => Some(output),
             Err(_) => None,
@@ -383,15 +387,8 @@ impl Config {
     /// transformations doing so are turned off.
     /// Without a refutation, what `z3` answered instead.
     pub fn refute(&self, problem: impl std::fmt::Display) -> Result<Sexp, Refused> {
-        use std::io::Write as _;
-        let failed = |err: std::io::Error| Refused::Failed(err.to_string());
-        let mut file = tempfile::Builder::new()
-            .prefix("thrust_tmp_")
-            .suffix(".smt2")
-            .tempfile()
-            .map_err(failed)?;
-        write!(file, "{problem}\n(check-sat)\n(get-proof)\n").map_err(failed)?;
-        file.flush().map_err(failed)?;
+        let file = query_file(format_args!("{problem}\n(check-sat)\n(get-proof)\n"))
+            .map_err(|err| Refused::Failed(err.to_string()))?;
         let mut solver = self.solver.clone();
         solver.args.extend(
             [
@@ -408,7 +405,7 @@ impl Config {
             Ok(output) | Err(CheckSatError::Error { stdout: output, .. }) => output,
             Err(err) => return Err(Refused::Failed(format!("{err:?}"))),
         };
-        let (answered, evidence) = split_evidence(&output, true);
+        let (answered, evidence) = split_evidence(&output);
         match read_verdict(&answered) {
             Some((Verdict::Unsat, _)) => {}
             Some((Verdict::Sat, _)) => return Err(Refused::Sat),
@@ -430,24 +427,9 @@ impl Config {
         config
     }
 
-    fn run_check_sat(
-        &self,
-        problem: impl std::fmt::Display,
-        requests: Requests,
-    ) -> Result<String, CheckSatError> {
+    fn run_check_sat(&self, problem: impl std::fmt::Display) -> Result<String, CheckSatError> {
         use std::io::{Seek as _, Write as _};
-        let smt2 = format!("{}\n(check-sat)\n", problem);
-        let mut file = tempfile::Builder::new()
-            .prefix("thrust_tmp_")
-            .suffix(".smt2")
-            .tempfile()?;
-        write!(file, "{}", smt2)?;
-        file.flush()?;
-        let answers = self.answers(requests);
-        if self.asks_for_model(requests) {
-            writeln!(file, "(get-model)")?;
-            file.flush()?;
-        }
+        let mut file = query_file(format_args!("{problem}\n(check-sat)\n"))?;
 
         if let Some(preproc) = &self.preprocessor {
             let output = preproc.run(file.path(), std::process::Stdio::piped())?;
@@ -461,28 +443,32 @@ impl Config {
 
         let output = self.solver.run(file.path(), std::process::Stdio::piped());
         drop(file);
-        match output {
-            // `z3` exits with an error when it cannot answer `(get-model)` after `unsat` or
-            // `(get-proof)` after `sat`, having printed the verdict. An error before the verdict
-            // (a line of the query it could not read) is an error whatever was asked, so that
-            // the verdict does not depend on the report.
-            Err(CheckSatError::Error { stdout, .. })
-                if answers && only_evidence_failed(&stdout) =>
-            {
-                Ok(stdout)
-            }
-            output => output,
-        }
+        output
     }
 }
 
-/// What `z3`, asked for a refutation, answered instead of one.
+/// A temporary file with `text`, for a solver to read.
+fn query_file(text: impl std::fmt::Display) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write as _;
+    let mut file = tempfile::Builder::new()
+        .prefix("thrust_tmp_")
+        .suffix(".smt2")
+        .tempfile()?;
+    write!(file, "{text}")?;
+    file.flush()?;
+    Ok(file)
+}
+
+/// What a solver, asked for a model or a refutation, answered instead of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
     Sat,
+    Unsat,
     Unknown,
     /// It printed no verdict.
     NoVerdict,
+    /// It answered `sat`, and then not a model alone.
+    NoModel,
     /// It answered `unsat` without a refutation.
     NoRefutation,
     /// It could not be run, or did not answer in time (`Timeout(30s)`).
@@ -493,8 +479,10 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refused::Sat => f.write_str("sat"),
+            Refused::Unsat => f.write_str("unsat"),
             Refused::Unknown => f.write_str("unknown"),
             Refused::NoVerdict => f.write_str("no verdict"),
+            Refused::NoModel => f.write_str("no model"),
             Refused::NoRefutation => f.write_str("no refutation"),
             Refused::Failed(why) => f.write_str(why),
         }
@@ -510,12 +498,15 @@ pub struct Requests {
     pub proof: bool,
 }
 
-/// The verdict, with the model of a `sat` answer or the refutation of an `unsat` one as the
-/// solver printed them, read as s-expressions, if asked for and given.
+/// The verdict, which is that of the query alone, with the model of a `sat` answer or the
+/// refutation of an `unsat` one as the solver printed them in a run of their own, read as
+/// s-expressions, if asked for and given.
 #[derive(Debug)]
 pub struct Answer {
     pub result: Result<(), CheckSatError>,
     pub model: Option<Sexp>,
+    /// What the solver, asked for the model, answered instead.
+    pub model_refused: Option<Refused>,
     pub proof: Option<Sexp>,
     /// The predicate variable marking each goal of the system in the query, when a refutation
     /// is asked for (see [`crate::chc::System::solve_with`]).
@@ -537,6 +528,7 @@ impl Answer {
         Answer {
             result,
             model: None,
+            model_refused: None,
             proof: None,
             goal_markers: Vec::new(),
             clause_tags: Vec::new(),
@@ -548,13 +540,8 @@ impl Answer {
 }
 
 /// Splits the solver's output into the part with the verdict and the s-expressions printed after
-/// it, which are the answers to `(get-model)` and `(get-proof)` when `asked`. Those are lists: a
-/// word after the verdict is something the solver says of it (PCSat, what came of checking its
-/// solution), so the whole output is left with the verdict, as when nothing is asked.
-fn split_evidence(output: &str, asked: bool) -> (String, Vec<Sexp>) {
-    if !asked {
-        return (output.to_owned(), Vec::new());
-    }
+/// it, among them the answer to `(get-model)` or `(get-proof)`.
+fn split_evidence(output: &str) -> (String, Vec<Sexp>) {
     let verdict_end = output
         .lines()
         .position(|line| matches!(line.trim(), "sat" | "unsat" | "unknown"));
@@ -564,20 +551,7 @@ fn split_evidence(output: &str, asked: bool) -> (String, Vec<Sexp>) {
     let lines: Vec<&str> = output.lines().collect();
     let verdict = lines[..=verdict_end].join("\n");
     let rest = lines[verdict_end + 1..].join("\n");
-    let evidence = super::sexp::parse_all(&rest);
-    if evidence.iter().any(|e| matches!(e, Sexp::Atom(_))) {
-        return (output.to_owned(), Vec::new());
-    }
-    (verdict, evidence)
-}
-
-/// Whether `stdout` has a verdict and an `(error …)` after it only: the evidence asked after the
-/// verdict failed, and nothing else.
-fn only_evidence_failed(stdout: &str) -> bool {
-    let (verdict, evidence) = split_evidence(stdout, true);
-    evidence.iter().any(Sexp::is_error)
-        && read_verdict(&verdict)
-            .is_some_and(|(_, rejected)| rejected.iter().all(|line| !line.starts_with("(error")))
+    (verdict, super::sexp::parse_all(&rest))
 }
 
 fn interpret_verdict(output: String) -> Result<(), CheckSatError> {
@@ -621,33 +595,39 @@ mod tests {
     #[test]
     fn evidence_follows_the_verdict() {
         let output = "sat\n(\n  (define-fun p0 ((x!0 Int)) Bool\n    (>= x!0 0))\n)\n(error \"line 9 column 0: proof is not available\")\n";
-        let (verdict, evidence) = split_evidence(output, true);
+        let (verdict, evidence) = split_evidence(output);
         assert_eq!(verdict, "sat");
         assert_eq!(evidence.len(), 2);
         assert!(evidence[0].to_string().contains("define-fun p0"));
         assert!(evidence[1].is_error());
-        let (verdict, evidence) = split_evidence(output, false);
-        assert_eq!(verdict, output);
-        assert!(evidence.is_empty());
     }
 
     #[test]
-    fn words_after_the_verdict_are_not_evidence() {
-        let output = "sat\n((define-fun p0 () Bool true))\nsolution is invalid\n";
-        let (verdict, evidence) = split_evidence(output, true);
-        assert!(evidence.is_empty());
-        assert!(matches!(
-            interpret_verdict(verdict),
-            Err(CheckSatError::UnsoundSat { .. })
-        ));
-    }
-
-    #[test]
-    fn a_failure_without_an_error_message_is_not_that_of_the_evidence() {
-        assert!(only_evidence_failed(
-            "unsat\n(error \"model is not available\")\n"
-        ));
-        assert!(!only_evidence_failed("sat\n"));
+    fn a_model_is_all_the_solver_prints_after_sat() {
+        let model = |script: &str| {
+            let mut config = Config::default();
+            config.solver.name = "sh".to_owned();
+            config.solver.args = vec!["-c".to_owned(), script.to_owned()];
+            config.model("")
+        };
+        let defs = "((define-fun p0 () Bool true))";
+        let given = model(&format!("echo sat; echo '{defs}'")).unwrap();
+        assert_eq!(given.to_string(), defs);
+        for (script, refused) in [
+            ("echo sat", Refused::NoModel),
+            (
+                "echo sat; echo '(error \"model is not available\")'",
+                Refused::NoModel,
+            ),
+            (
+                "echo sat; echo '((define-fun p0 () Bool true))'; echo 'solution is invalid'",
+                Refused::NoModel,
+            ),
+            ("echo unknown", Refused::Unknown),
+            ("echo '(error \"line 9: parse error\")'", Refused::NoVerdict),
+        ] {
+            assert_eq!(model(script), Err(refused), "{script}");
+        }
     }
 
     #[test]

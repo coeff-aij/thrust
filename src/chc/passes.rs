@@ -277,17 +277,18 @@ impl System {
         self.answer(&config, query, requests, options)
     }
 
-    /// Solves a part of the system (see [`System::part`]) once more for the evidence `requests`
-    /// names. Its query was saved when its verdict was taken ([`System::solve_parts`]), so this
-    /// writes no file.
-    pub fn solve_part_with(
+    /// The evidence `requests` names of a part of the system (see [`System::part`]) that `config`'s
+    /// solver decided (`result`). Its query was saved when its verdict was taken
+    /// ([`System::solve_parts`]), so this writes no file.
+    pub fn evidence_of_part(
         &self,
         config: &Config,
+        result: Result<(), CheckSatError>,
         requests: Requests,
         options: &Options,
     ) -> Answer {
         let query = self.clone().part_query(config, options);
-        self.answer(config, query, requests, options)
+        self.with_evidence(config, Answer::of(result), query, requests, options)
     }
 
     /// The query `config`'s solver is given for a part ([`System::part`]) and for a refutation,
@@ -309,21 +310,31 @@ impl System {
         requests: Requests,
         options: &Options,
     ) -> Answer {
-        // A verdict alone may be that of an earlier run (`THRUST_CACHE_DIR`); the cache keeps no
-        // model or refutation.
-        let mut answer = if config.answers(requests) {
-            config.check_sat_with(&query.text, requests)
-        } else {
-            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query.text).result)
-        };
-        answer.model = answer
-            .model
-            .map(|model| query.unknowns.in_system_names(&model));
+        // The verdict may be that of an earlier run (`THRUST_CACHE_DIR`).
+        let verdict = cache::solve(config, cache::Cache::from_env().as_ref(), &query.text);
+        self.with_evidence(config, Answer::of(verdict.result), query, requests, options)
+    }
+
+    /// `answer`, the verdict of `config`'s solver on `query`, the system's, with the evidence
+    /// `requests` names. A model is asked of a second run on the query, and a refutation on the
+    /// system with its goals marked, so that the verdict is the one the query alone gets.
+    fn with_evidence(
+        &self,
+        config: &Config,
+        mut answer: Answer,
+        query: Query,
+        requests: Requests,
+        options: &Options,
+    ) -> Answer {
+        if answer.result.is_ok() && config.asks_for_model(requests) {
+            match config.model(&query.text) {
+                Ok(model) => answer.model = Some(query.unknowns.in_system_names(&model)),
+                Err(refused) => answer.model_refused = Some(refused),
+            }
+        }
         if requests.model {
             answer.query = Some(query.text);
         }
-        // The refutation is asked of a second run on the system with its goals marked, so that
-        // the verdict is the one the query alone gets.
         let refuted = matches!(answer.result, Err(CheckSatError::Unsat));
         if refuted && config.asks_for_proof(requests) {
             self.refute(config, &mut answer, options);
@@ -351,7 +362,7 @@ impl System {
 
     /// Asks `z3` for the refutation of the system, which another solver refuted (PCSat, which
     /// gives none), when `z3` reads its query.
-    pub fn refute_by_z3(&self, answer: &mut Answer, options: &Options) {
+    fn refute_by_z3(&self, answer: &mut Answer, options: &Options) {
         if !self.z3_reads_same_query() {
             return;
         }

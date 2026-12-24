@@ -987,7 +987,7 @@ fn a_function_line_lists_the_functions_its_body_calls() {
 fn contracts_the_solver_gives_no_model_of_are_named() {
     let solver = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/answer-sat.sh");
     let note = "note: thrust: what the solver inferred for `uncalled`, `double` is not shown: the \
-                solver gave no model after `(get-model)`";
+                second run, asked for a model, gave none (no model)";
     let whole = [("THRUST_SOLVER", solver)];
     let split = [("THRUST_SOLVER", solver), ("THRUST_SPLIT", "2")];
     for env in [&whole[..], &split] {

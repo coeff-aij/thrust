@@ -338,6 +338,48 @@ fn the_model_of_another_solver_gives_the_inferred_contracts() {
     }
 }
 
+/// Asking for the model changes no verdict: whatever a solver does with `(get-model)`, the crate
+/// is verified, or not, as without the report, and the report says what came instead of a model.
+#[test]
+fn asking_for_the_model_leaves_the_verdict() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sat = "echo sat";
+    let error = "echo sat; echo '(error \"line 3: assert ignored\")'";
+    let warning = "echo sat; echo '(warning \"line 3\")'";
+    let fails = "echo sat; echo 'unknown command' >&2; exit 1";
+    let endless = "echo sat; exec sleep 60";
+    // What the solver does with the query alone, and with `(get-model)`, and what the run says.
+    let cases = [
+        (error, error, "verification error: UnsoundSat"),
+        (warning, warning, "verification error: UnsoundSat"),
+        (sat, fails, "gave none (error: unknown command)"),
+        (sat, endless, "gave none (Timeout(3s))"),
+    ];
+    let check = |(alone, with_model, said): (&str, &str, &str)| {
+        let dir = tempfile::tempdir().unwrap();
+        let solver = dir.path().join("solver");
+        let script = format!(
+            "#!/bin/sh\nif grep -q get-model \"$1\"; then {with_model}; else {alone}; fi\n"
+        );
+        std::fs::write(&solver, script).unwrap();
+        std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = [
+            ("THRUST_REPORT", "1"),
+            ("THRUST_SOLVER", solver.to_str().unwrap()),
+            ("THRUST_SOLVER_TIMEOUT_SECS", "3"),
+        ];
+        let output = run_with("../report/inferred_pass.rs", None, &env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), alone == sat, "{stderr}");
+        assert!(stderr.contains(said), "{stderr}");
+    };
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || check(case));
+        }
+    });
+}
+
 /// When `z3`, asked in place of a solver that gives no refutation, finds a part the solver
 /// refutes satisfiable, the report says the solvers disagree rather than showing nothing.
 #[test]
