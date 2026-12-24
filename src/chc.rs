@@ -3535,7 +3535,7 @@ pub struct System {
     user_quantified_var_count: usize,
     /// Predicate variables pushed together with every clause that defines them, independently of
     /// any analysis of a body at an instance: a reachability check for unknowns
-    /// ([`System::pred_var_reach_of`]) does not count them. The `hist_inv!` relation of an
+    /// ([`System::pred_var_reach_of_except`]) does not count them. The `hist_inv!` relation of an
     /// `FnMut` closure's by-value captures at the closure's own parameters is one: its laws come
     /// with it and each call's step from the closure's own body checked there.
     self_defined_pred_vars: HashSet<PredVarId>,
@@ -3933,14 +3933,9 @@ impl System {
     }
 
     /// What the definition of `symbol`, and those of the user-defined predicates it calls, say
-    /// about predicate variables. A raw SMT-LIB2 body read off the source names none, since the
-    /// variables are numbered by the analysis.
-    pub fn pred_var_reach_of(&self, symbol: &UserDefinedPred) -> PredVarReach {
-        self.pred_var_reach_of_except(symbol, &HashSet::new())
-    }
-
-    /// [`System::pred_var_reach_of`], with the predicate variables in `defined_elsewhere` not
-    /// counted, as those that are self-defined are not.
+    /// about predicate variables, those in `defined_elsewhere` and the self-defined ones not
+    /// counted. A raw SMT-LIB2 body read off the source names none, since the variables are
+    /// numbered by the analysis.
     pub fn pred_var_reach_of_except(
         &self,
         symbol: &UserDefinedPred,
