@@ -33,7 +33,7 @@ impl Scope {
         for input in &sig.inputs {
             match input {
                 syn::FnArg::Receiver(receiver) => {
-                    scope.declare("self".to_owned(), receiver_type(receiver))
+                    scope.declare("self".to_owned(), Some(crate::receiver_type(receiver)))
                 }
                 syn::FnArg::Typed(pat_type) => scope.declare_pat(&pat_type.pat, Some(&pat_type.ty)),
             }
@@ -184,19 +184,6 @@ impl Scope {
         let after: TokenStream = tokens[open + 1..].iter().cloned().collect();
         let separator = (close > open + 1).then(|| quote!(,));
         Ok(quote!(#before #(#added),* #separator #after))
-    }
-}
-
-/// The type of the receiver `self` that `receiver` declares, or `None` for a notation this
-/// crate does not know.
-fn receiver_type(receiver: &syn::Receiver) -> Option<syn::Type> {
-    match &receiver.kind {
-        syn::ReceiverKind::Value => Some(syn::parse_quote!(Self)),
-        syn::ReceiverKind::Reference(_, lifetime, mutability) => {
-            Some(syn::parse_quote!(& #lifetime #mutability Self))
-        }
-        syn::ReceiverKind::Typed(_, ty) => Some((**ty).clone()),
-        _ => None,
     }
 }
 

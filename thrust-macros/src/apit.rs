@@ -37,13 +37,9 @@ pub fn count_arg_position_impl_traits(sig: &syn::Signature) -> usize {
 pub fn expand_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = TokenStream2::from(item);
     match record_names(attr.into(), &item) {
-        Ok(marker) => quote!(#marker #item),
-        Err(e) => {
-            let e = e.to_compile_error();
-            quote!(#e #item)
-        }
+        Ok(marker) => quote!(#marker #item).into(),
+        Err(e) => crate::error_with_item(e, &item),
     }
-    .into()
 }
 
 fn record_names(attr: TokenStream2, item: &TokenStream2) -> syn::Result<syn::Attribute> {

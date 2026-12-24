@@ -205,8 +205,8 @@ fn is_specification(tcx: TyCtxt<'_>, input: &Input<'_>, callee: DefId) -> bool {
 }
 
 impl Function {
-    /// `checked, in part 2 (sat)`, `checked under 1 assumption (sat)`,
-    /// `trusted: #[thrust::trusted]`.
+    /// `checked, in part 2 (sat)`, `checked, never entered (sat)`,
+    /// `checked under 1 assumption (sat)`, `trusted: #[thrust::trusted]`.
     pub fn describe(&self) -> String {
         let status = self.check.status().replace('_', " ");
         if let Some(reason) = self.check.reason() {
@@ -218,23 +218,29 @@ impl Function {
             1 => format!("{status} under 1 assumption"),
             n => format!("{status} under {n} assumptions"),
         };
-        match self.parts.as_deref() {
-            None if self.entered == Some(false) => {
-                format!("{status}, never entered ({verdict})")
-            }
-            None => format!("{status} ({verdict})"),
-            Some([]) => format!("{status}, with no clause ({verdict})"),
-            Some([part]) => format!("{status}, in part {part} ({verdict})"),
+        let entered = match self.never_entered() {
+            true => ", never entered",
+            false => "",
+        };
+        let parts = match self.parts.as_deref() {
+            None => String::new(),
+            Some([]) => ", with no clause".to_owned(),
+            Some([part]) => format!(", in part {part}"),
             Some(parts) => {
                 let parts: Vec<String> = parts.iter().map(usize::to_string).collect();
-                format!("{status}, in parts {} ({verdict})", parts.join(", "))
+                format!(", in parts {}", parts.join(", "))
             }
-        }
+        };
+        format!("{status}{entered}{parts} ({verdict})")
+    }
+
+    fn never_entered(&self) -> bool {
+        self.entered == Some(false)
     }
 }
 
-/// `4 functions: 2 checked, 1 trusted, 1 unselected`, and `; 1 \`assume!\`` when the checked ones
-/// assume something.
+/// `4 functions: 2 checked (1 never entered), 1 trusted, 1 unselected`, and `; 1 \`assume!\`` when
+/// the checked ones assume something.
 pub fn summary(functions: &[Function]) -> String {
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
     for f in functions {
@@ -249,7 +255,17 @@ pub fn summary(functions: &[Function]) -> String {
     counts.sort_by_key(|(status, _)| STATUSES.iter().position(|s| s == status));
     let counts: Vec<String> = counts
         .iter()
-        .map(|(status, n)| format!("{n} {}", status.replace('_', " ")))
+        .map(|(status, n)| {
+            let never = functions
+                .iter()
+                .filter(|f| f.check.status() == *status && f.never_entered())
+                .count();
+            let never = match never {
+                0 => String::new(),
+                n => format!(" ({n} never entered)"),
+            };
+            format!("{n} {}{never}", status.replace('_', " "))
+        })
         .collect();
     let noun = if functions.len() == 1 {
         "function"

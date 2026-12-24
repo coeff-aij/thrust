@@ -396,10 +396,10 @@ where
         // arguments (a type parameter, an alias, another integer type) is checked against them
         // when the type has any; without the enums' definitions that cannot be told, which no
         // analysis scope lacks.
-        (Type::Enum(got), Type::Enum(expected))
+        (Type::Enum(_), Type::Enum(_))
             if got.clone().strip_refinement() != expected.clone().strip_refinement() =>
         {
-            let expected = Type::Enum(expected.clone().strip_refinement());
+            let expected = expected.clone().strip_refinement();
             let Some(defs) = enum_defs else {
                 unimplemented!(
                     "a value of {} entering {} without the enums' definitions",

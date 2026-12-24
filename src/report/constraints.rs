@@ -176,6 +176,9 @@ fn kind(
     let (Some(body), Some(bb)) = (body, provenance.bb) else {
         return plain(span_name.to_owned());
     };
+    if span_name == "overflow_check" {
+        return plain("overflow check".to_owned());
+    }
     if let Some(stmt) = provenance.stmt {
         let written = provenance
             .def

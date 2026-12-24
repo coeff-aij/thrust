@@ -784,16 +784,23 @@ fn a_function_line_says_whether_the_body_is_entered() {
         function_line(&lines, "main").ends_with(&entered),
         "{lines:?}"
     );
-    let output = report_with(
-        "entered.rs",
-        "functions",
-        &[("THRUST_CHECK_UNCALLED_FNS", "1")],
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("`uncalled`: checked, never entered (sat)"),
-        "{stderr}"
-    );
+    let whole = [("THRUST_CHECK_UNCALLED_FNS", "1")];
+    let split = [("THRUST_CHECK_UNCALLED_FNS", "1"), ("THRUST_SPLIT", "1")];
+    for (env, uncalled) in [
+        (&whole[..], "`uncalled`: checked, never entered (sat)"),
+        (
+            &split,
+            "`uncalled`: checked, never entered, in part 1 (sat)",
+        ),
+    ] {
+        let output = report_with("entered.rs", "functions", env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(uncalled), "{stderr}");
+        assert!(
+            stderr.contains("6 functions: 6 checked (2 never entered)"),
+            "{stderr}"
+        );
+    }
 }
 
 /// The human report says the same in one note, a line at each function's signature.
@@ -972,4 +979,16 @@ fn a_function_line_lists_the_functions_its_body_calls() {
         let line = function_line(&lines, name);
         assert!(line.ends_with(&calls), "{name}: {line}");
     }
+}
+
+/// The range of an unsigned difference is an obligation of its own kind, not a mere statement.
+#[test]
+fn an_underflow_is_an_overflow_check() {
+    let output = report("underflow.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuted: overflow check in `previous`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
 }
