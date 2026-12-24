@@ -1104,3 +1104,14 @@ fn z3_gives_the_run_of_a_goal_found_apart() {
         "{stderr}"
     );
 }
+
+/// A specification that uses a struct without a model says which impl gives it one.
+#[test]
+fn a_struct_without_a_model_is_told_the_impl_to_write() {
+    let output = report("no_model.rs", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("impl thrust_models::Model for Account { type Ty = Self; }"),
+        "{stderr}"
+    );
+}
