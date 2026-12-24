@@ -1866,8 +1866,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .collect();
         let (params, result) = self.signature_sorts(def_id, generic_args);
         let type_args = self.type_builder.generic_args_symbol(generic_args);
-        let pred =
-            refine::trait_forall_fn(self.tcx, def_id, type_args, type_params, params, result);
+        let pred = refine::trait_forall_fn(
+            self.tcx,
+            def_id,
+            self.type_builder.owner_fn_id(),
+            type_args,
+            type_params,
+            params,
+            result,
+        );
         self.register_forall_pred(pred.clone());
         self.analyzer.register_forall_pred_origin(
             pred.clone(),
@@ -3659,6 +3666,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let pred = refine::trait_forall_pred(
             self.tcx,
             def_id,
+            owner_fn_id,
             self.type_builder.generic_args_symbol(generic_args),
             type_params,
             params,
