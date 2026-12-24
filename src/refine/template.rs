@@ -9,7 +9,7 @@ use rustc_middle::ty as mir_ty;
 use rustc_span::def_id::DefId;
 
 use super::basic_block::BasicBlockType;
-use crate::analyze::{DefIdCache, EnumDefs, TypeParam, TypeParamMap};
+use crate::analyze::{self, DefIdCache, EnumDefs, TypeParam, TypeParamMap};
 use crate::chc;
 use crate::refine;
 use crate::rty;
@@ -745,6 +745,85 @@ impl<'tcx> TypeBuilder<'tcx> {
         match (live.next(), live.next()) {
             (Some((idx, sort)), None) if sort == model_sort => Some(idx),
             _ => None,
+        }
+    }
+
+    /// The types of the fields of a tuple or a struct, when the logic has its value as a tuple of
+    /// them.
+    pub fn tuple_fields(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
+        let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty)?;
+        let is_tuple = self
+            .build(ty)
+            .ty
+            .as_tuple()
+            .is_some_and(|tuple| tuple.elems.len() == field_tys.len());
+        (is_tuple && self.transparent_field(ty).is_none()).then_some(field_tys)
+    }
+
+    /// The parts of a value of `ty` that are ghosts, as [`rty::Type::resolution`] takes the parts
+    /// that dropping the value leaves unresolved.
+    ///
+    /// A `Ghost` is a snapshot, as Creusot's `Snapshot`, which `structural_resolve`
+    /// (`creusot/src/backend/resolve.rs`) stops at: a `&mut` in it is a second name of a borrow
+    /// that the program still uses, whose final value the end of the ghost says nothing about.
+    /// The type the logic gives a value has the content of a ghost in its place, so the ghosts are
+    /// found in the Rust type. A value that may hold one and that the logic does not have as Rust
+    /// does (a written `Model`, a std type's model) is left unresolved as a whole.
+    pub fn ghost_parts(&self, ty: mir_ty::Ty<'tcx>) -> Vec<rty::PartPath> {
+        let Some(ghost) = self.def_ids.ghost_model() else {
+            return Vec::new();
+        };
+        if !analyze::may_hold_ghost(self.tcx, self.typing_env, ty, ghost) {
+            return Vec::new();
+        }
+        if let Some(content) = ty.boxed_ty() {
+            return self.ghost_parts(content);
+        }
+        let adt = ty.ty_adt_def();
+        let is_ghost = adt.is_some_and(|adt| adt.did() == ghost);
+        let Some(part_tys) = (!is_ghost).then(|| self.resolved_part_tys(ty)).flatten() else {
+            return vec![rty::PartPath::new()];
+        };
+        let mut ghosts = Vec::new();
+        for (idx, part_ty) in part_tys.into_iter().enumerate() {
+            let is_enum_itself =
+                adt.is_some() && part_ty.boxed_ty().map(|ty| ty.ty_adt_def()) == Some(adt);
+            if is_enum_itself {
+                continue;
+            }
+            ghosts.extend(self.ghost_parts(part_ty).into_iter().map(|mut path| {
+                path.insert(0, idx);
+                path
+            }));
+        }
+        ghosts
+    }
+
+    /// The parts of a value of `ty` that a specification does not take as resolved when the value
+    /// is dropped: its ghosts, and all of it when the drop runs a destructor of the crate, whose
+    /// effect a specification does not see (README, destructors).
+    pub fn unresolved_by_drop(&self, ty: mir_ty::Ty<'tcx>) -> Vec<rty::PartPath> {
+        if analyze::drop_runs_local_destructor(self.tcx, self.typing_env, ty) {
+            return vec![rty::PartPath::new()];
+        }
+        self.ghost_parts(ty)
+    }
+
+    /// The types of the parts whose resolutions make up that of a value of `ty`, in the order of
+    /// [`rty::Type::resolution`]; `None` where the logic does not have the value as Rust does.
+    fn resolved_part_tys(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
+        match ty.kind() {
+            mir_ty::TyKind::Closure(_, args) => Some(args.as_closure().upvar_tys().to_vec()),
+            mir_ty::TyKind::Adt(adt, args) if adt.is_enum() => {
+                let symbol = refine::datatype_symbol(self.tcx, adt.did());
+                let is_datatype = self
+                    .build(ty)
+                    .ty
+                    .as_enum()
+                    .is_some_and(|enum_ty| *enum_ty.symbol() == symbol);
+                is_datatype.then(|| analyze::adt_field_tys(self.tcx, self.typing_env, *adt, args))
+            }
+            _ => self.tuple_fields(ty),
         }
     }
 

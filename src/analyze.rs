@@ -354,6 +354,21 @@ pub fn may_hold_mut_ref<'tcx>(
     })
 }
 
+/// Whether a value of `ty` may hold a value of the type `ghost` (`thrust_models::Ghost`), not
+/// counting those behind a reference, which its drop does not reach.
+pub fn may_hold_ghost<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+    ghost: DefId,
+) -> bool {
+    reaches(tcx, typing_env, ty, |ty| match ty.kind() {
+        mir_ty::TyKind::Adt(adt, _) if adt.did() == ghost => Reach::Found,
+        mir_ty::TyKind::Ref(..) | mir_ty::TyKind::RawPtr(..) => Reach::Stop,
+        _ => Reach::Parts,
+    })
+}
+
 /// What [`reaches`] does at a type.
 enum Reach {
     Found,
@@ -408,17 +423,29 @@ pub fn held_tys<'tcx>(
     ty: mir_ty::Ty<'tcx>,
 ) -> Vec<mir_ty::Ty<'tcx>> {
     match ty.kind() {
-        mir_ty::TyKind::Adt(adt, args) => adt
-            .all_fields()
-            .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
-            .chain(args.types())
-            .collect(),
+        mir_ty::TyKind::Adt(adt, args) => {
+            let mut tys = adt_field_tys(tcx, typing_env, *adt, args);
+            tys.extend(args.types());
+            tys
+        }
         mir_ty::TyKind::Tuple(tys) => tys.to_vec(),
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
         _ => Vec::new(),
     }
+}
+
+/// The types of the fields of every variant of `adt` at `args`, normalized.
+pub fn adt_field_tys<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    adt: mir_ty::AdtDef<'tcx>,
+    args: mir_ty::GenericArgsRef<'tcx>,
+) -> Vec<mir_ty::Ty<'tcx>> {
+    adt.all_fields()
+        .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
+        .collect()
 }
 
 /// The types of the fields of a tuple or a struct, normalized.
@@ -429,11 +456,9 @@ pub fn field_tys<'tcx>(
 ) -> Option<Vec<mir_ty::Ty<'tcx>>> {
     match ty.kind() {
         mir_ty::TyKind::Tuple(tys) => Some(tys.to_vec()),
-        mir_ty::TyKind::Adt(adt, args) if adt.is_struct() => Some(
-            adt.all_fields()
-                .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
-                .collect(),
-        ),
+        mir_ty::TyKind::Adt(adt, args) if adt.is_struct() => {
+            Some(adt_field_tys(tcx, typing_env, *adt, args))
+        }
         _ => None,
     }
 }
