@@ -355,9 +355,12 @@ pub fn may_hold_mut_ref<'tcx>(
 }
 
 /// What [`reaches`] does at a type.
-enum Reach {
+pub enum Reach<'tcx> {
     Found,
+    /// Looks at the types it holds.
     Parts,
+    /// Looks at the types it holds and at this one, its model.
+    PartsAndModel(mir_ty::Ty<'tcx>),
     Stop,
 }
 
@@ -376,11 +379,11 @@ const MAX_GROWING_FN_MUT_INSTANCES: usize = 3;
 /// parts of a type where it says so. An associated type that rustc cannot normalize may stand for
 /// any type, so the answer is yes there too. One that is known only to be the associated type of a
 /// type parameter holds nothing here, as the parameter itself: the logic has both as opaque sorts.
-fn reaches<'tcx>(
+pub fn reaches<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     ty: mir_ty::Ty<'tcx>,
-    mut visit: impl FnMut(mir_ty::Ty<'tcx>) -> Reach,
+    mut visit: impl FnMut(mir_ty::Ty<'tcx>) -> Reach<'tcx>,
 ) -> bool {
     let mut visited = HashSet::new();
     let mut pending = vec![ty];
@@ -394,6 +397,10 @@ fn reaches<'tcx>(
         match visit(ty) {
             Reach::Found => return true,
             Reach::Parts => pending.extend(held_tys(tcx, typing_env, ty)),
+            Reach::PartsAndModel(model) => {
+                pending.extend(held_tys(tcx, typing_env, ty));
+                pending.push(model);
+            }
             Reach::Stop => {}
         }
     }
@@ -419,17 +426,29 @@ pub fn held_tys<'tcx>(
     ty: mir_ty::Ty<'tcx>,
 ) -> Vec<mir_ty::Ty<'tcx>> {
     match ty.kind() {
-        mir_ty::TyKind::Adt(adt, args) => adt
-            .all_fields()
-            .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
-            .chain(args.types())
-            .collect(),
+        mir_ty::TyKind::Adt(adt, args) => {
+            let mut tys = adt_field_tys(tcx, typing_env, *adt, args);
+            tys.extend(args.types());
+            tys
+        }
         mir_ty::TyKind::Tuple(tys) => tys.to_vec(),
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
         _ => Vec::new(),
     }
+}
+
+/// The types of the fields of every variant of `adt` at `args`, normalized.
+pub fn adt_field_tys<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    adt: mir_ty::AdtDef<'tcx>,
+    args: mir_ty::GenericArgsRef<'tcx>,
+) -> Vec<mir_ty::Ty<'tcx>> {
+    adt.all_fields()
+        .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
+        .collect()
 }
 
 /// The types of the fields of a tuple or a struct, normalized.
@@ -440,11 +459,9 @@ pub fn field_tys<'tcx>(
 ) -> Option<Vec<mir_ty::Ty<'tcx>>> {
     match ty.kind() {
         mir_ty::TyKind::Tuple(tys) => Some(tys.to_vec()),
-        mir_ty::TyKind::Adt(adt, args) if adt.is_struct() => Some(
-            adt.all_fields()
-                .map(|field| normalize(tcx, typing_env, field.ty(tcx, args)))
-                .collect(),
-        ),
+        mir_ty::TyKind::Adt(adt, args) if adt.is_struct() => {
+            Some(adt_field_tys(tcx, typing_env, *adt, args))
+        }
         _ => None,
     }
 }

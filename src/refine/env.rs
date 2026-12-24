@@ -1722,7 +1722,7 @@ where
         self.path_type(&place.into())
     }
 
-    fn dropping_assumption(&mut self, path: &Path) -> Assumption {
+    fn dropping_assumption(&mut self, path: &Path, unresolved: &[rty::PartPath]) -> Assumption {
         let PlaceType {
             ty,
             mut existentials,
@@ -1732,20 +1732,22 @@ where
         let mut fresh = |sort| chc::Term::var(existentials.push(sort).into());
         let resolutions = &self.param_resolutions;
         let params = |param: &rty::ParamType| resolutions.get(&param.forall_sort_index()).cloned();
-        formula.push_conj(ty.resolution(term, &self.enum_defs, &params, &mut fresh));
+        formula.push_conj(ty.resolution(term, unresolved, &self.enum_defs, &params, &mut fresh));
         Assumption::new(existentials, formula)
     }
 
-    pub fn drop_local(&mut self, local: Local) {
-        self.drop_path(&Path::Local(local));
+    /// Assumes what dropping `local` resolves: all of it but its parts `unresolved`.
+    pub fn drop_local(&mut self, local: Local, unresolved: &[rty::PartPath]) {
+        self.drop_path(&Path::Local(local), unresolved);
     }
 
-    pub fn drop_place(&mut self, place: Place) {
-        self.drop_path(&place.into());
+    /// As [`Self::drop_local`], of a part of a local.
+    pub fn drop_place(&mut self, place: Place, unresolved: &[rty::PartPath]) {
+        self.drop_path(&place.into(), unresolved);
     }
 
-    fn drop_path(&mut self, path: &Path) {
-        let assumption = self.dropping_assumption(path);
+    fn drop_path(&mut self, path: &Path, unresolved: &[rty::PartPath]) {
+        let assumption = self.dropping_assumption(path, unresolved);
         if !assumption.is_top() {
             self.assume(assumption);
         }
