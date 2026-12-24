@@ -26,9 +26,6 @@ use crate::chc::visit::walk_body;
 /// The nodes of the largest term written in place of a variable.
 const MAX_WRITTEN_SIZE: usize = 32;
 
-/// The nodes of the largest term built where a term is only a hint or a comment.
-const MAX_HINT_SIZE: usize = 256;
-
 impl System {
     /// Writes each clause without the variables its premise defines. Run on the unboxed system,
     /// where the sides of an equality have one sort. The clauses that say nothing, among them
@@ -96,7 +93,7 @@ fn without_defined_vars(clause: Clause) -> Clause {
         .collect();
     origin.rewrite_mapped_terms(|term| {
         let term = definitions
-            .is_small(&term)
+            .resolves_within(MAX_WRITTEN_SIZE, &term)
             .then(|| definitions.resolve(term))?;
         let in_clause = term.fv().all(|v| left.contains(v));
         in_clause.then(|| term.map_var(|v| numbers[&v]))
@@ -257,8 +254,8 @@ impl Definitions {
         }
     }
 
-    /// Whether `t` is resolved through at most [`MAX_HINT_SIZE`] nodes.
-    pub(super) fn is_small(&self, t: &Term) -> bool {
+    /// Whether `t` is resolved through at most `nodes` nodes.
+    pub(super) fn resolves_within(&self, mut nodes: usize, t: &Term) -> bool {
         fn visit(definitions: &Definitions, t: &Term, budget: &mut usize) -> bool {
             let Some(left) = budget.checked_sub(1) else {
                 return false;
@@ -270,7 +267,7 @@ impl Definitions {
                 .chain(t.subterms())
                 .all(|t| visit(definitions, t, budget))
         }
-        visit(self, t, &mut { MAX_HINT_SIZE })
+        visit(self, t, &mut nodes)
     }
 }
 

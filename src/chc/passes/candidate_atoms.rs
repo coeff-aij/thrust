@@ -478,12 +478,15 @@ fn single_definition(system: &System, pred: PredVarId) -> Option<&Clause> {
     Some(def)
 }
 
+/// Terms larger than this are not built when variables are resolved through their definitions.
+const MAX_RESOLVED_SIZE: usize = 256;
+
 fn entry_atoms_from(facts: Vec<Formula>, head: Vec<Term>) -> Vec<Formula> {
     let (mut defs, kept) = Definitions::of(facts);
     let head: Vec<Term> = head
         .into_iter()
         .map(|h| {
-            if defs.is_small(&h) {
+            if defs.resolves_within(MAX_RESOLVED_SIZE, &h) {
                 defs.resolve(h)
             } else {
                 h
@@ -509,7 +512,10 @@ fn entry_atoms_from(facts: Vec<Formula>, head: Vec<Term>) -> Vec<Formula> {
         }
     }
     for mut fact in kept {
-        if !fact.fv().all(|v| defs.is_small(&Term::var(*v))) {
+        if !fact
+            .fv()
+            .all(|v| defs.resolves_within(MAX_RESOLVED_SIZE, &Term::var(*v)))
+        {
             continue;
         }
         defs.visit_formula(&mut fact);
