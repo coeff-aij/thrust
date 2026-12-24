@@ -1579,8 +1579,10 @@ where
 /// `generic` is given for a formula that a proof shows at type parameters: `ty` before they are
 /// instantiated, with `!` for them (`TypeBuilder::erasing_params`). The premise then states only
 /// the facts of the values that stand for one of a type parameter, of which the proof assumes
-/// nothing; the rest of the type reads alike in both. The existentials are variables `fresh` makes,
-/// as in [`int_range_type_formula`]. An error names an enum whose facts no finite formula states.
+/// nothing; the rest of the type reads alike in both. Those that the binder states already
+/// ([`binder_facts_formula`]) with [`check_overflow_mode`] on are left out. The existentials are
+/// variables `fresh` makes, as in [`int_range_type_formula`]. An error names an enum whose facts no
+/// finite formula states.
 pub fn premise_formula<FV, W>(
     ty: &Type<FV>,
     generic: Option<Type<Closed>>,
@@ -1592,15 +1594,22 @@ where
     FV: chc::Var,
     W: chc::Var,
 {
-    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.stated = StatedFacts::All;
-    cx.array_facts = true;
-    cx.generic = generic;
-    let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
-    match cx.unsupported {
-        Some(ty) => Err(ty),
-        None => Ok(facts_formula(facts, value, fresh)),
+    // With the option on, a binder's own facts are those of a binding, at every position.
+    let beyond_binder = generic.is_some() && check_overflow_mode() != IntRange::Off;
+    let facts_of = |stated| {
+        let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+        cx.stated = stated;
+        cx.array_facts = true;
+        cx.generic = generic.clone();
+        let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+        cx.unsupported.map_or(Ok(facts), Err)
+    };
+    // Whether a finite formula states them is a question about all of them.
+    let mut facts = facts_of(StatedFacts::All)?;
+    if beyond_binder {
+        facts = facts_of(StatedFacts::BeyondBinding)?;
     }
+    Ok(facts_formula(facts, value, fresh))
 }
 
 /// The facts of the parts of a value of `ty` that stand for a type parameter, as [`premise_formula`]
@@ -3572,7 +3581,10 @@ impl<FV> RefinedType<FV> {
             Type::Array(ty) if cx.array_facts => {
                 let index = ty.index.ty.to_sort();
                 let elems = |facts, depth| array_elem_facts(facts, index, depth);
+                // A binding has none of these.
+                let stated = std::mem::replace(&mut cx.stated, StatedFacts::All);
                 formula.push_conj(ty.elem.facts_under_quantifier(1, cx, elems));
+                cx.stated = stated;
             }
             Type::Tuple(ty) => {
                 for (index, elem) in ty.elems.iter().enumerate() {
