@@ -505,7 +505,7 @@ pub(crate) fn redeclare_generics(context: Option<&EnclosingContext>) -> Redeclar
         .into_iter()
         .flat_map(EnclosingContext::generic_params)
     {
-        params.push(param.to_token_stream());
+        params.push(without_default(param).to_token_stream());
         arguments.extend(generic_argument(param));
     }
     let wheres = context
@@ -518,6 +518,17 @@ pub(crate) fn redeclare_generics(context: Option<&EnclosingContext>) -> Redeclar
         arguments,
         wheres,
     }
+}
+
+/// `param` without its default, which a trait's parameter may have and a function's may not.
+fn without_default(param: &GenericParam) -> GenericParam {
+    let mut param = param.clone();
+    match &mut param {
+        GenericParam::Type(ty) => ty.default = None,
+        GenericParam::Const(constant) => constant.default = None,
+        GenericParam::Lifetime(_) => {}
+    }
+    param
 }
 
 /// Re-declares `Self` of `outer` on a lifted item: `rewrite` is given the rewriter to apply to

@@ -795,11 +795,8 @@ impl ExpandedTokens {
         let sig = apit::desugar_signature(func.sig(), &impl_trait_names);
         let def_generics = generic_params_tokens(&sig.generics);
         let turbofish = generic_turbofish(&sig.generics);
-        let target_turbofish = if apit::count_arg_position_impl_traits(func.sig()) > 0 {
-            quote!()
-        } else {
-            turbofish.clone()
-        };
+        // An `impl Trait` argument's parameter cannot be given explicitly at a call.
+        let target_turbofish = generic_turbofish(&func.sig().generics);
 
         if func.sig().receiver().is_some() {
             rewrite_self_in_expr(&mut req_expr);
