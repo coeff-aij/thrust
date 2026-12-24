@@ -47,9 +47,6 @@ struct IndexedPlaceFinder<'a, 'tcx> {
     body: &'a Body<'tcx>,
     tcx: TyCtxt<'tcx>,
     index: Local,
-    /// The slice the bounds check compares with, when known ([`checked_slice`]): a place that
-    /// indexes another sequence is not the access the check guards.
-    checked_slice: Option<mir::Place<'tcx>>,
     found: Option<mir::Place<'tcx>>,
     use_locations: Vec<mir::Location>,
     mutating_locations: Vec<mir::Location>,
@@ -86,9 +83,6 @@ impl<'tcx> mir::visit::Visitor<'tcx> for IndexedPlaceFinder<'_, 'tcx> {
                 base.ty(&self.body.local_decls, self.tcx).ty.kind(),
                 mir_ty::TyKind::Slice(_) | mir_ty::TyKind::Array(..)
             ) {
-                return;
-            }
-            if self.checked_slice.is_some_and(|slice| slice != base) {
                 return;
             }
             self.found = Some(indexed);
@@ -296,27 +290,30 @@ fn find_bounds_check<'tcx>(body: &Body<'tcx>, block: BasicBlock) -> Option<Bound
 }
 
 /// The blocks that the bounds check's target dominates and reaches up to the next bounds check of
-/// the same index that may check the same sequence, in depth-first order. The block that ends in
-/// that check belongs to the region, for the statements before the check, but the blocks after it
-/// are reached through the call that the check is reconstructed into. A check of the same index
-/// against another slice, such as the inner one of `s[i][i]`, does not end the region.
+/// the same index, in depth-first order. The block that ends in that check belongs to the region,
+/// for the statements before the check, but the blocks after it are reached through the call that
+/// the check is reconstructed into. A check of a slice inside the element this check guards, as the
+/// inner one of `s[i][i]`, does not end the region: the access after it reads that element again.
 fn access_region<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     bounds_check: &BoundsCheck<'tcx>,
 ) -> Vec<BasicBlock> {
-    let checked = checked_slice(tcx, body, bounds_check);
+    let index = mir::PlaceElem::Index(bounds_check.index_local);
+    let element =
+        checked_slice(tcx, body, bounds_check).map(|slice| slice.project_deeper(&[index], tcx));
+    let is_inside_element = |slice: mir::Place<'tcx>| {
+        element.is_some_and(|element| {
+            slice.local == element.local && slice.projection.starts_with(element.projection)
+        })
+    };
     let ends_region = |block: BasicBlock| {
-        let Some(check) = find_bounds_check(body, block) else {
-            return false;
-        };
-        if check.index_local != bounds_check.index_local {
-            return false;
-        }
-        let other_slice = checked.is_some_and(|checked| {
-            checked_slice(tcx, body, &check).is_some_and(|slice| slice != checked)
-        });
-        !other_slice
+        find_bounds_check(body, block)
+            .filter(|check| check.index_local == bounds_check.index_local)
+            .is_some_and(|check| {
+                !checked_slice(tcx, body, &check).is_some_and(is_inside_element)
+                    && !checked_slice_source(tcx, body, &check).is_some_and(is_inside_element)
+            })
     };
     let dominators = body.basic_blocks.dominators();
     let mut region = Vec::new();
@@ -350,7 +347,6 @@ fn find_slice_access<'tcx>(
         body,
         tcx,
         index: bounds_check.index_local,
-        checked_slice: checked_slice(tcx, body, bounds_check),
         found: None,
         use_locations: Vec::new(),
         mutating_locations: Vec::new(),
@@ -496,29 +492,81 @@ fn replace_place_with<'tcx>(
 }
 
 /// The slice whose length `check` compares its index with, when that length is the `PtrMetadata`
-/// of a pointer to the slice taken in the check's block.
+/// of a pointer to the slice taken in the check's block and the place still names that slice at the
+/// end of the block.
 fn checked_slice<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     check: &BoundsCheck<'tcx>,
 ) -> Option<mir::Place<'tcx>> {
-    let len = check.len.place()?.as_local()?;
     let statements = &body.basic_blocks[check.block].statements;
-    let assigned = |local: Local| {
-        statements.iter().find_map(|statement| {
-            let (lhs, rvalue) = statement.kind.as_assign()?;
-            (lhs.as_local() == Some(local)).then_some(rvalue)
-        })
-    };
-    let Some(Rvalue::UnaryOp(mir::UnOp::PtrMetadata, pointer)) = assigned(len) else {
+    let (len_read, len) = last_assignment(statements, check.len.place()?.as_local()?)?;
+    let Rvalue::UnaryOp(mir::UnOp::PtrMetadata, pointer) = len else {
         return None;
     };
     let pointer = pointer.place()?;
-    let pointee = match pointer.as_local().and_then(assigned) {
-        Some(Rvalue::RawPtr(_, place)) => *place,
-        _ => tcx.mk_place_deref(pointer),
+    let pointer_assignment = pointer
+        .as_local()
+        .and_then(|pointer| last_assignment(&statements[..len_read], pointer));
+    let (read, slice) = match pointer_assignment {
+        Some((taken, Rvalue::RawPtr(_, slice))) => (taken, *slice),
+        _ => (len_read, tcx.mk_place_deref(pointer)),
     };
-    Some(pointee)
+    keep_place(&statements[read + 1..], slice).then_some(slice)
+}
+
+/// [`checked_slice`] named by the place that its reference is loaded from in the check's block, as
+/// optimized MIR loads the row `s[i]` of `s[i][k]`.
+fn checked_slice_source<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &Body<'tcx>,
+    check: &BoundsCheck<'tcx>,
+) -> Option<mir::Place<'tcx>> {
+    let slice = checked_slice(tcx, body, check)?;
+    let [mir::PlaceElem::Deref] = slice.projection.as_slice() else {
+        return None;
+    };
+    let statements = &body.basic_blocks[check.block].statements;
+    let (load, rvalue) = last_assignment(statements, slice.local)?;
+    let source = copied_place(rvalue)?;
+    keep_place(&statements[load + 1..], source).then(|| tcx.mk_place_deref(source))
+}
+
+/// The last assignment to `local` in `statements`: its position and the value.
+fn last_assignment<'a, 'tcx>(
+    statements: &'a [mir::Statement<'tcx>],
+    local: Local,
+) -> Option<(usize, &'a Rvalue<'tcx>)> {
+    let position = statements.iter().rposition(|statement| {
+        let assign = statement.kind.as_assign();
+        assign.is_some_and(|(lhs, _)| lhs.as_local() == Some(local))
+    })?;
+    let (_, rvalue) = statements[position].kind.as_assign()?;
+    Some((position, rvalue))
+}
+
+/// The place `rvalue` is a copy of.
+fn copied_place<'tcx>(rvalue: &Rvalue<'tcx>) -> Option<mir::Place<'tcx>> {
+    match rvalue {
+        Rvalue::Use(Operand::Copy(place)) | Rvalue::CopyForDeref(place) => Some(*place),
+        _ => None,
+    }
+}
+
+/// Whether `place` names the same value before and after `statements`, because they write only whole
+/// locals that it does not mention.
+fn keep_place<'tcx>(statements: &[mir::Statement<'tcx>], place: mir::Place<'tcx>) -> bool {
+    statements.iter().all(|statement| match &statement.kind {
+        StatementKind::Assign(assign) => assign.0.as_local().is_some_and(|local| {
+            local != place.local && !place.projection.contains(&mir::PlaceElem::Index(local))
+        }),
+        StatementKind::Nop
+        | StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(_)
+        | StatementKind::FakeRead(_)
+        | StatementKind::PlaceMention(_) => true,
+        _ => false,
+    })
 }
 
 /// Ends `block` with the `Index::index` or `IndexMut::index_mut` call for the access, returning
