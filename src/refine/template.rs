@@ -780,8 +780,7 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// The type the logic gives a value has the content of a ghost in its place, so the ghosts are
     /// found in the Rust type. A value that the logic does not have as Rust does (a written
     /// `Model`, a std type's model) is left unresolved as a whole, unless the ghosts it may hold
-    /// have nothing to resolve. So is an enum where `resolution` stops, inside itself or nested past
-    /// [`rty::ENUM_NESTING_LIMIT`].
+    /// have nothing to resolve. So is an enum where `resolution` stops ([`rty::stops_at_enum`]).
     pub fn ghost_parts(&self, ty: mir_ty::Ty<'tcx>) -> Vec<rty::PartPath> {
         self.ghost_parts_within(ty, &mut Vec::new())
     }
@@ -802,7 +801,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             return self.ghost_parts_within(content, enclosing);
         }
         let is_enum = ty.is_enum();
-        if is_enum && (enclosing.contains(&ty) || enclosing.len() >= rty::ENUM_NESTING_LIMIT) {
+        if is_enum && rty::stops_at_enum(enclosing, &ty) {
             return vec![rty::PartPath::new()];
         }
         let Some(part_tys) = self.resolved_part_tys(ty) else {

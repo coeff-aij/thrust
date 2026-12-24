@@ -588,7 +588,7 @@ where
     if !ety.args.iter().any(RefinedType::has_refinement) {
         return chc::Formula::top();
     }
-    if enclosing.contains(ety) || enclosing.len() >= ENUM_NESTING_LIMIT {
+    if stops_at_enum(enclosing, ety) {
         return ety.args.iter().fold(chc::Formula::top(), |acc, arg| {
             conj(acc, every_value_formula(arg, param_terms, parts, enclosing))
         });
@@ -1434,7 +1434,7 @@ fn enum_char_domain<V>(
 where
     V: Clone,
 {
-    if enclosing.contains(enum_ty) || enclosing.len() >= ENUM_NESTING_LIMIT {
+    if stops_at_enum(enclosing, enum_ty) {
         let ty = Type::Enum(enum_ty.clone());
         return if holds_char(&ty, defs, &mut Vec::new()) {
             Err(ty)
@@ -1670,9 +1670,16 @@ enum SeqElems {
     Only,
 }
 
-/// The enum types nested more deeply than this, through their payloads, get no facts: the bound
-/// of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
-pub const ENUM_NESTING_LIMIT: usize = 8;
+/// An enum type nested in this many others, through their payloads, or more is not followed: the
+/// bound of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
+const ENUM_NESTING_LIMIT: usize = 8;
+
+/// Whether what is stated of the parts of a value stops at the enum type `ty`, met in the payloads
+/// of the enum types `enclosing`: at a type met again, which no finite formula follows, and at one
+/// nested in [`ENUM_NESTING_LIMIT`] others.
+pub fn stops_at_enum<T: PartialEq>(enclosing: &[T], ty: &T) -> bool {
+    enclosing.contains(ty) || enclosing.len() >= ENUM_NESTING_LIMIT
+}
 
 /// What a traversal stating the facts of a type is at: how the facts are used, where the
 /// definitions of enums come from (none: their payloads get no facts), the enum types whose
@@ -2047,7 +2054,7 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     if check_overflow_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
         return Refinement::top();
     }
-    if cx.enclosing.contains(ty) || cx.enclosing.len() >= ENUM_NESTING_LIMIT {
+    if stops_at_enum(&cx.enclosing, ty) {
         if cx.use_ == FactsUse::Checked && has_payload_facts(&enum_ty, defs) {
             cx.unsupported.get_or_insert(enum_ty);
         }
@@ -2625,7 +2632,7 @@ impl<T> Type<T> {
         let Some(ety) = self.as_enum() else {
             return chc::Body::default();
         };
-        if enclosing.contains(ety) || enclosing.len() >= ENUM_NESTING_LIMIT {
+        if stops_at_enum(enclosing, ety) {
             return chc::Body::default();
         }
         enclosing.push(ety.clone());
