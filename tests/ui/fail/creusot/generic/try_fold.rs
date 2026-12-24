@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{closure, ensures, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Closure, Mut};
 use thrust_models::model::{Int, Seq};
@@ -123,11 +122,11 @@ where
     let mut it = iter;
     let mut acc = init;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|bound: FnParam<isize>|
+        thrust_macros::invariant!(
             I::invariant(it)
-            && 0 <= acc && acc <= bound.at_entry()
+            && 0 <= acc && acc <= old!(bound)
             && forall(|c: Closure<F>, a: isize, x: <<I as Iterator>::Item as Model>::Ty|
-                (0 <= a && a <= bound.at_entry()) ==> thrust_macros::pre!(c(a, x)))
+                (0 <= a && a <= old!(bound)) ==> thrust_macros::pre!(c(a, x)))
             && forall(|
                 c: Closure<F>,
                 d: Closure<F>,
@@ -135,9 +134,9 @@ where
                 x: <<I as Iterator>::Item as Model>::Ty,
                 s: Int
             |
-                (0 <= a && a <= bound.at_entry()
-                    && thrust_macros::post!(Mut::new(c, d)(a, x), Some(s)))
-                ==> (0 <= s && s <= bound.at_entry())));
+                (0 <= a && a <= old!(bound) && thrust_macros::post!(Mut::new(c, d)(a, x), Some(s)))
+                ==> (0 <= s && s <= old!(bound)))
+        );
         match f(acc, x) {
             Some(r) => acc = r,
             None => return None,

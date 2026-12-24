@@ -12,7 +12,7 @@
 // issue #156), and the client does not use it.
 use thrust_macros::{ensures, requires};
 use thrust_models::model::{Int, Mut, Seq};
-use thrust_models::{exists, forall, FnParam, Model};
+use thrust_models::{exists, forall, Model};
 
 #[path = "auxiliary/common.rs"]
 mod common;
@@ -30,8 +30,8 @@ where
     I::produces_refl(&iter);
     let mut res = Vec::new();
     while let Some(x) = iter.next() {
-        thrust_macros::invariant!(|res: Vec<I::Item>, it: FnParam<I>|
-            I::invariant(iter) && I::produces(it.at_entry(), res, iter));
+        thrust_macros::invariant!(|res: Vec<I::Item>|
+            I::invariant(iter) && I::produces(old!(it), res, iter));
         res.push(x);
     }
     res

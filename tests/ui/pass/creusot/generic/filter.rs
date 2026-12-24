@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{closure, ensures, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::{FnParam, model::UInt};
+use thrust_models::model::UInt;
 use thrust_models::{exists, forall};
 use thrust_models::model::{Closure, Mut};
 use thrust_models::model::{Int, Seq};
@@ -179,14 +179,15 @@ where
     let mut gfs = thrust_macros::ghost!(|| -> Seq<Closure<P>> { Seq::singleton(q) });
     let mut gidx = thrust_macros::ghost!(|| -> Seq<USize> { Seq::empty() });
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|iter: FnParam<I>, p: FnParam<P>|
+        thrust_macros::invariant!(
             I::invariant(it)
-            && I::produces(iter.at_entry(), gs, it)
+            && I::produces(old!(iter), gs, it)
             && forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
                 thrust_macros::pre!(c(x)))
-            && filter_chain::<I, P>(p.at_entry(), gs, gbs, gfs)
+            && filter_chain::<I, P>(old!(p), gs, gbs, gfs)
             && gfs[gs.len()] == q
-            && filter_kept::<I>(gs, gbs, gidx, out));
+            && filter_kept::<I>(gs, gbs, gidx, out)
+        );
         let b = q(x);
         if b {
             out.push(x);

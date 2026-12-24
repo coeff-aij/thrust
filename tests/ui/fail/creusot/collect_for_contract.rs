@@ -12,7 +12,7 @@
 // have no `resolve` predicate, and the client does not use it.
 use thrust_macros::{ensures, requires};
 use thrust_models::model::{Int, Mut, Seq};
-use thrust_models::{exists, forall, FnParam, Model};
+use thrust_models::{exists, forall, Model};
 
 #[requires(I::inv(it))]
 #[ensures(exists(|done: <I as Model>::Ty|
@@ -24,8 +24,8 @@ where
 {
     let mut res = Vec::new();
     for x in it {
-        thrust_macros::invariant!(|iter: I, res: Vec<I::Item>, it: FnParam<I>|
-            iter_old == it.at_entry() && res == produced);
+        thrust_macros::invariant!(|iter: I, res: Vec<I::Item>|
+            iter_old == old!(it) && res == produced);
         res.push(x);
     }
     res

@@ -2,7 +2,6 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{ensures, law, predicate, requires};
-use thrust_models::FnParam;
 use thrust_models::model::{Int, Mut, Seq};
 use thrust_models::{exists, forall, Model};
 
@@ -110,17 +109,17 @@ impl Extend<u32> for Vec<u32> {
         // sequence.
         let mut pushed = thrust_macros::ghost!(|| -> Seq<<u32 as Model>::Ty> { Seq::empty() });
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(|iter: FnParam<&mut I>, self: FnParam<&mut Vec<u32>>|
-                !it == !iter.at_entry()
-                && !v == !self.at_entry()
+            thrust_macros::invariant!(
+                !it == !old!(iter)
+                && !v == !old!(self)
                 && I::invariant(*it)
-                && I::produces(*iter.at_entry(), pushed, *it)
-                && (*v).len() == (*self.at_entry()).len() + pushed.len()
+                && I::produces(*old!(iter), pushed, *it)
+                && (*v).len() == (*old!(self)).len() + pushed.len()
                 && forall(|k: Int|
-                    0 <= k && k < (*self.at_entry()).len() ==> (*v)[k] == (*self.at_entry())[k])
+                    0 <= k && k < (*old!(self)).len() ==> (*v)[k] == (*old!(self))[k])
                 && forall(|k: Int|
-                    0 <= k && k < pushed.len()
-                    ==> (*v)[(*self.at_entry()).len() + k] == pushed[k]));
+                    0 <= k && k < pushed.len() ==> (*v)[(*old!(self)).len() + k] == pushed[k])
+            );
             let next = thrust_macros::ghost!(|x: u32| -> Seq<<u32 as Model>::Ty> {
                 pushed.push(x)
             });
