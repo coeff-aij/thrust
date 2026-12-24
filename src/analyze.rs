@@ -41,6 +41,7 @@ mod lemma;
 mod local_def;
 mod model_eq;
 mod pred_inst;
+mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
 mod two_phase_borrow;
