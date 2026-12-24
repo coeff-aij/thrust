@@ -911,16 +911,6 @@ impl BodyChecks {
     pub fn snapshot(&self) -> HashMap<LocalDefId, BodyCheck> {
         self.0.borrow().clone()
     }
-
-    /// The functions whose bodies were analyzed.
-    pub fn checked(&self) -> Vec<LocalDefId> {
-        self.0
-            .borrow()
-            .iter()
-            .filter(|(_, check)| **check == BodyCheck::Checked)
-            .map(|(def, _)| *def)
-            .collect()
-    }
 }
 
 /// The functions each body calls, by the caller's own def (a closure's calls are its own).
@@ -2916,12 +2906,6 @@ impl<'tcx> Analyzer<'tcx> {
             reach.found
         });
         reach
-    }
-
-    /// Whether `def_id` has a type of its own: a written contract, a spec, or a type inferred from
-    /// its body (a trait method's default body included).
-    pub fn has_def_ty(&self, def_id: DefId) -> bool {
-        self.defs.contains_key(&def_id)
     }
 
     /// Whether the trait method `def_id` of a local trait has a contract that holds at every

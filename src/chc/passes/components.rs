@@ -210,6 +210,21 @@ fn reached_definitions(system: &System, ids: &[ClauseId]) -> HashSet<UserDefined
     reached
 }
 
+/// `true ⇐ true`, which stands for a clause a part leaves out ([`System::part`]).
+fn left_out_clause() -> Clause {
+    Clause {
+        origin: debug::origin::ClauseOrigin {
+            environment: Vec::new(),
+            body: Vec::new(),
+            head: debug::origin::Entry::described("left out of the part".to_owned()),
+        },
+        vars: IndexVec::new(),
+        head: Atom::top(),
+        body: Body::top(),
+        debug_info: DebugInfo::default(),
+    }
+}
+
 impl System {
     /// The classes of the clauses that share an unknown (see [`components()`]).
     pub fn components(&self) -> Vec<Vec<ClauseId>> {
@@ -227,26 +242,42 @@ impl System {
     /// use.
     pub fn part(&self, ids: &[ClauseId], options: &Options) -> System {
         let kept: HashSet<ClauseId> = ids.iter().copied().collect();
-        let mut system = self.clone();
         let reached = reached_definitions(self, ids);
-        system
-            .user_defined_pred_defs
-            .retain(|def| reached.contains(&def.symbol));
-        for id in self.clauses.indices() {
-            if !kept.contains(&id) {
-                system.clauses[id] = Clause {
-                    origin: debug::origin::ClauseOrigin {
-                        environment: Vec::new(),
-                        body: Vec::new(),
-                        head: debug::origin::Entry::described("left out of the part".to_owned()),
-                    },
-                    vars: IndexVec::new(),
-                    head: Atom::top(),
-                    body: Body::top(),
-                    debug_info: DebugInfo::default(),
-                };
-            }
-        }
+        // Of the clauses and definitions, only those the part keeps are copied: a crate can have
+        // hundreds of parts, each a few of its clauses.
+        let mut system = System {
+            clauses: self
+                .clauses
+                .iter_enumerated()
+                .map(|(id, clause)| {
+                    if kept.contains(&id) {
+                        clause.clone()
+                    } else {
+                        left_out_clause()
+                    }
+                })
+                .collect(),
+            user_defined_pred_defs: self
+                .user_defined_pred_defs
+                .iter()
+                .filter(|def| reached.contains(&def.symbol))
+                .cloned()
+                .collect(),
+            raw_commands: self.raw_commands.clone(),
+            datatypes: self.datatypes.clone(),
+            pred_vars: self.pred_vars.clone(),
+            forall_sorts: self.forall_sorts.clone(),
+            num_forall_sort_idx: self.num_forall_sort_idx,
+            type_params_reverse: self.type_params_reverse.clone(),
+            forall_pred_vars: self.forall_pred_vars.clone(),
+            laws: self.laws.clone(),
+            candidate_atoms: self.candidate_atoms.clone(),
+            user_quantified_var_count: self.user_quantified_var_count,
+            self_defined_pred_vars: self.self_defined_pred_vars.clone(),
+            user_quantified_var_names: self.user_quantified_var_names.clone(),
+            opaque_preds: self.opaque_preds.clone(),
+            defined_copies: self.defined_copies.clone(),
+        };
         // An unknown the part's query does not declare has no sorts there, so that the part
         // declares no datatype (a sequence) only another part applies.
         let emitted = prune::emitted_clauses(&system, options.emit_all_clauses);

@@ -1537,6 +1537,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// Asserts `in_range`, that an arithmetic result is one of its type, in a span that tells the
+    /// report what the goal checks.
+    fn assert_in_range(&mut self, builder: &PlaceTypeBuilder, in_range: chc::Term<PlaceTypeVar>) {
+        let _span = tracing::info_span!("overflow_check").entered();
+        self.assert_term(builder.clone(), in_range);
+    }
+
     /// Asserts that an arithmetic result of the integer type `ty` stays in the type's range, in
     /// [`rty::IntRange::All`]. Without overflow checks the operation is modelled on unbounded
     /// integers, and the range is assumed of its result as of every value of the type; with them,
@@ -1564,7 +1571,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if signed {
             no_overflow = term.clone().ge(chc::Term::int(min)).and(no_overflow);
         }
-        self.assert_term(builder.clone(), no_overflow);
+        self.assert_in_range(builder, no_overflow);
     }
 
     fn rvalue_type(&mut self, rvalue: Rvalue<'tcx>) -> PlaceType {
@@ -1623,7 +1630,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             // not overflow; without them the subtraction is unbounded, and this
                             // is the same assertion on the lower bound, so that no negative
                             // `UInt` is produced, as Flux requires of unsigned subtraction.
-                            self.assert_term(builder.clone(), no_underflow);
+                            self.assert_in_range(&builder, no_underflow);
                         } else {
                             self.assert_no_overflow(&builder, &lhs_ty, &result);
                         }
@@ -4524,11 +4531,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     pub fn body(&mut self, body: Body<'tcx>) -> &mut Self {
         self.local_decls = body.local_decls.clone();
         self.body = Cow::Owned(body);
-        self
-    }
-
-    pub fn local_decls(&mut self, local_decls: IndexVec<Local, mir::LocalDecl<'tcx>>) -> &mut Self {
-        self.local_decls = local_decls;
         self
     }
 

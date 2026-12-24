@@ -122,15 +122,8 @@ impl Parse for ClosureSpec {
     }
 }
 
-pub fn expand(input: TokenStream) -> TokenStream {
-    let spec = match syn::parse::<ClosureSpec>(input) {
-        Ok(spec) => spec,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_closure(spec, None) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand(input: TokenStream2) -> syn::Result<syn::ExprClosure> {
+    expand_closure(syn::parse2(input)?, None)
 }
 
 /// A `closure!` with the enclosing context `#[thrust_macros::context]` threads in.
@@ -149,15 +142,9 @@ impl Parse for ClosureSpecWithContext {
 
 /// Expands `_closure_with_context!(#outer_attr #sig; SPEC)`, the form
 /// `#[thrust_macros::context]` rewrites each `closure!` into.
-pub fn expand_with_context(input: TokenStream) -> TokenStream {
-    let ClosureSpecWithContext { context, spec } = match syn::parse(input) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_closure(spec, Some(&context)) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand_with_context(input: TokenStream2) -> syn::Result<syn::ExprClosure> {
+    let ClosureSpecWithContext { context, spec } = syn::parse2(input)?;
+    expand_closure(spec, Some(&context))
 }
 
 fn expand_closure(
@@ -643,18 +630,14 @@ fn starts_block_contract(input: ParseStream) -> bool {
 /// attributes, as `closure!` expands the same clauses.
 pub fn expand_attribute(
     name: &str,
-    attr: TokenStream,
+    attr: TokenStream2,
     mut closure: syn::ExprClosure,
-) -> TokenStream {
+) -> syn::Result<syn::ExprClosure> {
     let name = quote::format_ident!("{}", name);
-    let attr = TokenStream2::from(attr);
     closure
         .attrs
         .insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
-    match expand_attributed(closure, None) {
-        Ok(expansion) => expansion.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+    expand_attributed(closure, None)
 }
 
 /// A compile error at the attribute, with the parse error of what it is written on if any.
