@@ -866,6 +866,14 @@ pub struct Analyzer<'tcx, 'ctx> {
     tcx: TyCtxt<'tcx>,
 
     local_def_id: LocalDefId,
+    /// Whether the body is a proof: a lemma or a law's proof. Its contract is assumed of every value
+    /// of its parameters' sorts and its body never runs, so nothing that only a run establishes is
+    /// assumed there. What an operation has of the values a run reaches is a goal
+    /// ([`Self::check_in_proof`]), a drop runs no destructor and resolves only what the body
+    /// borrowed ([`Self::drop_local`]), and every path ends in the contract's `ensures` or in the
+    /// goal `false`, also where rustc sees that no value goes on. A lemma of Creusot is a logic
+    /// function, without drops or machine arithmetic, and Verus resolves no ghost place.
+    in_proof: bool,
     analysis_key: analyze::AnalysisKey<'tcx>,
     drop_points: DropPoints,
     /// The variables formulas name in the windows of two-phase borrows.
@@ -1560,20 +1568,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
-    /// Whether the body is a proof: a lemma or a law's proof. Its contract is assumed of every value
-    /// of its parameters' sorts and its body never runs, so nothing that only a run establishes is
-    /// assumed there: what an operation has of the values a run reaches is a goal
-    /// ([`Self::check_in_proof`]), and a drop runs no destructor and resolves only what the body
-    /// borrowed ([`Self::drop_local`]). A lemma of Creusot is a logic function, without drops or
-    /// machine arithmetic, and Verus resolves no ghost place.
-    fn in_proof(&self) -> bool {
-        analyze::lemma::is_proof(self.tcx, self.local_def_id.to_def_id())
-    }
-
     /// In a proof, asserts the bool `fact`, over the variables of `builder`, which every run that
     /// reaches the current block has (see [`Self::in_proof`]).
     fn check_in_proof(&mut self, builder: PlaceTypeBuilder, fact: chc::Term<PlaceTypeVar>) {
-        if self.in_proof() {
+        if self.in_proof {
             self.assert_term(builder, fact);
         }
     }
@@ -1583,7 +1581,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// rustc tests the variant first, except where the others have no values: `let Ok(n) = r` at
     /// `r: Result<i64, Infallible>`, whose sort has `Err(())`.
     fn check_variants_in_proof(&mut self, visit: impl FnOnce(&mut Downcasts<'tcx>)) {
-        if !self.in_proof() {
+        if !self.in_proof {
             return;
         }
         let mut downcasts = Downcasts {
@@ -1625,7 +1623,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         ty: &rty::Type<Var>,
         term: &chc::Term<PlaceTypeVar>,
     ) {
-        if rty::check_overflow_mode() != rty::IntRange::All && !self.in_proof() {
+        if rty::check_overflow_mode() != rty::IntRange::All && !self.in_proof {
             return;
         }
         let (signed, width) = match ty {
@@ -3739,7 +3737,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// A proof resolves only a `&mut` that its body borrows, whose final value is the body's to
     /// choose; what it is given ranges over unresolved values too (see [`Self::in_proof`]).
     fn drop_local(&mut self, local: Local, moved_out: MovedOut) {
-        if self.in_proof() && !self.is_borrowed_in_body(local) {
+        if self.in_proof && !self.is_borrowed_in_body(local) {
             return;
         }
         let ghost_model = self.ctx.def_ids().ghost_model();
@@ -4343,17 +4341,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     },
                 );
             }
-            TerminatorKind::Call { target, .. } => {
-                if let Some(target) = target {
-                    for (local, moved_out) in self.drop_points.after_terminator(target) {
-                        tracing::info!(?local, "implicitly dropped after call");
-                        self.drop_local(local, moved_out);
-                    }
-                    self.type_goto(*target, outer_fn_param_vars);
+            TerminatorKind::Call {
+                target: Some(target),
+                ..
+            } => {
+                for (local, moved_out) in self.drop_points.after_terminator(target) {
+                    tracing::info!(?local, "implicitly dropped after call");
+                    self.drop_local(local, moved_out);
                 }
+                self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::Drop { place, target, .. } => {
-                if !self.in_proof() {
+                if !self.in_proof {
                     self.call_destructors(*place);
                 }
                 for (local, moved_out) in self.drop_points.after_terminator(target) {
@@ -4382,11 +4381,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::UnwindResume {} => {}
-            TerminatorKind::Unreachable {} => {
-                // rustc ends a block in `Unreachable` where no value reaches it: a value of an
-                // uninhabited type, or the `otherwise` arm of an exhaustive match. A proof's
-                // contract is assumed of every value of the sorts, which are never empty, so in a
-                // proof the block must be unreachable in the logic, as Creusot's `absurd` requires.
+            TerminatorKind::Call { target: None, .. } | TerminatorKind::Unreachable {} => {
+                // rustc ends a path here where no value goes on: a call whose result type has no
+                // values, a value of such a type, or the `otherwise` arm of an exhaustive match. A
+                // proof's contract is assumed of every value of the sorts, which are never empty,
+                // so in a proof the end must be unreachable in the logic, as Creusot's `absurd`
+                // requires.
                 self.check_in_proof(PlaceTypeBuilder::default(), chc::Term::bool(false));
             }
             _ => unimplemented!("term={:?}", term.kind),
@@ -4619,6 +4619,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ctx,
             tcx,
             local_def_id,
+            in_proof: analyze::lemma::is_proof(tcx, local_def_id.to_def_id()),
             analysis_key,
             drop_points,
             window_reads: Default::default(),

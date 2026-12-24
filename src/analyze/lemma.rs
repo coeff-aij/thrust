@@ -581,19 +581,32 @@ impl<'tcx> Checker<'tcx> {
         }
     }
 
-    /// The lemma a `#[thrust::lemma_rec]` companion calls.
+    /// The lemma a `#[thrust::lemma_rec]` companion calls. The checks of a proof's calls go on from
+    /// that lemma, so the companion has to be what `#[thrust_macros::variant]` writes, one call of
+    /// it: one written by hand could loop or call something else unseen.
     fn rec_target(&self, rec: LocalDefId) -> LocalDefId {
         let body = self.tcx.optimized_mir(rec);
-        body.basic_blocks
+        let callees: Vec<_> = body
+            .basic_blocks
             .iter()
-            .find_map(|data| match &data.terminator().kind {
-                TerminatorKind::Call { func, .. } => func
-                    .const_fn_def()
-                    .and_then(|(def_id, _)| def_id.as_local())
-                    .filter(|def_id| self.is_lemma(def_id.to_def_id())),
+            .filter_map(|data| match &data.terminator().kind {
+                TerminatorKind::Call { func, .. } => Some(func.const_fn_def()),
                 _ => None,
             })
-            .expect("a lemma's companion calls the lemma")
+            .collect();
+        match callees[..] {
+            [Some((lemma, _))]
+                if self.is_lemma(lemma)
+                    && !rustc_data_structures::graph::is_cyclic(&body.basic_blocks) =>
+            {
+                lemma.expect_local()
+            }
+            _ => self.tcx.dcx().span_fatal(
+                self.tcx.def_span(rec),
+                "`#[thrust::lemma_rec]` marks the companion that `#[thrust_macros::variant(..)]` \
+                 writes, which only calls its lemma",
+            ),
+        }
     }
 
     fn check_acyclic(&self, lemmas: &[LocalDefId], calls: &Calls<'tcx>) {
