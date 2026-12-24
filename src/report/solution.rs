@@ -109,7 +109,7 @@ impl Solution {
         let first = solutions.next();
         if first.is_none() && asked.is_empty() {
             let why = solution_unavailable(&answers[0], models_map_back);
-            return Err(why.unwrap_or_else(|| "no solution".to_owned()));
+            return Err(why.unwrap_or_else(|| "the solver gave none".to_owned()));
         }
         let mut solution = first.unwrap_or(Solution {
             by_pred: HashMap::new(),
@@ -231,19 +231,17 @@ impl Solution {
 pub(super) fn solution_unavailable(answer: &chc::Answer, models_map_back: bool) -> Option<String> {
     // What the solver answered instead is the verification error.
     if answer.result.is_err() {
-        return Some("no solution: the solver gave none".to_owned());
+        return Some("the solver gave none".to_owned());
     }
     if !models_map_back {
         return Some(
-            "no solution shown: `THRUST_FLAT_PRED_ARGS` or `THRUST_DEDUP_PRED_ARGS` rewrites the \
-             arguments the solver interprets"
+            "`THRUST_FLAT_PRED_ARGS` or `THRUST_DEDUP_PRED_ARGS` rewrites the arguments the solver \
+             interprets"
                 .to_owned(),
         );
     }
     if answer.model.is_none() {
-        return Some(
-            "no solution: the solver gave no model (only `z3` is asked for one)".to_owned(),
-        );
+        return Some("the solver gave no model (only `z3` is asked for one)".to_owned());
     }
     None
 }
