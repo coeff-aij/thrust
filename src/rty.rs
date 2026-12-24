@@ -588,7 +588,7 @@ where
     if !ety.args.iter().any(RefinedType::has_refinement) {
         return chc::Formula::top();
     }
-    if enclosing.contains(ety) || enclosing.len() >= ENUM_NESTING_LIMIT {
+    if stops_at_enum(enclosing, ety) {
         return ety.args.iter().fold(chc::Formula::top(), |acc, arg| {
             conj(acc, every_value_formula(arg, param_terms, parts, enclosing))
         });
@@ -1434,7 +1434,7 @@ fn enum_char_domain<V>(
 where
     V: Clone,
 {
-    if enclosing.contains(enum_ty) || enclosing.len() >= ENUM_NESTING_LIMIT {
+    if stops_at_enum(enclosing, enum_ty) {
         let ty = Type::Enum(enum_ty.clone());
         return if holds_char(&ty, defs, &mut Vec::new()) {
             Err(ty)
@@ -1670,9 +1670,16 @@ enum SeqElems {
     Only,
 }
 
-/// The enum types nested more deeply than this, through their payloads, get no facts: the bound
-/// of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
+/// An enum type nested in this many others, through their payloads, or more is not followed: the
+/// bound of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
 const ENUM_NESTING_LIMIT: usize = 8;
+
+/// Whether what is stated of the parts of a value stops at the enum type `ty`, met in the payloads
+/// of the enum types `enclosing`: at a type met again, which no finite formula follows, and at one
+/// nested in [`ENUM_NESTING_LIMIT`] others.
+pub fn stops_at_enum<T: PartialEq>(enclosing: &[T], ty: &T) -> bool {
+    enclosing.contains(ty) || enclosing.len() >= ENUM_NESTING_LIMIT
+}
 
 /// What a traversal stating the facts of a type is at: how the facts are used, where the
 /// definitions of enums come from (none: their payloads get no facts), the enum types whose
@@ -2047,7 +2054,7 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     if check_overflow_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
         return Refinement::top();
     }
-    if cx.enclosing.contains(ty) || cx.enclosing.len() >= ENUM_NESTING_LIMIT {
+    if stops_at_enum(&cx.enclosing, ty) {
         if cx.use_ == FactsUse::Checked && has_payload_facts(&enum_ty, defs) {
             cx.unsupported.get_or_insert(enum_ty);
         }
@@ -2555,7 +2562,9 @@ impl<T> Type<T> {
     /// `fresh` gives a variable of each field of each variant, which the caller binds
     /// existentially, `matcher_pred` makes those of the value's variant its payload, and each
     /// field is resolved; the fields of the other variants are free, so their resolution says
-    /// nothing. A field that is a pointer to the enum itself is not resolved.
+    /// nothing. An enum met again inside its own payload, directly or through another type such as
+    /// `Option<Box<Self>>`, or nested past [`ENUM_NESTING_LIMIT`], is left unresolved, since no
+    /// finite formula follows it.
     ///
     /// A value of a type parameter is resolved by the opaque predicate `params` gives the
     /// parameter, if any, as Creusot resolves an aggregate by the resolution of each component
@@ -2567,6 +2576,23 @@ impl<T> Type<T> {
         defs: &dyn EnumDefProvider,
         params: &dyn Fn(&ParamType) -> Option<chc::Pred>,
         fresh: &mut impl FnMut(chc::Sort) -> chc::Term<V>,
+    ) -> chc::Body<V>
+    where
+        T: chc::Var,
+        V: Clone,
+    {
+        self.resolution_within(term, unresolved, defs, params, fresh, &mut Vec::new())
+    }
+
+    /// [`Self::resolution`] of a value inside the payloads of `enclosing`.
+    fn resolution_within<V>(
+        &self,
+        term: chc::Term<V>,
+        unresolved: &[PartPath],
+        defs: &dyn EnumDefProvider,
+        params: &dyn Fn(&ParamType) -> Option<chc::Pred>,
+        fresh: &mut impl FnMut(chc::Sort) -> chc::Term<V>,
+        enclosing: &mut Vec<EnumType<T>>,
     ) -> chc::Body<V>
     where
         T: chc::Var,
@@ -2586,17 +2612,19 @@ impl<T> Type<T> {
         }
         if self.is_own() {
             let inner = &self.as_pointer().unwrap().elem.ty;
-            return inner.resolution(term.box_current(), unresolved, defs, params, fresh);
+            let term = term.box_current();
+            return inner.resolution_within(term, unresolved, defs, params, fresh, enclosing);
         }
         if let Some(tuple) = self.as_tuple() {
             let mut body = chc::Body::default();
             for (i, elem) in tuple.elems.iter().enumerate() {
-                body.push_conj(elem.ty.resolution(
+                body.push_conj(elem.ty.resolution_within(
                     term.clone().tuple_proj(i),
                     &paths_within(unresolved, i),
                     defs,
                     params,
                     fresh,
+                    enclosing,
                 ));
             }
             return body;
@@ -2604,6 +2632,10 @@ impl<T> Type<T> {
         let Some(ety) = self.as_enum() else {
             return chc::Body::default();
         };
+        if stops_at_enum(enclosing, ety) {
+            return chc::Body::default();
+        }
+        enclosing.push(ety.clone());
         let mut body = chc::Body::default();
         let mut pred_args = vec![];
         for (i, field_ty) in defs.enum_def(&ety.symbol).field_tys().enumerate() {
@@ -2614,17 +2646,16 @@ impl<T> Type<T> {
             let field_term = fresh(field_type.to_sort());
             pred_args.push(field_term.clone());
 
-            if let Some(p) = field_type.as_pointer() {
-                if matches!(&p.elem.ty, Type::Enum(e) if e.symbol == ety.symbol) {
-                    // TODO: we need recursively defined drop_pred for the recursive ADTs!
-                    tracing::warn!("skipping recursive variant");
-                    continue;
-                }
-            }
-
-            let unresolved = paths_within(unresolved, i);
-            body.push_conj(field_type.resolution(field_term, &unresolved, defs, params, fresh));
+            body.push_conj(field_type.resolution_within(
+                field_term,
+                &paths_within(unresolved, i),
+                defs,
+                params,
+                fresh,
+                enclosing,
+            ));
         }
+        enclosing.pop();
         pred_args.push(term);
         let matcher_pred = chc::MatcherPred::new(ety.symbol.clone(), ety.arg_sorts());
         body.push_conj(chc::Atom::new(matcher_pred.into(), pred_args));
