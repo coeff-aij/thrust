@@ -146,10 +146,6 @@ impl DatatypeSort {
         DatatypeSort { symbol, args }
     }
 
-    pub fn symbol(&self) -> &DatatypeSymbol {
-        &self.symbol
-    }
-
     pub fn args(&self) -> &[Sort] {
         &self.args
     }
@@ -1450,10 +1446,6 @@ impl<V> Term<V> {
         Term::Bool(b)
     }
 
-    pub fn string(s: String) -> Self {
-        Term::String(s)
-    }
-
     /// Some canonical value of the given sort. The exact value is unspecified;
     /// callers must only use it where any well-typed value would do (e.g. the
     /// element value of an [`Term::ArrayEmpty`]).
@@ -1486,10 +1478,6 @@ impl<V> Term<V> {
 
     pub fn mut_(t1: Term<V>, t2: Term<V>) -> Self {
         Term::Mut(Box::new(t1), Box::new(t2))
-    }
-
-    pub fn array_empty(index: Sort, elem: Sort) -> Self {
-        Term::ArrayEmpty(index, elem)
     }
 
     pub fn seq_empty(elem: Sort) -> Self {
@@ -2041,10 +2029,6 @@ impl UserDefinedPred {
             name: Some(name),
             ..self
         }
-    }
-
-    pub fn instance(&self) -> &[Sort] {
-        &self.instance
     }
 
     /// The symbol of a defined copy ([`System::reveal_in`]) for the revealed set `tag` names:
