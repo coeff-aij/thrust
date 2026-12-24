@@ -235,13 +235,7 @@ impl<I: Idx + Model, J: Idx + Model> IndexSlice<I, J> {
         for (i1, &i2) in self.iter_enumerated() {
             // `self` is a permutation (the `requires`), and entry `index(self[p])` of the inverse
             // is `p` for the positions `p` produced so far.
-            thrust_macros::invariant!(|
-                iter: IterEnumerated<'_, I, J>,
-                iter_old: Ghost<IterEnumerated<'_, I, J>>,
-                produced: Ghost<Seq<<(I, &J) as Model>::Ty>>,
-                inverse: IndexVec<J, I>,
-                self: &Self
-            |
+            thrust_macros::invariant!(|iter: IterEnumerated<'_, I, J>, inverse: IndexVec<J, I>|
                 *iter_old.0 == *self
                 && iter_old.1 == 0
                 && forall(|k: USize, i: USize|

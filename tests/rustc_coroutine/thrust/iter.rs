@@ -179,7 +179,7 @@ where
     type Item = B;
 
     fn next(&mut self) -> Option<B> {
-        let pre = thrust_macros::ghost!(|self: &mut Self| -> Self { *self });
+        let pre = thrust_macros::ghost!(|| -> Self { *self });
         let r = self.iter.next();
         match r {
             Some(v) => {
@@ -187,7 +187,7 @@ where
                     v
                 });
                 let b = (self.func)(v);
-                let post = thrust_macros::ghost!(|self: &mut Self| -> Self { *self });
+                let post = thrust_macros::ghost!(|| -> Self { *self });
                 let bm = thrust_macros::ghost!(|b: B| -> B { b });
                 // Keeps `self` live at the snapshot `post`.
                 let _keep = &*self;
@@ -232,9 +232,9 @@ where
         bc: Seq<<Self::Item as Model>::Ty>,
         c: &Self,
     ) {
-        let ga = thrust_macros::ghost!(|a: &Self| -> Self { *a });
-        let gb = thrust_macros::ghost!(|b: &Self| -> Self { *b });
-        let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
+        let ga = thrust_macros::ghost!(|| -> Self { *a });
+        let gb = thrust_macros::ghost!(|| -> Self { *b });
+        let gc = thrust_macros::ghost!(|| -> Self { *c });
         let gab = thrust_macros::ghost!(|ab: Seq<<B as Model>::Ty>| -> Seq<<B as Model>::Ty> {
             ab
         });
@@ -433,15 +433,10 @@ where
         // `skipped` records the items the closure rejected, for the loop invariant: the inner
         // iterator yielded them, and the closure answered `false` on each.
         let this = self;
-        let entry = thrust_macros::ghost!(|this: &mut Filter<I, P>| -> Filter<I, P> { *this });
+        let entry = thrust_macros::ghost!(|| -> Filter<I, P> { *this });
         let mut skipped: Vec<I::Item> = Vec::new();
         loop {
-            thrust_macros::invariant!(|
-                this: &mut Filter<I, P>,
-                skipped: Vec<I::Item>,
-                entry: Ghost<Filter<I, P>>,
-                self: FnParam<&mut Filter<I, P>>
-            |
+            thrust_macros::invariant!(|self: FnParam<&mut Filter<I, P>>|
                 !this == !self.at_entry()
                 && entry == *self.at_entry()
                 && Filter::<I, P>::reinitialize()
@@ -452,12 +447,12 @@ where
                 && forall(|k: Int|
                     0 <= k && k < skipped.len()
                     ==> Filter::<I, P>::answers((*this).1, skipped, k, false)));
-            let before = thrust_macros::ghost!(|this: &mut Filter<I, P>| -> Filter<I, P> { *this });
+            let before = thrust_macros::ghost!(|| -> Filter<I, P> { *this });
             let Some(x) = this.iter.next() else {
                 break;
             };
             let yielded = thrust_macros::ghost!(|x: I::Item| -> I::Item { x });
-            let after = thrust_macros::ghost!(|this: &mut Filter<I, P>| -> Filter<I, P> { *this });
+            let after = thrust_macros::ghost!(|| -> Filter<I, P> { *this });
             Filter::<I, P>::pre_all_step(before, yielded, after);
             let accepted = (this.predicate)(&x);
             // The fail twin of the filter root sets this cfg: `next` then returns the item whether
@@ -466,9 +461,7 @@ where
             #[cfg(thrust_filter_fail)]
             let accepted = true;
             if accepted {
-                let rejected = thrust_macros::ghost!(|
-                    skipped: Vec<I::Item>
-                | -> Seq<<I::Item as Model>::Ty> { skipped });
+                let rejected = thrust_macros::ghost!(|| -> Seq<<I::Item as Model>::Ty> { skipped });
                 Filter::<I, P>::next_at(entry, rejected, before, yielded, after);
                 return Some(x);
             }
@@ -518,9 +511,9 @@ where
         bc: Seq<<Self::Item as Model>::Ty>,
         c: &Self,
     ) {
-        let ga = thrust_macros::ghost!(|a: &Self| -> Self { *a });
-        let gb = thrust_macros::ghost!(|b: &Self| -> Self { *b });
-        let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
+        let ga = thrust_macros::ghost!(|| -> Self { *a });
+        let gb = thrust_macros::ghost!(|| -> Self { *b });
+        let gc = thrust_macros::ghost!(|| -> Self { *c });
         let gab = thrust_macros::ghost!(|
             ab: Seq<<I::Item as Model>::Ty>
         | -> Seq<<I::Item as Model>::Ty> { ab });
@@ -557,14 +550,7 @@ where
     {
         let this = self;
         for x in it {
-            thrust_macros::invariant!(|
-                iter: J,
-                iter_old: Ghost<J>,
-                it: FnParam<J>,
-                produced: Ghost<Seq<<T as Model>::Ty>>,
-                this: &mut IndexVec<I, T>,
-                self: FnParam<&mut IndexVec<I, T>>
-            |
+            thrust_macros::invariant!(|iter: J, it: FnParam<J>, self: FnParam<&mut IndexVec<I, T>>|
                 iter_old == it.at_entry()
                 && !this == !self.at_entry()
                 && *this == (*self.at_entry()).concat(produced));
@@ -590,13 +576,7 @@ where
 {
     let mut v: Vec<T> = Vec::new();
     for x in it {
-        thrust_macros::invariant!(|
-            iter: J,
-            iter_old: Ghost<J>,
-            it: FnParam<J>,
-            produced: Ghost<Seq<<T as Model>::Ty>>,
-            v: Vec<T>
-        |
+        thrust_macros::invariant!(|iter: J, it: FnParam<J>|
             iter_old == it.at_entry() && v == produced);
         v.push(x);
     }
@@ -631,13 +611,7 @@ where
 {
     let mut v: Vec<T> = Vec::new();
     for x in it {
-        thrust_macros::invariant!(|
-            iter: J,
-            iter_old: Ghost<J>,
-            it: FnParam<J>,
-            produced: Ghost<Seq<<Result<T, E> as Model>::Ty>>,
-            v: Vec<T>
-        |
+        thrust_macros::invariant!(|iter: J, it: FnParam<J>|
             iter_old == it.at_entry()
             && produced.len() == v.len()
             && forall(|k: USize| 0 <= k && k < v.len() ==> produced[k] == Ok(v[k])));

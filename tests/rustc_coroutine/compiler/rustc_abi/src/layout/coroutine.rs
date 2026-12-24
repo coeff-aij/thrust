@@ -1255,18 +1255,14 @@ fn combine_offsets<VariantIdx: Idx + Model, FieldIdx: Idx + Model, LocalIdx: Idx
     // Assigned to the variant, of m pairs (`arbitrary_of` and `invert_bijective_mapping`), m the
     // count of all the variant's entries Assigned to it (`assigned_count`), memory indices below m.
     thrust_macros::use_lemma!(assigned_before_start(variant_fields, assignments, index, m));
-    thrust_macros::proof_assert!(|
-        offsets_and_memory_index: Zip<IntoIter<Size>, IntoIter<u32>>,
-        m: usize
-    |
+    thrust_macros::proof_assert!(|offsets_and_memory_index: Zip<IntoIter<Size>, IntoIter<u32>>|
         offsets_and_memory_index.0.1 == 0
         && offsets_and_memory_index.1.1 == 0
         && offsets_and_memory_index.0.0.len() == offsets_and_memory_index.1.0.len()
         && offsets_and_memory_index.0.0.len() == m);
     thrust_macros::proof_assert!(|
         offsets_and_memory_index: Zip<IntoIter<Size>, IntoIter<u32>>,
-        invalid_field_idx: usize,
-        promoted_memory_index: &IndexVec<FieldIdx, u32>
+        invalid_field_idx: usize
     |
         forall(|k: USize|
             0 <= k && k < offsets_and_memory_index.1.0.len()
@@ -1605,44 +1601,29 @@ fn variant_fits_of_weights<
     weighs_always_sized_of::<F, VariantIdx, FieldIdx, C>(new, repr);
     // The prefix's size and its alignment's bytes are below its weighs sum, which is its weight and
     // the aggregate and `i8` alignments' bytes (the second `requires` at that sum).
-    thrust_macros::proof_assert!(|
-        calc: &LayoutCalculator<C>,
-        new: &IndexVec<FieldIdx, F>,
-        prefix_size: Size,
-        prefix_align: AbiAlign
-    |
-        forall(|qa: USize, qi: USize, q: USize|
-            (qa == C::dl(*calc).aggregate_align.pow2
-                && qi == C::dl(*calc).i8_align.pow2
-                && q == prefix_align.abi.pow2)
-            ==> (prefix_size.raw < super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi)
-                && pow2(q) <= super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi))));
+    thrust_macros::proof_assert!(forall(|qa: USize, qi: USize, q: USize|
+        (qa == C::dl(*calc).aggregate_align.pow2
+            && qi == C::dl(*calc).i8_align.pow2
+            && q == prefix_align.abi.pow2)
+        ==> (prefix_size.raw < super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi)
+            && pow2(q) <= super::weight_total::<FieldIdx, F>(new) + pow2(qa) + pow2(qi))));
     // The weighs sum of every selection's variant is below the object size bound.
-    thrust_macros::proof_assert!(|
-        calc: &LayoutCalculator<C>,
-        local_layouts: &IndexSlice<LocalIdx, F>,
-        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-        index: VariantIdx,
-        vf: &IndexVec<FieldIdx, LocalIdx>,
-        prefix_size: Size,
-        prefix_align: AbiAlign
-    |
-        forall(|fs: Seq<<F as Model>::Ty>, qa: USize, qi: USize, q: USize|
-            (qa == C::dl(*calc).aggregate_align.pow2
-                && qi == C::dl(*calc).i8_align.pow2
-                && q == prefix_align.abi.pow2
-                && selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
-                    &fs,
-                    *vf,
-                    *assignments,
-                    SavedLocalEligibility::Assigned(index),
-                    local_layouts
-                ))
-            ==> exists(|b: USize|
-                object_size_bound(C::dl(*calc), b)
-                && ((weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len()) + pow2(q) * 2
-                    + prefix_size.raw + pow2(qa) + pow2(qi))
-                    < b))));
+    thrust_macros::proof_assert!(forall(|fs: Seq<<F as Model>::Ty>, qa: USize, qi: USize, q: USize|
+        (qa == C::dl(*calc).aggregate_align.pow2
+            && qi == C::dl(*calc).i8_align.pow2
+            && q == prefix_align.abi.pow2
+            && selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
+                &fs,
+                *vf,
+                *assignments,
+                SavedLocalEligibility::Assigned(index),
+                local_layouts
+            ))
+        ==> exists(|b: USize|
+            object_size_bound(C::dl(*calc), b)
+            && ((weight_first(super::weight_seq::<F>(fs, fs.len()), fs.len()) + pow2(q) * 2
+                + prefix_size.raw + pow2(qa) + pow2(qi))
+                < b))));
 }
 
 // What `variant_fits_of_atoms` reads of the prefix after the promotion, for every variant: the weight
@@ -1798,9 +1779,7 @@ fn variant_weights_ok_of<
     prefix_align: AbiAlign,
     ne: usize,
 ) {
-    let entry_seq = thrust_macros::ghost!(|
-        entry: Ghost<IndexVec<FieldIdx, F>>
-    | -> Seq<<F as Model>::Ty> { entry });
+    let entry_seq = thrust_macros::ghost!(|| -> Seq<<F as Model>::Ty> { entry });
     thrust_macros::use_lemma!(super::weight_seq_sum_nonneg::<F>(entry_seq, ne));
 }
 
@@ -1869,27 +1848,19 @@ fn variant_fits_of_atoms<
     n: usize,
     nv: usize,
 ) {
-    let picked_g = thrust_macros::ghost!(|
-        picked: &IndexVec<u32, LocalIdx>
-    | -> IndexVec<u32, LocalIdx> { *picked });
-    let repr_g = thrust_macros::ghost!(|repr: &ReprOptions| -> ReprOptions { *repr });
-    let ww = thrust_macros::ghost!(|
-        new: &IndexVec<FieldIdx, F>,
-        local_layouts: &IndexSlice<LocalIdx, F>,
-        picked: &IndexVec<u32, LocalIdx>
-    | -> Int {
+    let picked_g = thrust_macros::ghost!(|| -> IndexVec<u32, LocalIdx> { *picked });
+    let repr_g = thrust_macros::ghost!(|| -> ReprOptions { *repr });
+    let ww = thrust_macros::ghost!(|| -> Int {
         super::weight_total::<FieldIdx, F>(new) - weight_at::<IndexVec<u32, LocalIdx>>(
             super::weight_seq::<F>(*local_layouts, (*local_layouts).len()),
             *picked,
             (*picked).len()
         )
     });
-    let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<LocalIdx, F>| -> Seq<Int> {
+    let ts = thrust_macros::ghost!(|| -> Seq<Int> {
         super::weight_seq::<F>(*local_layouts, (*local_layouts).len())
     });
-    let l = thrust_macros::ghost!(|
-        local_layouts: &IndexSlice<LocalIdx, F>
-    | -> Seq<<F as Model>::Ty> { *local_layouts });
+    let l = thrust_macros::ghost!(|| -> Seq<<F as Model>::Ty> { *local_layouts });
     thrust_macros::use_lemma!(super::weight_seq_nonneg::<F>(l, n));
     thrust_macros::use_lemma!(weights::weight_at_nonneg(ts, picked_g, c, n));
     thrust_macros::use_lemma!(
@@ -2127,22 +2098,16 @@ fn promote_locals<
     // below n (`produces` of `BitIter`, `bit_iter_yields_below`), so the weights pushed are at most
     // those of all of `local_layouts`.
     thrust_macros::use_lemma!(bit_iter_yields_below(ineligible_locals));
-    let ts = thrust_macros::ghost!(|local_layouts: &IndexSlice<LocalIdx, F>| -> Seq<Int> {
+    let ts = thrust_macros::ghost!(|| -> Seq<Int> {
         super::weight_seq::<F>(*local_layouts, (*local_layouts).len())
     });
     thrust_macros::use_lemma!(super::weight_seq_len::<F>((*local_layouts).len()));
     thrust_macros::use_lemma!(super::weight_seq_nth::<F>((*local_layouts).len()));
-    let layouts_ghost = thrust_macros::ghost!(|
-        local_layouts: &IndexSlice<LocalIdx, F>
-    | -> Seq<<F as Model>::Ty> { *local_layouts });
+    let layouts_ghost = thrust_macros::ghost!(|| -> Seq<<F as Model>::Ty> { *local_layouts });
     thrust_macros::use_lemma!(super::weight_seq_nonneg::<F>(layouts_ghost, (*local_layouts).len()));
-    let entry_ghost = thrust_macros::ghost!(|
-        prefix_layouts: &mut IndexVec<FieldIdx, F>
-    | -> IndexVec<FieldIdx, F> { *prefix_layouts });
+    let entry_ghost = thrust_macros::ghost!(|| -> IndexVec<FieldIdx, F> { *prefix_layouts });
     let current = prefix_layouts;
-    let current_before = thrust_macros::ghost!(|
-        current: &mut IndexVec<FieldIdx, F>
-    | -> Seq<<F as Model>::Ty> { *current });
+    let current_before = thrust_macros::ghost!(|| -> Seq<<F as Model>::Ty> { *current });
     thrust_macros::use_lemma!(
         super::weight_total_push::<F>(current_before, tag_layout, current.len())
     );
@@ -2151,17 +2116,8 @@ fn promote_locals<
     'promote: for local in ineligible_locals.iter() {
         thrust_macros::invariant!(|
             iter: BitIter<LocalIdx>,
-            iter_old: Ghost<BitIter<LocalIdx>>,
-            produced: Ghost<Seq<<LocalIdx as Model>::Ty>>,
             prefix_layouts: FnParam<&mut IndexVec<FieldIdx, F>>,
-            current: &mut IndexVec<FieldIdx, F>,
-            picked: IndexVec<u32, LocalIdx>,
-            tag_layout: F,
-            local_layouts: &IndexSlice<LocalIdx, F>,
-            ineligible_locals: &DenseBitSet<LocalIdx>,
-            ts: Ghost<Seq<Int>>,
-            calc: &LayoutCalculator<C>,
-            entry_ghost: Ghost<IndexVec<FieldIdx, F>>
+            picked: IndexVec<u32, LocalIdx>
         | {
             0 <= DenseBitSet::<LocalIdx>::card(*ineligible_locals)
             && !current == !prefix_layouts.at_entry()
@@ -2304,15 +2260,10 @@ fn promote_locals<
                 0 <= j && j < picked.len()
                 ==> (<LocalIdx as Idx>::index_logic(picked[j])
                     != <LocalIdx as Idx>::index_logic(local))));
-        let current_before = thrust_macros::ghost!(|
-            current: &mut IndexVec<FieldIdx, F>
-        | -> Seq<<F as Model>::Ty> { *current });
+        let current_before = thrust_macros::ghost!(|| -> Seq<<F as Model>::Ty> { *current });
         // The two `push` calls need the next index of each vector to be buildable: `picked` has at
         // most as many entries as the set (the iterator's `produces`), below the `u32` bound.
-        thrust_macros::proof_assert!(|
-            picked: IndexVec<u32, LocalIdx>,
-            current: &mut IndexVec<FieldIdx, F>
-        |
+        thrust_macros::proof_assert!(|picked: IndexVec<u32, LocalIdx>|
             <u32 as Idx>::can_new(picked.len()) && <FieldIdx as Idx>::can_new((*current).len()));
         thrust_macros::use_lemma!(
             super::weight_total_push::<F>(current_before, local_layouts[local], current.len())
@@ -2320,7 +2271,7 @@ fn promote_locals<
         // The weights of the entries picked so far are those of the list before this push, and the
         // new entry's weight is the weight of the layout pushed (`ts` is `weight_seq`).
         thrust_macros::use_lemma!(super::weight_seq_nth::<F>((*local_layouts).len()));
-        let total_before = thrust_macros::ghost!(|current: &mut IndexVec<FieldIdx, F>| -> Int {
+        let total_before = thrust_macros::ghost!(|| -> Int {
             super::weight_total::<FieldIdx, F>(&*current)
         });
         let picked_before = thrust_macros::ghost!(|
@@ -2343,26 +2294,15 @@ fn promote_locals<
         // The invariant's weight equation in three steps: the layouts' total grows by the pushed
         // layout's weight, which is the entry of `ts` at the new local, and the picked entries'
         // weight grows by the same entry.
-        thrust_macros::proof_assert!(|
-            current: &mut IndexVec<FieldIdx, F>,
-            total_before: Ghost<Int>,
-            local: LocalIdx,
-            local_layouts: &IndexSlice<LocalIdx, F>
-        |
+        thrust_macros::proof_assert!(|local: LocalIdx|
             super::weight_total::<FieldIdx, F>(&*current)
                 == (total_before
                     + F::weight_of((*local_layouts)[<LocalIdx as Idx>::index_logic(local)])));
-        thrust_macros::proof_assert!(|
-            ts: Ghost<Seq<Int>>,
-            local: LocalIdx,
-            local_layouts: &IndexSlice<LocalIdx, F>
-        |
+        thrust_macros::proof_assert!(|local: LocalIdx|
             ts[<LocalIdx as Idx>::index_logic(local)]
                 == F::weight_of((*local_layouts)[<LocalIdx as Idx>::index_logic(local)]));
         thrust_macros::proof_assert!(|
-            ts: Ghost<Seq<Int>>,
             picked: IndexVec<u32, LocalIdx>,
-            picked_before: Ghost<IndexVec<u32, LocalIdx>>,
             local: LocalIdx,
             picked_len: usize
         |
@@ -2376,9 +2316,7 @@ fn promote_locals<
     thrust_macros::use_lemma!(
         weights::weight_at_le_distinct(picked_ghost, ts, picked.len(), (*local_layouts).len())
     );
-    let current_ghost = thrust_macros::ghost!(|
-        current: &mut IndexVec<FieldIdx, F>
-    | -> IndexVec<FieldIdx, F> { *current });
+    let current_ghost = thrust_macros::ghost!(|| -> IndexVec<FieldIdx, F> { *current });
     thrust_macros::use_lemma!(
         promoted_entries_exist(current_ghost, entry_ghost, picked_ghost, local_layouts)
     );
@@ -2478,12 +2416,8 @@ fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
                     for i in in_memory_order {
                         thrust_macros::invariant!(
                             |iter: IntoIter<FieldIdx>,
-                             iter_old: Ghost<IntoIter<FieldIdx>>,
-                             produced: Ghost<Seq<<FieldIdx as Model>::Ty>>,
-                             order: Ghost<IndexVec<u32, FieldIdx>>,
                              in_memory_order_a: IndexVec<u32, FieldIdx>,
                              in_memory_order_b: IndexVec<u32, FieldIdx>,
-                             n: usize,
                              b_start: FieldIdx| {
                                 iter_old.0 == order
                                     && iter_old.1 == 0
@@ -2672,54 +2606,50 @@ fn layout_pre_of_wf<
     kind: StructKind,
 ) {
     // `layout_pre`'s conjuncts over `fields`, one step each.
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|
-            i: usize,
-            l: LayoutData<FieldIdx, VariantIdx>,
-            d: &&LayoutData<FieldIdx, VariantIdx>,
-            n: Niche
-        |
-            (0 <= i && i < (*fields).len()
-                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
-                && **d == l
-                && l.largest_niche == Some(n))
-            ==> Niche::wf_in(n, C::dl(*calc))));
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|
-            i: usize,
-            l: LayoutData<FieldIdx, VariantIdx>,
-            d: &&LayoutData<FieldIdx, VariantIdx>,
-            n: Niche,
-            z: Size
-        |
-            (0 <= i && i < (*fields).len()
-                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
-                && **d == l
-                && l.largest_niche == Some(n)
-                && Primitive::size_in(n.value, C::dl(*calc), z))
-            ==> n.offset.raw + z.raw <= l.size.raw));
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|
-            i: usize,
-            l: LayoutData<FieldIdx, VariantIdx>,
-            d: &&LayoutData<FieldIdx, VariantIdx>,
-            c: Scalar
-        |
-            (0 <= i && i < (*fields).len()
-                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
-                && **d == l
-                && l.backend_repr == BackendRepr::Scalar(c))
-            ==> Scalar::wf_in(c, C::dl(*calc))));
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, fields: &IndexVec<FieldIdx, F>|
-        forall(|
-            i: usize,
-            l: LayoutData<FieldIdx, VariantIdx>,
-            d: &&LayoutData<FieldIdx, VariantIdx>
-        |
-            (0 <= i && i < (*fields).len()
-                && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
-                && **d == l)
-            ==> l.size.raw < obj_bound(C::dl(*calc))));
+    thrust_macros::proof_assert!(forall(|
+        i: usize,
+        l: LayoutData<FieldIdx, VariantIdx>,
+        d: &&LayoutData<FieldIdx, VariantIdx>,
+        n: Niche
+    |
+        (0 <= i && i < (*fields).len()
+            && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+            && **d == l
+            && l.largest_niche == Some(n))
+        ==> Niche::wf_in(n, C::dl(*calc))));
+    thrust_macros::proof_assert!(forall(|
+        i: usize,
+        l: LayoutData<FieldIdx, VariantIdx>,
+        d: &&LayoutData<FieldIdx, VariantIdx>,
+        n: Niche,
+        z: Size
+    |
+        (0 <= i && i < (*fields).len()
+            && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+            && **d == l
+            && l.largest_niche == Some(n)
+            && Primitive::size_in(n.value, C::dl(*calc), z))
+        ==> n.offset.raw + z.raw <= l.size.raw));
+    thrust_macros::proof_assert!(forall(|
+        i: usize,
+        l: LayoutData<FieldIdx, VariantIdx>,
+        d: &&LayoutData<FieldIdx, VariantIdx>,
+        c: Scalar
+    |
+        (0 <= i && i < (*fields).len()
+            && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+            && **d == l
+            && l.backend_repr == BackendRepr::Scalar(c))
+        ==> Scalar::wf_in(c, C::dl(*calc))));
+    thrust_macros::proof_assert!(forall(|
+        i: usize,
+        l: LayoutData<FieldIdx, VariantIdx>,
+        d: &&LayoutData<FieldIdx, VariantIdx>
+    |
+        (0 <= i && i < (*fields).len()
+            && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
+            && **d == l)
+        ==> l.size.raw < obj_bound(C::dl(*calc))));
 }
 
 /// What `variant_layout` reads of `calc`, `local_layouts` and `assignments`: their lengths,
@@ -3213,29 +3143,20 @@ fn variant_layout<
     // What `combine_offsets` requires of the variant's entries and the promoted fields, in its
     // forms, from the `requires`, at the start, and as the atom `combine_wf`, which reaches the
     // call unchanged.
-    thrust_macros::proof_assert!(|variant_fields: &IndexVec<FieldIdx, LocalIdx>|
-        forall(|k: USize|
-            0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k)));
-    thrust_macros::proof_assert!(|
-        variant_fields: &IndexVec<FieldIdx, LocalIdx>,
-        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>
-    |
-        forall(|f: usize, i: USize|
-            (0 <= f && f < (*variant_fields).len()
-                && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
-            ==> (i < (*assignments).len()
-                && (*assignments)[i] != SavedLocalEligibility::Unassigned)));
-    thrust_macros::proof_assert!(|
-        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-        promoted_offsets: &IndexVec<FieldIdx, Size>,
-        promoted_memory_index: &IndexVec<FieldIdx, u32>
-    |
+    thrust_macros::proof_assert!(forall(|k: USize|
+        0 <= k && k <= (*variant_fields).len() ==> <FieldIdx as Idx>::can_new(k)));
+    thrust_macros::proof_assert!(forall(|f: usize, i: USize|
+        (0 <= f && f < (*variant_fields).len()
+            && <LocalIdx as Idx>::index_is((*variant_fields)[f], i))
+        ==> (i < (*assignments).len() && (*assignments)[i] != SavedLocalEligibility::Unassigned)));
+    thrust_macros::proof_assert!(
         ineligible_promoted::<VariantIdx, FieldIdx, LocalIdx>(
             assignments,
             promoted_offsets,
             promoted_memory_index
         )
-        && memory_index_in_bounds::<FieldIdx>(promoted_memory_index));
+        && memory_index_in_bounds::<FieldIdx>(promoted_memory_index)
+    );
     thrust_macros::use_lemma!(
         combine_wf_of(variant_fields, assignments, promoted_offsets, promoted_memory_index)
     );
@@ -3398,27 +3319,25 @@ fn variant_layout<
             // The fields are as many as the variant's entries Assigned to it, which `combine_offsets`
             // requires: `map_count_exact` at `collect`'s witness.
             thrust_macros::proof_assert!(
-                |fields: IndexVec<FieldIdx, F>, variant_fields: &IndexVec<FieldIdx, LocalIdx>,
-                    assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx|
+                |fields: IndexVec<FieldIdx, F>|
                     fields.len() == acc_cnt::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
                         *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), (*variant_fields).len())
             );
             thrust_macros::use_lemma!(assigned_count_of(variant_fields, &assignments, index, fields.len()));
             // The `ensures`' selection, at `collect`'s witness.
             thrust_macros::proof_assert!(
-                |fields: IndexVec<FieldIdx, F>, variant_fields: &IndexVec<FieldIdx, LocalIdx>, local_layouts: &IndexSlice<LocalIdx, F>,
-                    assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx|
+                |fields: IndexVec<FieldIdx, F>|
                     selection_of::<FieldIdx, LocalIdx, LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>, F>(
                         &fields, *variant_fields, *assignments, SavedLocalEligibility::Assigned(index), local_layouts)
             );
             // The `ensures`' count and entries, one `proof_assert!` each, before the return.
             thrust_macros::proof_assert!(
-                |fields: IndexVec<FieldIdx, F>, assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>, index: VariantIdx|
+                |fields: IndexVec<FieldIdx, F>|
                     fields.len()
                         <= class_cnt::<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>(
                             *assignments, (*assignments).len(), SavedLocalEligibility::Assigned(index))
             );
-            thrust_macros::proof_assert!(|fields: IndexVec<FieldIdx, F>, local_layouts: &IndexSlice<LocalIdx, F>|
+            thrust_macros::proof_assert!(|fields: IndexVec<FieldIdx, F>|
                 forall(|k: USize|
                     0 <= k && k < fields.len() ==> exists(|i: USize| 0 <= i && i < (*local_layouts).len() && fields[k] == (*local_layouts)[i]))
             );
@@ -3429,11 +3348,7 @@ fn variant_layout<
     // below and `combine_offsets`.
     let m = fields.len();
     // c + m <= n: the count of the fields' block contract with the `requires` on c.
-    thrust_macros::proof_assert!(|
-        promoted_memory_index: &IndexVec<FieldIdx, u32>,
-        m: usize,
-        local_layouts: &IndexSlice<LocalIdx, F>
-    |
+    thrust_macros::proof_assert!(|m: usize|
         (*promoted_memory_index).len() + m <= (*local_layouts).len());
 
     // Rewrite (rewrites.md R13): the arguments are bound to names, for the proofs that read them.
@@ -3443,7 +3358,6 @@ fn variant_layout<
     // the fields' block contract gives as the layouts of a selection of the entries Assigned to the
     // variant, and `repr`, which has no alignment.
     thrust_macros::proof_assert!(|
-        calc: &LayoutCalculator<C>,
         fields: IndexVec<FieldIdx, F>,
         repr: ReprOptions,
         kind: StructKind
@@ -3471,18 +3385,13 @@ fn variant_layout<
         forall(|k: USize| 0 <= k && k <= m ==> <u32 as Idx>::can_new(k)));
     // `FieldIdx` and `u32` reach c + m, by c + m <= n; the fields are `Arbitrary` with m offsets
     // (univariant's `ensures`).
-    thrust_macros::proof_assert!(|promoted_memory_index: &IndexVec<FieldIdx, u32>, m: usize|
+    thrust_macros::proof_assert!(|m: usize|
         forall(|k: USize|
             0 <= k && k <= (*promoted_memory_index).len() + m ==> <FieldIdx as Idx>::can_new(k))
         && (*promoted_memory_index).len() + m <= 4294967295usize);
     thrust_macros::proof_assert!(|variant: LayoutData<FieldIdx, VariantIdx>, m: usize|
         FieldsShape::<FieldIdx>::arbitrary_of(variant.fields, m));
-    thrust_macros::proof_assert!(|
-        variant_fields: &IndexVec<FieldIdx, LocalIdx>,
-        assignments: &IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-        index: VariantIdx,
-        m: usize
-    |
+    thrust_macros::proof_assert!(|m: usize|
         assigned_count::<FieldIdx, LocalIdx, VariantIdx>(variant_fields, assignments, index, m));
 
     // Rewrite (rewrites.md R12): the destructuring of the variant's fields and the
@@ -3682,15 +3591,13 @@ pub fn layout<
     // Rewrite (rewrites.md R13): the tag's layout is bound to a name, for `promote_locals`.
     let tag_layout = tag_to_layout(tag);
     // `layout()`'s `requires` of the tag's layout.
-    thrust_macros::proof_assert!(|calc: &LayoutCalculator<C>, tag_layout: F|
+    thrust_macros::proof_assert!(|tag_layout: F|
         layout_wf::<F, FieldIdx, VariantIdx, C>(*calc, tag_layout));
     // Rewrite (rewrites.md R15): the `push` of the tag's layout and the `extend` by the promoted
     // locals' layouts are `promote_locals`. Its `requires` holds by `layout()`'s `requires`
     // (`FieldIdx` reaches P + 1 + n; `layouts_wf` of the entry fields and of `local_layouts`),
     // eligibility's `ensures` (the set is over the n locals) and the step above.
-    let entry = thrust_macros::ghost!(|
-        prefix_layouts: IndexVec<FieldIdx, F>
-    | -> IndexVec<FieldIdx, F> { prefix_layouts });
+    let entry = thrust_macros::ghost!(|| -> IndexVec<FieldIdx, F> { prefix_layouts });
     let entry_len = prefix_layouts.len();
     let picked = promote_locals(calc, &mut prefix_layouts, tag_layout, &ineligible_locals, local_layouts);
     // Rewrite (rewrites.md R13): the `repr` argument is bound to a name, for the proofs that read it.
@@ -3708,12 +3615,7 @@ pub fn layout<
     // (`promote_locals`' `ensures`), T in the size bound, and 3T + 2^qa + 2^qi < b gives the
     // prefix's weighs sum below b. The tag's weight is that of the layout `deref` returns for it
     // (`deref_functional`), which `layout()`'s `requires` says exists.
-    thrust_macros::proof_assert!(|
-        calc: &LayoutCalculator<C>,
-        entry: Ghost<IndexVec<FieldIdx, F>>,
-        tag_layout: F,
-        local_layouts: &IndexSlice<LocalIdx, F>
-    |
+    thrust_macros::proof_assert!(|tag_layout: F|
         exists(|b: USize, qa: USize, qi: USize|
             qa == C::dl(*calc).aggregate_align.pow2
             && qi == C::dl(*calc).i8_align.pow2
@@ -3796,16 +3698,12 @@ pub fn layout<
     // the promoted fields is `split_prefix_fields`. Its `requires` holds by univariant's
     // `arbitrary_of` with n = P + 1 + c entries (`promote_locals`), `next_index` and `layout()`'s
     // `requires` (`FieldIdx` and `u32` reach n, as c is at most the n locals).
-    thrust_macros::proof_assert!(|
-        prefix: LayoutData<FieldIdx, VariantIdx>,
-        prefix_layouts: IndexVec<FieldIdx, F>
-    |
+    thrust_macros::proof_assert!(|prefix: LayoutData<FieldIdx, VariantIdx>|
         FieldsShape::<FieldIdx>::arbitrary_of(prefix.fields, prefix_layouts.len()));
-    thrust_macros::proof_assert!(|tag_index: FieldIdx, prefix_layouts: IndexVec<FieldIdx, F>|
+    thrust_macros::proof_assert!(|tag_index: FieldIdx|
         forall(|t: USize|
             <FieldIdx as Idx>::index_is(tag_index, t) ==> t + 1 <= prefix_layouts.len()));
-    thrust_macros::proof_assert!(|prefix_layouts: IndexVec<FieldIdx, F>|
-        prefix_layouts.len() <= 4294967295usize);
+    thrust_macros::proof_assert!(prefix_layouts.len() <= 4294967295usize);
     debug!("prefix = {:#?}", prefix);
     let (outer_fields, promoted_offsets, promoted_memory_index) =
         split_prefix_fields(prefix.fields, tag_index, prefix_layouts.len());
@@ -3855,21 +3753,14 @@ pub fn layout<
     // The variant an item of the iterator is, at every position, for `Map::new`'s
     // `preservation_inv`: the closure's `requires` at the last of the items produced.
     thrust_macros::use_lemma!(IterEnumerated::yields_last(&variant_iter));
+    thrust_macros::proof_assert!(forall(|k: USize|
+        0 <= k && k <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(k)));
     thrust_macros::proof_assert!(|
-        variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>
-    |
-        forall(|k: USize|
-            0 <= k && k <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(k)));
-    thrust_macros::proof_assert!(|
-        calc: &LayoutCalculator<C>,
-        local_layouts: &IndexSlice<LocalIdx, F>,
         assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>
     |
         variant_env_wf::<F, VariantIdx, FieldIdx, LocalIdx, C>(*calc, local_layouts, &assignments));
     thrust_macros::proof_assert!(|
-        local_layouts: &IndexSlice<LocalIdx, F>,
-        assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-        variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>
+        assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>
     |
         forall(|v: USize, w: <VariantIdx as Model>::Ty|
             0 <= v && v < (*variant_fields).len() && <VariantIdx as Idx>::index_is(w, v)
@@ -3892,10 +3783,7 @@ pub fn layout<
                 w
             )));
     thrust_macros::proof_assert!(|
-        calc: &LayoutCalculator<C>,
-        local_layouts: &IndexSlice<LocalIdx, F>,
         assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
-        prefix_layouts: IndexVec<FieldIdx, F>,
         picked: IndexVec<u32, LocalIdx>,
         repr: ReprOptions,
         prefix_size: Size,
@@ -3911,11 +3799,7 @@ pub fn layout<
             prefix_size,
             prefix_align
         ));
-    thrust_macros::proof_assert!(|
-        calc: &LayoutCalculator<C>,
-        prefix_size: Size,
-        prefix_align: AbiAlign
-    |
+    thrust_macros::proof_assert!(|prefix_size: Size, prefix_align: AbiAlign|
         prefix_wf::<C>(*calc, prefix_size, prefix_align));
     // Rewrite (rewrites.md R8): `Map::new(it, f)` for `it.map(f)` and `collect_index_vec_result`
     // for the `collect` at the end of this expression.
