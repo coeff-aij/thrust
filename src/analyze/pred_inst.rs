@@ -124,6 +124,17 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         }
     }
 
+    /// The trait references whose laws [`Self::emit_pending_laws`] stated for `owner_fn_id`.
+    pub fn stated_laws(&self, owner_fn_id: DefId) -> Vec<mir_ty::TraitRef<'tcx>> {
+        let stated = self.stated_laws.borrow();
+        stated
+            .get(&owner_fn_id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect()
+    }
+
     fn emit_laws(&mut self, request: PendingLaw<'tcx>) {
         let PendingLaw {
             pred,
@@ -131,6 +142,13 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             generic_args,
             owner_fn_id,
         } = request;
+        let trait_args = generic_args.truncate_to(self.tcx(), self.tcx().generics_of(trait_def_id));
+        let trait_ref = mir_ty::TraitRef::new_from_args(self.tcx(), trait_def_id, trait_args);
+        self.stated_laws
+            .borrow_mut()
+            .entry(owner_fn_id)
+            .or_default()
+            .insert(trait_ref);
         let laws = self
             .trait_laws
             .borrow()
@@ -668,7 +686,7 @@ fn final_state_sort(declared: &chc::Sort, fn_ty: &rty::FunctionType) -> Option<c
 /// The definition of the trait item `item` that the impl `impl_did` has at `impl_args`, its own, that
 /// of an impl it specializes or the trait's default, at the arguments that stand for `args`, those
 /// of the trait item.
-fn item_at_impl<'tcx>(
+pub fn item_at_impl<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     item: DefId,
@@ -695,7 +713,7 @@ fn item_at_impl<'tcx>(
 }
 
 /// What gives the items of a trait at a trait reference.
-enum SelectedImpl<'tcx> {
+pub enum SelectedImpl<'tcx> {
     /// This impl, at these arguments.
     Impl(DefId, mir_ty::GenericArgsRef<'tcx>),
     /// A where-clause: whichever impl the caller's type has.
@@ -709,7 +727,7 @@ enum SelectedImpl<'tcx> {
 /// In a function of an impl, or an impl a law is checked at, the impl's own trait reference is given
 /// by that impl. rustc prefers a where-clause, and a bound of the impl can imply the reference
 /// (`impl<T: M> L for T` where `M: L`): the items would have the laws that are being proved.
-fn selected_impl<'tcx>(
+pub fn selected_impl<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     trait_ref: mir_ty::TraitRef<'tcx>,

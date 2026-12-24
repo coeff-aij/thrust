@@ -887,6 +887,9 @@ pub struct Analyzer<'tcx> {
     /// Uses of a trait predicate through a type parameter whose laws
     /// [`Analyzer::emit_pending_laws`] has yet to state.
     pending_laws: Rc<RefCell<Vec<pred_inst::PendingLaw<'tcx>>>>,
+    /// The trait references whose laws have been stated, by the function they were stated for.
+    stated_laws:
+        Rc<RefCell<HashMap<DefId, rustc_data_structures::fx::FxIndexSet<mir_ty::TraitRef<'tcx>>>>>,
     /// Defs whose body has been analyzed at fully concrete type arguments, as the callee of
     /// a call site; see [`Analyzer::has_concrete_instance`].
     concrete_instances: Rc<RefCell<HashSet<LocalDefId>>>,
@@ -1237,6 +1240,7 @@ impl<'tcx> Analyzer<'tcx> {
             pending_pred_instances,
             trait_laws,
             pending_laws,
+            stated_laws: Default::default(),
             concrete_instances: Default::default(),
             analyzed_instances: Default::default(),
             hist_inv_relations: Default::default(),

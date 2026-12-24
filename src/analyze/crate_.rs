@@ -1173,7 +1173,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx.def_ids().choose_marker(),
         ];
         let forall_marker = self.ctx.def_ids().lemma_forall_marker();
-        analyze::lemma::check_lemmas(self.tcx, proof_branch, markers, forall_marker);
+        let proof_calls =
+            analyze::lemma::check_lemmas(self.tcx, proof_branch, markers, forall_marker);
         self.check_model_impls();
         self.check_invariant_impls();
         self.check_sealed_impls();
@@ -1208,6 +1209,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.check_instance_laws();
         self.ctx.emit_pending_pred_instances();
         self.ctx.emit_pending_laws();
+        analyze::lemma::check_law_cycles(self.tcx, &proof_calls, &|owner| {
+            self.ctx.stated_laws(owner)
+        });
         self.ctx.emit_fn_mut_instance_obligations();
         self.ctx.check_reused_instances();
         self.ctx.check_derived_predicates();

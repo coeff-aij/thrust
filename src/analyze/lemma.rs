@@ -11,6 +11,8 @@
 //! assigns stays its own. A law is stated for every value of its parameters, so it takes no
 //! `&mut` it could write through either (see [`Checker::check_law_signatures`]).
 
+mod law_cycles;
+
 use std::collections::HashMap;
 
 use rustc_middle::mir::visit::Visitor;
@@ -20,14 +22,16 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use crate::analyze;
 
+pub use law_cycles::check_law_cycles;
+
 /// Checks every lemma of the crate; the errors are reported with those of
-/// [`check_proof_branches`].
-pub fn check_lemmas(
-    tcx: TyCtxt<'_>,
+/// [`check_proof_branches`]. Returns the calls of every proof, for [`check_law_cycles`].
+pub fn check_lemmas<'tcx>(
+    tcx: TyCtxt<'tcx>,
     proof_branch: Option<DefId>,
     markers: [Option<DefId>; 2],
     forall_marker: Option<DefId>,
-) {
+) -> Calls<'tcx> {
     let checker = Checker {
         tcx,
         proof_branch,
@@ -58,6 +62,7 @@ pub fn check_lemmas(
     }
     checker.check_acyclic(&lemmas, &calls);
     checker.check_law_uses(&lemmas, &calls);
+    calls
 }
 
 /// Whether `def_id` is a lemma or a law's proof, whose contract is assumed where it does not run.
@@ -121,7 +126,7 @@ struct Checker<'tcx> {
 
 /// A call a lemma or a law's proof makes, at generic arguments in the caller's own parameters.
 #[derive(Clone, Copy)]
-struct Call<'tcx> {
+pub struct Call<'tcx> {
     def_id: DefId,
     args: mir_ty::GenericArgsRef<'tcx>,
     span: rustc_span::Span,
@@ -130,12 +135,12 @@ struct Call<'tcx> {
 /// The calls a proof rests on: the lemmas it calls, other than itself under its variant, and
 /// the laws it calls at a type parameter.
 #[derive(Default)]
-struct ProofCalls<'tcx> {
+pub struct ProofCalls<'tcx> {
     lemmas: Vec<Call<'tcx>>,
     laws: Vec<Call<'tcx>>,
 }
 
-type Calls<'tcx> = HashMap<LocalDefId, ProofCalls<'tcx>>;
+pub type Calls<'tcx> = HashMap<LocalDefId, ProofCalls<'tcx>>;
 
 impl<'tcx> Checker<'tcx> {
     fn is_lemma(&self, def_id: DefId) -> bool {
