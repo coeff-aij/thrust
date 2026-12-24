@@ -174,7 +174,7 @@ where
         let s = self;
         I::produces_refl(&s.iter);
         loop {
-            thrust_macros::invariant!(|s: &mut Self, self: FnParam<&mut Self>|
+            thrust_macros::invariant!(|self: FnParam<&mut Self>|
                 !s == !self.at_entry()
                 && Self::invariant(*s)
                 && (*s).1 == (*self.at_entry()).1
@@ -231,15 +231,11 @@ where
     }
 
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {
-        let ga = thrust_macros::ghost!(|a: &Self| -> Self { *a });
-        let gb = thrust_macros::ghost!(|b: &Self| -> Self { *b });
-        let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
-        let gab = thrust_macros::ghost!(|
-            ab: Seq<<<I as Iterator>::Item as Model>::Ty>
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { ab });
-        let gbc = thrust_macros::ghost!(|
-            bc: Seq<<<I as Iterator>::Item as Model>::Ty>
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { bc });
+        let ga = thrust_macros::ghost!(|| -> Self { *a });
+        let gb = thrust_macros::ghost!(|| -> Self { *b });
+        let gc = thrust_macros::ghost!(|| -> Self { *c });
+        let gab = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { ab });
+        let gbc = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { bc });
         Self::produces_trans_split(ga, gab, gb, gbc, gc);
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);

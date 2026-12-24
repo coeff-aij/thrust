@@ -134,7 +134,7 @@ where
         I::produces_refl(&it);
         let v: Vec<T> = Vec::new();
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(|it: I, v: Vec<T>, iter: FnParam<I>|
+            thrust_macros::invariant!(|iter: FnParam<I>|
                 I::invariant(it) && I::produces(iter.at_entry(), v, it));
         }
         v

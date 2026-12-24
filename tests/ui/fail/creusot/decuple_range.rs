@@ -184,10 +184,9 @@ where
     fn next(&mut self) -> Option<B> {
         match self.iter.next() {
             Some(v) => {
-                let produced = thrust_macros::ghost!(|
-                    self: &mut Self,
-                    v: <I as Iterator>::Item
-                | -> Seq<A> { (*self).2.push(v) });
+                let produced = thrust_macros::ghost!(|v: <I as Iterator>::Item| -> Seq<A> {
+                    (*self).2.push(v)
+                });
                 let r = (self.func)(v, self.produced);
                 self.produced = produced;
                 Some(r)
@@ -272,6 +271,5 @@ pub fn decuple_range() {
             |x: u32, produced: Ghost<Seq<U32>>| -> u32 { x * 10 },
         ))
         .collect();
-    thrust_macros::proof_assert!(|v: Vec<u32>|
-        forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i * 10 + 1));
+    thrust_macros::proof_assert!(forall(|i: Int| 0 <= i && i < v.len() ==> v[i] == i * 10 + 1));
 }

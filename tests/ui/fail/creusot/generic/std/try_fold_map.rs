@@ -4,7 +4,6 @@
 #![allow(thrust::repeated_formula, reason = "the repeated formulas are not named by predicates yet: a predicate changes the emitted clauses, so naming them is left to a change checked with the solver")]
 use thrust_macros::{closure, context, ensures, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::Ghost;
 // slow: RQ1 input, 120 s; try_fold over a closure by default: pass/creusot/try_fold.rs, fail/creusot/generic/std/try_fold_mapinv.rs
 use thrust_models::{exists, forall};
 use thrust_models::model::{Closure, Mut};
@@ -220,22 +219,10 @@ where
     let mut gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
         Seq::empty()
     });
-    let mut gaccs = thrust_macros::ghost!(|accum: B| -> Seq<<B as Model>::Ty> {
-        Seq::singleton(accum)
-    });
-    let mut gfs = thrust_macros::ghost!(|f: F| -> Seq<Closure<F>> { Seq::singleton(f) });
+    let mut gaccs = thrust_macros::ghost!(|| -> Seq<<B as Model>::Ty> { Seq::singleton(accum) });
+    let mut gfs = thrust_macros::ghost!(|| -> Seq<Closure<F>> { Seq::singleton(f) });
     while let Some(x) = iter.next() {
-        thrust_macros::invariant!(|
-            iter: &mut I,
-            accum: B,
-            f: F,
-            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-            gaccs: Ghost<Seq<<B as Model>::Ty>>,
-            gfs: Ghost<Seq<Closure<F>>>,
-            old!(iter): &mut I,
-            old!(init): B,
-            old!(f): F
-        |
+        thrust_macros::invariant!(
             !iter == !old!(iter)
             && I::invariant(*iter)
             && forall(|
@@ -255,17 +242,11 @@ where
         let gx = thrust_macros::ghost!(|x: <I as Iterator>::Item| -> <I as Iterator>::Item { x });
         accum = f(accum, x)?;
         try_fold_chain_push::<I, B, F>();
-        let ngs = thrust_macros::ghost!(|
-            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-            gx: Ghost<<I as Iterator>::Item>
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
-        let ngaccs = thrust_macros::ghost!(|
-            gaccs: Ghost<Seq<<B as Model>::Ty>>,
-            accum: B
-        | -> Seq<<B as Model>::Ty> { gaccs.push(accum) });
-        let ngfs = thrust_macros::ghost!(|gfs: Ghost<Seq<Closure<F>>>, f: F| -> Seq<Closure<F>> {
-            gfs.push(f)
+        let ngs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
+            gs.push(gx)
         });
+        let ngaccs = thrust_macros::ghost!(|| -> Seq<<B as Model>::Ty> { gaccs.push(accum) });
+        let ngfs = thrust_macros::ghost!(|| -> Seq<Closure<F>> { gfs.push(f) });
         // Keeps the previous chain live at the snapshots above.
         let _live = (&gs, &gaccs, &gfs, &gx);
         gs = ngs;
