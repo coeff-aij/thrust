@@ -18,7 +18,7 @@ pub struct Part {
     pub id: usize,
     pub clauses: usize,
     /// Where in the source each goal it checks is (see [`goal_locations`]).
-    pub goals: Vec<String>,
+    pub goals: Vec<GoalLocation>,
     /// The functions its clauses come from, in the order of their code.
     pub functions: Vec<PartCode>,
     /// See [`chc::verdict`].
@@ -67,7 +67,7 @@ impl Part {
         system: &chc::System,
         index: usize,
         part: &chc::passes::Part,
-        goals: Vec<String>,
+        goals: Vec<GoalLocation>,
     ) -> Self {
         Part {
             id: index + 1,
@@ -77,6 +77,14 @@ impl Part {
             verdict: chc::verdict(&part.result),
             message: message(&part.result),
             cached: part.cached,
+        }
+    }
+
+    /// Where an error of its goal goes, when it has one only.
+    pub fn only_goal(&self) -> Option<Span> {
+        match self.goals.as_slice() {
+            [goal] => goal.error_span,
+            _ => None,
         }
     }
 
@@ -154,19 +162,26 @@ pub fn code(tcx: TyCtxt<'_>, system: &chc::System, ids: &[chc::ClauseId]) -> Vec
     code
 }
 
-/// Where the goals among the clauses `ids` are in the source, as `file:line:col` (the file as the
-/// report names it) of the code each was made at, the call of a macro rather than its expansion,
-/// in the order of the clauses, without repeats. `goals` are the system's goals
-/// ([`chc::System::goal_clauses`]). A goal made at no code of a body is at its function, marked
-/// ` (function)`.
+/// Where in the source a goal is.
+pub struct GoalLocation {
+    /// `file:line:col` of its code, the file as the report names it.
+    pub shown: String,
+    /// Where an error of it goes (see [`Provenance::error_span`]).
+    pub error_span: Option<Span>,
+}
+
+/// Where the goals among the clauses `ids` are in the source: the code each was made at, the call
+/// of a macro rather than its expansion, in the order of the clauses, without repeats. `goals`
+/// are the system's goals ([`chc::System::goal_clauses`]). A goal made at no code of a body is at
+/// its function, marked ` (function)`.
 pub fn goal_locations(
     tcx: TyCtxt<'_>,
     system: &chc::System,
     goals: &[chc::ClauseId],
     ids: &[chc::ClauseId],
-) -> Vec<String> {
+) -> Vec<GoalLocation> {
     let source_map = tcx.sess.source_map();
-    let mut locations: Vec<String> = Vec::new();
+    let mut locations: Vec<GoalLocation> = Vec::new();
     for &id in ids.iter().filter(|id| goals.contains(id)) {
         let provenance = Provenance::of(&system.clauses[id].debug_info);
         let (span, at) = match provenance.span_in_body(tcx) {
@@ -178,14 +193,15 @@ pub fn goal_locations(
         };
         let site = span.source_callsite();
         let pos = source_map.lookup_char_pos(site.lo());
-        let location = format!(
+        let shown = format!(
             "{}:{}:{}{at}",
             file_name(tcx, site),
             pos.line,
             pos.col.0 + 1
         );
-        if !locations.contains(&location) {
-            locations.push(location);
+        if locations.iter().all(|l| l.shown != shown) {
+            let error_span = provenance.error_span(tcx);
+            locations.push(GoalLocation { shown, error_span });
         }
     }
     locations

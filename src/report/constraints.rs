@@ -66,6 +66,16 @@ impl Provenance {
         })
     }
 
+    /// Where an error of the clause goes: its span, or for one made at a return, its function's
+    /// signature.
+    pub fn error_span(&self, tcx: TyCtxt<'_>) -> Option<Span> {
+        let def = self.def?.to_def_id();
+        if tcx.is_mir_available(def) && self.at_return(tcx.optimized_mir(def)) {
+            return Some(tcx.def_span(def).source_callsite());
+        }
+        self.span(tcx)
+    }
+
     /// Whether the clause was made at a return: the terminator of its block, not a statement.
     pub fn at_return(&self, body: &mir::Body<'_>) -> bool {
         let terminator = self
@@ -94,8 +104,7 @@ pub struct Constraint {
     /// The name of each variable of the clause, by its index.
     pub vars: Vec<String>,
     pub annotation: Annotation,
-    /// Where an error of the constraint goes: its span, or for one made at a return, the
-    /// function's signature.
+    /// See [`Provenance::error_span`].
     pub error_span: Option<Span>,
 }
 
@@ -582,10 +591,7 @@ pub fn constraint(
     let provenance = Provenance::of(&clause.debug_info);
     let span = provenance.span(tcx);
     let at_return = body.is_some_and(|body| provenance.at_return(body.body));
-    let error_span = match provenance.def {
-        Some(def) if at_return => Some(tcx.def_span(def.to_def_id()).source_callsite()),
-        _ => span,
-    };
+    let error_span = provenance.error_span(tcx);
     let (kind, annotation) = kind(tcx, clause, &provenance, body, names, input);
     // An empty body (a law's proof by its contract) checks the annotation it is given.
     let span = match (&annotation, provenance.def) {
