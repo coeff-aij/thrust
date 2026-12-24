@@ -27,7 +27,7 @@ trait P: Model {
     fn p(self) -> bool;
 
     #[law]
-    #[ensures(!Self::p(*a) || <Self::Y as Q>::q(*y))]
+    #[ensures(Self::p(*a) ==> <Self::Y as Q>::q(*y))]
     fn plaw(a: &Self, y: &Self::Y) {}
 }
 
