@@ -2,17 +2,17 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use num_bigint::BigInt;
-use rustc_abi::FieldIdx;
+use rustc_abi::{FieldIdx, VariantIdx};
 use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
-use rustc_middle::mir::visit::{NonMutatingUseContext, PlaceContext, Visitor};
+use rustc_middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use rustc_middle::mir::{
     self, BasicBlock, Body, Local, Operand, Rvalue, StatementKind, TerminatorKind,
 };
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze::{self, annot_fn::FormulaFn, TypeParam};
+use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing, TypeParam};
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
@@ -691,6 +691,29 @@ pub(super) fn int_term_in_range<'tcx, V: Clone>(
         .and(term.lt(chc::Term::int(end)))
 }
 
+/// The variants whose fields the places of a statement or a terminator read, borrow or write, each
+/// with the place of the enum value. A drop reads nothing.
+struct Downcasts<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    found: Vec<(mir::Place<'tcx>, VariantIdx)>,
+}
+
+impl<'tcx> Visitor<'tcx> for Downcasts<'tcx> {
+    fn visit_place(&mut self, place: &mir::Place<'tcx>, context: PlaceContext, _: mir::Location) {
+        if context == PlaceContext::MutatingUse(MutatingUseContext::Drop) {
+            return;
+        }
+        for (base, elem) in place.iter_projections() {
+            if let mir::PlaceElem::Downcast(_, variant) = elem {
+                let downcast = (base.to_place(self.tcx), variant);
+                if !self.found.contains(&downcast) {
+                    self.found.push(downcast);
+                }
+            }
+        }
+    }
+}
+
 /// Converts the current env state into a `Refinement<FunctionParamIdx>` to be
 /// used as the inherited precondition of a successor block.
 ///
@@ -843,6 +866,14 @@ pub struct Analyzer<'tcx, 'ctx> {
     tcx: TyCtxt<'tcx>,
 
     local_def_id: LocalDefId,
+    /// Whether the body is a proof: a lemma or a law's proof. Its contract is assumed of every value
+    /// of its parameters' sorts and its body never runs, so nothing that only a run establishes is
+    /// assumed there. What an operation has of the values a run reaches is a goal
+    /// ([`Self::check_in_proof`]), a drop runs no destructor and resolves only what the body
+    /// borrowed ([`Self::drop_local`]), and every path ends in the contract's `ensures` or in the
+    /// goal `false`, also where rustc sees that no value goes on. A lemma of Creusot is a logic
+    /// function, without drops or machine arithmetic, and Verus resolves no ghost place.
+    in_proof: bool,
     analysis_key: analyze::AnalysisKey<'tcx>,
     drop_points: DropPoints,
     /// The variables formulas name in the windows of two-phase borrows.
@@ -1537,19 +1568,62 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// In a proof, asserts the bool `fact`, over the variables of `builder`, which every run that
+    /// reaches the current block has (see [`Self::in_proof`]).
+    fn check_in_proof(&mut self, builder: PlaceTypeBuilder, fact: chc::Term<PlaceTypeVar>) {
+        if self.in_proof {
+            self.assert_term(builder, fact);
+        }
+    }
+
+    /// In a proof, asserts that each enum value a variant's field is read, borrowed or written of,
+    /// in the code that `visit` visits, is of that variant ([`PlaceType::downcast`] assumes it).
+    /// rustc tests the variant first, except where the others have no values: `let Ok(n) = r` at
+    /// `r: Result<i64, Infallible>`, whose sort has `Err(())`.
+    fn check_variants_in_proof(&mut self, visit: impl FnOnce(&mut Downcasts<'tcx>)) {
+        if !self.in_proof {
+            return;
+        }
+        let mut downcasts = Downcasts {
+            tcx: self.tcx,
+            found: Vec::new(),
+        };
+        visit(&mut downcasts);
+
+        for (enum_place, variant) in downcasts.found {
+            // a store that nothing reads ([`Self::analyze_assignment`])
+            if !self.is_defined(enum_place.local) {
+                continue;
+            }
+            let is_variant = self
+                .place_type(&enum_place)
+                .variant_test(variant, &self.ctx.enum_defs);
+            let mut builder = PlaceTypeBuilder::default();
+            let (_, is_variant) = builder.subsume(is_variant);
+            self.assert_term(builder, is_variant);
+        }
+    }
+
+    /// Asserts `in_range`, that an arithmetic result is one of its type, in a span that tells the
+    /// report what the goal checks.
+    fn assert_in_range(&mut self, builder: &PlaceTypeBuilder, in_range: chc::Term<PlaceTypeVar>) {
+        let _span = tracing::info_span!("overflow_check").entered();
+        self.assert_term(builder.clone(), in_range);
+    }
+
     /// Asserts that an arithmetic result of the integer type `ty` stays in the type's range, in
-    /// [`rty::IntRange::All`]. Without overflow checks the operation is modelled on unbounded
-    /// integers, and the range is assumed of its result as of every value of the type; with them,
-    /// rustc's own assertion on `AddWithOverflow` and the like does this. The lower bound of an
-    /// unsigned result is left to the underflow assertion of a subtraction, which is on in every
-    /// mode.
+    /// [`rty::IntRange::All`] and in a proof. Without overflow checks the operation is modelled on
+    /// unbounded integers, and the range is assumed of its result as of every value of the type;
+    /// with them, rustc's own assertion on `AddWithOverflow` and the like does this. The lower
+    /// bound of an unsigned result is left to the underflow assertion of a subtraction, which is on
+    /// in every mode.
     fn assert_no_overflow(
         &mut self,
         builder: &PlaceTypeBuilder,
         ty: &rty::Type<Var>,
         term: &chc::Term<PlaceTypeVar>,
     ) {
-        if rty::check_overflow_mode() != rty::IntRange::All {
+        if rty::check_overflow_mode() != rty::IntRange::All && !self.in_proof {
             return;
         }
         let (signed, width) = match ty {
@@ -1564,7 +1638,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if signed {
             no_overflow = term.clone().ge(chc::Term::int(min)).and(no_overflow);
         }
-        self.assert_term(builder.clone(), no_overflow);
+        self.assert_in_range(builder, no_overflow);
     }
 
     fn rvalue_type(&mut self, rvalue: Rvalue<'tcx>) -> PlaceType {
@@ -1623,7 +1697,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             // not overflow; without them the subtraction is unbounded, and this
                             // is the same assertion on the lower bound, so that no negative
                             // `UInt` is produced, as Flux requires of unsigned subtraction.
-                            self.assert_term(builder.clone(), no_underflow);
+                            self.assert_in_range(&builder, no_underflow);
                         } else {
                             self.assert_no_overflow(&builder, &lhs_ty, &result);
                         }
@@ -1882,6 +1956,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 if ty.is_char() {
                     let mut builder = PlaceTypeBuilder::default();
                     let (_, op_term) = builder.subsume(self.operand_type(operand));
+                    let is_char = rty::char_code_point_term(op_term.clone());
+                    self.check_in_proof(builder.clone(), is_char);
                     builder.push_formula(rty::char_code_point_formula(op_term.clone()));
                     return builder.build(target_ty, op_term);
                 }
@@ -3654,7 +3730,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// RustHornBelt and Creusot resolves per move path: only what is left is resolved, but for the
     /// ghosts in it ([`TypeBuilder::ghost_parts`]).
     /// A local without a value, live only for a drop that its drop flag skips, resolves nothing.
+    ///
+    /// A proof resolves only a `&mut` that its body borrows, whose final value is the body's to
+    /// choose; what it is given ranges over unresolved values too (see [`Self::in_proof`]).
     fn drop_local(&mut self, local: Local, moved_out: MovedOut) {
+        if self.in_proof && !self.is_borrowed_in_body(local) {
+            return;
+        }
         if !self.env.contains_local(local) {
             return;
         }
@@ -3664,6 +3746,41 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return;
         }
         self.drop_remaining(local.into(), &moved_out);
+    }
+
+    /// Whether `local` holds a `&mut` whose final value is a variable the analysis made for a borrow
+    /// in this proof: all it gets is borrows, operands read as reborrows, and borrows of an element.
+    /// A parameter and the result of a lemma are given to the proof instead.
+    fn is_borrowed_in_body(&self, local: Local) -> bool {
+        let is_borrow = |rvalue: &Rvalue<'tcx>| match rvalue {
+            Rvalue::Ref(_, mir::BorrowKind::Mut { .. }, _) => true,
+            Rvalue::Use(operand) | Rvalue::Cast(_, operand, _) => {
+                visitor::reborrowed_referent(self.tcx, &self.local_decls, operand).is_some()
+            }
+            _ => false,
+        };
+        let blocks = &self.body.basic_blocks;
+        let assigned = blocks
+            .iter()
+            .flat_map(|data| &data.statements)
+            .filter_map(|statement| statement.kind.as_assign())
+            .filter(|(place, _)| place.as_local() == Some(local))
+            .map(|(_, rvalue)| is_borrow(rvalue));
+        let returned = blocks
+            .iter()
+            .filter_map(|data| match &data.terminator().kind {
+                TerminatorKind::Call {
+                    func, destination, ..
+                } if destination.as_local() == Some(local) => {
+                    let is_borrow = reconstruct_slice_indexing::is_element_borrow(self.tcx, func);
+                    Some(is_borrow)
+                }
+                _ => None,
+            });
+        let mut borrows = assigned.chain(returned).peekable();
+        local.index() > self.body.arg_count
+            && borrows.peek().is_some()
+            && borrows.all(|is_borrow| is_borrow)
     }
 
     /// Drops what is left of `place` once the parts `moved_out` (field paths from `place`) went
@@ -3965,6 +4082,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 tracing::warn!(%stmt_idx, ?stmt, "skip before std::ops::Drop");
                 continue;
             }
+            let location = mir::Location {
+                block: self.basic_block,
+                statement_index: stmt_idx,
+            };
+            self.check_variants_in_proof(|downcasts| downcasts.visit_statement(&stmt, location));
             self.reborrow_visitor().visit_statement(&mut stmt);
             tracing::debug!(%stmt_idx, ?stmt);
             match &stmt.kind {
@@ -4203,17 +4325,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     },
                 );
             }
-            TerminatorKind::Call { target, .. } => {
-                if let Some(target) = target {
-                    for (local, moved_out) in self.drop_points.after_terminator(target) {
-                        tracing::info!(?local, "implicitly dropped after call");
-                        self.drop_local(local, moved_out);
-                    }
-                    self.type_goto(*target, outer_fn_param_vars);
+            TerminatorKind::Call {
+                target: Some(target),
+                ..
+            } => {
+                for (local, moved_out) in self.drop_points.after_terminator(target) {
+                    tracing::info!(?local, "implicitly dropped after call");
+                    self.drop_local(local, moved_out);
                 }
+                self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::Drop { place, target, .. } => {
-                self.call_destructors(*place);
+                if !self.in_proof {
+                    self.call_destructors(*place);
+                }
                 for (local, moved_out) in self.drop_points.after_terminator(target) {
                     tracing::info!(?local, "dropped");
                     self.drop_local(local, moved_out);
@@ -4240,14 +4365,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::UnwindResume {} => {}
-            TerminatorKind::Unreachable {} => {
-                // rustc ends a block in `Unreachable` where no value reaches it: a value of an
-                // uninhabited type, or the `otherwise` arm of an exhaustive match. A proof's
-                // contract is assumed of every value of the sorts, which are never empty, so in a
-                // proof the block must be unreachable in the logic, as Creusot's `absurd` requires.
-                if analyze::lemma::is_proof(self.tcx, self.local_def_id.to_def_id()) {
-                    self.assert_term(PlaceTypeBuilder::default(), chc::Term::bool(false));
-                }
+            TerminatorKind::Call { target: None, .. } | TerminatorKind::Unreachable {} => {
+                // rustc ends a path here where no value goes on: a call whose result type has no
+                // values, a value of such a type, or the `otherwise` arm of an exhaustive match. A
+                // proof's contract is assumed of every value of the sorts, which are never empty,
+                // so in a proof the end must be unreachable in the logic, as Creusot's `absurd`
+                // requires.
+                self.check_in_proof(PlaceTypeBuilder::default(), chc::Term::bool(false));
             }
             _ => unimplemented!("term={:?}", term.kind),
         }
@@ -4479,6 +4603,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ctx,
             tcx,
             local_def_id,
+            in_proof: analyze::lemma::is_proof(tcx, local_def_id.to_def_id()),
             analysis_key,
             drop_points,
             window_reads: Default::default(),
@@ -4511,11 +4636,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self
     }
 
-    pub fn local_decls(&mut self, local_decls: IndexVec<Local, mir::LocalDecl<'tcx>>) -> &mut Self {
-        self.local_decls = local_decls;
-        self
-    }
-
     pub fn run(&mut self, expected: &BasicBlockType, expected_fn: &rty::FunctionType) {
         let span = tracing::info_span!(
             "bb",
@@ -4535,6 +4655,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.alloc_prophecies();
         self.analyze_statements();
 
+        let location = self.body.terminator_loc(self.basic_block);
+        let written = self.body.basic_blocks[self.basic_block]
+            .terminator()
+            .clone();
+        self.check_variants_in_proof(|downcasts| downcasts.visit_terminator(&written, location));
         let term = self.elaborated_terminator();
         self.analyze_terminator_binds(&term, expected_fn, &outer_fn_param_vars);
         self.analyze_terminator_goto(&term, expected_fn, &outer_fn_param_vars);

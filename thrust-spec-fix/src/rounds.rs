@@ -154,21 +154,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xbcdef");
     }
 
-    /// A compilation whose compiler is a shell script with the body `script`.
-    fn compilation(script: &str) -> (tempfile::TempDir, Compilation) {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let compiler = dir.path().join("fake-rustc");
-        std::fs::write(&compiler, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let command = vec![compiler.to_string_lossy().into_owned()];
-        (
-            dir,
-            Compilation {
-                command,
-                source_dirs: vec![],
-            },
-        )
+    /// A compilation with `compiler` as its compiler and no crate to compile.
+    fn compilation(compiler: &str) -> Compilation {
+        Compilation {
+            command: vec![compiler.to_owned()],
+            source_dirs: vec![],
+        }
     }
 
     #[test]
@@ -178,26 +169,20 @@ mod tests {
 
     #[test]
     fn non_zero_exit_stops_the_run() {
-        let (_dir, compilation) = compilation("echo panicked >&2; exit 101");
-        let message = compilation.edits().unwrap_err().to_string();
+        let message = compilation("rustc").edits().unwrap_err().to_string();
         assert!(
-            message.contains("101") && message.contains("panicked"),
+            message.contains("exit status: 1") && message.contains("no input filename"),
             "{message}"
         );
     }
 
     #[test]
     fn success_without_diagnostics_has_no_edits() {
-        let (_dir, compilation) = compilation("exit 0");
-        assert!(compilation.edits().unwrap().is_empty());
+        assert!(compilation("true").edits().unwrap().is_empty());
     }
 
     #[test]
     fn missing_compiler_is_reported() {
-        let compilation = Compilation {
-            command: vec!["/nonexistent/thrust-rustc".into()],
-            source_dirs: vec![],
-        };
-        assert!(compilation.edits().is_err());
+        assert!(compilation("/nonexistent/thrust-rustc").edits().is_err());
     }
 }
