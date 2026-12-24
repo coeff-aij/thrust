@@ -973,3 +973,14 @@ fn a_function_line_lists_the_functions_its_body_calls() {
         assert!(line.ends_with(&calls), "{name}: {line}");
     }
 }
+
+/// A specification that uses a struct without a model says which impl gives it one.
+#[test]
+fn a_struct_without_a_model_is_told_the_impl_to_write() {
+    let output = report("no_model.rs", "1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("impl thrust_models::Model for Account { type Ty = Self; }"),
+        "{stderr}"
+    );
+}
