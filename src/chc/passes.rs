@@ -17,7 +17,9 @@
 //! 4. For each query, on a copy of the system, a part or a marked system, in `prepared`:
 //!    [`mod@unbox`]; [`flatten`] (`THRUST_FLAT_PRED_ARGS`); [`dedup`]
 //!    (`THRUST_DEDUP_PRED_ARGS`); the entry atoms of the candidate atoms
-//!    (`THRUST_CANDIDATE_ATOMS=2`).
+//!    (`THRUST_CANDIDATE_ATOMS=2`); [`defined_vars`] (`THRUST_OMIT_DEFINED_VARS`), last, since
+//!    the others read the equalities it removes. The report reads the clauses as built, and a
+//!    goal's marker takes all its variables, so neither loses one.
 //! 5. When the query is printed ([`pruned_query`], the only way to print one): the clauses it
 //!    asserts ([`prune`], `THRUST_EMIT_ALL_CLAUSES`), given to the printer as a selection so
 //!    that every clause keeps its number. A part's query then declares only what it uses and
@@ -37,6 +39,7 @@ mod candidate_atoms;
 mod components;
 mod cones;
 mod dedup;
+mod defined_vars;
 mod flatten;
 mod prune;
 mod refutation;
@@ -59,6 +62,9 @@ pub struct Options {
     /// removed ([`dedup`]).
     pub dedup_loop_args: bool,
     pub candidate_atoms: CandidateAtomsMode,
+    /// `THRUST_OMIT_DEFINED_VARS=1`: each clause is written without the variables its premise
+    /// defines by an equality ([`defined_vars`]).
+    pub omit_defined_vars: bool,
     /// `THRUST_EMIT_ALL_CLAUSES=1`: the query holds every clause, for a solver that answers the
     /// whole system but not the clauses left after removing the others ([`prune`]). The two are
     /// equisatisfiable, so the verdict is the same and the option is sound.
@@ -93,6 +99,8 @@ impl Options {
                 Ok("2") => CandidateAtomsMode::ContractsAndEntry,
                 _ => CandidateAtomsMode::Off,
             },
+            omit_defined_vars: std::env::var("THRUST_OMIT_DEFINED_VARS")
+                .is_ok_and(|value| value.trim() == "1"),
             emit_all_clauses: matches!(
                 std::env::var("THRUST_EMIT_ALL_CLAUSES").as_deref(),
                 Ok("1")
@@ -141,6 +149,7 @@ impl Default for Options {
             flatten_loop_args: false,
             dedup_loop_args: false,
             candidate_atoms: CandidateAtomsMode::Off,
+            omit_defined_vars: false,
             emit_all_clauses: false,
             split_jobs: Ok(None),
             split_goals: false,
@@ -423,6 +432,9 @@ impl System {
         system.populate_user_defined_pred_dependencies();
         if options.candidate_atoms == CandidateAtomsMode::ContractsAndEntry {
             system.add_entry_candidate_atoms();
+        }
+        if options.omit_defined_vars {
+            system.omit_defined_vars();
         }
         system
     }

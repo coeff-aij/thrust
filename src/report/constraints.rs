@@ -377,10 +377,9 @@ fn candidate_names(
     };
     for entry in entries {
         for mapping in entry.mappings() {
-            let Some(var) = mapping.var() else {
+            let (Some(var), Some(v)) = (mapping.var(), mapping.chc_var()) else {
                 continue;
             };
-            let v = mapping.chc_var();
             if let Some(path) = path_of(var).filter(|path| !moved(path.local)) {
                 let kind = match body.names_local(path.local) {
                     true => NameKind::Program,
