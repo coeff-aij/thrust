@@ -16,8 +16,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use proc_macro::TokenStream;
-use quote::{format_ident, ToTokens};
+use proc_macro2::TokenStream;
+use quote::format_ident;
 use syn::FnArg;
 
 use crate::formula_fn_lifting::{self, ClosureWithContext, EnclosingContext, LiftedFormulaFn};
@@ -66,36 +66,18 @@ impl Form {
 }
 
 /// Expands `ghost!(CLOSURE)` or `choose!(CLOSURE)`: a bare ghost term with no threaded context.
-pub fn expand(input: TokenStream, form: Form) -> TokenStream {
-    if let Some(e) = crate::loop_label::outside_context_error(&input.clone().into()) {
-        return e.to_compile_error().into();
-    }
-    if let Some(e) = crate::scope_binders::outside_context_error(&input.clone().into()) {
-        return e.to_compile_error().into();
-    }
-    let input = crate::formula::wrap_closure_body(input.into());
-    let closure = match syn::parse2::<syn::ExprClosure>(input) {
-        Ok(closure) => closure,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_ghost(&closure, None, form) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand(input: TokenStream, form: Form) -> syn::Result<syn::Expr> {
+    crate::check_outside_context(&input)?;
+    let closure = syn::parse2(crate::formula::wrap_closure_body(input))?;
+    expand_ghost(&closure, None, form)
 }
 
 /// Expands `_ghost_with_context!(#outer_attr #sig; CLOSURE)`, the form
 /// `#[thrust_macros::context]` rewrites each `ghost!` into, or `_choose_with_context!`.
-pub fn expand_with_context(input: TokenStream, form: Form) -> TokenStream {
-    let input = crate::formula::wrap_closure_body(input.into());
-    let ClosureWithContext { closure, context } = match syn::parse2::<ClosureWithContext>(input) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_ghost(&closure, Some(&context), form) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand_with_context(input: TokenStream, form: Form) -> syn::Result<syn::Expr> {
+    let ClosureWithContext { closure, context } =
+        syn::parse2(crate::formula::wrap_closure_body(input))?;
+    expand_ghost(&closure, Some(&context), form)
 }
 
 fn expand_ghost(
@@ -128,17 +110,10 @@ fn expand_ghost(
     // user's tokens cannot name it.
     let value = syn::Ident::new("__thrust_ghost_value", proc_macro2::Span::mixed_site());
     let mut params: Vec<FnArg> = vec![syn::parse_quote!(#value: #value_ty)];
-    for param in &closure.inputs {
-        let syn::Pat::Type(pt) = param else {
-            return Err(syn::Error::new_spanned(
-                param,
-                "ghost expression parameters must have explicit types, e.g. `|x: i64| ...`",
-            ));
-        };
-        let pat = &pt.pat;
-        let ty = &pt.ty;
-        params.push(syn::parse_quote!(#pat: #ty));
-    }
+    params.extend(crate::typed_params(
+        closure,
+        "ghost expression parameters must have explicit types, e.g. `|x: i64| ...`",
+    )?);
 
     let body = form.relation(&value, &closure.body, written_ty.is_none());
 
