@@ -1,6 +1,6 @@
 //! The counting lemmas of stage 7 (README.md of the stage files): the permutation split of
 //! `layout()`'s memory order. The counts and lemmas over a sequence of indices are the library's
-//! (`tests/lib/index_count.rs`), which an `IndexVec<u32, I>` is through `Idx::index_logic`; the two
+//! (`tests/lib/index_count.rs`), which an `IndexVec<K, I>` is through `Idx::index_logic`; the two
 //! lemmas below state a fact about `Idx::index_is`, which only an `Idx` type has. `permutation_split`
 //! gives that of `n` distinct indices at least `n - b` are at least `b`, and `every_index_occurs`,
 //! the pigeonhole principle over the same counts, that `n` distinct indices below `n` hold every
@@ -23,15 +23,15 @@ fn index_logic_nonneg<I: Idx + Model>(x: I) {
     I::index_logic_is(&x);
 }
 
-/// The index of an entry of an `IndexVec<u32, I>` is the one `Idx::index_logic` gives.
-impl<I: Idx + Model> IndexSeq for IndexVec<u32, I> {
+/// The index of an entry of an `IndexVec<K, I>` is the one `Idx::index_logic` gives.
+impl<K: Idx + Model, I: Idx + Model> IndexSeq for IndexVec<K, I> {
     #[logic]
     fn at(self, i: USize) -> USize {
         I::index_logic(self[i])
     }
 
     #[thrust_macros::law]
-    fn at_nonneg(s: &IndexVec<u32, I>, i: USize) {
+    fn at_nonneg(s: &IndexVec<K, I>, i: USize) {
         thrust_macros::use_lemma!(forall(|x: I| index_logic_nonneg(x)));
     }
 }
@@ -44,7 +44,7 @@ impl<I: Idx + Model> IndexSeq for IndexVec<u32, I> {
 #[ensures(cnt_ge::<IndexVec<u32, I>>(s, n, b) <= n - b)]
 pub fn permutation_split_le<I: Idx + Model>(s: Ghost<IndexVec<u32, I>>, n: usize, b: usize) {
     below_at_least(s, n, b);
-    l6(s, n, b);
+    count_below_ge_total(s, n, b);
 }
 
 /// `distinct` from injectivity stated by `index_is`, as univariant's `arbitrary_of` states it.

@@ -7,10 +7,10 @@ fn foo(a: i64) -> i64 {
 
 fn host<F: Fn(i64) -> i64 + Copy>(f: F) -> i64 {
     let foo = f;
-    thrust_macros::block_contract!(
-        |f: F| -> i64 requires(true), ensures(true), { foo(1) //~ ERROR: can't capture dynamic environment in a fn item
-        }
-    )
+    #[thrust_macros::requires(true)]
+    #[thrust_macros::ensures(true)]
+    thrust_macros::block_contract!(|f: F| -> i64 { foo(1) //~ ERROR: can't capture dynamic environment in a fn item
+    })
 }
 
 fn main() {}

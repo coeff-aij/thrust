@@ -987,10 +987,12 @@ impl Niche {
     #[predicate]
     fn wf_in(self, dl: TargetDataLayout) -> bool {
         forall(|a: AddressSpace|
-            !(self.value == Primitive::Pointer(a))
-            || (TargetDataLayout::pointer_space_ok(dl, a)
+            implies(
+                self.value == Primitive::Pointer(a),
+                TargetDataLayout::pointer_space_ok(dl, a)
                 && forall(|n: Size|
-                    implies(TargetDataLayout::pointer_size_is(dl, a, n), n.raw * 8 <= 128))))
+                    implies(TargetDataLayout::pointer_size_is(dl, a, n), n.raw * 8 <= 128))
+            ))
     }
 
     #[thrust_macros::requires(forall(|r: WrappingRange, a: AddressSpace|

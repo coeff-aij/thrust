@@ -8,7 +8,9 @@
 // `#[thrust_macros::context]` the driver puts on the host, on the line before it.
 
 fn first<T: Copy>(t: T) -> T { //~^ ERROR: the trait bound `<T as thrust_models::Model>::Ty: thrust_models::LogEq<<T as thrust_models::Model>::Ty>` is not satisfied
-    let f = thrust_macros::closure!(ensures(result == x), |x| x);
+    let f =
+        #[thrust_macros::ensures(result == x)]
+        |x| x;
     f(t)
 }
 

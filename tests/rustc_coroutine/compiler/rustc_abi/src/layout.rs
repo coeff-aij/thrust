@@ -309,7 +309,7 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
         weight_seq::<F>(*local_layouts, n)
     });
     thrust_macros::use_lemma!(weight_seq_nonneg::<F>(l, n));
-    thrust_macros::use_lemma!(lemmas::l4_all(p, c));
+    thrust_macros::use_lemma!(lemmas::distinct_all_at_most_once(p, c));
     thrust_macros::use_lemma!(lemmas::occurs(p, c));
     // Each lemma at every selection `f` of `m` positions, and at every list `s`.
     let vf_g = thrust_macros::ghost!(|vf: &IndexVec<J, L>| -> IndexVec<J, L> { *vf });
@@ -317,7 +317,8 @@ pub(crate) fn selection_weight_bound<'a, F: Weighted, J: Idx + Model, L: Idx + M
     let e_g = thrust_macros::ghost!(|e: &T| -> T { *e });
     thrust_macros::use_lemma!(forall(|f: Ghost<Array<Int, Int>>, m: usize, mi: Ghost<Int>|
         selection_weights::sel_list_distinct(vf_g, f, a_g, e_g, m, mi)));
-    thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::l4_all(s, k)));
+    thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize|
+        lemmas::distinct_all_at_most_once(s, k)));
     thrust_macros::use_lemma!(forall(|s: Ghost<IndexVec<u32, L>>, k: usize| lemmas::occurs(s, k)));
     thrust_macros::use_lemma!(forall(|
         fs: Ghost<Seq<<F as Model>::Ty>>,
@@ -618,7 +619,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     ) -> bool {
         forall(|k: USize| implies(0 <= k && k <= (*fields).len(), <FieldIdx as Idx>::can_new(k)))
         && forall(|z: USize| implies(z == 0usize, <VariantIdx as Idx>::can_new(z)))
-        && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
+        && implies(matches!(kind, StructKind::MaybeUnsized), (*fields).len() > 0)
         && supported_pointer_size(Cx::dl(self))
         && forall(|ps: Size, pa: Align|
             kind != StructKind::Prefixed(ps, pa) || ps.raw < super::obj_bound(Cx::dl(self)))
@@ -899,8 +900,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     #[requires(forall(|s: Seq<(AddressSpace, PointerSpec)>|
         s == (*dl).address_space_info ==> s.len() == k))]
     #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
-        !thrust_macros::post!(<F as Deref>::deref(field), d)
-        || Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl)))]
+        thrust_macros::post!(<F as Deref>::deref(field), d)
+        ==> Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl)))]
     #[thrust::reveal(LayoutCalculator::field_wf)]
     fn field_wf_of_fields_ok<
         'a,
@@ -1161,8 +1162,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 0 <= i && i < n,
                 exists(|j: USize| 0 <= j && j < n && <FieldIdx as Idx>::index_logic(order[j]) == i)
             ))
-        && (!matches!(kind, StructKind::MaybeUnsized)
-            || <FieldIdx as Idx>::index_logic(order[n - 1]) == n - 1)
+        && implies(
+            matches!(kind, StructKind::MaybeUnsized),
+            <FieldIdx as Idx>::index_logic(order[n - 1]) == n - 1
+        )
     }
 
     /// An unsized field is not the tail of a `MaybeUnsized` struct.
@@ -1186,7 +1189,7 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             && thrust_macros::post!(<F as Deref>::deref(&(*fields)[i]), d)
             && **d == l
             && l.backend_repr == BackendRepr::Memory { sized: false }
-            && (!matches!(kind, StructKind::MaybeUnsized) || i + 1 < (*fields).len()))
+            && implies(matches!(kind, StructKind::MaybeUnsized), i + 1 < (*fields).len()))
     }
 
     /// Some field has a largest niche.
@@ -1556,11 +1559,11 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                             ==> exists(|j: USize|
                                 0 <= j && j < (*fields).len() && e == (&(*fields)[j])))
                         && forall(|e: <&F as Model>::Ty|
-                            !forall(|d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
+                            forall(|d: &&LayoutData<FieldIdx, VariantIdx>, n: Niche|
                                 (thrust_macros::post!(<F as Deref>::deref(e), d)
                                     && (**d).largest_niche == Some(n))
                                 ==> Niche::wf_in(n, *dl))
-                            || thrust_macros::pre!(niche_available(e)))
+                            ==> thrust_macros::pre!(niche_available(e)))
                     ),
                     ensures(
                         <Iter<'_, F> as crate::IteratorSpec>::inv(*field_iter_ref)
@@ -1781,8 +1784,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             && forall(|j: USize|
                 0 <= j && j < (*fields).len()
                 ==> <FieldIdx as Idx>::index_logic(in_memory_order[j]) < (*fields).len())
-            && (!matches!(kind, StructKind::MaybeUnsized)
-                || (<FieldIdx as Idx>::index_logic(in_memory_order[(*fields).len() - 1])
+            && (matches!(kind, StructKind::MaybeUnsized)
+                ==> (<FieldIdx as Idx>::index_logic(in_memory_order[(*fields).len() - 1])
                     == (*fields).len() - 1))
         );
         thrust_macros::proof_assert!(
@@ -1914,10 +1917,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             offset0: Ghost<Size>,
             align0: Ghost<Align>
         |
-            !Self::fits_in_any_order::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind)
-            || forall(|ts: Seq<Int>, q0: USize|
-                !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q0 == align0.pow2)
-                || (offset0.raw + pow2(q0) + weight_first(ts, (*fields).len())
+            Self::fits_in_any_order::<FieldIdx, VariantIdx, F>(*me, fields, repr, kind)
+            ==> forall(|ts: Seq<Int>, q0: USize|
+                Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts) && q0 == align0.pow2
+                ==> (offset0.raw + pow2(q0) + weight_first(ts, (*fields).len())
                     <= super::obj_bound(*dl))));
         // `match` in place of rustc's `?`, for the step at the `Err` return.
         let unsized_field = match Self::place_fields::<FieldIdx, VariantIdx, F>(
@@ -1962,10 +1965,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             fields: &IndexSlice<FieldIdx, F>
         |
             forall(|ts: Seq<Int>, q: USize, q0: USize|
-                !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
+                (Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
                     && q == align.pow2
                     && q0 == align0.pow2)
-                || (offset.raw + pow2(q)
+                ==> (offset.raw + pow2(q)
                     <= offset0.raw + pow2(q0) + weight_first(ts, (*fields).len()))));
         let unadjusted_abi_align = align;
         if let Some(repr_align) = repr.align {
@@ -2021,9 +2024,9 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             kind: StructKind
         |
             forall(|s: USize, q: USize|
-                !(Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl, s)
+                (Self::weighs::<FieldIdx, VariantIdx, F>(fields, repr, kind, *dl, s)
                     && q == align.pow2)
-                || (size.raw < s && pow2(q) <= s)));
+                ==> (size.raw < s && pow2(q) <= s)));
         if size.bytes() >= dl.obj_size_bound() {
             // The postcondition at this return, before the join of the returns.
             let result: LayoutCalculatorResult<FieldIdx, VariantIdx, F> = Err(LayoutCalculatorError::SizeOverflow);
@@ -2351,13 +2354,13 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// `niche_ends_by`, and four of its goals after the niche choice get no answer at 300 s.
     #[requires(Self::deref_unique::<FieldIdx, VariantIdx, F>())]
     #[requires(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
-        !thrust_macros::post!(<F as Deref>::deref(field), d)
-        || Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl)))]
+        thrust_macros::post!(<F as Deref>::deref(field), d)
+        ==> Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl)))]
     #[requires(offset.raw < 13835058055282163712u64)]
     #[requires(niche_ends_by(*largest_niche, *dl, offset))]
     #[ensures(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
-        !thrust_macros::post!(<F as Deref>::deref(field), d)
-        || niche_ends_by(!largest_niche, *dl, Size { raw: offset.raw + (**d).size.raw })))]
+        thrust_macros::post!(<F as Deref>::deref(field), d)
+        ==> niche_ends_by(!largest_niche, *dl, Size { raw: offset.raw + (**d).size.raw })))]
     #[ensures(
         (!largest_niche) == None
         ==> ((*largest_niche) == None && (!largest_niche_available) == (*largest_niche_available))
@@ -2410,8 +2413,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
     /// changes as `offer_niche` changes it.
     #[requires(Self::deref_unique::<FieldIdx, VariantIdx, F>())]
     #[requires(forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
-        !thrust_macros::post!(<F as Deref>::deref(field), d)
-        || Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl)))]
+        thrust_macros::post!(<F as Deref>::deref(field), d)
+        ==> Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl)))]
     #[requires(
         (*dl).default_address_space_pointer_spec.pointer_size.raw == 2
         || (*dl).default_address_space_pointer_spec.pointer_size.raw == 4
@@ -2712,10 +2715,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 && (*next_offset).raw <= 4611686018427387904u64
                 && niche_ends_by(*largest_niche, *dl, *next_offset)
                 && forall(|ts: Seq<Int>, q: USize, q0: USize|
-                    !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
+                    (Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
                         && q == (*struct_align).pow2
                         && q0 == (*align.at_entry()).pow2)
-                    || ((*next_offset).raw + pow2(q)
+                    ==> ((*next_offset).raw + pow2(q)
                         <= ((*offset.at_entry()).raw + pow2(q0)
                             + weight_at::<IndexVec<u32, FieldIdx>>(
                                 ts,
@@ -2781,8 +2784,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                         || unsized_field == None
                         || matches!(kind, StructKind::MaybeUnsized))
                     && forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
-                        !thrust_macros::post!(<F as Deref>::deref(field), d)
-                        || (((**d).backend_repr == BackendRepr::Memory { sized: false })
+                        thrust_macros::post!(<F as Deref>::deref(field), d)
+                        ==> (((**d).backend_repr == BackendRepr::Memory { sized: false })
                             == (result != Ok(()) || unsized_field != None)))
                     && exists(|d: &&LayoutData<FieldIdx, VariantIdx>|
                         thrust_macros::post!(<F as Deref>::deref(field), d))
@@ -2820,8 +2823,8 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
                 ),
                 ensures(
                     forall(|d: &&LayoutData<FieldIdx, VariantIdx>|
-                        !thrust_macros::post!(<F as Deref>::deref(field), d)
-                        || Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl))
+                        thrust_macros::post!(<F as Deref>::deref(field), d)
+                        ==> Self::field_wf::<FieldIdx, VariantIdx>(**d, *dl))
                     && forall(|j: USize| <FieldIdx as Idx>::index_is(i, j) ==> j < (*fields).len())
                     && forall(|q: USize| q != (*struct_align).pow2 || pow2(q) >= 1)
                     && forall(|ts: Seq<Int>, d: &&LayoutData<FieldIdx, VariantIdx>, qf: USize|
@@ -2862,10 +2865,10 @@ impl<Cx: HasDataLayout> LayoutCalculator<Cx> {
             |
                 produced!('place).len() <= (*fields).len()
                 && forall(|ts: Seq<Int>, q: USize, q0: USize|
-                    !(Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
+                    (Self::weights_are::<FieldIdx, VariantIdx, F>(fields, ts)
                         && q == (*struct_align).pow2
                         && q0 == (*old!(align)).pow2)
-                    || ((*next_offset).raw + pow2(q) + ts[<FieldIdx as Idx>::index_logic(i)]
+                    ==> ((*next_offset).raw + pow2(q) + ts[<FieldIdx as Idx>::index_logic(i)]
                         <= ((*old!(offset)).raw + pow2(q0) + weight_at::<IndexVec<u32, FieldIdx>>(
                             ts,
                             *in_memory_order,

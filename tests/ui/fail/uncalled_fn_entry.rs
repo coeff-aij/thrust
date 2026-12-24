@@ -1,5 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_CHECK_UNCALLED_FNS=1
 // `guarded`, which no other code of the crate names, is checked for every argument, so the
 // precondition `below_ten` relies on is not established at `x` from 10 to 14.
 

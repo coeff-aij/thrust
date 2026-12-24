@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_CHECK_UNCALLED_FNS=1
 
 // The fail twin of extend_for.rs: the assertion puts the two vectors the other way round.
 // Creusot's `extend` and `extend_index` (`examples/iterators/08_collect_extend.rs`, 3620de437),

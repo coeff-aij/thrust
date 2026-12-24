@@ -1,0 +1,8 @@
+
+thread 'rustc' (1252925) panicked at src/refine/template.rs:1133:21:
+not implemented: unsupported type: f64
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: could not compile `app` (bin "app")
+
+Caused by:
+  process didn't exit successfully: `/extension/bin/thrust-rustc-cargo --crate-name app --edition=2021 app/src/main.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,metadata -C embed-bitcode=no -C debuginfo=2 --cfg 'feature="crash"' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values("crash"))' -C metadata=930f718a6419c3df -C extra-filename=-18757dedb681cfb8 --out-dir /scratch/target/debug/deps -C incremental=/scratch/target/debug/incremental -L dependency=/scratch/target/debug/deps --extern arith=/scratch/target/debug/deps/libarith-e315ce710405d4fd.rmeta` (exit status: 101)

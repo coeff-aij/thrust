@@ -14,6 +14,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote, ToTokens};
 use syn::visit_mut::VisitMut;
 
+use thrust_spec_syntax::names::{with_role, Role};
+
 use crate::formula_fn_type_lowering::FormulaFnTypeLowering;
 use crate::spec::{generic_params_tokens, generic_turbofish, has_last_segment, take_variant};
 
@@ -25,7 +27,7 @@ pub fn expand(item: TokenStream) -> TokenStream {
     crate::spec::allow_unused_contract_params(&attrs, &mut func.sig.inputs, false);
     let variant = match take_variant(&mut func.attrs) {
         Ok(variant) => variant,
-        Err(e) => return error_with(e, &func),
+        Err(e) => return crate::error_with_item(e, &func),
     };
     func.attrs.push(syn::parse_quote!(#[thrust::lemma]));
     // A lemma is a statement the program uses only through `use_lemma!`.
@@ -35,13 +37,8 @@ pub fn expand(item: TokenStream) -> TokenStream {
     };
     match expand_recursive(func.clone(), variant) {
         Ok(tokens) => tokens.into(),
-        Err(e) => error_with(e, &func),
+        Err(e) => crate::error_with_item(e, &func),
     }
-}
-
-fn error_with(e: syn::Error, func: &syn::ItemFn) -> TokenStream {
-    let err = e.to_compile_error();
-    quote! { #err #func }.into()
 }
 
 fn expand_recursive(mut func: syn::ItemFn, variant: TokenStream2) -> syn::Result<TokenStream2> {
@@ -60,11 +57,10 @@ fn expand_recursive(mut func: syn::ItemFn, variant: TokenStream2) -> syn::Result
     }
     .visit_block_mut(&mut func.block);
 
-    let contract = func.attrs.iter().filter(|attr| {
-        ["requires", "ensures", "_requires_ensures"]
-            .iter()
-            .any(|name| has_last_segment(attr, name))
-    });
+    let contract = func
+        .attrs
+        .iter()
+        .filter(|attr| with_role(Role::ClauseAttr).any(|name| has_last_segment(attr, name)));
     let generics = generic_params_tokens(&func.sig.generics);
     let turbofish = generic_turbofish(&func.sig.generics);
     let where_clause = &func.sig.generics.where_clause;
@@ -201,45 +197,37 @@ impl VisitMut for RedirectSelfCalls<'_> {
 
 /// `use_lemma!(lemma(args))`: the arguments are evaluated, and the call is made in a branch the
 /// analysis takes and the program does not.
-pub fn expand_use_lemma(input: TokenStream) -> TokenStream {
-    let call = syn::parse_macro_input!(input as syn::ExprCall);
-    expand_use_call(call)
+pub fn expand_use_lemma(input: TokenStream2) -> syn::Result<TokenStream2> {
+    expand_use_call(syn::parse2(input)?)
 }
 
 /// `_use_lemma_with_context!(#outer_attr #sig; call)`, the form `#[thrust_macros::context]` rewrites a
 /// `use_lemma!` into when an argument holds a `ghost!` or `choose!`: the enclosing context is
 /// given to those, as to any other formula macro written in the function, and the use is expanded
 /// as [`expand_use_lemma`] does.
-pub fn expand_use_lemma_with_context(input: TokenStream) -> TokenStream {
+pub fn expand_use_lemma_with_context(input: TokenStream2) -> syn::Result<TokenStream2> {
     let parser = |input: syn::parse::ParseStream| {
         let context: crate::formula_fn_lifting::EnclosingContext = input.parse()?;
         let call: syn::ExprCall = input.parse()?;
         Ok((context, call))
     };
-    let (context, call) = match syn::parse::Parser::parse(parser, input) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    let mut call = call;
+    let (context, mut call) = syn::parse::Parser::parse2(parser, input)?;
     for arg in &mut call.args {
         context.inject_into(arg);
     }
     expand_use_call(call)
 }
 
-fn expand_use_call(call: syn::ExprCall) -> TokenStream {
+fn expand_use_call(call: syn::ExprCall) -> syn::Result<TokenStream2> {
     if let Some(closure) = quantified_closure(&call) {
-        return match expand_quantified_proof(closure) {
-            Ok(tokens) => tokens.into(),
-            Err(e) => e.to_compile_error().into(),
-        };
+        return expand_quantified_proof(closure);
     }
     let func = &call.func;
     let args: Vec<syn::Ident> = (0..call.args.len())
         .map(|i| format_ident!("__thrust_proof_arg{}", i))
         .collect();
     let values = call.args.iter();
-    quote! {{
+    Ok(quote! {{
         #(
             #[allow(unused_variables)]
             let #args = #values;
@@ -247,8 +235,7 @@ fn expand_use_call(call: syn::ExprCall) -> TokenStream {
         if crate::thrust_models::__proof_branch() {
             #func(#(#args),*);
         }
-    }}
-    .into()
+    }})
 }
 
 /// The closure of `use_lemma!(forall(closure))`, the quantified use of a lemma; `None` for a plain

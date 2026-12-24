@@ -88,12 +88,12 @@ where
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt::<I>(s, k, b + 1) == cnt_lt::<I>(s, k, b) + occ::<I>(b, s, k))]
-fn l3<I: Idx>(s: &[I], k: usize, b: usize)
+fn count_below_succ<I: Idx>(s: &[I], k: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l3(s, k - 1, b);
+        count_below_succ(s, k - 1, b);
     }
 }
 
@@ -138,12 +138,12 @@ where
 #[thrust_macros::variant(k)]
 #[requires(k <= s.len() && distinct::<I>(s, k))]
 #[ensures(forall(|x: UInt| occ::<I>(x, s, k) <= 1))]
-fn l4_all<I: Idx>(s: &[I], k: usize)
+fn distinct_all_at_most_once<I: Idx>(s: &[I], k: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l4_all(s, k - 1);
+        distinct_all_at_most_once(s, k - 1);
         absent(s[k - 1], s, k - 1);
     }
 }
@@ -151,23 +151,23 @@ where
 #[lemma]
 #[requires(k <= s.len() && distinct::<I>(s, k))]
 #[ensures(occ::<I>(x, s, k) <= 1)]
-fn l4<I: Idx>(x: usize, s: &[I], k: usize)
+fn distinct_at_most_once<I: Idx>(x: usize, s: &[I], k: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
-    l4_all(s, k);
+    distinct_all_at_most_once(s, k);
 }
 
 #[lemma]
 #[thrust_macros::variant(k)]
 #[requires(b == 0)]
 #[ensures(cnt_lt::<I>(s, k, b) == 0)]
-fn l0<I: Idx>(s: &[I], k: usize, b: usize)
+fn count_below_zero<I: Idx>(s: &[I], k: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l0(s, k - 1, b);
+        count_below_zero(s, k - 1, b);
     }
 }
 
@@ -175,27 +175,27 @@ where
 #[thrust_macros::variant(b)]
 #[requires(forall(|x: UInt| x < b ==> occ::<I>(x, s, n) <= 1))]
 #[ensures(cnt_lt::<I>(s, n, b) <= b)]
-fn l5<I: Idx>(s: &[I], n: usize, b: usize)
+fn pigeonhole_count_below<I: Idx>(s: &[I], n: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if b > 0 {
-        l5(s, n, b - 1);
-        l3(s, n, b - 1);
+        pigeonhole_count_below(s, n, b - 1);
+        count_below_succ(s, n, b - 1);
     } else {
-        l0(s, n, b);
+        count_below_zero(s, n, b);
     }
 }
 
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt::<I>(s, k, b) + cnt_ge::<I>(s, k, b) == k)]
-fn l6<I: Idx>(s: &[I], k: usize, b: usize)
+fn count_below_ge_total<I: Idx>(s: &[I], k: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
     if k > 0 {
-        l6(s, k - 1, b);
+        count_below_ge_total(s, k - 1, b);
     }
 }
 
@@ -216,9 +216,9 @@ fn below_count<I: Idx>(s: &[I], n: usize, b: usize)
 where
     <I as Model>::Ty: Model<Ty = <I as Model>::Ty>,
 {
-    l4_all(s, n);
-    l5(s, n, b);
-    l6(s, n, b);
+    distinct_all_at_most_once(s, n);
+    pigeonhole_count_below(s, n, b);
+    count_below_ge_total(s, n, b);
 }
 
 #[requires(b < n && distinct_below::<I>(s, n) && forall(|j: UInt| j < n ==> I::can_new(j)))]

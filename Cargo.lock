@@ -821,6 +821,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "thrust-macros",
+ "thrust-spec-syntax",
  "tracing",
  "tracing-subscriber",
  "ui_test",
@@ -833,6 +834,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.7",
+ "thrust-spec-syntax",
+]
+
+[[package]]
+name = "thrust-spec-fix"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustfix",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -841,7 +853,17 @@ version = "0.1.0"
 dependencies = [
  "pretty",
  "proc-macro2",
- "syn 2.0.119",
+ "syn 3.0.7",
+ "thrust-spec-syntax",
+]
+
+[[package]]
+name = "thrust-spec-syntax"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.7",
 ]
 
 [[package]]

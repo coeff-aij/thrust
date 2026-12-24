@@ -8,10 +8,10 @@ fn g(a: i64) -> i64 {
 #[thrust_macros::ensures(result == 100)]
 fn host() -> i64 {
     let g: fn(i64) -> i64 = |a| a + 1;
-    thrust_macros::block_contract!(
-        || -> i64 requires(true), ensures(result == 100), { g(1) //~ ERROR: can't capture dynamic environment in a fn item
-        }
-    )
+    #[thrust_macros::requires(true)]
+    #[thrust_macros::ensures(result == 100)]
+    thrust_macros::block_contract!(|| -> i64 { g(1) //~ ERROR: can't capture dynamic environment in a fn item
+    })
 }
 
 fn main() {

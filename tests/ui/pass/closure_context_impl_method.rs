@@ -16,7 +16,9 @@ struct S<T>(T);
 // order, so its arguments are matched by name: `x` is an `i64` here, not a `bool`.
 impl<T: Model> S<T> {
     fn m<U: Copy + Model<Ty: PartialEq>>(_t: T, u: U) -> U {
-        apply(thrust_macros::closure!(ensures(result == x), |x: U| -> U { x }), u)
+        apply(
+            #[ensures(result == x)]
+            |x: U| -> U { x }, u)
     }
 }
 

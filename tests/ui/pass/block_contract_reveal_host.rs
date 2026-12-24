@@ -27,11 +27,8 @@ fn small(x: i64) -> bool {
 #[thrust::reveal]
 #[requires(true)]
 fn host() -> i64 {
-    thrust_macros::block_contract!(
-        || -> i64
-            ensures(small(result)),
-        { 1 }
-    )
+    #[thrust_macros::ensures(small(result))]
+    thrust_macros::block_contract!(|| -> i64 { 1 })
 }
 
 struct Shape;
@@ -40,11 +37,8 @@ impl Shape {
     #[thrust::reveal(big)]
     #[requires(true)]
     fn make() -> i64 {
-        thrust_macros::block_contract!(
-            || -> i64
-                ensures(big(result)),
-            { 11 }
-        )
+        #[thrust_macros::ensures(big(result))]
+        thrust_macros::block_contract!(|| -> i64 { 11 })
     }
 }
 

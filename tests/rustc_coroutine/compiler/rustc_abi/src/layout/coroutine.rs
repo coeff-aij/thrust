@@ -49,7 +49,7 @@ impl<VariantIdx: Model, FieldIdx: Model> Model
 
 /// The members of the ineligible set below `k` are `Ineligible` (stage 5's property 4), so they
 /// and the locals Assigned to any one variant are at most `k`: the count of `layout()`'s
-/// per-variant closure (stage 7), at every variant. The `counts.rs` root checks it.
+/// per-variant closure (stage 7), at every variant. The generated root layout_rustc_abi_layout_coroutine_helpers_split_goals.rs checks it.
 #[lemma]
 #[thrust_macros::variant(k)]
 #[requires(forall(|l: usize|
@@ -276,6 +276,7 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 iter: Iter<LocalIdx>,
                 variant_index: VariantIdx,
                 variant_fields: &IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>,
+                storage_conflicts: &BitMatrix<LocalIdx, LocalIdx>,
                 nb_locals: FnParam<usize>
             |
                 locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
@@ -285,10 +286,14 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 )
                 && 0 <= iter!('variants).1 && iter!('variants).1 <= iter!('variants).0.len()
                 && *iter!('variants).0 == *variant_fields
+                && forall(|v: USize|
+                    0 <= v && v <= (*variant_fields).len() ==> <VariantIdx as Idx>::can_new(v))
                 && assigned_variant_in_range::<VariantIdx, FieldIdx, LocalIdx>(
                     assignments,
                     variant_fields
                 )
+                && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
+                && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
                 && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
                     assignments,
                     ineligible_locals,
@@ -313,6 +318,12 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 nb_locals: FnParam<usize>
             |
                 *iter!('variants).0 == *variant_fields.at_entry()
+                && forall(|v: USize, f: USize|
+                    (0 <= v && v < (*variant_fields.at_entry()).len()
+                        && 0 <= f && f < (*variant_fields.at_entry())[v].len())
+                    ==> forall(|i: USize|
+                        <LocalIdx as Idx>::index_is((*variant_fields.at_entry())[v][f], i)
+                        ==> i < nb_locals.at_entry()))
                 && forall(|p: USize|
                     <VariantIdx as Idx>::index_is(variant_index, p)
                     ==> iter.0 == (*variant_fields.at_entry())[p])
@@ -383,6 +394,8 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                 assignments,
                 variant_fields
             )
+            && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
+            && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
             && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
                 assignments,
                 ineligible_locals,
@@ -426,6 +439,8 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                     assignments,
                     variant_fields
                 )
+                && storage_conflicts_wf::<LocalIdx>(storage_conflicts, nb_locals.at_entry())
+                && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
                 && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
                     assignments,
                     ineligible_locals,
@@ -512,7 +527,10 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
             thrust_macros::invariant!(|
                 used_variants: DenseBitSet<VariantIdx>,
                 iter: Iter<SavedLocalEligibility<VariantIdx, FieldIdx>>,
-                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>
+                assignments: IndexVec<LocalIdx, SavedLocalEligibility<VariantIdx, FieldIdx>>,
+                ineligible_locals: DenseBitSet<LocalIdx>,
+                variant_fields: FnParam<&IndexSlice<VariantIdx, IndexVec<FieldIdx, LocalIdx>>>,
+                nb_locals: FnParam<usize>
             |
                 0 <= iter.1 && iter.1 <= iter.0.len()
                 && iter.0 == assignments
@@ -522,7 +540,24 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                         && <VariantIdx as Idx>::index_is(v, i))
                     ==> i < used_variants.0)
                 // `insert` requires it of `used_variants`.
-                && DenseBitSet::<VariantIdx>::words_cover_domain(used_variants));
+                && DenseBitSet::<VariantIdx>::words_cover_domain(used_variants)
+                && locals_tracked::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                )
+                && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry())
+                && variant_fields_consistent::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    variant_fields.at_entry(),
+                    nb_locals.at_entry(),
+                    (*variant_fields.at_entry()).len()
+                )
+                && ineligible_matches_assignments::<VariantIdx, FieldIdx, LocalIdx>(
+                    assignments,
+                    ineligible_locals,
+                    nb_locals.at_entry()
+                ));
             if let Assigned(idx) = assignment {
                 used_variants.insert(*idx);
             }
@@ -543,7 +578,9 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                     && forall(|k: USize|
                         0 <= k && k < iter.2
                         ==> iter.1[k] == SavedLocalEligibility::Ineligible(None))
-                    && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals.at_entry()));
+                    && nb_locals.at_entry() <= 18446744073709551615usize
+                    && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals.at_entry())
+                    && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry()));
                 *assignment = Ineligible(None);
             }
             ineligible_locals.insert_all();
@@ -2399,9 +2436,10 @@ fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
             // order at `b_start`, which states what the code after it reads of the two parts. Its
             // `requires` holds by `arbitrary_of` (the order is a permutation of `0..n`, stated as
             // there) and the `requires` (`FieldIdx` reaches n); the counting lemmas give the
-            // second part n - (P + 1) = c entries, each below c: `invert_bijective_mapping` needs
-            // its entries below its length, and the variants need `promoted_memory_index` to have
-            // c entries.
+            // second part n - (P + 1) = c entries, each below c and distinct (an entry plus P + 1
+            // is an entry of the order not yet taken): `invert_bijective_mapping` needs them a
+            // permutation of `0..c`, and the variants need `promoted_memory_index` to have c
+            // entries.
             let (in_memory_order_a, in_memory_order_b) = thrust_macros::block_contract!(
                 |in_memory_order: IndexVec<u32, FieldIdx>, b_start: FieldIdx, n: usize| -> (IndexVec<u32, FieldIdx>, IndexVec<u32, FieldIdx>)
                 requires(
@@ -2423,6 +2461,7 @@ fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
                     && forall(|k: USize, i: USize|
                         0 <= k && k < result.1.len() && <FieldIdx as Idx>::index_is(result.1[k], i)
                         ==> i < result.1.len())
+                    && distinct::<IndexVec<u32, FieldIdx>>(result.1, result.1.len())
                 ),
                 {
                     // The loop is rustc's. Its invariant is that of probes/permutation_split.rs, which
@@ -2462,6 +2501,16 @@ fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
                                     && forall(|k: USize|
                                         0 <= k && k < in_memory_order_b.len() ==> <FieldIdx as Idx>::index_logic(in_memory_order_b[k])
                                                 < n - <FieldIdx as Idx>::index_logic(b_start))
+                                    && distinct::<IndexVec<u32, FieldIdx>>(
+                                        in_memory_order_b,
+                                        in_memory_order_b.len(),
+                                    )
+                                    && forall(|k: USize, q: USize|
+                                        0 <= k && k < in_memory_order_b.len()
+                                        && produced.len() <= q && q < n
+                                        ==> <FieldIdx as Idx>::index_logic(order[q])
+                                            != <FieldIdx as Idx>::index_logic(in_memory_order_b[k])
+                                                + <FieldIdx as Idx>::index_logic(b_start))
                             }
                         );
                         if let Some(j) = i.index().checked_sub(b_start.index()) {
@@ -2483,8 +2532,8 @@ fn split_prefix_fields<FieldIdx: Idx + Model<Ty: PartialEq>>(
             (
                 outer_fields,
                 offsets_b,
-                // `invert_bijective_mapping` requires every element of `in_memory_order_b` below
-                // its length, and keeps the length.
+                // `invert_bijective_mapping` requires `in_memory_order_b` to be a permutation of
+                // `0..c`, and keeps the length.
                 in_memory_order_b.invert_bijective_mapping(),
             )
         }
@@ -2603,7 +2652,7 @@ fn layouts_wf_of_entries<
 #[requires(
     layouts_wf::<FieldIdx, F, FieldIdx, VariantIdx, C>(*calc, fields)
     && forall(|k: USize| 0 <= k && k <= (*fields).len() ==> <FieldIdx as Idx>::can_new(k))
-    && (!matches!(kind, StructKind::MaybeUnsized) || (*fields).len() > 0)
+    && (matches!(kind, StructKind::MaybeUnsized) ==> (*fields).len() > 0)
     && forall(|z: USize| z == 0usize ==> <VariantIdx as Idx>::can_new(z))
     && super::supported_pointer_size(C::dl(*calc))
     && forall(|ps: Size, pa: Align|

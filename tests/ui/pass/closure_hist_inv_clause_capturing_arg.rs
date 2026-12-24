@@ -12,11 +12,10 @@ use thrust_models::{exists, forall, model::{Closure, Mut}};
 #[ensures(exists(|c: Closure<P>, d: Closure<P>|
     thrust_macros::hist_inv!(p, c) && thrust_macros::post!(Mut::new(c, d)(), result)))]
 fn wrap<P: FnMut() -> i64>(mut p: P) -> i64 {
-    let mut check = thrust_macros::closure!(
-        captures(p: &mut P),
-        hist_inv(thrust_macros::hist_inv!(*p, !p)),
-        move || -> i64 { p() },
-    );
+    let mut check =
+        #[thrust_macros::captures(p: &mut P)]
+        #[thrust_macros::closure_hist_inv(thrust_macros::hist_inv!(*p, !p))]
+        move || -> i64 { p() };
     check();
     check()
 }

@@ -8,6 +8,7 @@
 // `I`, with no call site (`Map` and `Range` are unused). Composing this inference with the
 // `Map`-wrapped call site of `running_example.rs` times out on this build.
 use thrust_macros::{context, ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::model::{Closure, Mut};
 use thrust_models::{exists, forall, Model};
 
@@ -66,7 +67,7 @@ where
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <I::Item as Model>::Ty|
-            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
     #[predicate]

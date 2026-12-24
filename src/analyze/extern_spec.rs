@@ -42,36 +42,99 @@ pub(super) struct SpecAssumptions<'tcx> {
 }
 
 /// Binds the parameters of an extern spec function to the arguments of an actual call, by
-/// matching `target_args` (the spec's own tail call, in the target's parameter space) against
-/// `generic_args` (the actual call's instantiation of the same target).
+/// unifying `target_args` (the spec's own tail call, in the target's parameter space) with
+/// `generic_args` (the actual call's instantiation of the same target), lifetimes left out.
 ///
 /// A parameter of the spec occurring in `target_args` is one the spec generalizes over and takes
-/// whatever the actual call has at that place. Anything else the spec fixed is covered only by
-/// the same type: the spec's body was checked once, against that one instantiation, and only
-/// handles it. Returns `None` when the call is not covered.
+/// whatever makes the tail call the actual call; any such binding will do, since the spec's
+/// contract holds at every value of its parameters. So a projection of a parameter unifies with a
+/// projection of the same item by its arguments (`<T as Tr>::A` with `<X as Tr>::A` binds `T` to
+/// `X`), unnormalized: a projection never unifies with the type it may normalize to, and the call
+/// is then not covered, as before. Anything else the spec fixed is covered only by the same type:
+/// the spec's body was checked once, against that one instantiation, and only handles it. Returns
+/// `None` when the call is not covered.
 pub(super) fn bind_spec_args<'tcx>(
     tcx: TyCtxt<'tcx>,
     spec_def_id: LocalDefId,
     target_args: mir_ty::GenericArgsRef<'tcx>,
     generic_args: mir_ty::GenericArgsRef<'tcx>,
 ) -> Option<mir_ty::GenericArgsRef<'tcx>> {
-    let mut bound = HashMap::new();
+    bind_args(tcx, spec_def_id, target_args, generic_args, false)
+}
+
+/// [`bind_spec_args`] for a spec of a target that may take ghost const arguments: a const
+/// argument the spec's tail call repeats or fixes is a premise of the contract there
+/// (`GhostTie`), not a condition on the instance, so a const that does not match is left out of
+/// the binding.
+pub(super) fn bind_spec_args_of_target<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    spec_def_id: LocalDefId,
+    target_args: mir_ty::GenericArgsRef<'tcx>,
+    generic_args: mir_ty::GenericArgsRef<'tcx>,
+    target_takes_ghost_consts: bool,
+) -> Option<mir_ty::GenericArgsRef<'tcx>> {
+    bind_args(
+        tcx,
+        spec_def_id,
+        target_args,
+        generic_args,
+        target_takes_ghost_consts,
+    )
+}
+
+fn bind_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    spec_def_id: LocalDefId,
+    target_args: mir_ty::GenericArgsRef<'tcx>,
+    generic_args: mir_ty::GenericArgsRef<'tcx>,
+    consts_are_premises: bool,
+) -> Option<mir_ty::GenericArgsRef<'tcx>> {
+    use mir_ty::TypeFoldable as _;
+    use mir_ty::TypeVisitableExt as _;
+    use rustc_infer::infer::TyCtxtInferExt as _;
+
+    // Rust's own unification binds the spec's parameters; no trait is solved, since the spec's
+    // bounds are checked elsewhere.
+    let infcx = tcx
+        .infer_ctxt()
+        .build(mir_ty::TypingMode::non_body_analysis());
+    let fresh = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, spec_def_id.to_def_id());
+    let target_args = mir_ty::EarlyBinder::bind(target_args).instantiate(tcx, fresh);
+    let cause = rustc_infer::traits::ObligationCause::dummy();
+    let at = infcx.at(&cause, mir_ty::ParamEnv::empty());
     for (spec_arg, actual_arg) in target_args.iter().zip(generic_args.iter()) {
-        if !match_spec_arg(tcx, spec_arg, actual_arg, &mut bound) {
+        if spec_arg.as_region().is_some() {
+            continue;
+        }
+        let (spec_arg, actual_arg) = (tcx.erase_regions(spec_arg), tcx.erase_regions(actual_arg));
+        let unified = infcx.commit_if_ok(|_| {
+            at.eq(
+                rustc_infer::infer::DefineOpaqueTypes::No,
+                spec_arg,
+                actual_arg,
+            )
+        });
+        let is_const_premise = consts_are_premises && spec_arg.as_const().is_some();
+        if unified.is_err() && !is_const_premise {
             return None;
         }
     }
-    Some(mir_ty::GenericArgs::for_item(
-        tcx,
-        spec_def_id.to_def_id(),
-        |param, _| match param.kind {
-            mir_ty::GenericParamDefKind::Lifetime => tcx.lifetimes.re_erased.into(),
-            _ => bound
-                .get(&param.index)
-                .copied()
-                .unwrap_or_else(|| tcx.mk_param_from_def(param)),
-        },
-    ))
+    let fresh =
+        fresh.fold_with(&mut rustc_infer::infer::resolve::OpportunisticVarResolver::new(&infcx));
+    let bound = mir_ty::GenericArgs::for_item(tcx, spec_def_id.to_def_id(), |param, _| {
+        match (&param.kind, fresh[param.index as usize].kind()) {
+            (mir_ty::GenericParamDefKind::Lifetime, _) => tcx.lifetimes.re_erased.into(),
+            (_, mir_ty::GenericArgKind::Type(ty)) if ty.is_ty_var() => tcx.mk_param_from_def(param),
+            (_, mir_ty::GenericArgKind::Const(ct)) if ct.is_ct_infer() => {
+                tcx.mk_param_from_def(param)
+            }
+            (_, _) => tcx.erase_regions(fresh[param.index as usize]),
+        }
+    });
+    // A spec parameter is left unbound only as a whole (absent from the tail call, or a const
+    // premise rolled back); the obligations of `eq` are dropped, so none may leave a variable.
+    debug_assert!(!bound.has_infer(), "inference variable left in {bound:?}");
+    Some(bound)
 }
 
 /// Whether some instance of a target is covered by both extern specs: the arguments their own
@@ -351,72 +414,6 @@ fn model_assuming_env<'tcx>(
         param_env: mir_ty::ParamEnv::new(clauses),
         ..env
     }
-}
-
-fn match_spec_arg<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    spec_arg: mir_ty::GenericArg<'tcx>,
-    actual_arg: mir_ty::GenericArg<'tcx>,
-    bound: &mut HashMap<u32, mir_ty::GenericArg<'tcx>>,
-) -> bool {
-    use mir_ty::GenericArgKind as K;
-    match (spec_arg.kind(), actual_arg.kind()) {
-        (K::Lifetime(_), K::Lifetime(_)) => true,
-        (K::Type(spec_ty), K::Type(actual_ty)) => match_spec_ty(tcx, spec_ty, actual_ty, bound),
-        (K::Const(spec_ct), K::Const(actual_ct)) => match spec_ct.kind() {
-            mir_ty::ConstKind::Param(p) => bind_spec_param(tcx, p.index, actual_arg, bound),
-            _ => spec_ct == actual_ct,
-        },
-        _ => false,
-    }
-}
-
-fn match_spec_ty<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    spec_ty: mir_ty::Ty<'tcx>,
-    actual_ty: mir_ty::Ty<'tcx>,
-    bound: &mut HashMap<u32, mir_ty::GenericArg<'tcx>>,
-) -> bool {
-    use mir_ty::TyKind as T;
-    use mir_ty::TypeVisitableExt as _;
-    match (spec_ty.kind(), actual_ty.kind()) {
-        (T::Param(p), _) => bind_spec_param(tcx, p.index, actual_ty.into(), bound),
-        (T::Adt(spec_def, spec_args), T::Adt(actual_def, actual_args)) => {
-            spec_def == actual_def
-                && spec_args
-                    .iter()
-                    .zip(actual_args.iter())
-                    .all(|(s, a)| match_spec_arg(tcx, s, a, bound))
-        }
-        (T::Array(spec_elem, spec_len), T::Array(actual_elem, actual_len)) => {
-            match_spec_ty(tcx, *spec_elem, *actual_elem, bound)
-                && match_spec_arg(tcx, (*spec_len).into(), (*actual_len).into(), bound)
-        }
-        (T::Slice(spec_elem), T::Slice(actual_elem)) => {
-            match_spec_ty(tcx, *spec_elem, *actual_elem, bound)
-        }
-        (T::Ref(_, spec_inner, spec_mut), T::Ref(_, actual_inner, actual_mut)) => {
-            spec_mut == actual_mut && match_spec_ty(tcx, *spec_inner, *actual_inner, bound)
-        }
-        (T::Tuple(spec_tys), T::Tuple(actual_tys)) => {
-            spec_tys.len() == actual_tys.len()
-                && spec_tys
-                    .iter()
-                    .zip(actual_tys.iter())
-                    .all(|(s, a)| match_spec_ty(tcx, s, a, bound))
-        }
-        _ => !spec_ty.has_param() && tcx.erase_regions(spec_ty) == tcx.erase_regions(actual_ty),
-    }
-}
-
-fn bind_spec_param<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    index: u32,
-    actual_arg: mir_ty::GenericArg<'tcx>,
-    bound: &mut HashMap<u32, mir_ty::GenericArg<'tcx>>,
-) -> bool {
-    let actual_arg = tcx.erase_regions(actual_arg);
-    *bound.entry(index).or_insert(actual_arg) == actual_arg
 }
 
 /// The supertrait bounds `bound` implies (`T: PartialOrd` of `T: Ord`), which a callee bounded by
@@ -1229,13 +1226,14 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Runs `check` on each assumption that `recorded` keeps for the typeck root of a reused
-    /// instance's def, read at the instance's arguments by `instantiate`, with the instance, once
-    /// per assumption and caller (`seen`), until no check reports that it recorded something and
-    /// no instance is added. The assumptions a caller records for itself are checked at its own
-    /// instances in turn. A def that reuses its own contract at a larger type (polymorphic
-    /// recursion, `f::<T>` calling `f::<W<T>>`) would record its assumptions at ever larger
-    /// types, so an assumption whose generic arguments (`type_args`) nest deeper than the crate's
-    /// recursion limit stops the analysis, as rustc stops instantiating such a function.
+    /// instance's def, or for the impl that has it, read at the instance's arguments by
+    /// `instantiate`, with the instance, once per assumption and caller (`seen`), until no check
+    /// reports that it recorded something and no instance is added. The assumptions a caller
+    /// records for itself are checked at its own instances in turn. A def that reuses its own
+    /// contract at a larger type (polymorphic recursion, `f::<T>` calling `f::<W<T>>`) would
+    /// record its assumptions at ever larger types, so an assumption whose generic arguments
+    /// (`type_args`) nest deeper than the crate's recursion limit stops the analysis, as rustc
+    /// stops instantiating such a function.
     #[allow(clippy::too_many_arguments)]
     fn propagate_reused<T: Clone + Eq + std::hash::Hash>(
         &mut self,
@@ -1253,11 +1251,12 @@ impl<'tcx> Analyzer<'tcx> {
             for instance in instances {
                 let (def_id, generic_args, caller_def_id) = instance;
                 let root = self.tcx.typeck_root_def_id(def_id);
-                let assumed = recorded(self)
-                    .borrow()
-                    .get(&root)
-                    .cloned()
-                    .unwrap_or_default();
+                // The laws an impl inherits are proved under the impl itself.
+                let assumed: Vec<T> = std::iter::once(root)
+                    .chain(self.tcx.impl_of_assoc(root))
+                    .filter_map(|owner| recorded(self).borrow().get(&owner).cloned())
+                    .flatten()
+                    .collect();
                 for assumption in assumed {
                     let assumption = instantiate(self.tcx, assumption, generic_args);
                     let limit = self.tcx.recursion_limit().0;

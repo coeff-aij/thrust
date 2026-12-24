@@ -1,7 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
-use thrust_macros::{closure, ensures, predicate, requires};
+use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::FnParam;
 // The paper's running example: a generic `Map` adapter over a `Range` source, consumed by a
 // generic `count` with a written loop invariant. The call site's closure is defined on every
@@ -68,7 +69,7 @@ where
     fn invariant(self) -> bool {
         I::invariant(self.iter)
         && forall(|i: <I::Item as Model>::Ty|
-            !I::produces(self.iter, i) || thrust_macros::pre!((self.func)(i)))
+            implies(I::produces(self.iter, i), thrust_macros::pre!((self.func)(i))))
     }
 
     #[predicate]
@@ -163,11 +164,10 @@ where
 // The call site: the mapper is defined on every positive value, and every item a `1..5` range
 // can still produce is positive, so `Map`'s invariant holds at this instantiation.
 fn main() {
-    let f = closure!(
-        requires(x > 1),
-        ensures(result == x + 1),
-        |x: isize| -> isize { x + 1 },
-    );
+    let f =
+        #[requires(x > 1)]
+        #[ensures(result == x + 1)]
+        |x: isize| -> isize { x + 1 };
     let mut m = Map {
         iter: Range { start: 1, end: 5 },
         func: f,

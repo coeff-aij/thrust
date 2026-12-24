@@ -1,7 +1,6 @@
 //! Analyze a local definition.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use rustc_index::bit_set::DenseBitSet;
 use rustc_middle::mir::{self, BasicBlock, Body, Local};
@@ -150,8 +149,6 @@ pub struct Analyzer<'tcx, 'ctx> {
     /// The variables formulas name in the windows of two-phase borrows, found before the body is
     /// rewritten.
     window_reads: analyze::two_phase_borrow::WindowReads<'tcx>,
-    /// The loops that keep the facts of their entry, by head.
-    loop_frames: Rc<HashMap<BasicBlock, analyze::loop_entry_facts::LoopFrame>>,
     type_builder: TypeBuilder<'tcx>,
 }
 
@@ -1957,9 +1954,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let formula_def_id = formula_def_id
                 .as_local()
                 .expect("invariant formula function must be local");
-            let header = Self::loop_header_of(&self.body, bb).unwrap_or_else(|| {
-                panic!("no enclosing loop header for invariant marker at {bb:?}")
-            });
+            let header = match Self::loop_header_of(&self.body, bb) {
+                Some(header) => header,
+                // A `for` loop whose body never reaches the loop head again (it always panics or
+                // returns) is no loop in the MIR: there is no head for the history to hold at.
+                None if marker == InvariantMarker::ForLoopHistory => continue,
+                None => panic!("no enclosing loop header for invariant marker at {bb:?}"),
+            };
             loop_invariants
                 .entry(header)
                 .or_default()
@@ -2447,22 +2448,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     fn refine_basic_blocks(&mut self, move_data: &MoveData<'tcx>) {
         let loop_invariants = self.collect_loop_invariant_annotations();
-        let written_heads = loop_invariants
-            .iter()
-            .filter(|(_, invariants)| {
-                invariants.iter().any(|invariant| {
-                    !invariant.from_enclosing_loop
-                        && invariant.kind
-                            == WrittenPreconditionKind::LoopInvariant(InvariantMarker::Full)
-                })
-            })
-            .map(|(&head, _)| head)
-            .collect();
-        self.loop_frames = Rc::new(analyze::loop_entry_facts::loop_frames(
-            self.tcx,
-            &self.body,
-            &written_heads,
-        ));
         for (header, invariants) in &loop_invariants {
             let formulas = invariants
                 .iter()
@@ -2636,11 +2621,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    fn analyze_basic_blocks(
-        &mut self,
-        expected_fn_ty: &rty::RefinedType,
-        contract: &rty::RefinedType,
-    ) {
+    fn analyze_basic_blocks(&mut self, expected_fn_ty: &rty::RefinedType) {
         let expected_fn_ty = expected_fn_ty.ty.as_function().unwrap();
         let mut entry = self
             .ctx
@@ -2673,11 +2654,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             mir::START_BLOCK,
             entry,
         );
-        let entry_definition = if self.loop_frames.is_empty() {
-            Rc::default()
-        } else {
-            Rc::new(self.entry_clauses(contract))
-        };
         // Reverse postorder guarantees each block that inherits its precondition
         // is visited after the predecessor that lazily materialized its type.
         for (bb, data) in mir::traversal::reverse_postorder(&self.body) {
@@ -2694,8 +2670,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .body(self.body.clone())
                 .drop_points(drop_points)
                 .window_reads(self.window_reads.clone())
-                .loop_frames(Rc::clone(&self.loop_frames))
-                .entry_definition(Rc::clone(&entry_definition))
                 .run(&rty, expected_fn_ty);
         }
     }
@@ -2798,12 +2772,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     fn assert_entry(&mut self, expected: &rty::RefinedType) {
-        let clauses = self.entry_clauses(expected);
-        self.ctx.extend_clauses(clauses);
-    }
-
-    /// The clauses relating the contract `expected` to the entry block's precondition.
-    fn entry_clauses(&self, expected: &rty::RefinedType) -> Vec<chc::Clause> {
         let mut entry_ty = self
             .ctx
             .basic_block_ty_with_precondition(self.analysis_key(), mir::START_BLOCK)
@@ -2817,11 +2785,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let entry_ty = self.drop_bb_zst_params(&entry_ty);
 
         tracing::debug!(expected = %expected.display(), entry = %entry_ty.display(), "assert_entry after");
-        rty::relate_sub_param_types(
+        let clauses = rty::relate_sub_param_types(
             &entry_ty.params,
             &expected.params,
             Some(&self.ctx.enum_defs),
-        )
+        );
+        self.ctx.extend_clauses(clauses);
     }
 }
 
@@ -2854,7 +2823,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             generic_args,
             drop_points,
             window_reads: Default::default(),
-            loop_frames: Default::default(),
             type_builder,
         }
     }
@@ -2878,35 +2846,57 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self
     }
 
+    /// Reads an extern spec at the parameters of the function it specifies: each of its own
+    /// parameters becomes the target's parameter its tail call passes it as
+    /// ([`analyze::extern_spec::bind_spec_args`] at the target's identity arguments), so that its
+    /// contract is stated over the target's generics, against which its owner `owner_fn_id` reads
+    /// a parameter's index, rather than by position (a lifetime of the target's impl is no
+    /// generic of a free-function spec when only its parameter types name it). A def that is no
+    /// extern spec is left at its own arguments. A spec whose tail call does not bind the
+    /// target's parameters (a fixed or repeated argument) is never read here: it is a narrower
+    /// spec (`is_narrower_local_spec`), and reaching here with one is fatal.
+    pub fn read_at_target_params(&mut self) -> &mut Self {
+        let Some(target_args) = self.owner_fn_id_args else {
+            return self;
+        };
+        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, self.owner_fn_id);
+        let Some(args) = analyze::extern_spec::bind_spec_args_of_target(
+            self.tcx,
+            self.local_def_id,
+            target_args,
+            identity,
+            self.targets_ghost_consts(),
+        ) else {
+            // `is_narrower_local_spec` sends a spec that does not bind here to the deferred path.
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(self.local_def_id),
+                "the extern spec's tail call does not bind the target's parameters",
+            )
+        };
+        self.generic_args(args)
+    }
+
     pub fn generic_args(&mut self, generic_args: mir_ty::GenericArgsRef<'tcx>) -> &mut Self {
         use mir_ty::TypeVisitableExt as _;
 
         self.generic_args = generic_args;
         let generic_args =
             analyze::body_args(self.tcx, self.local_def_id.to_def_id(), generic_args);
-        let body = mir_ty::EarlyBinder::bind(self.body.clone());
+        let body = mir_ty::EarlyBinder::bind(self.body.clone()).instantiate(self.tcx, generic_args);
         // Substitution on its own leaves `<I as Iterator>::Item` behind as
         // `<Range as Iterator>::Item`. Resolving that projection has to happen here, while
         // the arguments still carry the real closure type: once the type builder has
         // swapped a closure for its model the impl no longer applies, the projection can
         // never be resolved, and it degrades into a fresh abstract sort that the rest of
-        // the signature disagrees with.
-        //
-        // Arguments that still mention type parameters describe the generic template,
-        // where there is nothing to resolve and a monomorphized environment would not
-        // apply, so those keep the plain substitution.
-        let resolved = if generic_args.has_param() {
-            None
+        // the signature disagrees with. What reads the types of the body (the `&mut`s to
+        // reborrow, the moves, the destructors) would also see nothing in the projection where
+        // the type builder sees the type it stands for.
+        let typing_env = if generic_args.has_param() {
+            self.analysis_key().typing_env(self.tcx)
         } else {
-            self.tcx
-                .try_instantiate_and_normalize_erasing_regions(
-                    generic_args,
-                    mir_ty::TypingEnv::fully_monomorphized(),
-                    body.clone(),
-                )
-                .ok()
+            mir_ty::TypingEnv::fully_monomorphized()
         };
-        self.body = resolved.unwrap_or_else(|| body.instantiate(self.tcx, generic_args));
+        self.body = analyze::normalize(self.tcx, typing_env, body);
         self
     }
 
@@ -2969,14 +2959,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut position = HashMap::new();
         for (k, arg) in pred_atom.args.iter().enumerate() {
             let at = chc::Term::var(chc::TermVarIdx::from_usize(k));
-            match arg {
-                chc::Term::Var(v) => position.insert(*v, at),
-                chc::Term::BoxCurrent(t) => match &**t {
-                    chc::Term::Var(v) => position.insert(*v, chc::Term::box_(at)),
-                    _ => None,
-                },
-                _ => None,
+            let Some(v) = arg.as_var_or_deref_var() else {
+                continue;
             };
+            let value = if matches!(arg, chc::Term::BoxCurrent(_)) {
+                chc::Term::box_(at)
+            } else {
+                at
+            };
+            position.insert(*v, value);
         }
         body.atoms
             .iter()
@@ -3063,7 +3054,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.reassign_local_mutabilities(&move_data);
         self.refine_basic_blocks(&move_data);
         let checked = self.contract_checked_by_body(expected);
-        self.analyze_basic_blocks(&checked, expected);
+        self.analyze_basic_blocks(&checked);
         self.assert_entry(expected);
         if self.ctx.pass_options.wants_loop_heads() {
             self.hand_over_loop_heads(expected);

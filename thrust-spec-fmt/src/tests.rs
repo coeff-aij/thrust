@@ -408,7 +408,7 @@ fn grouping_markers_must_enclose_an_operand_of_a_looser_operator() {
 
 #[test]
 fn the_precedence_table_agrees_with_the_parser() {
-    use super::print::binds_tighter;
+    use thrust_spec_syntax::formula::binds_tighter;
     let ops = [
         "||", "&&", "==", "<", "|", "^", "&", "<<", "+", "-", "*", "/", "%", ">>=",
     ];
@@ -821,6 +821,26 @@ fn keeps_a_region_with_a_comment_the_printer_does_not_place() {
     kept("#[thrust_macros::requires(a  ==  b\n    // why\n    + c)]\nfn f() {}\n");
     kept("#[thrust_macros::requires(a  ==  b &&\n    // why\n    c)]\nfn f() {}\n");
     kept("#[thrust_macros::requires(a  ==  b\n    /// why\n    && c)]\nfn f() {}\n");
+}
+
+#[test]
+fn keeps_a_region_whose_lines_an_annotation_counts() {
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa == bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+                && cccccccccccccccccccccccccccccccccccccc >= dddddddddddddddddddddddddddd";
+    let trailing = format!("#[thrust_macros::requires({long})] //~ ERROR: why\nfn f() {{}}\n");
+    let below = format!("#[thrust_macros::requires({long})]\n//~^ ERROR: why\nfn f() {{}}\n");
+    for src in [trailing, below] {
+        let formatted = format_source(&src, true).unwrap();
+        assert_no_check_failure(&formatted);
+        assert_eq!(formatted.text, src);
+        assert_eq!(formatted.kept.len(), 1, "{src}");
+    }
+    // The same number of lines keeps the annotation where it is, so the region is laid out.
+    let (src, want) = (
+        "#[thrust_macros::requires(a  ==  b)] //~ ERROR: why\nfn f() {}\n",
+        "#[thrust_macros::requires(a == b)] //~ ERROR: why\nfn f() {}\n",
+    );
+    assert_formats(src, want);
 }
 
 #[test]

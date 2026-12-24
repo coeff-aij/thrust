@@ -53,7 +53,7 @@ where
     pub(crate) fn next_precondition(iter: I, func: F) -> bool {
         forall(|e: <I::Item as Model>::Ty|
             forall(|i: <I as Model>::Ty|
-                !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e))))
+                implies(I::produces(iter, Seq::singleton(e), i), thrust_macros::pre!(func(e)))))
     }
 
     #[predicate]
@@ -65,11 +65,13 @@ where
                         forall(|f1: Closure<F>|
                             forall(|f2: Closure<F>|
                                 forall(|b: <B as Model>::Ty|
-                                    !(thrust_macros::hist_inv!(func, f1)
+                                    implies(
+                                        thrust_macros::hist_inv!(func, f1)
                                         && I::produces(iter, s.push(e1).push(e2), i)
                                         && thrust_macros::pre!(f1(e1))
-                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b))
-                                    || thrust_macros::pre!(f2(e2)))))))))
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1), b),
+                                        thrust_macros::pre!(f2(e2))
+                                    ))))))))
     }
 
     #[predicate]
@@ -123,8 +125,10 @@ where
     #[predicate]
     pub(crate) fn closure_pre_kept_by_hist_inv() -> bool {
         forall(|f1: Closure<F>, f2: Closure<F>, e: <I::Item as Model>::Ty|
-            !(thrust_macros::hist_inv!(f1, f2) && thrust_macros::pre!(f1(e)))
-            || thrust_macros::pre!(f2(e)))
+            implies(
+                thrust_macros::hist_inv!(f1, f2) && thrust_macros::pre!(f1(e)),
+                thrust_macros::pre!(f2(e))
+            ))
     }
 
     // `preservation_inv` for such a closure: the precondition at the last item of a produced
@@ -134,7 +138,7 @@ where
         e: <I::Item as Model>::Ty,
         i: <I as Model>::Ty
     |
-        !I::produces(*iter, s.push(e), i) || thrust_macros::pre!((*func)(e))))]
+        I::produces(*iter, s.push(e), i) ==> thrust_macros::pre!((*func)(e))))]
     #[thrust_macros::requires(Self::closure_pre_kept_by_hist_inv())]
     #[thrust_macros::ensures(Self::preservation_inv(*iter, *func))]
     #[lemma]
@@ -285,7 +289,7 @@ where
         forall(|s: Seq<<I::Item as Model>::Ty>|
             forall(|e: <I::Item as Model>::Ty|
                 forall(|i: <I as Model>::Ty|
-                    !I::produces(iter, s.push(e), i) || thrust_macros::pre!(func(&e)))))
+                    implies(I::produces(iter, s.push(e), i), thrust_macros::pre!(func(&e))))))
     }
 
     // Creusot's `reinitialize`: after completion, the precondition holds again.

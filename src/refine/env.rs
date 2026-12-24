@@ -529,20 +529,27 @@ impl PlaceType {
     }
 
     /// The subslice that a slice pattern takes out of this sequence from `from` to `to`, `to`
-    /// counted from the end when `from_end`. The pattern's length test guards the access.
+    /// counted from the end when `from_end`. The pattern's length test guards the access. Out of an
+    /// array it is an array too, of the length that is left.
     pub fn seq_subslice(self, from: u64, to: u64, from_end: bool) -> PlaceType {
         let mut builder = PlaceTypeBuilder::default();
         let (seq_ty, seq) = builder.subsume(self);
+        let rty::Type::Seq { elem, fixed_len } = seq_ty else {
+            panic!("slice pattern on a value that is not a sequence: {seq_ty:?}")
+        };
         let start = chc::Term::int(from);
-        let length = if from_end {
-            seq.clone()
+        let (length, fixed_len) = if from_end {
+            let length = seq
+                .clone()
                 .seq_len()
                 .sub(start.clone())
-                .sub(chc::Term::int(to))
+                .sub(chc::Term::int(to));
+            (length, fixed_len.map(|len| len - from - to))
         } else {
-            chc::Term::int(to - from)
+            (chc::Term::int(to - from), Some(to - from))
         };
-        builder.build(seq_ty, seq.seq_extract(start, length))
+        let ty = rty::Type::Seq { elem, fixed_len };
+        builder.build(ty, seq.seq_extract(start, length))
     }
 
     pub fn downcast<T>(
@@ -583,6 +590,19 @@ impl PlaceType {
             vec![inner_term],
         ));
         builder.build(ty, term)
+    }
+
+    /// Whether the value is of the variant `variant_idx` of its enum, as a bool.
+    pub fn variant_test<T>(self, variant_idx: VariantIdx, enum_defs: T) -> PlaceType
+    where
+        T: EnumDefProvider,
+    {
+        let mut builder = PlaceTypeBuilder::default();
+        let (inner_ty, inner_term) = builder.subsume(self);
+        let def = enum_defs.enum_def(&inner_ty.into_enum().unwrap().symbol);
+        let discr = chc::Term::int(def.variants[variant_idx].discr.clone());
+        let is_variant = chc::Term::datatype_discr(def.name.clone(), inner_term).eq(discr);
+        builder.build(rty::Type::bool(), is_variant)
     }
 
     pub fn boxed(self) -> PlaceType {
@@ -1702,7 +1722,7 @@ where
         self.path_type(&place.into())
     }
 
-    fn dropping_assumption(&mut self, path: &Path) -> Assumption {
+    fn dropping_assumption(&mut self, path: &Path, unresolved: &[rty::PartPath]) -> Assumption {
         let PlaceType {
             ty,
             mut existentials,
@@ -1712,20 +1732,22 @@ where
         let mut fresh = |sort| chc::Term::var(existentials.push(sort).into());
         let resolutions = &self.param_resolutions;
         let params = |param: &rty::ParamType| resolutions.get(&param.forall_sort_index()).cloned();
-        formula.push_conj(ty.resolution(term, &self.enum_defs, &params, &mut fresh));
+        formula.push_conj(ty.resolution(term, unresolved, &self.enum_defs, &params, &mut fresh));
         Assumption::new(existentials, formula)
     }
 
-    pub fn drop_local(&mut self, local: Local) {
-        self.drop_path(&Path::Local(local));
+    /// Assumes what dropping `local` resolves: all of it but its parts `unresolved`.
+    pub fn drop_local(&mut self, local: Local, unresolved: &[rty::PartPath]) {
+        self.drop_path(&Path::Local(local), unresolved);
     }
 
-    pub fn drop_place(&mut self, place: Place) {
-        self.drop_path(&place.into());
+    /// As [`Self::drop_local`], of a part of a local.
+    pub fn drop_place(&mut self, place: Place, unresolved: &[rty::PartPath]) {
+        self.drop_path(&place.into(), unresolved);
     }
 
-    fn drop_path(&mut self, path: &Path) {
-        let assumption = self.dropping_assumption(path);
+    fn drop_path(&mut self, path: &Path, unresolved: &[rty::PartPath]) {
+        let assumption = self.dropping_assumption(path, unresolved);
         if !assumption.is_top() {
             self.assume(assumption);
         }

@@ -1,19 +1,18 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
 
 use num_bigint::BigInt;
-use rustc_abi::FieldIdx;
+use rustc_abi::{FieldIdx, VariantIdx};
 use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
-use rustc_middle::mir::visit::{NonMutatingUseContext, PlaceContext, Visitor};
+use rustc_middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use rustc_middle::mir::{
     self, BasicBlock, Body, Local, Operand, Rvalue, StatementKind, TerminatorKind,
 };
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze::{self, annot_fn::FormulaFn, TypeParam};
+use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing, TypeParam};
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
@@ -692,6 +691,29 @@ pub(super) fn int_term_in_range<'tcx, V: Clone>(
         .and(term.lt(chc::Term::int(end)))
 }
 
+/// The variants whose fields the places of a statement or a terminator read, borrow or write, each
+/// with the place of the enum value. A drop reads nothing.
+struct Downcasts<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    found: Vec<(mir::Place<'tcx>, VariantIdx)>,
+}
+
+impl<'tcx> Visitor<'tcx> for Downcasts<'tcx> {
+    fn visit_place(&mut self, place: &mir::Place<'tcx>, context: PlaceContext, _: mir::Location) {
+        if context == PlaceContext::MutatingUse(MutatingUseContext::Drop) {
+            return;
+        }
+        for (base, elem) in place.iter_projections() {
+            if let mir::PlaceElem::Downcast(_, variant) = elem {
+                let downcast = (base.to_place(self.tcx), variant);
+                if !self.found.contains(&downcast) {
+                    self.found.push(downcast);
+                }
+            }
+        }
+    }
+}
+
 /// Converts the current env state into a `Refinement<FunctionParamIdx>` to be
 /// used as the inherited precondition of a successor block.
 ///
@@ -806,7 +828,7 @@ impl<'tcx, F: Fn(PlaceContext) -> bool> Visitor<'tcx> for FindUse<F> {
 }
 
 /// Whether `context` moves a value out.
-pub(super) fn is_move(context: PlaceContext) -> bool {
+fn is_move(context: PlaceContext) -> bool {
     context == PlaceContext::NonMutatingUse(NonMutatingUseContext::Move)
 }
 
@@ -844,15 +866,18 @@ pub struct Analyzer<'tcx, 'ctx> {
     tcx: TyCtxt<'tcx>,
 
     local_def_id: LocalDefId,
+    /// Whether the body is a proof: a lemma or a law's proof. Its contract is assumed of every value
+    /// of its parameters' sorts and its body never runs, so nothing that only a run establishes is
+    /// assumed there. What an operation has of the values a run reaches is a goal
+    /// ([`Self::check_in_proof`]), a drop runs no destructor and resolves only what the body
+    /// borrowed ([`Self::drop_local`]), and every path ends in the contract's `ensures` or in the
+    /// goal `false`, also where rustc sees that no value goes on. A lemma of Creusot is a logic
+    /// function, without drops or machine arithmetic, and Verus resolves no ghost place.
+    in_proof: bool,
     analysis_key: analyze::AnalysisKey<'tcx>,
     drop_points: DropPoints,
     /// The variables formulas name in the windows of two-phase borrows.
     window_reads: analyze::two_phase_borrow::WindowReads<'tcx>,
-    /// The loops that keep the facts of their entry, by head.
-    loop_frames: Rc<HashMap<BasicBlock, analyze::loop_entry_facts::LoopFrame>>,
-    /// The clauses that will relate the function's contract to the entry block's precondition,
-    /// which are added once the body has been analyzed.
-    entry_definition: Rc<Vec<chc::Clause>>,
     basic_block: BasicBlock,
     body: Cow<'tcx, Body<'tcx>>,
 
@@ -1564,19 +1589,62 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// In a proof, asserts the bool `fact`, over the variables of `builder`, which every run that
+    /// reaches the current block has (see [`Self::in_proof`]).
+    fn check_in_proof(&mut self, builder: PlaceTypeBuilder, fact: chc::Term<PlaceTypeVar>) {
+        if self.in_proof {
+            self.assert_term(builder, fact);
+        }
+    }
+
+    /// In a proof, asserts that each enum value a variant's field is read, borrowed or written of,
+    /// in the code that `visit` visits, is of that variant ([`PlaceType::downcast`] assumes it).
+    /// rustc tests the variant first, except where the others have no values: `let Ok(n) = r` at
+    /// `r: Result<i64, Infallible>`, whose sort has `Err(())`.
+    fn check_variants_in_proof(&mut self, visit: impl FnOnce(&mut Downcasts<'tcx>)) {
+        if !self.in_proof {
+            return;
+        }
+        let mut downcasts = Downcasts {
+            tcx: self.tcx,
+            found: Vec::new(),
+        };
+        visit(&mut downcasts);
+
+        for (enum_place, variant) in downcasts.found {
+            // a store that nothing reads ([`Self::analyze_assignment`])
+            if !self.is_defined(enum_place.local) {
+                continue;
+            }
+            let is_variant = self
+                .place_type(&enum_place)
+                .variant_test(variant, &self.ctx.enum_defs);
+            let mut builder = PlaceTypeBuilder::default();
+            let (_, is_variant) = builder.subsume(is_variant);
+            self.assert_term(builder, is_variant);
+        }
+    }
+
+    /// Asserts `in_range`, that an arithmetic result is one of its type, in a span that tells the
+    /// report what the goal checks.
+    fn assert_in_range(&mut self, builder: &PlaceTypeBuilder, in_range: chc::Term<PlaceTypeVar>) {
+        let _span = tracing::info_span!("overflow_check").entered();
+        self.assert_term(builder.clone(), in_range);
+    }
+
     /// Asserts that an arithmetic result of the integer type `ty` stays in the type's range, in
-    /// [`rty::IntRange::All`]. Without overflow checks the operation is modelled on unbounded
-    /// integers, and the range is assumed of its result as of every value of the type; with them,
-    /// rustc's own assertion on `AddWithOverflow` and the like does this. The lower bound of an
-    /// unsigned result is left to the underflow assertion of a subtraction, which is on in every
-    /// mode.
+    /// [`rty::IntRange::All`] and in a proof. Without overflow checks the operation is modelled on
+    /// unbounded integers, and the range is assumed of its result as of every value of the type;
+    /// with them, rustc's own assertion on `AddWithOverflow` and the like does this. The lower
+    /// bound of an unsigned result is left to the underflow assertion of a subtraction, which is on
+    /// in every mode.
     fn assert_no_overflow(
         &mut self,
         builder: &PlaceTypeBuilder,
         ty: &rty::Type<Var>,
         term: &chc::Term<PlaceTypeVar>,
     ) {
-        if rty::check_overflow_mode() != rty::IntRange::All {
+        if rty::check_overflow_mode() != rty::IntRange::All && !self.in_proof {
             return;
         }
         let (signed, width) = match ty {
@@ -1591,7 +1659,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if signed {
             no_overflow = term.clone().ge(chc::Term::int(min)).and(no_overflow);
         }
-        self.assert_term(builder.clone(), no_overflow);
+        self.assert_in_range(builder, no_overflow);
     }
 
     fn rvalue_type(&mut self, rvalue: Rvalue<'tcx>) -> PlaceType {
@@ -1650,7 +1718,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             // not overflow; without them the subtraction is unbounded, and this
                             // is the same assertion on the lower bound, so that no negative
                             // `UInt` is produced, as Flux requires of unsigned subtraction.
-                            self.assert_term(builder.clone(), no_underflow);
+                            self.assert_in_range(&builder, no_underflow);
                         } else {
                             self.assert_no_overflow(&builder, &lhs_ty, &result);
                         }
@@ -1909,6 +1977,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 if ty.is_char() {
                     let mut builder = PlaceTypeBuilder::default();
                     let (_, op_term) = builder.subsume(self.operand_type(operand));
+                    let is_char = rty::char_code_point_term(op_term.clone());
+                    self.check_in_proof(builder.clone(), is_char);
                     builder.push_formula(rty::char_code_point_formula(op_term.clone()));
                     return builder.build(target_ty, op_term);
                 }
@@ -2040,11 +2110,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.install_inherited_bb_ty(bb, outer_fn_param_vars);
             return;
         }
-        if let Some(frame) = self.loop_frames.get(&bb).cloned() {
-            if !frame.blocks.contains(&self.basic_block) {
-                self.keep_entry_facts(bb, &frame, outer_fn_param_vars);
-            }
-        }
         let bty = self.basic_block_ty_with_precondition(bb);
         let expected_args: IndexVec<_, _> = bty
             .as_ref()
@@ -2095,100 +2160,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .inherit_basic_block_param_types(self.analysis_key, bb, types);
         }
-        let source = self.basic_block;
-        let loop_frames = Rc::clone(&self.loop_frames);
-        let bty = self
-            .ctx
-            .basic_block_ty_on_edge(self.analysis_key, bb, |head| {
-                loop_frames[&head].blocks.contains(&source)
-            });
+        let bty = self.basic_block_ty_with_precondition(bb);
         let clauses = self.relate_fn_param_sub_types(bty.as_ref().params.clone(), expected_args);
         self.ctx.extend_clauses(clauses);
-    }
-
-    /// Adds to the precondition of the blocks of the loop headed by `head` that have one, as facts
-    /// the loop assumes, what the state on this edge into `head` gives about the variables the
-    /// loop does not change (see [`analyze::loop_entry_facts`]).
-    fn keep_entry_facts(
-        &mut self,
-        head: BasicBlock,
-        frame: &analyze::loop_entry_facts::LoopFrame,
-        outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
-    ) {
-        let head_ty = self.ctx.basic_block_ty(self.analysis_key, head).clone();
-        let state = self.entry_edge_state(&head_ty, outer_fn_param_vars);
-        let state = self.with_single_definitions(state, frame);
-        let type_facts = analyze::loop_entry_facts::type_facts(&head_ty);
-        let kept = |idx| match head_ty.param_kind(idx) {
-            BasicBlockTypeParamKind::Local(local, _) => frame.unchanged.contains(&local),
-            BasicBlockTypeParamKind::OuterFnParam(_) => true,
-            BasicBlockTypeParamKind::Synthetic | BasicBlockTypeParamKind::Captured => false,
-        };
-        let facts = analyze::loop_entry_facts::kept_conjuncts(state, kept, &type_facts);
-        tracing::debug!(?head, facts = facts.len(), "facts kept from the loop entry");
-        for &block in &frame.blocks_with_precondition {
-            let block_ty = self.ctx.basic_block_ty(self.analysis_key, block);
-            let at_block = analyze::loop_entry_facts::facts_at_block(&facts, &head_ty, block_ty);
-            self.ctx.assume_basic_block_precondition_facts(
-                self.analysis_key,
-                block,
-                head,
-                at_block,
-            );
-        }
-    }
-
-    /// The state on this edge over the parameters of the block of type `head_ty`, as an
-    /// inherited precondition captures it.
-    fn entry_edge_state(
-        &self,
-        head_ty: &BasicBlockType,
-        outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
-    ) -> rty::Refinement<rty::FunctionParamIdx> {
-        let mut capture = PrecondCapture::default();
-        for (idx, param) in head_ty.as_ref().params.iter_enumerated() {
-            if param.ty.to_sort().is_singleton() {
-                continue;
-            }
-            let pty = match head_ty.param_kind(idx) {
-                BasicBlockTypeParamKind::Local(local, _) if self.env.contains_local(local) => {
-                    self.env.local_type(local)
-                }
-                BasicBlockTypeParamKind::OuterFnParam(outer) => {
-                    self.env.var_type(outer_fn_param_vars[&outer])
-                }
-                _ => continue,
-            };
-            capture.push(rty::RefinedTypeVar::Free(idx), pty);
-        }
-        capture.push_env_state(&self.env);
-        capture.finish(&self.env).0
-    }
-
-    /// `state` with each predicate variable that one clause defines read through that clause
-    /// ([`analyze::loop_entry_facts::with_definitions`]), the function's entry block through
-    /// its definition. A loop head's template is also defined by the edges back to it, which the
-    /// analysis has not reached yet, so it is left as it is.
-    fn with_single_definitions(
-        &self,
-        state: rty::Refinement<rty::FunctionParamIdx>,
-        frame: &analyze::loop_entry_facts::LoopFrame,
-    ) -> rty::Refinement<rty::FunctionParamIdx> {
-        let block_preds = self
-            .ctx
-            .basic_block_template_preds(self.analysis_key, &frame.loop_heads);
-        let preds = state
-            .body
-            .atoms
-            .iter()
-            .filter_map(|atom| match atom.pred {
-                chc::Pred::Var(pred) if !block_preds.contains(&pred) => Some(pred),
-                _ => None,
-            })
-            .collect();
-        let mut definitions = self.ctx.clauses_defining(&preds);
-        definitions.extend(self.entry_definition.iter().cloned());
-        analyze::loop_entry_facts::with_definitions(state, &definitions)
     }
 
     fn basic_block_var_projections(
@@ -2578,6 +2552,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         def_ty.ty
                     }
                     None => {
+                        if self.ctx.trait_contract_promised(def_id) {
+                            self.ctx
+                                .bug_missed_trait_contract(self.call_span(def_id), def_id);
+                        }
                         tracing::debug!(?def_id, ?args, "using abstract trait method type");
                         self.abstract_callable_ty(def_id, args)
                     }
@@ -2675,9 +2653,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         caller_def_id: DefId,
     ) -> ! {
         self.tcx.dcx().fatal(format!(
-            "`{}`, called in `{}`, has no specification at these arguments: an extern spec that \
-             fixes a type or const argument or bounds an associated type covers only those \
-             instances, and a call at a type or const parameter is not one of them",
+            "`{}`, called in `{}`, has no specification at these arguments: its extern spec \
+             covers only the instances its tail call names (a fixed or repeated argument, as in \
+             `f::<T, T>`, which covers the calls whose two arguments are equal, or a bounded \
+             associated type), and this call is not one of them",
             self.tcx.def_path_str_with_args(def_id, args),
             self.tcx.def_path_str(caller_def_id),
         ))
@@ -2804,9 +2783,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> rty::Type<rty::Closed> {
         self.ctx
-            .record_assumed_total_method(self.type_builder.owner_fn_id(), def_id, args);
-        self.type_builder
-            .build_unspecified_method_type(def_id, args)
+            .unspecified_trait_method_ty_assumed_total(&self.type_builder, def_id, args)
             .into()
     }
 
@@ -3770,25 +3747,61 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// A ghost is a snapshot and is never resolved, as in Creusot: a `&mut` it holds is a second
-    /// name of a borrow that the program still uses, whose final value the ghost's death says
-    /// nothing about.
-    ///
     /// The parts `moved_out` of the local went with their moves, as a move consumes ownership in
-    /// RustHornBelt and Creusot resolves per move path: only what is left is resolved.
+    /// RustHornBelt and Creusot resolves per move path: only what is left is resolved, but for the
+    /// ghosts in it ([`TypeBuilder::ghost_parts`]).
     /// A local without a value, live only for a drop that its drop flag skips, resolves nothing.
+    ///
+    /// A proof resolves only a `&mut` that its body borrows, whose final value is the body's to
+    /// choose; what it is given ranges over unresolved values too (see [`Self::in_proof`]).
     fn drop_local(&mut self, local: Local, moved_out: MovedOut) {
-        let ghost_model = self.ctx.def_ids().ghost_model();
-        let is_ghost = ghost_model.is_some()
-            && self.local_decls[local].ty.ty_adt_def().map(|adt| adt.did()) == ghost_model;
-        if is_ghost || !self.env.contains_local(local) {
+        if self.in_proof && !self.is_borrowed_in_body(local) {
+            return;
+        }
+        if !self.env.contains_local(local) {
             return;
         }
         if moved_out.is_empty() {
-            self.env.drop_local(local);
+            let ghosts = self.type_builder.ghost_parts(self.local_decls[local].ty);
+            self.env.drop_local(local, &ghosts);
             return;
         }
         self.drop_remaining(local.into(), &moved_out);
+    }
+
+    /// Whether `local` holds a `&mut` whose final value is a variable the analysis made for a borrow
+    /// in this proof: all it gets is borrows, operands read as reborrows, and borrows of an element.
+    /// A parameter and the result of a lemma are given to the proof instead.
+    fn is_borrowed_in_body(&self, local: Local) -> bool {
+        let is_borrow = |rvalue: &Rvalue<'tcx>| match rvalue {
+            Rvalue::Ref(_, mir::BorrowKind::Mut { .. }, _) => true,
+            Rvalue::Use(operand) | Rvalue::Cast(_, operand, _) => {
+                visitor::reborrowed_referent(self.tcx, &self.local_decls, operand).is_some()
+            }
+            _ => false,
+        };
+        let blocks = &self.body.basic_blocks;
+        let assigned = blocks
+            .iter()
+            .flat_map(|data| &data.statements)
+            .filter_map(|statement| statement.kind.as_assign())
+            .filter(|(place, _)| place.as_local() == Some(local))
+            .map(|(_, rvalue)| is_borrow(rvalue));
+        let returned = blocks
+            .iter()
+            .filter_map(|data| match &data.terminator().kind {
+                TerminatorKind::Call {
+                    func, destination, ..
+                } if destination.as_local() == Some(local) => {
+                    let is_borrow = reconstruct_slice_indexing::is_element_borrow(self.tcx, func);
+                    Some(is_borrow)
+                }
+                _ => None,
+            });
+        let mut borrows = assigned.chain(returned).peekable();
+        local.index() > self.body.arg_count
+            && borrows.peek().is_some()
+            && borrows.all(|is_borrow| is_borrow)
     }
 
     /// Drops what is left of `place` once the parts `moved_out` (field paths from `place`) went
@@ -3798,12 +3811,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if moved_out.iter().any(|part| part.is_empty()) {
             return;
         }
+        let ty = place.ty(&self.local_decls, self.tcx).ty;
         if moved_out.is_empty() {
+            let ghosts = self.type_builder.ghost_parts(ty);
             let place = self.elaborate_place(&place);
-            self.env.drop_place(place);
+            self.env.drop_place(place, &ghosts);
             return;
         }
-        let Some(field_tys) = self.tuple_fields(&place) else {
+        let Some(field_tys) = self.type_builder.tuple_fields(ty) else {
             return;
         };
         for (idx, field_ty) in field_tys.into_iter().enumerate() {
@@ -3816,19 +3831,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let field = self.tcx.mk_place_field(place, idx, field_ty);
             self.drop_remaining(field, &rest);
         }
-    }
-
-    /// The types of the fields of `place`, when the logic has its value as a tuple of them.
-    fn tuple_fields(&self, place: &mir::Place<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
-        let ty = place.ty(&self.local_decls, self.tcx).ty;
-        let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty)?;
-        let is_tuple = self
-            .type_builder
-            .build(ty)
-            .ty
-            .as_tuple()
-            .is_some_and(|tuple| tuple.elems.len() == field_tys.len());
-        (is_tuple && self.type_builder.transparent_field(ty).is_none()).then_some(field_tys)
     }
 
     /// Types the calls of the crate's destructors that dropping `place` runs, as its drop glue
@@ -3866,7 +3868,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.call_destructors_through(field_glue, field_ty);
             }
         }
-        self.env.drop_local(glue);
+        self.env.drop_local(glue, &[]);
     }
 
     /// The fields that the drop glue of `ty` drops after its destructor.
@@ -4101,6 +4103,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 tracing::warn!(%stmt_idx, ?stmt, "skip before std::ops::Drop");
                 continue;
             }
+            let location = mir::Location {
+                block: self.basic_block,
+                statement_index: stmt_idx,
+            };
+            self.check_variants_in_proof(|downcasts| downcasts.visit_statement(&stmt, location));
             self.reborrow_visitor().visit_statement(&mut stmt);
             tracing::debug!(%stmt_idx, ?stmt);
             match &stmt.kind {
@@ -4339,17 +4346,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     },
                 );
             }
-            TerminatorKind::Call { target, .. } => {
-                if let Some(target) = target {
-                    for (local, moved_out) in self.drop_points.after_terminator(target) {
-                        tracing::info!(?local, "implicitly dropped after call");
-                        self.drop_local(local, moved_out);
-                    }
-                    self.type_goto(*target, outer_fn_param_vars);
+            TerminatorKind::Call {
+                target: Some(target),
+                ..
+            } => {
+                for (local, moved_out) in self.drop_points.after_terminator(target) {
+                    tracing::info!(?local, "implicitly dropped after call");
+                    self.drop_local(local, moved_out);
                 }
+                self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::Drop { place, target, .. } => {
-                self.call_destructors(*place);
+                if !self.in_proof {
+                    self.call_destructors(*place);
+                }
                 for (local, moved_out) in self.drop_points.after_terminator(target) {
                     tracing::info!(?local, "dropped");
                     self.drop_local(local, moved_out);
@@ -4376,14 +4386,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::UnwindResume {} => {}
-            TerminatorKind::Unreachable {} => {
-                // rustc ends a block in `Unreachable` where no value reaches it: a value of an
-                // uninhabited type, or the `otherwise` arm of an exhaustive match. A proof's
-                // contract is assumed of every value of the sorts, which are never empty, so in a
-                // proof the block must be unreachable in the logic, as Creusot's `absurd` requires.
-                if analyze::lemma::is_proof(self.tcx, self.local_def_id.to_def_id()) {
-                    self.assert_term(PlaceTypeBuilder::default(), chc::Term::bool(false));
-                }
+            TerminatorKind::Call { target: None, .. } | TerminatorKind::Unreachable {} => {
+                // rustc ends a path here where no value goes on: a call whose result type has no
+                // values, a value of such a type, or the `otherwise` arm of an exhaustive match. A
+                // proof's contract is assumed of every value of the sorts, which are never empty,
+                // so in a proof the end must be unreachable in the logic, as Creusot's `absurd`
+                // requires.
+                self.check_in_proof(PlaceTypeBuilder::default(), chc::Term::bool(false));
             }
             _ => unimplemented!("term={:?}", term.kind),
         }
@@ -4615,11 +4624,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ctx,
             tcx,
             local_def_id,
+            in_proof: analyze::lemma::is_proof(tcx, local_def_id.to_def_id()),
             analysis_key,
             drop_points,
             window_reads: Default::default(),
-            loop_frames: Default::default(),
-            entry_definition: Default::default(),
             basic_block,
             body,
             type_builder,
@@ -4643,27 +4651,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self
     }
 
-    pub fn loop_frames(
-        &mut self,
-        loop_frames: Rc<HashMap<BasicBlock, analyze::loop_entry_facts::LoopFrame>>,
-    ) -> &mut Self {
-        self.loop_frames = loop_frames;
-        self
-    }
-
-    pub fn entry_definition(&mut self, entry_definition: Rc<Vec<chc::Clause>>) -> &mut Self {
-        self.entry_definition = entry_definition;
-        self
-    }
-
     pub fn body(&mut self, body: Body<'tcx>) -> &mut Self {
         self.local_decls = body.local_decls.clone();
         self.body = Cow::Owned(body);
-        self
-    }
-
-    pub fn local_decls(&mut self, local_decls: IndexVec<Local, mir::LocalDecl<'tcx>>) -> &mut Self {
-        self.local_decls = local_decls;
         self
     }
 
@@ -4686,6 +4676,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.alloc_prophecies();
         self.analyze_statements();
 
+        let location = self.body.terminator_loc(self.basic_block);
+        let written = self.body.basic_blocks[self.basic_block]
+            .terminator()
+            .clone();
+        self.check_variants_in_proof(|downcasts| downcasts.visit_terminator(&written, location));
         let term = self.elaborated_terminator();
         self.analyze_terminator_binds(&term, expected_fn, &outer_fn_param_vars);
         self.analyze_terminator_goto(&term, expected_fn, &outer_fn_param_vars);

@@ -92,14 +92,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // Prioritize trait method specs so that they are always available when refining trait impl
         // functions; see the partialeq_impl.rs case.
         let mut keys = self.tcx.mir_keys(()).clone();
-        // Refinement order decides how predicate variables are numbered, so collect these
-        // in the order `mir_keys` yields them rather than in a hash order.
+        // Refinement order decides the order of the unknowns and the forall sorts, so these are
+        // collected, and the keys left, in the order `mir_keys` yields them: a swap removal would
+        // move the last item, from the injected `std.rs`, into each hole.
         let mut trait_method_spec_keys = Vec::new();
         let mut impl_methods_with_own_contract = Vec::new();
         let mut local_spec_targets = Vec::new();
         for local_def_id in self.tcx.mir_keys(()) {
             if !self.tcx.def_kind(*local_def_id).is_fn_like() {
-                keys.swap_remove(local_def_id);
+                keys.shift_remove(local_def_id);
                 continue;
             }
             self.ctx.collect_lemma_variant(*local_def_id);
@@ -113,7 +114,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             analyze::local_def::UNREACHABLE_WITH_CONTRACT_ERROR,
                         );
                     }
-                    keys.swap_remove(&local_target_def_id);
+                    keys.shift_remove(&local_target_def_id);
                     if analyze::is_trait_impl_method(self.tcx, target_def_id) {
                         impl_methods_with_own_contract.push(target_def_id);
                     }
@@ -136,7 +137,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     rustc_hir::def::DefKind::AssocFn
                 ) {
                     trait_method_spec_keys.push(*local_def_id);
-                    keys.swap_remove(local_def_id);
+                    keys.shift_remove(local_def_id);
                 }
             }
             if analyzer.is_crate_destructor() {
@@ -175,7 +176,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.skip_analysis.insert(*local_def_id);
                 self.body_checks
                     .record(*local_def_id, analyze::BodyCheck::Specification);
-                keys.swap_remove(local_def_id);
+                keys.shift_remove(local_def_id);
             }
         }
         for def_id in impl_methods_with_own_contract {
@@ -455,8 +456,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // root), and a call would take the contract with nothing checking the body against it.
             if trusted_derive {
                 let expected = analyzer.expected_ty();
-                self.ctx
-                    .register_generic_def(owner_fn_id, local_def_id, Some(expected));
+                self.ctx.register_generic_def(
+                    owner_fn_id,
+                    local_def_id,
+                    None,
+                    Some(expected),
+                    false,
+                );
             } else if owner_fn_id.as_local().is_none_or(|def_id| {
                 self.skip_analysis.contains(&def_id) || !self.tcx.is_mir_available(def_id)
             }) {
@@ -490,9 +496,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 // also verified once over the type parameters, as in any other crate, so that a
                 // generic function no call reaches is still checked against it.
                 let too = per_instance_too && !analyzer.is_crate_destructor();
-                let expected = expected.unwrap_or_else(|| analyzer.expected_ty());
-                self.ctx
-                    .register_generic_def(owner_fn_id, local_def_id, Some(expected));
+                // An extern spec's contract is the target's, stated over the target's parameters.
+                let expected =
+                    expected.unwrap_or_else(|| analyzer.read_at_target_params().expected_ty());
+                self.ctx.register_generic_def(
+                    owner_fn_id,
+                    local_def_id,
+                    owner_fn_id_args,
+                    Some(expected),
+                    targets_ghost_consts,
+                );
                 if too {
                     self.ctx.analyze_per_instance_too(owner_fn_id);
                 }
@@ -635,6 +648,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 trait_ty = %trait_ty.display(),
                 "impl refinement"
             );
+            let span = tracing::info_span!(
+                "impl_refinement",
+                def = %self.tcx.def_path_str(def_id),
+                def_index = def_id.expect_local().local_def_index.as_u32()
+            );
+            let _guard = span.enter();
             let clauses = crate::rty::relate_refining_function_type(
                 impl_ty.ty.as_function().unwrap(),
                 trait_ty.ty.as_function().unwrap(),
@@ -744,15 +763,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         {
             return false;
         }
-        // The laws are typed under one of the impl's functions, or under the impl itself when it
-        // has none: its laws are assumed at type parameters all the same.
-        let owner = self
-            .tcx
-            .associated_item_def_ids(impl_def_id)
-            .iter()
-            .copied()
-            .find(|id| self.tcx.def_kind(*id).is_fn_like())
-            .unwrap_or(impl_def_id);
         if self
             .selection
             .as_ref()
@@ -778,7 +788,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ?args,
             "inherited law checked at impl"
         );
-        if !self.check_law_body(law_local, law_def_id, args, args, owner) {
+        // Typed under the impl itself: a law is used wherever the impl is, and what an item's own
+        // `where` says of the impl's parameters need not hold there.
+        if !self.check_law_body(law_local, law_def_id, args, args, impl_def_id) {
             self.report_unchecked_inherited_law(law_def_id, impl_def_id, "no contract");
             return false;
         }
@@ -1184,7 +1196,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         self.analyze_local_defs();
         self.fix_entered_preconditions();
-        self.fix_unnamed_fn_preconditions();
+        // The compatibility mode with Creusot, Verus and Prusti, which check every function.
+        if std::env::var_os("THRUST_CHECK_UNCALLED_FNS").is_some() {
+            self.fix_unnamed_fn_preconditions();
+        }
         self.check_instance_laws();
         self.ctx.emit_pending_pred_instances();
         self.ctx.emit_pending_laws();
@@ -1606,10 +1621,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// The crate functions that no other code of the crate names and whose precondition is
-    /// inferred, checked as entries ([`Self::fix_unnamed_fn_preconditions`]): Creusot, Verus and
-    /// Prusti check every function, one without a `requires` for every argument, and the
-    /// precondition of such a function would otherwise be derived by no clause, its body left
-    /// unchecked. Only a plain function or an inherent method without type or const parameters,
+    /// inferred, checked as entries ([`Self::fix_unnamed_fn_preconditions`]) when
+    /// `THRUST_CHECK_UNCALLED_FNS` is set: Creusot, Verus and Prusti check every function, one
+    /// without a `requires` for every argument, and the precondition of such a function would
+    /// otherwise be derived by no clause, its body left unchecked. Only a plain function or an inherent method without type or const parameters,
     /// its own or its impl's, is one. A closure is not fixed (the module documentation of
     /// [`analyze::unanalyzed_entry`]). A generic function is left out as a limit of scope, not
     /// of the scan, which sees its calls: the entry is built at the function's one instance
@@ -1775,7 +1790,9 @@ fn has_type_or_const_args(args: mir_ty::GenericArgsRef<'_>) -> bool {
 /// arguments (a trait method, an impl of one, a closure; for a function that takes them, a fixed
 /// const argument is a premise of the contract instead), or bounds an associated type the target
 /// leaves free (`R: IntoSliceIdx<I, [T], Output = usize>` where the target has `R:
-/// IntoSliceIdx<I, [T]>`). The spec `requires`/`ensures` generate for a function repeats its
+/// IntoSliceIdx<I, [T]>`), or passes its tail call's arguments in a way that does not bind to the
+/// target's own parameters (a spec parameter repeated, `f::<T, T>`: its contract holds for `A = B`
+/// only). The spec `requires`/`ensures` generate for a function repeats its
 /// bounds, so it covers all of it.
 fn is_narrower_local_spec<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -1798,6 +1815,18 @@ fn is_narrower_local_spec<'tcx>(
                 .consts()
                 .any(|ct| !matches!(ct.kind(), mir_ty::ConstKind::Param(_))));
     if fixes_an_arg {
+        return true;
+    }
+    let identity = mir_ty::GenericArgs::identity_for_item(tcx, target);
+    if analyze::extern_spec::bind_spec_args_of_target(
+        tcx,
+        local_def_id,
+        target_args,
+        identity,
+        target_takes_ghost_consts,
+    )
+    .is_none()
+    {
         return true;
     }
     let target_projections: Vec<_> = tcx

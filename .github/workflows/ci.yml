@@ -15,6 +15,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  vscode-extension:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+      - run: xvfb-run -a npm run test:host
   fmt:
     runs-on: ubuntu-latest
     permissions:
@@ -43,15 +59,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: sh tests/rustc_coroutine/fail/check.sh
-  # The filter of scripts/apply_spec_style_fixes.py, which edits sources, needs no toolchain.
-  fix-script:
+  # The filter and the span mapping of thrust-spec-fix, which edits sources, need no solver.
+  spec-fix:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: python3 -m unittest discover scripts
+      - run: cargo test -p thrust-spec-fix
   # The specifications of the ui tests and the case study stay as thrust-spec-fmt lays them out.
   # tests/ui/fail/closure_attribute_misuse.rs tests a syntax error and does not parse.
   spec-style:
@@ -67,12 +83,17 @@ jobs:
           ! -path tests/ui/fail/closure_attribute_misuse.rs -print0
           | xargs -0 target/debug/thrust-spec-fmt --check
   # The ui tests that name a CoAR wrapper need the CoAR image built from fptprove, which CI does
-  # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides.
+  # not have; THRUST_UI_SKIP_COAR=1 skips them and runs the ones Z3 decides. The job takes 9-15
+  # minutes on a hosted runner, so its limit leaves room above that.
   test:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 15
+    timeout-minutes: 25
+    # Every ui test compiles std.rs anew, a large part of it in Thrust's own macros: optimised, they
+    # shorten the tests by more than their build takes longer.
+    env:
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_OPT_LEVEL: 3
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-z3
@@ -81,3 +102,4 @@ jobs:
       - run: cargo test
         env:
           THRUST_UI_SKIP_COAR: 1
+      - run: cargo test -p thrust-spec-syntax

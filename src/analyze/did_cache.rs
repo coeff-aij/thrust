@@ -20,7 +20,7 @@ pub enum InvariantMarker {
     ForLoopHistory,
 }
 
-/// The definitions of the `#[thrust::def::..]` items of std.rs (the model, sequence, logic and marker
+/// The definitions of the items of std.rs marked `thrust::def::<name>` (the model, sequence, logic and marker
 /// library), each found once by its attribute: `$name` is the accessor, `$path` the attribute's
 /// path from [`crate::analyze::annot`].
 macro_rules! annotated_defs {

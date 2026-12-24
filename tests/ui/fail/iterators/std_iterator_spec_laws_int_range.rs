@@ -17,6 +17,7 @@
 // but whose `inv` does not imply that bound, so `produces_refl` does not hold.
 #![allow(thrust::negated_implication, thrust::repeated_formula, reason = "std.rs is included as written; where the driver injects it, the lints skip it")]
 use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 include!("../../../../std.rs");
 
@@ -49,7 +50,7 @@ impl IteratorSpec for Countdown {
     fn produces(self, visited: Vec<i64>, o: Self) -> bool {
         o.n <= self.n && 0 <= o.n
         && visited.len() == self.n - o.n
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.n - i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.n - i))
     }
 
     #[predicate]

@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_CHECK_UNCALLED_FNS=1
 
 // The fail twin of extend_desugared.rs: the loop discards each item instead of pushing it.
 // std's `Vec::extend_desugared` (`library/alloc/src/vec/mod.rs` of the rust-src of

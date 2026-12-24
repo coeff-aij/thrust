@@ -8,7 +8,7 @@ use thrust_models::forall;
 use thrust_models::model::{Int, UInt};
 
 // Pigeonhole: when every value below `b` occurs at most once, at most `b` entries are below
-// `b`. By induction on `b`, using `l3` at each step.
+// `b`. By induction on `b`, using `count_below_succ` at each step.
 
 #[logic]
 #[thrust_macros::variant(k)]
@@ -30,9 +30,9 @@ fn nonneg(s: &[usize], k: usize) -> bool {
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt(s, k, b + 1) == cnt_lt(s, k, b) + occ(b, s, k))]
-fn l3(s: &[usize], k: usize, b: usize) {
+fn count_below_succ(s: &[usize], k: usize, b: usize) {
     if k > 0 {
-        l3(s, k - 1, b);
+        count_below_succ(s, k - 1, b);
     }
 }
 
@@ -40,9 +40,9 @@ fn l3(s: &[usize], k: usize, b: usize) {
 #[thrust_macros::variant(k)]
 #[requires(b == 0 && nonneg(s, k))]
 #[ensures(cnt_lt(s, k, b) == 0)]
-fn l0(s: &[usize], k: usize, b: usize) {
+fn count_below_zero(s: &[usize], k: usize, b: usize) {
     if k > 0 {
-        l0(s, k - 1, b);
+        count_below_zero(s, k - 1, b);
     }
 }
 
@@ -50,12 +50,12 @@ fn l0(s: &[usize], k: usize, b: usize) {
 #[thrust_macros::variant(b)]
 #[requires(nonneg(s, n) && forall(|x: UInt| x < b ==> occ(x, s, n) <= 1))]
 #[ensures(cnt_lt(s, n, b) <= b)]
-fn l5(s: &[usize], n: usize, b: usize) {
+fn pigeonhole_count_below(s: &[usize], n: usize, b: usize) {
     if b > 0 {
-        l5(s, n, b - 1);
-        l3(s, n, b - 1);
+        pigeonhole_count_below(s, n, b - 1);
+        count_below_succ(s, n, b - 1);
     } else {
-        l0(s, n, b);
+        count_below_zero(s, n, b);
     }
 }
 

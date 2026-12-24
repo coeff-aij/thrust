@@ -2,6 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_macros::{ensures, predicate, requires};
+use thrust_models::implies;
 use thrust_models::Model;
 use thrust_models::model::{Closure, Int, Mut};
 use thrust_models::{exists, forall};
@@ -119,8 +120,10 @@ impl<F: Fn(i64) -> i64> Iterator for Map<F> {
         && forall(|m: Range|
             forall(|e: Int|
                 forall(|n: Range|
-                    !(Range::reaches(self.iter, m) && Range::step(m, e, n))
-                    || thrust_macros::pre!((self.func)(e)))))
+                    implies(
+                        Range::reaches(self.iter, m) && Range::step(m, e, n),
+                        thrust_macros::pre!((self.func)(e))
+                    ))))
     }
 
     #[predicate]

@@ -42,9 +42,9 @@ fn nonneg(s: &[usize], k: usize) -> bool {
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt(s, k, b + 1) == cnt_lt(s, k, b) + occ(b, s, k))]
-fn l3(s: &[usize], k: usize, b: usize) {
+fn count_below_succ(s: &[usize], k: usize, b: usize) {
     if k > 0 {
-        l3(s, k - 1, b);
+        count_below_succ(s, k - 1, b);
     }
 }
 
@@ -62,12 +62,12 @@ fn absent(x: usize, s: &[usize], k: usize) {
 #[thrust_macros::variant(k)]
 #[requires(k <= s.len() && distinct(s, k))]
 #[ensures(occ(x, s, k) <= 1)]
-fn l4(x: usize, s: &[usize], k: usize) {
+fn distinct_at_most_once(x: usize, s: &[usize], k: usize) {
     if k > 0 {
         if s[k - 1] == x {
             absent(x, s, k - 1);
         } else {
-            l4(x, s, k - 1);
+            distinct_at_most_once(x, s, k - 1);
         }
     }
 }
@@ -76,9 +76,9 @@ fn l4(x: usize, s: &[usize], k: usize) {
 #[thrust_macros::variant(k)]
 #[requires(b == 0 && nonneg(s, k))]
 #[ensures(cnt_lt(s, k, b) == 0)]
-fn l0(s: &[usize], k: usize, b: usize) {
+fn count_below_zero(s: &[usize], k: usize, b: usize) {
     if k > 0 {
-        l0(s, k - 1, b);
+        count_below_zero(s, k - 1, b);
     }
 }
 
@@ -86,21 +86,21 @@ fn l0(s: &[usize], k: usize, b: usize) {
 #[thrust_macros::variant(b)]
 #[requires(nonneg(s, n) && forall(|x: UInt| x < b ==> occ(x, s, n) <= 1))]
 #[ensures(cnt_lt(s, n, b) <= b)]
-fn l5(s: &[usize], n: usize, b: usize) {
+fn pigeonhole_count_below(s: &[usize], n: usize, b: usize) {
     if b > 0 {
-        l5(s, n, b - 1);
-        l3(s, n, b - 1);
+        pigeonhole_count_below(s, n, b - 1);
+        count_below_succ(s, n, b - 1);
     } else {
-        l0(s, n, b);
+        count_below_zero(s, n, b);
     }
 }
 
 #[lemma]
 #[thrust_macros::variant(k)]
 #[ensures(cnt_lt(s, k, b) + cnt_ge(s, k, b) == k)]
-fn l6(s: &[usize], k: usize, b: usize) {
+fn count_below_ge_total(s: &[usize], k: usize, b: usize) {
     if k > 0 {
-        l6(s, k - 1, b);
+        count_below_ge_total(s, k - 1, b);
     }
 }
 
@@ -108,9 +108,9 @@ fn l6(s: &[usize], k: usize, b: usize) {
 #[thrust_macros::variant(k)]
 #[requires(k <= s.len() && distinct(s, k))]
 #[ensures(forall(|x: UInt| occ(x, s, k) <= 1))]
-fn l4_all(s: &[usize], k: usize) {
+fn distinct_all_at_most_once(s: &[usize], k: usize) {
     if k > 0 {
-        l4_all(s, k - 1);
+        distinct_all_at_most_once(s, k - 1);
         absent(s[k - 1], s, k - 1);
     }
 }
@@ -126,9 +126,9 @@ fn distinct_below(s: &[usize], n: usize) -> bool {
 #[requires(b <= n && distinct_below(s, n))]
 #[ensures(cnt_ge(s, n, b) >= n - b)]
 fn below_count(s: &[usize], n: usize, b: usize) {
-    l4_all(s, n);
-    l5(s, n, b);
-    l6(s, n, b);
+    distinct_all_at_most_once(s, n);
+    pigeonhole_count_below(s, n, b);
+    count_below_ge_total(s, n, b);
 }
 
 #[requires(b < n && distinct_below(s, n))]

@@ -22,6 +22,7 @@ extern crate rustc_trait_selection;
 
 // works with MIR
 mod analyze;
+pub use analyze::annot::check_attribute_names;
 pub mod context_inject;
 
 // TODO: remove refine module
@@ -40,8 +41,15 @@ pub mod spec_style;
 
 pub use analyze::mir_borrowck_skip_formula_fn;
 pub use analyze::mir_built_erase_formula_closure;
-pub use analyze::Analyzer;
 pub use chc::debug::SpanFieldsLayer;
+
+/// Verifies the crate, reporting what does not hold as errors of the compiler.
+pub fn verify_crate(tcx: rustc_middle::ty::TyCtxt<'_>) {
+    let mut analyzer = analyze::Analyzer::new(tcx);
+    analyzer.register_well_known_defs();
+    analyzer.crate_analyzer().run();
+    analyzer.solve();
+}
 
 /// The file name `std.rs` is parsed under when it is injected into the analyzed crate.
 pub const INJECTED_STD_FILE_NAME: &str = "thrust std injected";
@@ -61,6 +69,7 @@ pub const ENV_VARS: &[&str] = &[
     "THRUST_CALL_RESULT_DIRECT",
     "THRUST_CANDIDATE_ATOMS",
     "THRUST_CHECK_OVERFLOW",
+    "THRUST_CHECK_UNCALLED_FNS",
     "THRUST_DEDUP_PRED_ARGS",
     "THRUST_EMIT_ALL_CLAUSES",
     "THRUST_ENUM_EXPANSION_DEPTH_LIMIT",

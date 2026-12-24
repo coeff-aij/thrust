@@ -15,7 +15,9 @@ struct S<T>(T);
 // As the pass twin, asserting a result the closure's clause rules out.
 impl<T: Model> S<T> {
     fn m<U: Copy + Model<Ty: PartialEq>>(_t: T, u: U) -> U {
-        apply(thrust_macros::closure!(ensures(result == x), |x: U| -> U { x }), u)
+        apply(
+            #[ensures(result == x)]
+            |x: U| -> U { x }, u)
     }
 }
 

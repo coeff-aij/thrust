@@ -28,9 +28,10 @@
 //!   a number whose name the query uses otherwise, and renamed wherever it occurs, comments
 //!   included; a comment line naming a quantified variable left out goes with it. The renaming
 //!   is one-to-one, of universally quantified sorts and bound variables, so the query means what
-//!   it meant. The unknowns `p<n>` keep their numbers, by which the solver's models and
-//!   refutations are read; the cache key renumbers them ([`super::cache::canonical`]). An answer is read only from `z3`, which reads no forall sort,
-//!   and a quantified variable in it is read by its binder, so no answer needs a name mapped back.
+//!   it meant. The unknowns `p<n>` keep the numbers the printer gave them, already within the
+//!   query ([`crate::chc::format_context::UnknownNames`]), by which the solver's models and
+//!   refutations are read back. An answer is read only from `z3`, which reads no forall sort, and
+//!   a quantified variable in it is read by its binder, so no other name is mapped back.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

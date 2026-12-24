@@ -23,10 +23,13 @@ mod visit;
 
 pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilder, Var};
 pub use debug::DebugInfo;
-pub use passes::{simplify_projections, unbox_formula, unbox_sort};
-pub use solver::{verdict, Answer, Capabilities, CheckSatError, Config, Refused, Requests};
+pub use passes::{unbox_formula, unbox_sort};
+pub use solver::{
+    verdict, Answer, Capabilities, CheckSatError, Config, GoalSearch, Refused, Requests,
+};
 pub(crate) use visit::{
-    map_formula_terms, walk_atom, walk_body, walk_clause, walk_sort, walk_term, VisitMut,
+    map_formula_terms, walk_atom, walk_atom_ref, walk_clause, walk_formula_ref, walk_term,
+    walk_term_ref, Visit, VisitMut,
 };
 
 /// A name of a datatype, or of a constructor or a selector of one.
@@ -145,10 +148,6 @@ impl DatatypeSort {
         DatatypeSort { symbol, args }
     }
 
-    pub fn symbol(&self) -> &DatatypeSymbol {
-        &self.symbol
-    }
-
     pub fn args(&self) -> &[Sort] {
         &self.args
     }
@@ -222,7 +221,6 @@ pub enum Sort {
     BitVec { width: u32 },
     Bool,
     String,
-    Param(usize),
     Box(Box<Sort>),
     Mut(Box<Sort>),
     Tuple(Vec<Sort>),
@@ -250,7 +248,6 @@ where
             Sort::BitVec { width } => allocator.text(format!("bv{width}")),
             Sort::Bool => allocator.text("bool"),
             Sort::String => allocator.text("string"),
-            Sort::Param(i) => allocator.text("T").append(allocator.as_string(i)),
             Sort::Box(s) => allocator
                 .text("box")
                 .append(allocator.line())
@@ -323,7 +320,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => Vec::new(),
             Sort::Box(s) | Sort::Mut(s) | Sort::Seq(s) => vec![&**s],
             Sort::Tuple(ss) => ss.iter().collect(),
@@ -340,7 +336,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => Vec::new(),
             Sort::Box(s) | Sort::Mut(s) | Sort::Seq(s) => vec![&mut **s],
             Sort::Tuple(ss) => ss.iter_mut().collect(),
@@ -357,7 +352,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Forall(_) => self,
             Sort::Box(s) => Sort::Box(Box::new(f(*s))),
             Sort::Mut(s) => Sort::Mut(Box::new(f(*s))),
@@ -383,7 +377,6 @@ impl Sort {
             | Sort::BitVec { .. }
             | Sort::Bool
             | Sort::String
-            | Sort::Param(_)
             | Sort::Box(_)
             | Sort::Mut(_)
             | Sort::Seq(_)
@@ -440,10 +433,6 @@ impl Sort {
 
     pub fn bool() -> Self {
         Sort::Bool
-    }
-
-    pub fn param(i: usize) -> Self {
-        Sort::Param(i)
     }
 
     pub fn box_(sort: Sort) -> Self {
@@ -504,7 +493,6 @@ impl Sort {
         F: Fn(crate::chc::ForallSortIdx) -> Option<usize>,
     {
         match self {
-            Sort::Param(i) => *self = args[*i].clone(),
             Sort::Forall(idx) => {
                 if let Some(local_idx) = forall_sort_resolver(*idx) {
                     *self = args[local_idx].clone();
@@ -1192,6 +1180,42 @@ impl<V> Term<V> {
         }
     }
 
+    /// The sorts this term states itself, not those of its subterms, nor
+    /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
+    pub fn sorts(&self) -> Vec<&Sort> {
+        match self {
+            Term::ArrayEmpty(s1, s2) => vec![s1, s2],
+            Term::SeqEmpty(s)
+            | Term::UserDefinedFn(_, s, _)
+            | Term::UserQuantifiedVar(s, _)
+            | Term::ArrayLambda(_, s, _) => vec![s],
+            Term::DatatypeCtor(sort, _, _) => sort.args().iter().collect(),
+            Term::DatatypeSelector(sel, _) => {
+                let Selector { sort, field, .. } = &**sel;
+                let mut sorts: Vec<&Sort> = sort.args().iter().collect();
+                sorts.push(field);
+                sorts
+            }
+            Term::Null
+            | Term::ForallDefault(_)
+            | Term::Var(_)
+            | Term::Bool(_)
+            | Term::Int(_)
+            | Term::String(_)
+            | Term::Box(_)
+            | Term::Mut(..)
+            | Term::BoxCurrent(_)
+            | Term::MutCurrent(_)
+            | Term::MutFinal(_)
+            | Term::App(..)
+            | Term::Tuple(_)
+            | Term::TupleProj(..)
+            | Term::DatatypeDiscr(..)
+            | Term::ForallFn(..)
+            | Term::IntToBitVec { .. } => Vec::new(),
+        }
+    }
+
     /// The sorts this term states itself, to modify in place: not those of its subterms, nor
     /// those of the [`ForallPred`] a [`Term::ForallFn`] applies.
     pub fn sorts_mut(&mut self) -> Vec<&mut Sort> {
@@ -1280,33 +1304,39 @@ impl<V> Term<V> {
 
     /// This term and all its subterms, each before its own subterms.
     fn preorder(&self) -> Vec<&Term<V>> {
-        let mut terms = vec![self];
-        for t in self.subterms() {
-            terms.extend(t.preorder());
-        }
-        terms
+        self.collect_in_preorder(Some)
+    }
+
+    /// What `pick` selects of this term and of each of its subterms, in preorder.
+    fn collect_in_preorder<'a, T>(&'a self, pick: fn(&'a Term<V>) -> Option<&'a T>) -> Vec<&'a T> {
+        let mut collect = CollectTerms {
+            pick,
+            found: Vec::new(),
+        };
+        collect.visit_term(self);
+        collect.found
     }
 
     /// The forall functions applied anywhere in this term.
     pub fn forall_fns(&self) -> Vec<&ForallPred> {
-        self.preorder()
-            .into_iter()
-            .filter_map(|t| match t {
-                Term::ForallFn(pred, _) => Some(pred),
-                _ => None,
-            })
-            .collect()
+        self.collect_in_preorder(|t| {
+            if let Term::ForallFn(pred, _) = t {
+                Some(pred)
+            } else {
+                None
+            }
+        })
     }
 
     /// The user-defined functions called anywhere in this term.
     fn user_defined_fns(&self) -> Vec<&UserDefinedPred> {
-        self.preorder()
-            .into_iter()
-            .filter_map(|t| match t {
-                Term::UserDefinedFn(symbol, _, _) => Some(symbol),
-                _ => None,
-            })
-            .collect()
+        self.collect_in_preorder(|t| {
+            if let Term::UserDefinedFn(symbol, _, _) = t {
+                Some(symbol)
+            } else {
+                None
+            }
+        })
     }
 
     /// The calls to user-defined functions in this term outside `lambda`s, each with the `ite`
@@ -1393,16 +1423,29 @@ impl<V> Term<V> {
         Term::Var(v)
     }
 
+    /// The variable this term is.
+    pub fn as_var(&self) -> Option<&V> {
+        match self {
+            Term::Var(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The variable this term is, or the one it is the current value of (`*x`).
+    pub fn as_var_or_deref_var(&self) -> Option<&V> {
+        match self {
+            Term::BoxCurrent(t) => t.as_var(),
+            Term::Var(v) => Some(v),
+            _ => None,
+        }
+    }
+
     pub fn int(n: impl Into<BigInt>) -> Self {
         Term::Int(n.into())
     }
 
     pub fn bool(b: bool) -> Self {
         Term::Bool(b)
-    }
-
-    pub fn string(s: String) -> Self {
-        Term::String(s)
     }
 
     /// Some canonical value of the given sort. The exact value is unspecified;
@@ -1424,8 +1467,8 @@ impl<V> Term<V> {
             Sort::Tuple(ts) => Term::Tuple(ts.iter().map(Self::default_for).collect()),
             Sort::Array(i, e) => Term::ArrayEmpty((**i).clone(), (**e).clone()),
             Sort::Seq(elem) => Term::SeqEmpty((**elem).clone()),
-            // TODO: defaults for Datatype and Param.
-            Sort::Datatype(_) | Sort::Param(_) => {
+            // TODO: defaults for Datatype.
+            Sort::Datatype(_) => {
                 unimplemented!("no default value for sort {sort:?}")
             }
         }
@@ -1437,10 +1480,6 @@ impl<V> Term<V> {
 
     pub fn mut_(t1: Term<V>, t2: Term<V>) -> Self {
         Term::Mut(Box::new(t1), Box::new(t2))
-    }
-
-    pub fn array_empty(index: Sort, elem: Sort) -> Self {
-        Term::ArrayEmpty(index, elem)
     }
 
     pub fn seq_empty(elem: Sort) -> Self {
@@ -1992,10 +2031,6 @@ impl UserDefinedPred {
             name: Some(name),
             ..self
         }
-    }
-
-    pub fn instance(&self) -> &[Sort] {
-        &self.instance
     }
 
     /// The symbol of a defined copy ([`System::reveal_in`]) for the revealed set `tag` names:
@@ -2590,6 +2625,20 @@ impl<V> Formula<V> {
             Formula::Not(f) | Formula::Exists(_, f) | Formula::Forall(_, f) => vec![&mut **f],
             Formula::And(fs) | Formula::Or(fs) => fs.iter_mut().collect(),
             Formula::Implies(lhs, rhs) => vec![&mut **lhs, &mut **rhs],
+        }
+    }
+
+    /// The sorts of the variables this formula binds.
+    pub fn sorts(&self) -> Vec<&Sort> {
+        match self {
+            Formula::Exists(vars, _) | Formula::Forall(vars, _) => {
+                vars.iter().map(|(_, sort)| sort).collect()
+            }
+            Formula::Atom(_)
+            | Formula::Not(_)
+            | Formula::And(_)
+            | Formula::Or(_)
+            | Formula::Implies(..) => Vec::new(),
         }
     }
 
@@ -3267,53 +3316,63 @@ pub struct UserDefinedPredDef {
     pub result_facts: Option<Formula<TermVarIdx>>,
 }
 
+/// What `pick` selects of each term a walk enters, in the order it enters them.
+struct CollectTerms<'a, V, T> {
+    pick: fn(&'a Term<V>) -> Option<&'a T>,
+    found: Vec<&'a T>,
+}
+
+impl<'a, V, T> Visit<'a, V> for CollectTerms<'a, V, T> {
+    fn visit_term(&mut self, term: &'a Term<V>) {
+        self.found.extend((self.pick)(term));
+        walk_term_ref(self, term);
+    }
+}
+
+/// Every atom a walk enters, an atom before the atoms of its guard.
+struct CollectAtoms<'a, V> {
+    found: Vec<&'a Atom<V>>,
+}
+
+impl<'a, V> Visit<'a, V> for CollectAtoms<'a, V> {
+    fn visit_atom(&mut self, atom: &'a Atom<V>) {
+        self.found.push(atom);
+        walk_atom_ref(self, atom);
+    }
+}
+
 /// The forall predicates and functions `atoms` apply, as predicates or in their arguments, and in
 /// their guards, as `user_defined_in` reads them.
 fn forall_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<&'a ForallPred> {
-    atoms
+    atoms_with_guards(atoms)
+        .into_iter()
         .flat_map(|atom| {
             let pred = match &atom.pred {
                 Pred::ForallPred(pred) => Some(pred),
                 _ => None,
             };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| forall_in(guard.iter_atoms()));
             pred.into_iter()
                 .chain(atom.args.iter().flat_map(Term::forall_fns))
-                .chain(in_guard)
-                .collect::<Vec<_>>()
         })
         .collect()
 }
 
 /// `atoms` and the atoms of their guards, recursively.
 fn atoms_with_guards<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<&'a Atom<V>> {
-    atoms
-        .flat_map(|atom| {
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| atoms_with_guards(guard.iter_atoms()));
-            std::iter::once(atom).chain(in_guard).collect::<Vec<_>>()
-        })
-        .collect()
+    let mut collect = CollectAtoms { found: Vec::new() };
+    for atom in atoms {
+        collect.visit_atom(atom);
+    }
+    collect.found
 }
 
 /// The unknowns `atoms` apply, in their guards too.
 fn pred_vars_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<PredVarId> {
-    atoms
-        .flat_map(|atom| {
-            let applied = match atom.pred {
-                Pred::Var(p) => Some(p),
-                _ => None,
-            };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| pred_vars_in(guard.iter_atoms()));
-            applied.into_iter().chain(in_guard).collect::<Vec<_>>()
+    atoms_with_guards(atoms)
+        .into_iter()
+        .filter_map(|atom| match atom.pred {
+            Pred::Var(p) => Some(p),
+            _ => None,
         })
         .collect()
 }
@@ -3322,20 +3381,15 @@ fn pred_vars_in<'a, V: 'a>(atoms: impl Iterator<Item = &'a Atom<V>>) -> Vec<Pred
 fn user_defined_in<'a, V: 'a>(
     atoms: impl Iterator<Item = &'a Atom<V>>,
 ) -> Vec<&'a UserDefinedPred> {
-    atoms
+    atoms_with_guards(atoms)
+        .into_iter()
         .flat_map(|atom| {
             let pred = match &atom.pred {
                 Pred::UserDefined(pred) => Some(pred),
                 _ => None,
             };
-            let in_guard = atom
-                .guard
-                .iter()
-                .flat_map(|guard| user_defined_in(guard.iter_atoms()));
             pred.into_iter()
                 .chain(atom.args.iter().flat_map(Term::user_defined_fns))
-                .chain(in_guard)
-                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -3467,7 +3521,7 @@ pub struct System {
     user_quantified_var_count: usize,
     /// Predicate variables pushed together with every clause that defines them, independently of
     /// any analysis of a body at an instance: a reachability check for unknowns
-    /// ([`System::pred_var_reach_of`]) does not count them. The `hist_inv!` relation of an
+    /// ([`System::pred_var_reach_of_except`]) does not count them. The `hist_inv!` relation of an
     /// `FnMut` closure's by-value captures at the closure's own parameters is one: its laws come
     /// with it and each call's step from the closure's own body checked there.
     self_defined_pred_vars: HashSet<PredVarId>,
@@ -3865,14 +3919,9 @@ impl System {
     }
 
     /// What the definition of `symbol`, and those of the user-defined predicates it calls, say
-    /// about predicate variables. A raw SMT-LIB2 body read off the source names none, since the
-    /// variables are numbered by the analysis.
-    pub fn pred_var_reach_of(&self, symbol: &UserDefinedPred) -> PredVarReach {
-        self.pred_var_reach_of_except(symbol, &HashSet::new())
-    }
-
-    /// [`System::pred_var_reach_of`], with the predicate variables in `defined_elsewhere` not
-    /// counted, as those that are self-defined are not.
+    /// about predicate variables, those in `defined_elsewhere` and the self-defined ones not
+    /// counted. A raw SMT-LIB2 body read off the source names none, since the variables are
+    /// numbered by the analysis.
     pub fn pred_var_reach_of_except(
         &self,
         symbol: &UserDefinedPred,
@@ -4456,39 +4505,27 @@ impl System {
 /// Collects the forall sorts referenced via [`Term::ForallDefault`] in `term`
 /// into `used`.
 fn collect_forall_defaults(term: &Term<TermVarIdx>, used: &mut HashSet<ForallSortIdx>) {
-    match term {
-        Term::ForallDefault(idx) => {
-            used.insert(*idx);
+    ForallDefaults { used }.visit_term(term);
+}
+
+/// The walk of [`collect_forall_defaults`]: the forall sorts a term's defaults name.
+struct ForallDefaults<'u> {
+    used: &'u mut HashSet<ForallSortIdx>,
+}
+
+impl<'a> Visit<'a, TermVarIdx> for ForallDefaults<'_> {
+    fn visit_term(&mut self, term: &'a Term<TermVarIdx>) {
+        if let Term::ForallDefault(idx) = term {
+            self.used.insert(*idx);
         }
-        Term::ArrayLambda(_, s, _) => collect_forall_defaults(&Term::default_for(s), used),
         // An empty array carries no default of its own in the AST: the SMT-LIB2
         // writer synthesises `default_for(elem)` for it at print time, so ask the
-        // same function which defaults that will reference.
-        Term::ArrayEmpty(_, elem) => collect_forall_defaults(&Term::default_for(elem), used),
-        Term::Null
-        | Term::Var(_)
-        | Term::Bool(_)
-        | Term::Int(_)
-        | Term::String(_)
-        | Term::Box(_)
-        | Term::Mut(..)
-        | Term::BoxCurrent(_)
-        | Term::MutCurrent(_)
-        | Term::MutFinal(_)
-        | Term::App(..)
-        | Term::SeqEmpty(_)
-        | Term::Tuple(_)
-        | Term::TupleProj(..)
-        | Term::DatatypeCtor(..)
-        | Term::DatatypeDiscr(..)
-        | Term::DatatypeSelector(..)
-        | Term::UserDefinedFn(..)
-        | Term::ForallFn(..)
-        | Term::IntToBitVec { .. }
-        | Term::UserQuantifiedVar(..) => {}
-    }
-    for t in term.subterms() {
-        collect_forall_defaults(t, used);
+        // same function which defaults that will reference. A lambda does the same
+        // for the sort it states.
+        if let Term::ArrayLambda(_, s, _) | Term::ArrayEmpty(_, s) = term {
+            collect_forall_defaults(&Term::default_for(s), self.used);
+        }
+        walk_term_ref(self, term);
     }
 }
 
@@ -4506,6 +4543,40 @@ mod tests {
             body: Vec::new(),
             head: debug::origin::Entry::parameter(var, sort),
         }
+    }
+
+    #[test]
+    fn names_the_unknowns_by_their_declarations_in_the_query() {
+        let mut system = System::default();
+        let not_in_query = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
+        let p = system.new_pred_var(vec![Sort::int()], DebugInfo::default());
+        let applied = || Atom::new(Pred::Var(p), vec![Term::var(0usize.into())]);
+        for (head, body) in [(applied(), Body::top()), (Atom::bottom(), applied().into())] {
+            system.push_clause(Clause {
+                origin: test_origin(0usize.into(), &Sort::int()),
+                vars: [Sort::int()].into_iter().collect(),
+                head,
+                body,
+                debug_info: DebugInfo::default(),
+            });
+        }
+
+        let printed = passes::pruned_query(&system, PCSAT, &passes::Options::default());
+        let smt = printed.to_string();
+        assert!(smt.contains("(declare-dep-exists-fun p0 () (Int) Bool)"));
+        assert!(smt.contains("(p0 v0)"));
+        assert!(!smt.contains("p1"));
+        let answer = sexp::Sexp::List(vec![sexp::Sexp::Atom("p0".into())]);
+        assert_eq!(
+            printed.unknown_names().in_system_names(&answer),
+            sexp::Sexp::List(vec![sexp::Sexp::Atom(p.to_string())])
+        );
+        assert_eq!(
+            printed
+                .unknown_names()
+                .in_debug_text(&format!("{p} x, {not_in_query}(y), xp1")),
+            "p0 x, p0@crate(y), xp1"
+        );
     }
 
     #[test]

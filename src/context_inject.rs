@@ -8,8 +8,8 @@
 //! An item needs the attribute when
 //! - it is an `impl` or `trait` with a method carrying a specification attribute (the attribute
 //!   stamps the enclosing header on its methods), or with a method that needs it;
-//! - it is a function whose body has a `for` loop opening with `invariant!` or
-//!   `partial_invariant!`, a `block_contract!` (in a generic function or a method, or with an
+//! - it is a function whose body has a `for` loop (which the attribute desugars with the iterator's
+//!   history ghosts, annotated or not), a `block_contract!` (in a generic function or a method, or with an
 //!   attribute written on the call), or a specification macro whose tokens name a
 //!   generic parameter of the function or of the enclosing `impl`/`trait`, or `Self`, or a
 //!   `closure!` in a function with such generics that leaves a type of its closure to inference,
@@ -17,7 +17,9 @@
 //!   clause attributes counts as a `closure!`).
 //!
 //! A function with a specification and none of these is left alone: the attribute would only add
-//! `Model` bounds to it.
+//! `Model` bounds to it. A nested `fn` is reached only through the function around it, whose
+//! attribute the expander applies to the nested items as well, so a `for` loop in a nested `fn`
+//! gives the attribute to the outermost function.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -29,35 +31,9 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-/// Macros whose formulas are rewritten against the host's generics by `context`.
-const FORMULA_MACROS: &[&str] = &[
-    "invariant",
-    "partial_invariant",
-    "proof_assert",
-    "assume",
-    "ghost",
-    "choose",
-    "closure",
-];
-const LOOP_INVARIANT_MACROS: &[&str] = &["invariant", "partial_invariant"];
-const HOISTED_MACROS: &[&str] = &["block_contract"];
-// `clause_of_attribute`: which attributes make a closure expression a `closure!`, shared with the
-// expander.
-include!("../thrust-macros/src/closure_clauses.rs");
-// Which variables a formula reads without a binder, shared with the expander.
-mod formula_free_names {
-    include!("../thrust-macros/src/formula_free_names.rs");
-}
-const SPEC_ATTRS: &[&str] = &[
-    "requires",
-    "ensures",
-    "_requires_ensures",
-    "law",
-    "lemma",
-    "predicate",
-    "logic",
-    "variant",
-];
+use thrust_spec_syntax::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
+use thrust_spec_syntax::formula;
+use thrust_spec_syntax::names::{has_role, Role};
 
 /// Reads files as rustc does and rewrites the Rust sources.
 pub struct ContextInjectingLoader;
@@ -112,7 +88,19 @@ fn insert_at(text: &str, starts: &BTreeSet<(usize, usize)>) -> String {
     lines.concat()
 }
 
-const ATTRIBUTE: &str = "#[thrust_macros::context] ";
+macro_rules! injected_mark {
+    () => {
+        "/*thrust-injected*/"
+    };
+}
+
+/// The text that marks an inserted attribute as the driver's, not the user's: the spec-style
+/// lints skip it, and `thrust-spec-fix` subtracts it from the columns of the
+/// diagnostics of its line.
+pub const INJECTED_MARK: &str = injected_mark!();
+
+/// The attribute inserted before an item, ending in a space.
+const ATTRIBUTE: &str = concat!("#[thrust_macros::context", injected_mark!(), "] ");
 
 /// Appends the attribute after the code of `line`, unless the line may hold a comment (or the end
 /// of a block comment); returns whether it did.
@@ -197,6 +185,8 @@ fn start_of(attrs: &[syn::Attribute], item: &syn::Item) -> (usize, usize) {
     (start.line, start.column)
 }
 
+/// Matches by the last segment only, like [`is_spec_attr`]: an attribute named `context` is taken
+/// as Thrust's, and a missed injection or a doubled `context` is harmless.
 fn has_context(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path()
@@ -206,11 +196,14 @@ fn has_context(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+/// Matches by the last segment only: it decides whether an item gets `context`, and an extra
+/// `context` is harmless. The expander's own `is_spec_attr` (thrust-macros/src/context.rs) moves
+/// attributes and so takes only Thrust's paths as written; do not unify the two.
 fn is_spec_attr(attr: &syn::Attribute) -> bool {
-    attr.path()
-        .segments
-        .last()
-        .is_some_and(|segment| SPEC_ATTRS.iter().any(|name| segment.ident == name))
+    attr.path().segments.last().is_some_and(|segment| {
+        let name = segment.ident.to_string();
+        has_role(&name, Role::ClauseAttr) || has_role(&name, Role::ItemSpecAttr)
+    })
 }
 
 /// The names a formula may use to refer to the host's generics, plus `extra`.
@@ -255,10 +248,15 @@ fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
     struct Names(Vec<String>);
     impl<'ast> Visit<'ast> for Names {
         fn visit_pat(&mut self, pat: &'ast syn::Pat) {
-            self.0.extend(formula_free_names::pattern_names(pat));
+            self.0.extend(formula::pattern_names(pat));
         }
         fn visit_receiver(&mut self, _: &'ast syn::Receiver) {
             self.0.push("self".to_owned());
+        }
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            for arg in formula::plain_macro_arguments(mac).iter().flatten() {
+                self.visit_expr(arg);
+            }
         }
     }
     let mut names = Names(Vec::new());
@@ -273,7 +271,7 @@ fn declared_names(sig: &syn::Signature, body: &syn::Block) -> Vec<String> {
 /// parameter's entry value, without a binder for it, or has no binder list: the attribute fills
 /// the binders from scope.
 fn reads_scope(tokens: TokenStream, declared: &[String]) -> bool {
-    use formula_free_names::{binder_bars, formula_free_names, formula_tokens, written_binders};
+    use formula::{binder_bars, formula_free_names, formula_tokens, written_binders};
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let Some(bars) = binder_bars(&tokens) else {
         return true;
@@ -345,13 +343,19 @@ impl Finder<'_> {
 impl<'ast> Visit<'ast> for Finder<'_> {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         let name = Self::macro_name(mac);
-        let formula = FORMULA_MACROS.contains(&name.as_str());
-        let hoisted = HOISTED_MACROS.contains(&name.as_str());
+        let formula = has_role(&name, Role::FormulaMacro);
+        let hoisted = has_role(&name, Role::BlockContractMacro);
         // The arguments of a lemma use may hold a `ghost!` (`use_lemma!(lemma(ghost!(..), n))`).
         if name == "use_lemma" {
             if let Ok(call) = mac.parse_body::<syn::Expr>() {
                 self.visit_expr(&call);
             }
+        }
+        // The arguments of any other macro that reads as expressions (`assert_eq!(a.map(#[ensures(..)]
+        // |x| ..), b)`) are visited as outside a macro, so that a closure written there is
+        // handled alike. Arguments that do not read as expressions are left alone.
+        for arg in formula::plain_macro_arguments(mac).iter().flatten() {
+            self.visit_expr(arg);
         }
         self.has_formula |= formula;
         if name == "closure" && self.inferred_closure_in_generic_host(mac.tokens.clone()) {
@@ -398,15 +402,9 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
-        let opening = expr.body.stmts.first().and_then(|stmt| match stmt {
-            syn::Stmt::Macro(stmt) => Some(&stmt.mac),
-            _ => None,
-        });
-        if opening
-            .is_some_and(|mac| LOOP_INVARIANT_MACROS.contains(&Self::macro_name(mac).as_str()))
-        {
-            self.found = true;
-        }
+        // Every `for` loop needs the context: it keeps the iterator's history ghosts, as Creusot's
+        // desugaring does for a loop, whether or not the loop is annotated.
+        self.found = true;
         syn::visit::visit_expr_for_loop(self, expr);
     }
 }
@@ -415,21 +413,48 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 /// them, and rustc drops an inert one such as `#[thrust::trusted]` without a word, so
 /// `#[thrust_macros::context]` reads them.
 fn is_attributed_block_contract(attrs: &[syn::Attribute], mac: &syn::Macro) -> bool {
-    !attrs.is_empty() && HOISTED_MACROS.contains(&Finder::macro_name(mac).as_str())
+    !attrs.is_empty() && has_role(&Finder::macro_name(mac), Role::BlockContractMacro)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::inject;
+    use super::{inject, ATTRIBUTE, INJECTED_MARK};
 
     fn gets_context(source: &str) -> bool {
-        inject(source).contains("#[thrust_macros::context]")
+        inject(source).contains(ATTRIBUTE.trim_end())
+    }
+
+    #[test]
+    fn inserted_attribute_carries_the_mark() {
+        assert!(ATTRIBUTE.contains(INJECTED_MARK));
     }
 
     #[test]
     fn closure_naming_a_type_parameter_of_its_function() {
         assert!(gets_context(
             "fn g<D>(d: D) { let f = #[ensures(true)] |x: D| x; }"
+        ));
+    }
+
+    #[test]
+    fn closure_in_the_arguments_of_a_macro() {
+        for call in [
+            "assert_eq!(f(#[ensures(true)] |x: D| x), 1)",
+            "assert!(f(#[ensures(true)] |x: D| x) == 1, \"message {}\", 2)",
+            "foo!(bar!(#[ensures(true)] |x: D| x))",
+        ] {
+            let source = format!("impl<D> S<D> {{ fn m(&self, d: D) {{ {call}; }} }}");
+            assert!(gets_context(&source), "{call}");
+        }
+    }
+
+    #[test]
+    fn macro_arguments_that_are_not_expressions_are_left_alone() {
+        assert!(!gets_context(
+            "impl<D> S<D> { fn m(&self, d: D) { foo!(x; #[ensures(true)] |x: D| x); } }"
+        ));
+        assert!(!gets_context(
+            "impl<D> S<D> { fn m(&self, d: D) { assert_eq!(1, 1); } }"
         ));
     }
 
@@ -441,6 +466,27 @@ mod tests {
         assert!(gets_context(
             "impl S { fn m(&self) { let f = #[ensures(true)] |x: &Self| 0; } }"
         ));
+    }
+
+    #[test]
+    fn for_loop_in_a_nested_fn_gives_the_context_to_the_outermost_function() {
+        // The injection sees only top-level items, and the expander applies the attribute to the
+        // items nested in the function, so a nested `fn` can be annotated only through it.
+        assert!(gets_context(
+            "fn g(n: i64) { fn h(n: i64) { for _ in 0..n {} } h(n); }"
+        ));
+        assert!(gets_context(
+            "fn g(n: i64) { let f = || { for _ in 0..n {} }; }"
+        ));
+    }
+
+    #[test]
+    fn for_loop_with_or_without_an_invariant() {
+        assert!(gets_context("fn g(n: i64) { for _ in 0..n {} }"));
+        assert!(gets_context(
+            "fn g(n: i64) { for _ in 0..n { thrust_macros::invariant!(|iter: i64| true); } }"
+        ));
+        assert!(!gets_context("fn g(n: i64) { let _ = n; }"));
     }
 
     #[test]

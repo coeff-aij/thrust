@@ -20,15 +20,13 @@ impl<C> S<C> {
     fn g<T: Model>(&self, t: &T) -> i64 {
         call(
             1,
-            thrust_macros::closure!(
-                captures(t: &mut &i64), //~ ERROR: this `FnMut` closure holds `t` at type `&mut &T`, which `captures` restates at another type (only shared references and boxes may differ)
-                requires(**t > 0),
-                ensures(result == *x),
-                |x: &i64| -> i64 {
-                    id(t);
-                    *x
-                },
-            ),
+            #[thrust_macros::captures(t: &mut &i64)] //~ ERROR: this `FnMut` closure holds `t` at type `&mut &T`, which `captures` restates at another type (only shared references and boxes may differ)
+            #[requires(**t > 0)]
+            #[ensures(result == *x)]
+            |x: &i64| -> i64 {
+                id(t);
+                *x
+            },
         )
     }
 }

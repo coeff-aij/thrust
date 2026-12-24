@@ -4,7 +4,6 @@ use proc_macro2::{TokenStream as TokenStream2, TokenTree as TokenTree2};
 mod apit;
 mod block_contract;
 mod closure;
-mod closure_clauses;
 mod context;
 mod entry_value;
 mod fn_outer_item;
@@ -12,7 +11,6 @@ mod for_loop;
 mod formula;
 mod formula_fn_lifting;
 mod formula_fn_type_lowering;
-mod formula_free_names;
 mod ghost;
 mod invariant;
 mod lemma;
@@ -24,19 +22,20 @@ mod spec;
 
 use fn_outer_item::FnOuterItem;
 use formula_fn_type_lowering::FormulaFnTypeLowering;
+use invariant::Marker;
 
 /// `pre!(f(a, b))` refers to the precondition of the closure `f`, or of the function a path
 /// such as `<F as Deref>::deref` names, for arguments `a, b` in a specification.
 #[proc_macro]
 pub fn pre(input: TokenStream) -> TokenStream {
-    pre_post::expand_pre(input)
+    expansion(pre_post::expand_pre(input.into()))
 }
 
 /// `post!(f(a, b), r)` refers to the postcondition of the closure `f`, or of the function a
 /// path names, relating arguments `a, b` to the result `r` in a specification.
 #[proc_macro]
 pub fn post(input: TokenStream) -> TokenStream {
-    pre_post::expand_post(input)
+    expansion(pre_post::expand_post(input.into()))
 }
 
 /// `hist_inv!(f, g)` relates two states `f` and `g` of an `FnMut` closure as Creusot's
@@ -44,7 +43,7 @@ pub fn post(input: TokenStream) -> TokenStream {
 /// closure can tell.
 #[proc_macro]
 pub fn hist_inv(input: TokenStream) -> TokenStream {
-    pre_post::expand_hist_inv(input)
+    expansion(pre_post::expand_hist_inv(input.into()))
 }
 
 /// `closure!(requires(..), ensures(..), |x: T| -> R { .. })` attaches an
@@ -53,7 +52,7 @@ pub fn hist_inv(input: TokenStream) -> TokenStream {
 /// See [`mod@closure`].
 #[proc_macro]
 pub fn closure(input: TokenStream) -> TokenStream {
-    closure::expand(input)
+    expansion(closure::expand(input.into()))
 }
 
 /// Context-carrying counterpart of `closure!`, emitted by `#[thrust_macros::context]`. Not
@@ -61,7 +60,7 @@ pub fn closure(input: TokenStream) -> TokenStream {
 /// generics/where clause, then the `closure!` specification (see [`mod@closure`]).
 #[proc_macro]
 pub fn _closure_with_context(input: TokenStream) -> TokenStream {
-    closure::expand_with_context(input)
+    expansion(closure::expand_with_context(input.into()))
 }
 
 /// Introduces a ghost value: proof-only data with no runtime representation.
@@ -75,7 +74,7 @@ pub fn _closure_with_context(input: TokenStream) -> TokenStream {
 /// See [`mod@ghost`].
 #[proc_macro]
 pub fn ghost(input: TokenStream) -> TokenStream {
-    ghost::expand(input, ghost::Form::Term)
+    expansion(ghost::expand(input.into(), ghost::Form::Term))
 }
 
 /// Introduces a ghost value that is a witness of a formula, checking that one exists:
@@ -89,7 +88,7 @@ pub fn ghost(input: TokenStream) -> TokenStream {
 /// `proof_assert!`, and the value satisfies the body of the `exists` from then on.
 #[proc_macro]
 pub fn choose(input: TokenStream) -> TokenStream {
-    ghost::expand(input, ghost::Form::Witness)
+    expansion(ghost::expand(input.into(), ghost::Form::Witness))
 }
 
 /// Context-carrying counterpart of `ghost!`, emitted by
@@ -98,13 +97,16 @@ pub fn choose(input: TokenStream) -> TokenStream {
 /// body is the ghost term closure (see [`ghost`]).
 #[proc_macro]
 pub fn _ghost_with_context(input: TokenStream) -> TokenStream {
-    ghost::expand_with_context(input, ghost::Form::Term)
+    expansion(ghost::expand_with_context(input.into(), ghost::Form::Term))
 }
 
 /// Context-carrying counterpart of `choose!` (see [`_ghost_with_context`]).
 #[proc_macro]
 pub fn _choose_with_context(input: TokenStream) -> TokenStream {
-    ghost::expand_with_context(input, ghost::Form::Witness)
+    expansion(ghost::expand_with_context(
+        input.into(),
+        ghost::Form::Witness,
+    ))
 }
 
 /// Makes the enclosing context available to the specifications written inside an
@@ -140,7 +142,7 @@ pub fn formula(input: TokenStream) -> TokenStream {
 /// predicate.
 #[proc_macro]
 pub fn invariant(input: TokenStream) -> TokenStream {
-    invariant::expand(input, invariant::Marker::Full)
+    expansion(invariant::expand(input.into(), Marker::Full))
 }
 
 /// Starts the body of a `for` loop that is to get no structural invariant: the loop is checked
@@ -167,7 +169,7 @@ pub fn no_structural_invariant(_input: TokenStream) -> TokenStream {
 /// instead of replacing it. The loop head is partial when any of its invariants is.
 #[proc_macro]
 pub fn partial_invariant(input: TokenStream) -> TokenStream {
-    invariant::expand(input, invariant::Marker::Partial)
+    expansion(invariant::expand(input.into(), Marker::Partial))
 }
 
 /// Context-carrying counterpart of `invariant!`, emitted by
@@ -176,13 +178,16 @@ pub fn partial_invariant(input: TokenStream) -> TokenStream {
 /// body is the predicate closure (see [`invariant`]).
 #[proc_macro]
 pub fn _invariant_with_context(input: TokenStream) -> TokenStream {
-    invariant::expand_with_context(input, invariant::Marker::Full)
+    expansion(invariant::expand_with_context(input.into(), Marker::Full))
 }
 
 /// Context-carrying counterpart of `partial_invariant!` (see [`_invariant_with_context`]).
 #[proc_macro]
 pub fn _partial_invariant_with_context(input: TokenStream) -> TokenStream {
-    invariant::expand_with_context(input, invariant::Marker::Partial)
+    expansion(invariant::expand_with_context(
+        input.into(),
+        Marker::Partial,
+    ))
 }
 
 /// Checks a formula where it is written and assumes it for the rest of the path, as a cut:
@@ -195,7 +200,7 @@ pub fn _partial_invariant_with_context(input: TokenStream) -> TokenStream {
 /// the formula refers to. It runs nothing.
 #[proc_macro]
 pub fn proof_assert(input: TokenStream) -> TokenStream {
-    invariant::expand(input, invariant::Marker::Assert)
+    expansion(invariant::expand(input.into(), Marker::Assert))
 }
 
 /// Assumes a formula where it is written, without checking it: the rest of the path is verified
@@ -203,7 +208,7 @@ pub fn proof_assert(input: TokenStream) -> TokenStream {
 /// The argument is a closure as for [`proof_assert`]. It runs nothing.
 #[proc_macro]
 pub fn assume(input: TokenStream) -> TokenStream {
-    invariant::expand(input, invariant::Marker::Assume)
+    expansion(invariant::expand(input.into(), Marker::Assume))
 }
 
 /// A contract on a block, written as the function the block would be extracted into. The body
@@ -233,13 +238,13 @@ pub fn block_contract(input: TokenStream) -> TokenStream {
 /// Context-carrying counterpart of `proof_assert!` (see [`_invariant_with_context`]).
 #[proc_macro]
 pub fn _proof_assert_with_context(input: TokenStream) -> TokenStream {
-    invariant::expand_with_context(input, invariant::Marker::Assert)
+    expansion(invariant::expand_with_context(input.into(), Marker::Assert))
 }
 
 /// Context-carrying counterpart of `assume!` (see [`_invariant_with_context`]).
 #[proc_macro]
 pub fn _assume_with_context(input: TokenStream) -> TokenStream {
-    invariant::expand_with_context(input, invariant::Marker::Assume)
+    expansion(invariant::expand_with_context(input.into(), Marker::Assume))
 }
 
 /// Declares a predicate of the specification language. Its body is a Rust expression or a raw
@@ -287,7 +292,7 @@ pub fn lemma(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// expression that names none, evaluated before the use.
 #[proc_macro]
 pub fn use_lemma(input: TokenStream) -> TokenStream {
-    lemma::expand_use_lemma(input)
+    expansion(lemma::expand_use_lemma(input.into()))
 }
 
 /// Context-carrying counterpart of `use_lemma!`, emitted by `#[thrust_macros::context]` for a use
@@ -295,7 +300,7 @@ pub fn use_lemma(input: TokenStream) -> TokenStream {
 #[doc(hidden)]
 #[proc_macro]
 pub fn _use_lemma_with_context(input: TokenStream) -> TokenStream {
-    lemma::expand_use_lemma_with_context(input)
+    expansion(lemma::expand_use_lemma_with_context(input.into()))
 }
 
 /// Marks a trait function as a law: its `requires`/`ensures` are assumed of every
@@ -314,89 +319,107 @@ pub fn impl_trait_names(attr: TokenStream, item: TokenStream) -> TokenStream {
     apit::expand_names(attr, item)
 }
 
-use closure_clauses::own_attribute_name;
+use thrust_spec_syntax::closure_clauses::own_attribute_name;
 
 #[proc_macro_attribute]
 pub fn requires(attr: TokenStream, item: TokenStream) -> TokenStream {
-    match closure::parse_subject(item.clone()) {
-        Ok(closure::Subject::Closure(closure)) => {
-            return closure::expand_attribute("requires", attr, closure)
-        }
-        Ok(closure::Subject::BlockContract(call)) => {
-            return block_contract::expand_attribute("requires", attr, call)
-        }
-        Ok(closure::Subject::Other) => {
-            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
-                return closure::error(
-                    "`#[thrust_macros::requires]` applies to a function, a closure expression or a \
-                     `block_contract!`",
-                    Some(e),
-                );
-            }
-        }
-        Err(e) => return e.to_compile_error().into(),
-    }
-    spec::expand_requires(attr, item)
+    expand_contract_attribute("requires", attr, item)
 }
 
 #[proc_macro_attribute]
 pub fn ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
-    match closure::parse_subject(item.clone()) {
-        Ok(closure::Subject::Closure(closure)) => {
-            return closure::expand_attribute("ensures", attr, closure)
-        }
-        Ok(closure::Subject::BlockContract(call)) => {
-            return block_contract::expand_attribute("ensures", attr, call)
-        }
-        Ok(closure::Subject::Other) => {
-            if let Err(e) = syn::parse::<spec::FnItemWithSignature>(item.clone()) {
-                return closure::error(
-                    "`#[thrust_macros::ensures]` applies to a function, a closure expression or a \
-                     `block_contract!`",
-                    Some(e),
-                );
-            }
-        }
-        Err(e) => return e.to_compile_error().into(),
-    }
-    spec::expand_ensures(attr, item)
+    expand_contract_attribute("ensures", attr, item)
 }
 
 /// `#[thrust_macros::captures(x: T)]` on a closure expression: the `captures(..)` clause of
 /// `closure!`, as an attribute (see [`mod@closure`]).
 #[proc_macro_attribute]
 pub fn captures(attr: TokenStream, item: TokenStream) -> TokenStream {
-    match closure::parse_subject(item) {
-        Ok(closure::Subject::Closure(closure)) => {
-            closure::expand_attribute("captures", attr, closure)
-        }
-        Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
-            "`#[thrust_macros::captures]` applies to a closure expression",
-            None,
-        ),
-        Err(e) => e.to_compile_error().into(),
-    }
+    expand_closure_attribute("captures", attr, item)
 }
 
 /// `#[thrust_macros::closure_hist_inv(..)]` on a closure expression: the `hist_inv(..)` clause of
 /// `closure!`, as an attribute.
 #[proc_macro_attribute]
 pub fn closure_hist_inv(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_closure_attribute("closure_hist_inv", attr, item)
+}
+
+#[proc_macro_attribute]
+pub fn _requires_ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
+    spec::expand_requires_ensures(attr, item)
+}
+
+/// Expands `requires` or `ensures`, the attribute `name`, by what it is written on.
+fn expand_contract_attribute(name: &str, attr: TokenStream, item: TokenStream) -> TokenStream {
+    match closure::parse_subject(item.clone()) {
+        Ok(closure::Subject::Closure(closure)) => {
+            expansion(closure::expand_attribute(name, attr.into(), closure))
+        }
+        Ok(closure::Subject::BlockContract(call)) => {
+            block_contract::expand_attribute(name, attr, call)
+        }
+        Ok(closure::Subject::Other) => match syn::parse::<spec::FnItemWithSignature>(item) {
+            Ok(func) => expansion(spec::expand_contract_attribute(name, attr.into(), func)),
+            Err(e) => closure::error(
+                &format!(
+                    "`#[thrust_macros::{name}]` applies to a function, a closure expression or a \
+                     `block_contract!`"
+                ),
+                Some(e),
+            ),
+        },
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Expands the attribute `name`, a clause only `closure!` has.
+fn expand_closure_attribute(name: &str, attr: TokenStream, item: TokenStream) -> TokenStream {
     match closure::parse_subject(item) {
         Ok(closure::Subject::Closure(closure)) => {
-            closure::expand_attribute("closure_hist_inv", attr, closure)
+            expansion(closure::expand_attribute(name, attr.into(), closure))
         }
         Ok(closure::Subject::BlockContract(_) | closure::Subject::Other) => closure::error(
-            "`#[thrust_macros::closure_hist_inv]` applies to a closure expression",
+            &format!("`#[thrust_macros::{name}]` applies to a closure expression"),
             None,
         ),
         Err(e) => e.to_compile_error().into(),
     }
 }
 
-#[proc_macro_attribute]
-pub fn _requires_ensures(attr: TokenStream, item: TokenStream) -> TokenStream {
-    spec::expand_requires_ensures(attr, item)
+/// The tokens `result` expands to, or its error as a `compile_error!`.
+fn expansion(result: syn::Result<impl quote::ToTokens>) -> TokenStream {
+    match result {
+        Ok(expanded) => expanded.into_token_stream().into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// The error of an attribute with the item it is written on, which stays declared: its uses then
+/// type-check and the error is the only one reported.
+fn error_with_item(error: syn::Error, item: &impl quote::ToTokens) -> TokenStream {
+    let error = error.to_compile_error();
+    quote::quote!(#error #item).into()
+}
+
+/// An error where `tokens`, those of a formula macro outside `#[thrust_macros::context]`, need it.
+fn check_outside_context(tokens: &TokenStream2) -> syn::Result<()> {
+    let error = loop_label::outside_context_error(tokens)
+        .or_else(|| scope_binders::outside_context_error(tokens));
+    error.map_or(Ok(()), Err)
+}
+
+/// The parameters of a formula closure, whose types must be written; `message` is the error where
+/// one is not.
+fn typed_params(closure: &syn::ExprClosure, message: &str) -> syn::Result<Vec<syn::FnArg>> {
+    closure
+        .inputs
+        .iter()
+        .map(|param| match param {
+            syn::Pat::Type(syn::PatType { pat, ty, .. }) => Ok(syn::parse_quote!(#pat: #ty)),
+            _ => Err(syn::Error::new_spanned(param, message)),
+        })
+        .collect()
 }
 
 /// Reads the `#[thrust::_outer_context(..)]` attribute stamped onto methods by
@@ -422,17 +445,17 @@ fn extract_outer_context(attrs: &[syn::Attribute]) -> syn::Result<Option<FnOuter
 
 #[proc_macro_attribute]
 pub fn param(attr: TokenStream, item: TokenStream) -> TokenStream {
-    rty::expand_param(attr, item)
+    rty::expand(attr, item, rty::collect_param_annotations)
 }
 
 #[proc_macro_attribute]
 pub fn ret(attr: TokenStream, item: TokenStream) -> TokenStream {
-    rty::expand_ret(attr, item)
+    rty::expand(attr, item, rty::collect_ret_annotations)
 }
 
 #[proc_macro_attribute]
 pub fn sig(attr: TokenStream, item: TokenStream) -> TokenStream {
-    rty::expand_sig(attr, item)
+    rty::expand(attr, item, rty::collect_sig_annotations)
 }
 
 /// Reconstructs the effective type of a method receiver (`&self` -> `&Self`,
@@ -486,16 +509,56 @@ fn map_tokens(
     mapped
 }
 
+/// `tokens` with each `self` that is a value renamed to `to`: not a path's `self::` or `::self`
+/// (the module), nor a `self` after a single `.` (a field); a range's `..self` is the value. `self:` (a closure's parameter) and
+/// `f: self` are the value.
+fn rename_self_value(tokens: TokenStream2, to: &str) -> TokenStream2 {
+    map_tokens(tokens, &mut |tokens, i| {
+        let TokenTree2::Ident(ident) = &tokens[i] else {
+            return None;
+        };
+        let path_sep_after =
+            is_punct_at(tokens, Some(i + 1), ':') && is_punct_at(tokens, Some(i + 2), ':');
+        if ident != "self" || path_sep_after || after_access(tokens, i) {
+            return None;
+        }
+        Some((
+            TokenStream2::from(TokenTree2::Ident(syn::Ident::new(to, ident.span()))),
+            1,
+        ))
+    })
+}
+
+/// `tokens` with each `Self` replaced by `to`: `<to>::` before a path's rest, unless `to` is a
+/// single identifier, which a path continues from as it is; `to` elsewhere.
+fn replace_self_type(tokens: TokenStream2, to: &TokenStream2) -> TokenStream2 {
+    let is_ident = matches!(
+        to.clone().into_iter().collect::<Vec<_>>().as_slice(),
+        [TokenTree2::Ident(_)]
+    );
+    map_tokens(tokens, &mut |tokens, i| match &tokens[i] {
+        TokenTree2::Ident(ident) if ident == "Self" => {
+            let before_path = is_punct_at(tokens, Some(i + 1), ':');
+            let replaced = match before_path && !is_ident {
+                true => quote::quote!(<#to>),
+                false => to.clone(),
+            };
+            Some((replaced, 1))
+        }
+        _ => None,
+    })
+}
+
 /// Whether the token at `i` of `tokens` is a punctuation `c`.
 fn is_punct_at(tokens: &[TokenTree2], i: Option<usize>, c: char) -> bool {
     matches!(i.and_then(|i| tokens.get(i)), Some(TokenTree2::Punct(p)) if p.as_char() == c)
 }
 
 /// Whether the token at `i` of `tokens` follows a `.` or a `::`: a field, a method or a segment
-/// after the first of a path.
+/// after the first of a path. The `.` must not end a `..`, after which a range's end follows.
 fn after_access(tokens: &[TokenTree2], i: usize) -> bool {
     let before = |back: usize| i.checked_sub(back);
-    is_punct_at(tokens, before(1), '.')
+    (is_punct_at(tokens, before(1), '.') && !is_punct_at(tokens, before(2), '.'))
         || (is_punct_at(tokens, before(1), ':') && is_punct_at(tokens, before(2), ':'))
 }
 
@@ -509,4 +572,48 @@ where
         TokenTree2::Group(group) => tokens_contain_ident(&group.stream(), target),
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rename_self_value, replace_self_type};
+    use proc_macro2::TokenStream as TokenStream2;
+
+    fn tokens(text: &str) -> TokenStream2 {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn rename_self_value_renames_values_only() {
+        let cases = [
+            ("self . x", "self_ . x"),
+            ("self :: E :: A", "self :: E :: A"),
+            ("crate :: m :: self", "crate :: m :: self"),
+            ("0 .. self . len ()", "0 .. self_ . len ()"),
+            ("f (self)", "f (self_)"),
+            ("| self : u8 | self", "| self_ : u8 | self_"),
+        ];
+        for (input, expected) in cases {
+            let renamed = rename_self_value(tokens(input), "self_");
+            assert_eq!(renamed.to_string(), tokens(expected).to_string(), "{input}");
+        }
+    }
+
+    #[test]
+    fn replace_self_type_keeps_paths_well_formed() {
+        let cases = [
+            ("Self :: f", "S", "S :: f"),
+            ("Self :: f", "Vec < u8 >", "< Vec < u8 > > :: f"),
+            ("< Self as T > :: f", "S", "< S as T > :: f"),
+            ("Self { x }", "S", "S { x }"),
+        ];
+        for (input, to, expected) in cases {
+            let replaced = replace_self_type(tokens(input), &tokens(to));
+            assert_eq!(
+                replaced.to_string(),
+                tokens(expected).to_string(),
+                "{input} / {to}"
+            );
+        }
+    }
 }

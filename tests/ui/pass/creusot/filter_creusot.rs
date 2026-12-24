@@ -54,7 +54,7 @@ where
     // Creusot's `immutable`: the predicate's state does not change.
     #[predicate]
     fn immutable() -> bool {
-        forall(|c: Closure<F>, d: Closure<F>| !thrust_macros::hist_inv!(c, d) || c == d)
+        forall(|c: Closure<F>, d: Closure<F>| implies(thrust_macros::hist_inv!(c, d), c == d))
     }
 
     // Creusot's `precise`: no call has both results.
@@ -85,10 +85,14 @@ where
         && forall(|i: Int|
             implies(
                 0 <= i && i < s.len(),
-                (!exists(|j: Int| 0 <= j && j < visited.len() && f[j] == i)
-                    || thrust_macros::post!(Mut::new(s0.1, s0.1)(s[i]), true))
-                && (!thrust_macros::post!(Mut::new(s0.1, s0.1)(s[i]), true)
-                    || exists(|j: Int| 0 <= j && j < visited.len() && f[j] == i))
+                implies(
+                    exists(|j: Int| 0 <= j && j < visited.len() && f[j] == i),
+                    thrust_macros::post!(Mut::new(s0.1, s0.1)(s[i]), true)
+                )
+                && implies(
+                    thrust_macros::post!(Mut::new(s0.1, s0.1)(s[i]), true),
+                    exists(|j: Int| 0 <= j && j < visited.len() && f[j] == i)
+                )
             ))
     }
 
@@ -178,8 +182,8 @@ where
                 && (*s).1 == (*self.at_entry()).1
                 && exists(|t: Seq<<<I as Iterator>::Item as Model>::Ty>|
                     forall(|i: Int|
-                        !(0 <= i && i < t.len())
-                        || thrust_macros::post!(Mut::new((*s).1, (*s).1)(t[i]), false))
+                        0 <= i && i < t.len()
+                        ==> thrust_macros::post!(Mut::new((*s).1, (*s).1)(t[i]), false))
                     && I::produces((*self.at_entry()).0, t, (*s).0)));
             match s.iter.next() {
                 None => return None,
@@ -209,8 +213,10 @@ where
                     I::produces((*self).0, s, e)
                     && I::completed(Mut::new(e, e2))
                     && forall(|i: Int|
-                        !(0 <= i && i < s.len())
-                        || thrust_macros::post!(Mut::new((*self).1, (!self).1)(s[i]), false)))))
+                        implies(
+                            0 <= i && i < s.len(),
+                            thrust_macros::post!(Mut::new((*self).1, (!self).1)(s[i]), false)
+                        )))))
         && (*self).1 == (!self).1
     }
 
@@ -300,7 +306,7 @@ impl Iterator for Range {
         && self.start <= o.start
         && implies(visited.len() > 0, o.start <= o.end)
         && visited.len() == o.start - self.start
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.start + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.start + i))
     }
 }
 

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 /// The wrappers that run a CoAR solver (PCSat, Spacer) in Docker.
 const COAR_WRAPPERS: [&str; 2] = ["tests/thrust-pcsat-wrapper", "tests/thrust-spacer-wrapper"];
 
-/// The spec-style lints denied in every test. `thrust::qualified_path` is not among them: it
-/// reports the `#[thrust_macros::context]` the driver inserts as written (README).
+/// The spec-style lints denied in every test. `thrust::qualified_path` is not among them: many
+/// tests still write module-qualified paths (README).
 const SPEC_STYLE_DENIED: [&str; 3] = [
     "thrust::negated_implication",
     "thrust::noncanonical_bounds",

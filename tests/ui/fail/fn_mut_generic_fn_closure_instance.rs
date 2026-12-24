@@ -7,7 +7,6 @@
 // gets no analysis over `F`; `caller`'s closure, of kind `Fn` with a written contract, is
 // analyzed at its own instance, where the closure's precondition does not hold of 1.
 
-use thrust_macros::closure;
 #[thrust::callable]
 fn g<F: FnMut(i32) -> i32>(mut f: F) -> i32 {
     f(1)
@@ -15,11 +14,10 @@ fn g<F: FnMut(i32) -> i32>(mut f: F) -> i32 {
 
 #[thrust::callable]
 fn caller() {
-    let f = closure!(
-        requires(x > 5),
-        ensures(result == x),
-        |x: i32| -> i32 { x },
-    );
+    let f =
+        #[thrust_macros::requires(x > 5)]
+        #[thrust_macros::ensures(result == x)]
+        |x: i32| -> i32 { x };
     g(f);
 }
 

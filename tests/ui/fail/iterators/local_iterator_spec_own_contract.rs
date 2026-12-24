@@ -5,6 +5,7 @@
 // The pass twin with an impl contract that does not say an exhausted counter is unchanged, so
 // it does not imply the trait's `completed`; the body and the call in `main` still satisfy it.
 use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
 struct Counter {
     cur: i64,
@@ -48,7 +49,7 @@ impl IteratorSpec for Counter {
         self.1 == o.1
         && self.0 <= o.0 && o.0 <= o.1
         && visited.len() == o.0 - self.0
-        && forall(|i: Int| !(0 <= i && i < visited.len()) || visited[i] == self.0 + i)
+        && forall(|i: Int| implies(0 <= i && i < visited.len(), visited[i] == self.0 + i))
     }
 
     #[predicate]

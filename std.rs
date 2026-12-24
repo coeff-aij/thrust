@@ -1,6 +1,10 @@
 // This file is injected to source code by Thrust
 
 mod thrust_models {
+    #[diagnostic::on_unimplemented(
+        label = "`{Self}` has no model, which a specification using it needs",
+        note = "if `{Self}` is a struct or enum of yours, `impl crate::thrust_models::Model for {Self} {{ type Ty = Self; }}` makes it its own model, with its type parameters after `impl`; if it is a type parameter, it needs the bound `crate::thrust_models::Model`"
+    )]
     pub trait Model {
         #[thrust::def::model_ty]
         type Ty;
@@ -1199,7 +1203,7 @@ mod thrust_models {
     // TODO: keep this in step with the `ghost_model` arm of `model_adt` in
     // `refine::template`, which resolves a `Ghost<T>` to its content as well.
     //
-    // The other `#[thrust::def::*_model]` types are fixed points of `Model` and leave the
+    // The other `thrust::def::*_model` types are fixed points of `Model` and leave the
     // meaning to `model_adt` alone. This one cannot be: a specification names a ghost value
     // as its content (`s.len()` on a `Ghost<Seq<Int>>`), so the lifted formula function has
     // to receive `<T as Model>::Ty` for the term to type-check.
@@ -1247,21 +1251,18 @@ mod thrust_models {
         use super::Model;
         use std::marker::PhantomData;
 
-        #[thrust::ignored]
         pub fn type_of<A>(_: &A) -> PhantomData<A> {
             PhantomData
         }
 
         macro_rules! closure_contract_helpers {
             ($requires:ident, $ensures:ident; $($A:ident),*) => {
-                #[thrust::ignored]
                 pub fn $requires<U, $($A: Model,)* F>($(_: PhantomData<$A>,)* _: F)
                 where
                     F: Fn(U, $(<$A as Model>::Ty,)*) -> bool,
                 {
                 }
 
-                #[thrust::ignored]
                 pub fn $ensures<R: Model, U, $($A: Model,)* F>(
                     _: PhantomData<R>,
                     $(_: PhantomData<$A>,)*
@@ -3036,29 +3037,42 @@ fn seq_sum(
     if n <= 0 { 0 } else { seq_sum(s, n - 1) + s[n - 1] }
 }
 
-// `Iterator::sum` of `usize` items into a `usize`: core's `Sum` for an integer folds the items
-// with `+` (core/src/iter/traits/accum.rs), running the iterator to its end, as Creusot states of
-// `collect` (creusot-std/src/std/iter.rs 172-175). `+` is unbounded here, as everywhere without
-// `THRUST_CHECK_OVERFLOW`, under which `sum` has no specification. Nor has it one with overflow checks
-// on, where core's `+` panics past `usize::MAX` (`#[rustc_inherit_overflow_checks]`): a bound on
-// every sum the iterator can produce, as Creusot's `enumerate` bounds what its iterator produces,
-// gets no answer even for two items.
-#[cfg(all(not(thrust_check_overflow), not(overflow_checks)))]
-#[thrust::extern_spec_fn]
-#[thrust_macros::requires(I::inv(it))]
-#[thrust_macros::ensures(
-    thrust_models::exists(|prod: thrust_models::model::Seq<<usize as thrust_models::Model>::Ty>,
-                           done: <I as thrust_models::Model>::Ty,
-                           fin: <I as thrust_models::Model>::Ty|
-        I::produces(it, prod, done)
-            && I::fold_completed(thrust_models::model::Mut::new(done, fin))
-            && result == seq_sum(prod, prod.len()))
-)]
-fn _extern_spec_iterator_sum_usize<I>(it: I) -> usize
-    where I: IteratorSpec<Item = usize>
-{
-    <I as std::iter::Iterator>::sum::<usize>(it)
+// `Iterator::sum` of `usize` (or `u128`) items into their type: core's `Sum` for an integer folds
+// the items with `+` (core/src/iter/traits/accum.rs), running the iterator to its end, as Creusot
+// states of `collect` (creusot-std/src/std/iter.rs 172-175). `+` is unbounded here, as everywhere
+// without `THRUST_CHECK_OVERFLOW`, under which `sum` has no specification. Nor has it one with
+// overflow checks on, where core's `+` panics past the type's maximum
+// (`#[rustc_inherit_overflow_checks]`): a bound on every sum the iterator can produce, as Creusot's
+// `enumerate` bounds what its iterator produces, gets no answer even for two items.
+macro_rules! iterator_sum_spec {
+    ($($t:ty => $name:ident),*) => {
+        $(
+            #[cfg(all(not(thrust_check_overflow), not(overflow_checks)))]
+            #[thrust::extern_spec_fn]
+            #[thrust_macros::requires(I::inv(it))]
+            #[thrust_macros::ensures(
+                thrust_models::exists(|
+                    prod: thrust_models::model::Seq<<$t as thrust_models::Model>::Ty>,
+                    done: <I as thrust_models::Model>::Ty,
+                    fin: <I as thrust_models::Model>::Ty
+                |
+                    I::produces(it, prod, done)
+                        && I::fold_completed(thrust_models::model::Mut::new(done, fin))
+                        && result == seq_sum(prod, prod.len()))
+            )]
+            fn $name<I>(it: I) -> $t
+                where I: IteratorSpec<Item = $t>
+            {
+                <I as std::iter::Iterator>::sum::<$t>(it)
+            }
+        )*
+    };
 }
+
+iterator_sum_spec!(
+    usize => _extern_spec_iterator_sum_usize,
+    u128 => _extern_spec_iterator_sum_u128
+);
 
 // `Iterator::max_by_key`: core maps each item to its key and keeps the later of two items whose
 // keys are equal (core/src/iter/traits/iterator.rs, `max_by_key`, and `cmp::max_by`), so the

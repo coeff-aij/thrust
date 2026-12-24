@@ -98,7 +98,7 @@ impl Iterator for Range {
         && self.start <= o.start
         && implies(visited.len() > 0, o.start <= o.end)
         && visited.len() == o.start - self.start
-        && forall(|zi: Int| !(0 <= zi && zi < visited.len()) || visited[zi] == self.start + zi)
+        && forall(|zi: Int| implies(0 <= zi && zi < visited.len(), visited[zi] == self.start + zi))
     }
 }
 

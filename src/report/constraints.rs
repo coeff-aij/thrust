@@ -1,19 +1,21 @@
 //! The clauses of the system as the report shows them: where in the code each was made, what
 //! obligation it stands for, and its formula over the program's variables.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rustc_middle::mir::{self, BasicBlock};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{DefId, DefIndex, LocalDefId};
 use rustc_span::Span;
 
-use crate::analyze::TemplateSite;
+use crate::analyze::{ContractAnnotations, TemplateSite};
 use crate::chc;
 use crate::refine::{EntryValue, VarPath};
+use crate::rty::FunctionParamIdx;
 
 use super::body::{DefBody, NameKind};
 use super::formula::{self, show, Formula, Name, Term};
+use super::signature_span;
 use super::sites::{Names, Owner};
 
 /// Where a clause was made, read from the spans it was made in (see
@@ -40,10 +42,10 @@ impl Provenance {
     /// The span of the code the clause was made at: its statement or terminator (a return's,
     /// empty after the closing brace, widened over the brace), or else its function's signature.
     pub fn span(&self, tcx: TyCtxt<'_>) -> Option<Span> {
-        let def = self.def?.to_def_id();
+        let def = self.def?;
         Some(
             self.span_in_body(tcx)
-                .unwrap_or_else(|| tcx.def_span(def).source_callsite()),
+                .unwrap_or_else(|| signature_span(tcx, def)),
         )
     }
 
@@ -64,6 +66,16 @@ impl Provenance {
             let snippet = tcx.sess.source_map().span_to_snippet(brace).ok()?;
             (snippet == "}").then_some(brace)
         })
+    }
+
+    /// Where an error of the clause goes: its span, or for one made at a return, its function's
+    /// signature.
+    pub fn error_span(&self, tcx: TyCtxt<'_>) -> Option<Span> {
+        let def = self.def?;
+        if tcx.is_mir_available(def) && self.at_return(tcx.optimized_mir(def)) {
+            return Some(signature_span(tcx, def));
+        }
+        self.span(tcx)
     }
 
     /// Whether the clause was made at a return: the terminator of its block, not a statement.
@@ -94,8 +106,7 @@ pub struct Constraint {
     /// The name of each variable of the clause, by its index.
     pub vars: Vec<String>,
     pub annotation: Annotation,
-    /// Where an error of the constraint goes: its span, or for one made at a return, the
-    /// function's signature.
+    /// See [`Provenance::error_span`].
     pub error_span: Option<Span>,
 }
 
@@ -157,6 +168,11 @@ fn kind(
     };
     let goal = matches!(&clause.head.pred, chc::Pred::Known(p) if p.is_bottom());
     let span_name = clause.debug_info.get("span").unwrap_or("");
+    if let (Some(def), None) = (provenance.def, provenance.bb) {
+        if let Some(kind) = kind_outside_body(tcx, span_name, def.to_def_id(), annotations) {
+            return kind;
+        }
+    }
     if matches!(span_name, "def" | "refine_fn_def") || provenance.bb.is_none() {
         return plain(match head_owner {
             Some(Owner::Block { bb, .. }) if bb == mir::START_BLOCK => "function entry".to_owned(),
@@ -167,6 +183,9 @@ fn kind(
     let (Some(body), Some(bb)) = (body, provenance.bb) else {
         return plain(span_name.to_owned());
     };
+    if span_name == "overflow_check" {
+        return plain("overflow check".to_owned());
+    }
     if let Some(stmt) = provenance.stmt {
         let written = provenance
             .def
@@ -261,13 +280,44 @@ fn kind(
     plain(kind)
 }
 
+/// The obligation and the annotation of a clause about `def` made at no code of its body, by the
+/// span it was made in.
+fn kind_outside_body(
+    tcx: TyCtxt<'_>,
+    span_name: &str,
+    def: DefId,
+    annotations: &HashMap<DefId, ContractAnnotations>,
+) -> Option<(String, Annotation)> {
+    let (kind, annotation) = match span_name {
+        "refining_requires" => {
+            let spans = annotations.get(&def).map(|a| a.requires.clone());
+            (
+                "the trait's `requires` implying the impl's",
+                Annotation::Checks(spans.unwrap_or_default()),
+            )
+        }
+        "refining_ensures" => {
+            let trait_method = tcx.opt_associated_item(def)?.trait_item_def_id?;
+            let spans = annotations.get(&trait_method).map(|a| a.ensures.clone());
+            (
+                "the impl's `ensures` implying the trait's",
+                Annotation::Checks(spans.unwrap_or_default()),
+            )
+        }
+        "logic_fn_definition" => ("result within its type", Annotation::None),
+        "logic_fn_variant" => ("decrease of the variant", Annotation::None),
+        _ => return None,
+    };
+    Some((kind.to_owned(), annotation))
+}
+
 /// The written refinement of the parameter statement `stmt` of `bb` writes through, which a goal
 /// made at the statement checks: `*x = -1` against `param(x: &mut { v: i64 | v >= 0 })`.
 fn written_refinement(
     body: &DefBody<'_>,
     bb: BasicBlock,
     stmt: usize,
-    written: &crate::analyze::ContractAnnotations,
+    written: &ContractAnnotations,
 ) -> Option<(String, Annotation)> {
     let statement = body.body.basic_blocks.get(bb)?.statements.get(stmt)?;
     let mir::StatementKind::Assign(assign) = &statement.kind else {
@@ -375,12 +425,24 @@ fn candidate_names(
         let at = provenance.bb.map(|bb| (bb, provenance.stmt));
         at.is_some_and(|(bb, stmt)| body.moved_before(local, bb, stmt))
     };
+    // The head of these clauses is about the value the function returns.
+    if let Some("refining_ensures" | "logic_fn_definition") = clause.debug_info.get("span") {
+        let head = origin.head.mappings().iter();
+        candidates.extend(
+            head.filter(|mapping| mapping.var().is_none())
+                .map(|mapping| (mapping.chc_var(), "result".to_owned(), NameKind::Program)),
+        );
+    }
     for entry in entries {
         for mapping in entry.mappings() {
+            let v = mapping.chc_var();
             let Some(var) = mapping.var() else {
                 continue;
             };
-            let v = mapping.chc_var();
+            let param = var.downcast_ref::<FunctionParamIdx>();
+            if let Some(idx) = param.filter(|_| provenance.bb.is_none()) {
+                candidates.push((v, body.param_name(idx.index()), NameKind::Program));
+            }
             if let Some(path) = path_of(var).filter(|path| !moved(path.local)) {
                 let kind = match body.names_local(path.local) {
                     true => NameKind::Program,
@@ -545,10 +607,9 @@ fn template_span(tcx: TyCtxt<'_>, premise: &Formula, input: &super::Input<'_>) -
     else {
         return None;
     };
-    let signature = |def: LocalDefId| tcx.def_span(def.to_def_id()).source_callsite();
     match *input.template_sites.get(p)? {
-        TemplateSite::Contract(def) => Some(signature(def)),
-        TemplateSite::Block(def, bb) if bb == mir::START_BLOCK => Some(signature(def)),
+        TemplateSite::Contract(def) => Some(signature_span(tcx, def)),
+        TemplateSite::Block(def, bb) if bb == mir::START_BLOCK => Some(signature_span(tcx, def)),
         TemplateSite::Block(def, bb) | TemplateSite::Code(def, bb) => {
             let def_id = def.to_def_id();
             let body = tcx
@@ -582,10 +643,7 @@ pub fn constraint(
     let provenance = Provenance::of(&clause.debug_info);
     let span = provenance.span(tcx);
     let at_return = body.is_some_and(|body| provenance.at_return(body.body));
-    let error_span = match provenance.def {
-        Some(def) if at_return => Some(tcx.def_span(def.to_def_id()).source_callsite()),
-        _ => span,
-    };
+    let error_span = provenance.error_span(tcx);
     let (kind, annotation) = kind(tcx, clause, &provenance, body, names, input);
     // An empty body (a law's proof by its contract) checks the annotation it is given.
     let span = match (&annotation, provenance.def) {

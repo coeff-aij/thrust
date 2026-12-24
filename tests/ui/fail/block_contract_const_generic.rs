@@ -5,14 +5,9 @@ use thrust_macros::{ensures, requires};
 #[requires(x == 0 && N == 3)]
 #[ensures(result == 3)]
 fn add_n<const N: usize>(mut x: usize) -> usize { //~ ERROR: `block_contract!` in `add_n` is not supported yet
-    thrust_macros::block_contract!(
-        |mut x: usize| -> ()
-        requires(x == 0),
-        ensures(x == N),
-        {
+    (#[requires(x == 0)] #[ensures(x == N)] thrust_macros::block_contract!(|mut x: usize| -> () {
             x += N;
-        }
-    );
+        }));
     x
 }
 

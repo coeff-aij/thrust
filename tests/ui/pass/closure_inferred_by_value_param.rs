@@ -15,14 +15,12 @@ fn main() {
     v.push(1);
     let r = apply(
         v,
-        thrust_macros::closure!(
-            requires(v.len() > 0),
-            ensures(result == v.len()),
-            |v| {
-                let w = v;
-                w.len()
-            },
-        ),
+        #[thrust_macros::requires(v.len() > 0)]
+        #[thrust_macros::ensures(result == v.len())]
+        |v| {
+            let w = v;
+            w.len()
+        },
     );
     assert!(r == 1);
 }

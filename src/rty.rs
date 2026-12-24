@@ -179,14 +179,6 @@ impl FunctionAbi {
             FunctionAbi::RustCall => "rust-call",
         }
     }
-
-    pub fn is_rust(&self) -> bool {
-        matches!(self, FunctionAbi::Rust)
-    }
-
-    pub fn is_rust_call(&self) -> bool {
-        matches!(self, FunctionAbi::RustCall)
-    }
 }
 
 /// A function type.
@@ -263,12 +255,6 @@ impl FunctionType {
         captures
             .clone()
             .map_var(|_| unreachable!("the receiver's type names no parameter"))
-    }
-
-    /// Because function types are always closed in Thrust, we can convert this into
-    /// [`Type<Closed>`].
-    pub fn into_closed_ty(self) -> Type<Closed> {
-        Type::Function(self)
     }
 
     pub fn subst_ty_params(&mut self, subst: &TypeParamSubst<Closed>) {
@@ -404,10 +390,9 @@ impl FunctionType {
     /// receiver `Mut::new(state, f)` when the closure is `FnMut` and its state is held as a value:
     /// such a call ends in some final state and drops it, as Creusot's `postcondition_once` of an
     /// `FnMut` closure is `exists s. postcondition_mut(self, args, s, res) && resolve(s)` (the
-    /// `fn_mut_once` law). The dropped state is resolved ([`Type::resolution`]), the payloads of
-    /// its enums through variables `parts` makes, bound with the final state, unless
-    /// `drop_resolves_state` is false: when the drop runs a destructor of the crate, whose effect
-    /// a specification does not see, the prophecies the state holds are left unresolved.
+    /// `fn_mut_once` law). The dropped state is resolved ([`Type::resolution`]) but for its parts
+    /// `unresolved`, the payloads of its enums through variables `parts` makes, bound with the
+    /// final state.
     /// `final_state_relation`, if any, holds of the final state too: Creusot's
     /// `postcondition_mut_hist_inv` at a concrete closure, the opaque resolution at a closure type
     /// parameter, whose state's type resolves nothing.
@@ -417,7 +402,7 @@ impl FunctionType {
         result: chc::Term<W>,
         final_state: Option<(chc::UserQuantifiedVarId, chc::Sort)>,
         final_state_relation: Option<chc::Formula<W>>,
-        drop_resolves_state: bool,
+        unresolved: &[PartPath],
         parts: &mut PartVars<'_>,
     ) -> chc::Formula<W>
     where
@@ -431,9 +416,6 @@ impl FunctionType {
             Some(relation) => post.and(relation),
             None => post,
         };
-        if !drop_resolves_state {
-            return chc::Formula::exists(vec![(final_, sort)], post);
-        }
         let state_ty = &self.params[FunctionParamIdx::from_usize(0)]
             .ty
             .as_pointer()
@@ -444,7 +426,7 @@ impl FunctionType {
         let mut vars = vec![(final_, sort)];
         // A value of a type parameter among the state's captures is not resolved here; the
         // resolution of the state itself at a type parameter is `final_state_relation`.
-        let dropped = state_ty.resolution(state, parts.defs, &|_| None, &mut |sort| {
+        let dropped = state_ty.resolution(state, unresolved, parts.defs, &|_| None, &mut |sort| {
             parts.fresh_term(sort, &mut vars)
         });
         let post = dropped
@@ -887,40 +869,6 @@ impl<T> PointerType<T> {
             elem: Box::new(ty),
         }
     }
-
-    pub fn subst_var<F, U>(self, f: F) -> PointerType<U>
-    where
-        F: FnMut(T) -> chc::Term<U>,
-    {
-        PointerType {
-            kind: self.kind,
-            elem: Box::new(self.elem.subst_var(f)),
-        }
-    }
-
-    pub fn map_var<F, U>(self, f: F) -> PointerType<U>
-    where
-        F: FnMut(T) -> U,
-    {
-        PointerType {
-            kind: self.kind,
-            elem: Box::new(self.elem.map_var(f)),
-        }
-    }
-
-    pub fn strip_refinement(self) -> PointerType<Closed> {
-        PointerType {
-            kind: self.kind,
-            elem: Box::new(RefinedType::unrefined(self.elem.strip_refinement())),
-        }
-    }
-
-    pub fn subst_ty_params(&mut self, subst: &TypeParamSubst<T>)
-    where
-        T: chc::Var,
-    {
-        self.elem.subst_ty_params(subst)
-    }
 }
 
 /// A tuple type.
@@ -964,51 +912,6 @@ impl<T> TupleType<T> {
 
     pub fn is_unit(&self) -> bool {
         self.elems.is_empty()
-    }
-
-    pub fn subst_var<F, U>(self, mut f: F) -> TupleType<U>
-    where
-        F: FnMut(T) -> chc::Term<U>,
-    {
-        TupleType {
-            elems: self
-                .elems
-                .into_iter()
-                .map(|ty| ty.subst_var(&mut f))
-                .collect(),
-        }
-    }
-
-    pub fn map_var<F, U>(self, mut f: F) -> TupleType<U>
-    where
-        F: FnMut(T) -> U,
-    {
-        TupleType {
-            elems: self
-                .elems
-                .into_iter()
-                .map(|ty| ty.map_var(&mut f))
-                .collect(),
-        }
-    }
-
-    pub fn strip_refinement(self) -> TupleType<Closed> {
-        TupleType {
-            elems: self
-                .elems
-                .into_iter()
-                .map(|ty| RefinedType::unrefined(ty.strip_refinement()))
-                .collect(),
-        }
-    }
-
-    pub fn subst_ty_params(&mut self, subst: &TypeParamSubst<T>)
-    where
-        T: chc::Var,
-    {
-        for elem in &mut self.elems {
-            elem.subst_ty_params(subst);
-        }
     }
 }
 
@@ -1128,50 +1031,6 @@ impl<T> EnumType<T> {
     pub fn arg_sorts(&self) -> Vec<chc::Sort> {
         self.args.iter().map(|ty| ty.ty.to_sort()).collect()
     }
-
-    pub fn subst_var<F, U>(self, mut f: F) -> EnumType<U>
-    where
-        F: FnMut(T) -> chc::Term<U>,
-    {
-        EnumType {
-            symbol: self.symbol,
-            args: self
-                .args
-                .into_iter()
-                .map(|ty| ty.subst_var(&mut f))
-                .collect(),
-        }
-    }
-
-    pub fn map_var<F, U>(self, mut f: F) -> EnumType<U>
-    where
-        F: FnMut(T) -> U,
-    {
-        EnumType {
-            symbol: self.symbol,
-            args: self.args.into_iter().map(|ty| ty.map_var(&mut f)).collect(),
-        }
-    }
-
-    pub fn strip_refinement(self) -> EnumType<Closed> {
-        EnumType {
-            symbol: self.symbol,
-            args: self
-                .args
-                .into_iter()
-                .map(|ty| RefinedType::unrefined(ty.strip_refinement()))
-                .collect(),
-        }
-    }
-
-    pub fn subst_ty_params(&mut self, subst: &TypeParamSubst<T>)
-    where
-        T: chc::Var,
-    {
-        for arg in &mut self.args {
-            arg.subst_ty_params(subst);
-        }
-    }
 }
 
 /// A type parameter.
@@ -1208,10 +1067,6 @@ impl ParamType {
 
     pub fn forall_sort_index(&self) -> ForallSortIdx {
         self.forall_sort_idx
-    }
-
-    pub fn into_closed_ty(self) -> Type<Closed> {
-        Type::Param(self)
     }
 }
 
@@ -1298,41 +1153,6 @@ impl<T> ArrayType<T> {
             elem: Box::new(RefinedType::unrefined(elem)),
         }
     }
-
-    pub fn subst_var<F, U>(self, mut f: F) -> ArrayType<U>
-    where
-        F: FnMut(T) -> chc::Term<U>,
-    {
-        ArrayType {
-            index: Box::new(self.index.subst_var(&mut f)),
-            elem: Box::new(self.elem.subst_var(&mut f)),
-        }
-    }
-
-    pub fn map_var<F, U>(self, mut f: F) -> ArrayType<U>
-    where
-        F: FnMut(T) -> U,
-    {
-        ArrayType {
-            index: Box::new(self.index.map_var(&mut f)),
-            elem: Box::new(self.elem.map_var(&mut f)),
-        }
-    }
-
-    pub fn strip_refinement(self) -> ArrayType<Closed> {
-        ArrayType {
-            index: Box::new(RefinedType::unrefined(self.index.strip_refinement())),
-            elem: Box::new(RefinedType::unrefined(self.elem.strip_refinement())),
-        }
-    }
-
-    pub fn subst_ty_params(&mut self, subst: &TypeParamSubst<T>)
-    where
-        T: chc::Var,
-    {
-        self.index.subst_ty_params(subst);
-        self.elem.subst_ty_params(subst);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1361,7 +1181,8 @@ pub enum IntRange {
     /// and checked where an integer becomes one (a cast, a checked operation, a ghost term, a value
     /// of a wider or unbounded integer type). The result of arithmetic is not checked: it is
     /// modelled on unbounded integers, so a path on which an operation overflows assumes a false
-    /// range and is dropped, as if every overflow stopped the program.
+    /// range and is dropped, as if every overflow stopped the program. In a proof it is checked,
+    /// as in `All`, since the body of a proof never runs.
     Conversions,
     /// `all`: as `Conversions`, and the result of `+`, `-`, `*` and negation is checked too, so an
     /// overflow is an error, as with rustc's overflow checks.
@@ -1485,7 +1306,7 @@ where
 }
 
 /// [`char_code_point`] as a Boolean term.
-fn char_code_point_term<V>(x: chc::Term<V>) -> chc::Term<V>
+pub fn char_code_point_term<V>(x: chc::Term<V>) -> chc::Term<V>
 where
     V: Clone,
 {
@@ -2168,7 +1989,7 @@ fn any_value<V: Clone>(
         }),
         Type::Function(_) => None,
         _ => match ty.to_sort() {
-            chc::Sort::Param(_) | chc::Sort::Datatype(_) => None,
+            chc::Sort::Datatype(_) => None,
             sort => Some(chc::Term::default_for(&sort)),
         },
     }
@@ -2396,6 +2217,19 @@ fn has_facts_within(
         }
         _ => false,
     }
+}
+
+/// A part of a value: the position to take at each tuple and enum on the way to it, among the
+/// elements of the tuple or the fields of all variants of the enum in order; a box is no step.
+pub type PartPath = Vec<usize>;
+
+/// The rest of each of `paths` that goes through the position `idx`.
+fn paths_within(paths: &[PartPath], idx: usize) -> Vec<PartPath> {
+    paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(&[idx]))
+        .map(<[usize]>::to_vec)
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -2649,18 +2483,6 @@ impl<T> Type<T> {
         Type::Function(ty)
     }
 
-    pub fn deref(self) -> RefinedType<T> {
-        if let Type::Pointer(ty) = self {
-            *ty.elem
-        } else {
-            panic!("invalid deref");
-        }
-    }
-
-    pub fn is_unit(&self) -> bool {
-        matches!(self, Type::Tuple(ty) if ty.is_unit())
-    }
-
     pub fn as_function(&self) -> Option<&FunctionType> {
         match self {
             Type::Function(ty) => Some(ty),
@@ -2726,7 +2548,8 @@ impl<T> Type<T> {
 
     /// The resolution of the mutable references a value `term` of this type holds, directly or in
     /// boxes, tuples and the payloads of enums: each one's final value is its current one, as
-    /// dropping the value makes it. Those behind a shared reference are left unresolved.
+    /// dropping the value makes it. Those behind a shared reference and in the parts `unresolved`
+    /// are left unresolved.
     ///
     /// An enum is resolved as Creusot resolves one, by resolving the fields of its variant:
     /// `fresh` gives a variable of each field of each variant, which the caller binds
@@ -2740,6 +2563,7 @@ impl<T> Type<T> {
     pub fn resolution<V>(
         &self,
         term: chc::Term<V>,
+        unresolved: &[PartPath],
         defs: &dyn EnumDefProvider,
         params: &dyn Fn(&ParamType) -> Option<chc::Pred>,
         fresh: &mut impl FnMut(chc::Sort) -> chc::Term<V>,
@@ -2748,6 +2572,9 @@ impl<T> Type<T> {
         T: chc::Var,
         V: Clone,
     {
+        if unresolved.iter().any(|path| path.is_empty()) {
+            return chc::Body::default();
+        }
         if let Type::Param(param) = self {
             return match params(param) {
                 Some(pred) => chc::Atom::new(pred, vec![term]).into(),
@@ -2759,15 +2586,18 @@ impl<T> Type<T> {
         }
         if self.is_own() {
             let inner = &self.as_pointer().unwrap().elem.ty;
-            return inner.resolution(term.box_current(), defs, params, fresh);
+            return inner.resolution(term.box_current(), unresolved, defs, params, fresh);
         }
         if let Some(tuple) = self.as_tuple() {
             let mut body = chc::Body::default();
             for (i, elem) in tuple.elems.iter().enumerate() {
-                body.push_conj(
-                    elem.ty
-                        .resolution(term.clone().tuple_proj(i), defs, params, fresh),
-                );
+                body.push_conj(elem.ty.resolution(
+                    term.clone().tuple_proj(i),
+                    &paths_within(unresolved, i),
+                    defs,
+                    params,
+                    fresh,
+                ));
             }
             return body;
         }
@@ -2776,7 +2606,7 @@ impl<T> Type<T> {
         };
         let mut body = chc::Body::default();
         let mut pred_args = vec![];
-        for field_ty in defs.enum_def(&ety.symbol).field_tys() {
+        for (i, field_ty) in defs.enum_def(&ety.symbol).field_tys().enumerate() {
             let mut field_rty = field_ty.clone().vacuous();
             field_rty.instantiate_ty_params(ety.args.clone());
             let field_type = field_rty.ty;
@@ -2792,7 +2622,8 @@ impl<T> Type<T> {
                 }
             }
 
-            body.push_conj(field_type.resolution(field_term, defs, params, fresh));
+            let unresolved = paths_within(unresolved, i);
+            body.push_conj(field_type.resolution(field_term, &unresolved, defs, params, fresh));
         }
         pred_args.push(term);
         let matcher_pred = chc::MatcherPred::new(ety.symbol.clone(), ety.arg_sorts());
@@ -2840,66 +2671,9 @@ impl<T> Type<T> {
         }
     }
 
-    pub fn subst_var<F, U>(self, f: F) -> Type<U>
-    where
-        F: FnMut(T) -> chc::Term<U>,
-    {
-        match self {
-            Type::Int(width) => Type::Int(width),
-            Type::UInt(width) => Type::UInt(width),
-            Type::Char => Type::Char,
-            Type::BitVec(ty) => Type::BitVec(ty),
-            Type::Bool => Type::Bool,
-            Type::String => Type::String,
-            Type::Opaque => Type::Opaque,
-            Type::Never => Type::Never,
-            Type::Param(ty) => Type::Param(ty),
-            Type::Alias(ty) => Type::Alias(ty),
-            Type::Pointer(ty) => Type::Pointer(ty.subst_var(f)),
-            Type::Function(ty) => Type::Function(ty),
-            Type::Tuple(ty) => Type::Tuple(ty.subst_var(f)),
-            Type::Array(ty) => Type::Array(ty.subst_var(f)),
-            Type::Seq { elem, fixed_len } => Type::Seq {
-                elem: Box::new(elem.subst_var(f)),
-                fixed_len,
-            },
-            Type::Enum(ty) => Type::Enum(ty.subst_var(f)),
-        }
-    }
-
-    pub fn map_var<F, U>(self, f: F) -> Type<U>
-    where
-        F: FnMut(T) -> U,
-    {
-        match self {
-            Type::Int(width) => Type::Int(width),
-            Type::UInt(width) => Type::UInt(width),
-            Type::Char => Type::Char,
-            Type::BitVec(ty) => Type::BitVec(ty),
-            Type::Bool => Type::Bool,
-            Type::String => Type::String,
-            Type::Opaque => Type::Opaque,
-            Type::Never => Type::Never,
-            Type::Param(ty) => Type::Param(ty),
-            Type::Alias(ty) => Type::Alias(ty),
-            Type::Pointer(ty) => Type::Pointer(ty.map_var(f)),
-            Type::Function(ty) => Type::Function(ty),
-            Type::Tuple(ty) => Type::Tuple(ty.map_var(f)),
-            Type::Array(ty) => Type::Array(ty.map_var(f)),
-            Type::Seq { elem, fixed_len } => Type::Seq {
-                elem: Box::new(elem.map_var(f)),
-                fixed_len,
-            },
-            Type::Enum(ty) => Type::Enum(ty.map_var(f)),
-        }
-    }
-
-    pub fn assert_closed(self) -> Type<Closed> {
-        self.map_var(|_v| panic!("unexpected variable"))
-    }
-
-    /// Whether a refinement inside this type, at any depth, has a predicate variable.
-    pub fn has_pred_var(&self) -> bool {
+    /// The types of the values a value of this type holds, in order. A function type has none: its
+    /// parameters and result are types over its own variables.
+    pub fn children(&self) -> Vec<&RefinedType<T>> {
         match self {
             Type::Int(_)
             | Type::UInt(_)
@@ -2910,19 +2684,18 @@ impl<T> Type<T> {
             | Type::Opaque
             | Type::Never
             | Type::Param(_)
-            | Type::Alias(_) => false,
-            Type::Pointer(ty) => ty.elem.has_pred_var(),
-            Type::Function(ty) => {
-                ty.params.iter().any(RefinedType::has_pred_var) || ty.ret.has_pred_var()
-            }
-            Type::Tuple(ty) => ty.elems.iter().any(RefinedType::has_pred_var),
-            Type::Array(ty) => ty.index.has_pred_var() || ty.elem.has_pred_var(),
-            Type::Seq { elem, .. } => elem.has_pred_var(),
-            Type::Enum(ty) => ty.args.iter().any(RefinedType::has_pred_var),
+            | Type::Alias(_)
+            | Type::Function(_) => Vec::new(),
+            Type::Pointer(ty) => vec![&*ty.elem],
+            Type::Tuple(ty) => ty.elems.iter().collect(),
+            Type::Array(ty) => vec![&*ty.index, &*ty.elem],
+            Type::Seq { elem, .. } => vec![&**elem],
+            Type::Enum(ty) => ty.args.iter().collect(),
         }
     }
 
-    pub fn strip_refinement(self) -> Type<Closed> {
+    /// This type with `f` applied to each of its [`Type::children`], in order.
+    fn map_children<U>(self, mut f: impl FnMut(RefinedType<T>) -> RefinedType<U>) -> Type<U> {
         match self {
             Type::Int(width) => Type::Int(width),
             Type::UInt(width) => Type::UInt(width),
@@ -2934,16 +2707,57 @@ impl<T> Type<T> {
             Type::Never => Type::Never,
             Type::Param(ty) => Type::Param(ty),
             Type::Alias(ty) => Type::Alias(ty),
-            Type::Pointer(ty) => Type::Pointer(ty.strip_refinement()),
             Type::Function(ty) => Type::Function(ty),
-            Type::Tuple(ty) => Type::Tuple(ty.strip_refinement()),
-            Type::Array(ty) => Type::Array(ty.strip_refinement()),
+            Type::Pointer(ty) => Type::Pointer(PointerType {
+                kind: ty.kind,
+                elem: Box::new(f(*ty.elem)),
+            }),
+            Type::Tuple(ty) => Type::Tuple(TupleType {
+                elems: ty.elems.into_iter().map(f).collect(),
+            }),
+            Type::Array(ty) => Type::Array(ArrayType {
+                index: Box::new(f(*ty.index)),
+                elem: Box::new(f(*ty.elem)),
+            }),
             Type::Seq { elem, fixed_len } => Type::Seq {
-                elem: Box::new(RefinedType::unrefined(elem.strip_refinement())),
+                elem: Box::new(f(*elem)),
                 fixed_len,
             },
-            Type::Enum(ty) => Type::Enum(ty.strip_refinement()),
+            Type::Enum(ty) => Type::Enum(EnumType {
+                symbol: ty.symbol,
+                args: ty.args.into_iter().map(f).collect(),
+            }),
         }
+    }
+
+    pub fn subst_var<F, U>(self, mut f: F) -> Type<U>
+    where
+        F: FnMut(T) -> chc::Term<U>,
+    {
+        self.map_children(|child| child.subst_var(&mut f))
+    }
+
+    pub fn map_var<F, U>(self, mut f: F) -> Type<U>
+    where
+        F: FnMut(T) -> U,
+    {
+        self.map_children(|child| child.map_var(&mut f))
+    }
+
+    pub fn assert_closed(self) -> Type<Closed> {
+        self.map_var(|_v| panic!("unexpected variable"))
+    }
+
+    /// Whether a refinement inside this type, at any depth, has a predicate variable.
+    pub fn has_pred_var(&self) -> bool {
+        if let Type::Function(ty) = self {
+            return ty.params.iter().any(RefinedType::has_pred_var) || ty.ret.has_pred_var();
+        }
+        self.children().into_iter().any(RefinedType::has_pred_var)
+    }
+
+    pub fn strip_refinement(self) -> Type<Closed> {
+        self.map_children(|child| RefinedType::unrefined(child.strip_refinement()))
     }
 }
 
@@ -3196,10 +3010,6 @@ impl<V> Formula<V> {
         self.body.is_top()
     }
 
-    pub fn is_bottom(&self) -> bool {
-        self.body.is_bottom()
-    }
-
     pub fn has_pred_var(&self) -> bool {
         self.body.has_pred_var()
     }
@@ -3306,14 +3116,6 @@ impl<FV> Refinement<FV> {
             existentials: HashMap::new(),
             refinement: self,
         }
-    }
-
-    pub fn subst_ty_params_in_sorts<T>(&mut self, subst: &TypeParamSubst<T>) {
-        let mut visitor = SubstTypeParams(subst);
-        for sort in &mut self.existentials {
-            chc::VisitMut::<RefinedTypeVar<FV>>::visit_sort(&mut visitor, sort);
-        }
-        chc::walk_body(&mut visitor, &mut self.body);
     }
 }
 
@@ -3549,8 +3351,8 @@ impl<FV> RefinedType<FV> {
                     );
                 }
             }
-            Type::Enum(ty) => {
-                let ty = ty.clone().strip_refinement();
+            Type::Enum(_) => {
+                let ty = self.ty.clone().strip_refinement().into_enum().unwrap();
                 formula.push_conj(enum_payload_facts(&ty, cx).map_free_var(|v| match v {}));
             }
             _ => {}
@@ -3657,9 +3459,10 @@ impl<FV> RefinedType<FV> {
         F: FnMut(FV) -> chc::Term<W>,
     {
         RefinedType {
+            // `dyn` ends the recursion through `Type::subst_var`, whose closure type would grow.
             ty: self
                 .ty
-                .subst_var(Box::new(&mut f) as Box<dyn FnMut(FV) -> chc::Term<W>>),
+                .subst_var(&mut f as &mut dyn FnMut(FV) -> chc::Term<W>),
             refinement: self.refinement.subst_free_var(&mut f),
         }
     }
@@ -3669,7 +3472,8 @@ impl<FV> RefinedType<FV> {
         F: FnMut(FV) -> W,
     {
         RefinedType {
-            ty: self.ty.map_var(Box::new(&mut f) as Box<dyn FnMut(FV) -> W>),
+            // `dyn` as in `subst_var`.
+            ty: self.ty.map_var(&mut f as &mut dyn FnMut(FV) -> W),
             refinement: self.refinement.map_free_var(&mut f),
         }
     }
@@ -3699,7 +3503,6 @@ impl<FV> RefinedType<FV> {
     where
         FV: chc::Var,
     {
-        self.refinement.subst_ty_params_in_sorts(subst);
         match &mut self.ty {
             Type::Int(_)
             | Type::UInt(_)
@@ -3732,15 +3535,27 @@ impl<FV> RefinedType<FV> {
                     .collect();
                 self.ty = Type::Alias(AliasType::new(alias.forall_sort_index(), new_args));
             }
-            Type::Pointer(ty) => ty.subst_ty_params(subst),
             Type::Function(ty) => {
                 let subst = subst.clone().strip_refinement();
                 ty.subst_ty_params(&subst)
             }
-            Type::Tuple(ty) => ty.subst_ty_params(subst),
-            Type::Array(ty) => ty.subst_ty_params(subst),
-            Type::Seq { elem, .. } => elem.subst_ty_params(subst),
-            Type::Enum(ty) => ty.subst_ty_params(subst),
+            Type::Pointer(PointerType { elem, .. }) | Type::Seq { elem, .. } => {
+                elem.subst_ty_params(subst)
+            }
+            Type::Tuple(TupleType { elems }) => {
+                for elem in elems {
+                    elem.subst_ty_params(subst);
+                }
+            }
+            Type::Array(ty) => {
+                ty.index.subst_ty_params(subst);
+                ty.elem.subst_ty_params(subst);
+            }
+            Type::Enum(ty) => {
+                for arg in &mut ty.args {
+                    arg.subst_ty_params(subst);
+                }
+            }
         }
     }
 
@@ -3756,62 +3571,32 @@ impl<FV> RefinedType<FV> {
     /// Whether this type or a type inside it, the type of a value it holds, has a refinement.
     pub fn has_refinement(&self) -> bool {
         !self.refinement.is_top()
-            || match &self.ty {
-                Type::Pointer(ty) => ty.elem.has_refinement(),
-                Type::Tuple(ty) => ty.elems.iter().any(RefinedType::has_refinement),
-                Type::Array(ty) => ty.index.has_refinement() || ty.elem.has_refinement(),
-                Type::Seq { elem, .. } => elem.has_refinement(),
-                Type::Enum(ty) => ty.args.iter().any(RefinedType::has_refinement),
-                _ => false,
-            }
+            || self
+                .ty
+                .children()
+                .into_iter()
+                .any(RefinedType::has_refinement)
     }
 
     /// Whether `f` holds of the predicate of some atom in a refinement anywhere in this type,
     /// nested formulas included.
     pub fn any_pred(&self, f: &mut impl FnMut(&chc::Pred) -> bool) -> bool {
-        self.refinement.body.iter_atoms().any(|atom| f(&atom.pred))
-            || match &self.ty {
-                Type::Int(_)
-                | Type::UInt(_)
-                | Type::Char
-                | Type::BitVec(_)
-                | Type::Bool
-                | Type::String
-                | Type::Opaque
-                | Type::Never
-                | Type::Param(_)
-                | Type::Alias(_) => false,
-                Type::Pointer(ty) => ty.elem.any_pred(f),
-                Type::Function(ty) => {
-                    ty.params.iter().any(|param| param.any_pred(f)) || ty.ret.any_pred(f)
-                }
-                Type::Tuple(ty) => ty.elems.iter().any(|elem| elem.any_pred(f)),
-                Type::Array(ty) => ty.index.any_pred(f) || ty.elem.any_pred(f),
-                Type::Seq { elem, .. } => elem.any_pred(f),
-                Type::Enum(ty) => ty.args.iter().any(|arg| arg.any_pred(f)),
-            }
+        if self.refinement.body.iter_atoms().any(|atom| f(&atom.pred)) {
+            return true;
+        }
+        if let Type::Function(ty) = &self.ty {
+            return ty.params.iter().any(|param| param.any_pred(f)) || ty.ret.any_pred(f);
+        }
+        self.ty
+            .children()
+            .into_iter()
+            .any(|child| child.any_pred(f))
     }
 }
 
 impl RefinedType<Closed> {
     pub fn vacuous<FV>(self) -> RefinedType<FV> {
         self.map_var(|v| match v {})
-    }
-}
-
-/// Replaces the type parameters a substitution maps, in every sort of a constraint.
-struct SubstTypeParams<'a, T>(&'a TypeParamSubst<T>);
-
-impl<T, V> chc::VisitMut<V> for SubstTypeParams<'_, T> {
-    fn visit_sort(&mut self, sort: &mut chc::Sort) {
-        if let chc::Sort::Param(idx) = sort {
-            let type_param_idx = TypeParamIdx::from_usize(*idx);
-            if let Some(rty) = self.0.get(type_param_idx) {
-                *sort = rty.ty.to_sort();
-            }
-            return;
-        }
-        chc::walk_sort::<V, _>(self, sort);
     }
 }
 

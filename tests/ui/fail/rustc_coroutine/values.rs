@@ -4,8 +4,8 @@
 //@rustc-env: THRUST_VERIFY_ONLY=rustc_abi
 //@rustc-env: THRUST_SPLIT=1 THRUST_SPLIT_GOALS=1
 // Stage 1 of the rustc-coroutine verification target: the value types of rustc_abi's lib.rs
-// (Size/Align/Integer/Float/Primitive/Scalar/Niche/TargetDataLayout); rustc_hashes is the
-// `hashes.rs` root's.
+// (Size/Align/Integer/Float/Primitive/Scalar/Niche/TargetDataLayout); rustc_hashes is the generated
+// rustc_hashes_helpers.rs root's.
 // The code is the module tree under tests/rustc_coroutine/; this file selects the stage and
 // drives it.
 // Each goal is solved with the clauses it depends on (`THRUST_SPLIT_GOALS`).

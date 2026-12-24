@@ -13,7 +13,8 @@
 //!    a copy of the system with the other clauses made empty ([`System::part`]).
 //! 3. For a refutation ([`refutation`]): each clause tagged and each goal marked, on the system or
 //!    the part before step 4, so that the refutation's names are those of the query its verdict
-//!    was taken of.
+//!    was taken of. For a solver that gives none, the goals' cones are solved apart
+//!    ([`refuted_goal`]).
 //! 4. For each query, on a copy of the system, a part or a marked system, in `prepared`:
 //!    [`mod@unbox`]; [`flatten`] (`THRUST_FLAT_PRED_ARGS`); [`dedup`]
 //!    (`THRUST_DEDUP_PRED_ARGS`); the entry atoms of the candidate atoms
@@ -30,6 +31,7 @@
 //! The solver and the external preprocessor (`THRUST_SOLVER`, `THRUST_PREPROCESSOR`) are run on
 //! the query text by [`Config`], and the verdicts are kept by [`cache`].
 
+use super::format_context::UnknownNames;
 use super::*;
 
 mod candidate_atoms;
@@ -39,10 +41,11 @@ mod dedup;
 mod flatten;
 mod prune;
 mod refutation;
+mod refuted_goal;
 mod standalone;
 mod unbox;
 
-pub use candidate_atoms::{simplify_projections, ContractConjunct, LoopHead};
+pub use candidate_atoms::{ContractConjunct, LoopHead};
 pub use cones::NotHorn;
 pub use prune::{derivable_clause_ids, pred_vars_of};
 pub use unbox::{unbox, unbox_formula, unbox_sort};
@@ -216,6 +219,22 @@ pub fn split(system: &System, options: &Options, apart: impl Fn(ClauseId) -> boo
     }
 }
 
+/// A query as its solver is given it, with the names it gives the system's unknowns, by which
+/// the solver's answer is read back.
+struct Query {
+    text: String,
+    unknowns: UnknownNames,
+}
+
+impl Query {
+    fn of(printed: smtlib2::System<'_>) -> Self {
+        Query {
+            unknowns: printed.unknown_names().clone(),
+            text: printed.to_string(),
+        }
+    }
+}
+
 /// The query of `system` for a solver with `capabilities`: the system printed with the clauses
 /// the pruning keeps ([`prune::emitted_clauses`]). Every query is printed through this.
 pub(crate) fn pruned_query<'a>(
@@ -233,33 +252,28 @@ impl System {
         pruned_query(self, config.capabilities(), options).with_comments(config.comments)
     }
 
-    /// Solves the CHC using an external SMT solver.
+    /// Solves the CHC using an external SMT solver, also asking it for the evidence `requests`
+    /// names (see [`Config::answers`]).
     ///
     /// This method first performs some optimization of the CHC,
     /// then formats it to SMT-LIB2, and finally calls the configured CHC solver.
     /// The solver and its arguments can be configured using environment
     /// variables
     /// (see <https://github.com/coord-e/thrust?tab=readme-ov-file#configuration>).
-    pub fn solve(&self) -> Result<(), CheckSatError> {
-        self.solve_with(Requests::default(), &Options::from_env())
-            .result
-    }
-
-    /// Solves the system, also asking the solver for the evidence `requests` names (see
-    /// [`Config::answers`]).
     pub fn solve_with(&self, requests: Requests, options: &Options) -> Answer {
         let config = Config::from_env();
         let system = self.clone().prepared(options);
+        let query = Query::of(system.query(&config, options));
         if let Some(file) = &options.pretty_output {
             let mut f = std::fs::File::create(file).unwrap();
             for (idx, c) in system.clauses.iter_enumerated() {
                 use crate::pretty::PrettyDisplayExt as _;
                 use std::io::Write as _;
-                writeln!(f, "{:?}: {}", idx, c.display()).unwrap();
+                let clause = query.unknowns.in_debug_text(&c.display().to_string());
+                writeln!(f, "{:?}: {}", idx, clause).unwrap();
             }
         }
-        let query = system.query(&config, options).to_string();
-        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query) {
+        if let Err(err) = config.save_query("thrust_output.smt2", &[], &query.text) {
             return Answer::of(Err(err.into()));
         }
         self.answer(&config, query, requests, options)
@@ -281,27 +295,34 @@ impl System {
     /// The query `config`'s solver is given for a part ([`System::part`]) and for a refutation,
     /// which declares only what its clauses use and numbers its names within it
     /// ([`standalone::standalone_query`]).
-    fn part_query(self, config: &Config, options: &Options) -> String {
-        standalone::standalone_query(&self.prepared(options).query(config, options).to_string())
+    fn part_query(self, config: &Config, options: &Options) -> Query {
+        let printed = Query::of(self.prepared(options).query(config, options));
+        Query {
+            text: standalone::standalone_query(&printed.text),
+            ..printed
+        }
     }
 
     /// The answer to `query`, the system's, with the evidence `requests` names.
     fn answer(
         &self,
         config: &Config,
-        query: String,
+        query: Query,
         requests: Requests,
         options: &Options,
     ) -> Answer {
         // A verdict alone may be that of an earlier run (`THRUST_CACHE_DIR`); the cache keeps no
         // model or refutation.
         let mut answer = if config.answers(requests) {
-            config.check_sat_with(&query, requests)
+            config.check_sat_with(&query.text, requests)
         } else {
-            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query).result)
+            Answer::of(cache::solve(config, cache::Cache::from_env().as_ref(), &query.text).result)
         };
+        answer.model = answer
+            .model
+            .map(|model| query.unknowns.in_system_names(&model));
         if requests.model {
-            answer.query = Some(query);
+            answer.query = Some(query.text);
         }
         // The refutation is asked of a second run on the system with its goals marked, so that
         // the verdict is the one the query alone gets.
@@ -310,7 +331,7 @@ impl System {
             self.refute(config, &mut answer, options);
         }
         if refuted && config.asks_z3_to_refute(requests) {
-            self.refute_by_z3(&mut answer, options);
+            self.explain_refutation(config, &mut answer, options);
         }
         answer
     }
@@ -323,15 +344,36 @@ impl System {
         let mut marked = self.clone();
         answer.clause_tags = marked.tag_clauses();
         answer.goal_markers = marked.mark_goals();
-        match config.refute(marked.part_query(config, options)) {
-            Ok(proof) => answer.proof = Some(proof),
+        let query = marked.part_query(config, options);
+        match config.refute(&query.text) {
+            Ok(proof) => answer.proof = Some(query.unknowns.in_system_names(&proof)),
             Err(refused) => answer.z3_refused = Some(refused),
         }
     }
 
-    /// Asks `z3` for the refutation of the system, which another solver refuted (PCSat, which
-    /// gives none), when `z3` reads its query.
-    pub fn refute_by_z3(&self, answer: &mut Answer, options: &Options) {
+    /// Finds what the report shows of the system, which `config`'s solver refuted without a
+    /// refutation (PCSat gives none): `z3`'s refutation, or else the goal the solver refutes on
+    /// its own ([`refuted_goal`]), with `z3`'s refutation of its cone when `z3` reads only that.
+    pub fn explain_refutation(&self, config: &Config, answer: &mut Answer, options: &Options) {
+        self.refute_by_z3(answer, options);
+        if answer.proof.is_some() {
+            return;
+        }
+        let Some((search, cone)) = self.refuted_goal(config, options) else {
+            return;
+        };
+        let named = search.goal().is_some();
+        answer.goal_search = Some(search);
+        let part = self.part(&cone, options);
+        if named && !self.z3_reads_same_query() && part.z3_reads_same_query() {
+            part.refute_by_z3(answer, options);
+            answer.refuted_cone = Some(cone);
+        }
+    }
+
+    /// Asks `z3` for the refutation of the system, which another solver refuted, when `z3` reads
+    /// its query.
+    fn refute_by_z3(&self, answer: &mut Answer, options: &Options) {
         if !self.z3_reads_same_query() {
             return;
         }
@@ -355,7 +397,10 @@ impl System {
         let config = Config::from_env();
         let cache = cache::Cache::from_env();
         let solve = |i: usize| {
-            let query = self.part(&parts[i], options).part_query(&config, options);
+            let query = self
+                .part(&parts[i], options)
+                .part_query(&config, options)
+                .text;
             let file = format!("thrust_output_part{}.smt2", i + 1);
             let notes: Vec<String> = goals[i]
                 .iter()

@@ -8,7 +8,7 @@
 //! parameter `x`. The renaming works on tokens, before the formula's body is wrapped in the macro
 //! that translates it, so that it reaches every `old!(x)` at any depth.
 
-use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 
 /// The prefix of the lifted formula function's parameter that names a parameter's entry value.
 pub const PARAM_PREFIX: &str = "__thrust_old_";
@@ -78,29 +78,19 @@ fn references(tokens: &TokenStream) -> syn::Result<Vec<Ident>> {
 
 /// `tokens` with every `old!(x)` renamed to `__thrust_old_x`.
 fn rename(tokens: TokenStream) -> syn::Result<TokenStream> {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut renamed = Vec::with_capacity(tokens.len());
-    let mut i = 0;
-    while i < tokens.len() {
-        if let Some(param) = reference_at(&tokens[i..])? {
-            renamed.push(TokenTree::Ident(Ident::new(
-                &format!("{PARAM_PREFIX}{param}"),
-                param.span(),
-            )));
-            i += 3;
-            continue;
+    let mut error = None;
+    let renamed = crate::map_tokens(tokens, &mut |tokens, i| match reference_at(&tokens[i..]) {
+        Ok(param) => {
+            let param = param?;
+            let renamed = Ident::new(&format!("{PARAM_PREFIX}{param}"), param.span());
+            Some((TokenTree::Ident(renamed).into(), 3))
         }
-        renamed.push(match &tokens[i] {
-            TokenTree::Group(group) => {
-                let mut inner = Group::new(group.delimiter(), rename(group.stream())?);
-                inner.set_span(group.span());
-                TokenTree::Group(inner)
-            }
-            token => token.clone(),
-        });
-        i += 1;
-    }
-    Ok(renamed.into_iter().collect())
+        Err(e) => {
+            error.get_or_insert(e);
+            None
+        }
+    });
+    error.map_or(Ok(renamed), Err)
 }
 
 /// The parameter named by the `old!(x)` `tokens` start with.

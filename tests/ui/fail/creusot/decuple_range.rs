@@ -1,6 +1,6 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables -A unused_parens -A dead_code
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300 THRUST_CHECK_UNCALLED_FNS=1
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::implies;
 use thrust_models::model::UInt;
@@ -125,7 +125,10 @@ where
     fn next_precondition(iter: I, func: F, produced: Seq<A>) -> bool {
         forall(|e: A|
             forall(|i: <I as Model>::Ty|
-                !I::produces(iter, Seq::singleton(e), i) || thrust_macros::pre!(func(e, produced))))
+                implies(
+                    I::produces(iter, Seq::singleton(e), i),
+                    thrust_macros::pre!(func(e, produced))
+                )))
     }
 
     // Creusot's `preservation_inv` (and, at `produced == []`, `preservation`), over every closure
@@ -140,10 +143,12 @@ where
                         forall(|f1: Closure<F>|
                             forall(|f2: Closure<F>|
                                 forall(|b: <B as Model>::Ty|
-                                    !(thrust_macros::hist_inv!(func, f1)
+                                    implies(
+                                        thrust_macros::hist_inv!(func, f1)
                                         && I::produces(iter, s.push(e1).push(e2), i)
-                                        && thrust_macros::post!(Mut::new(f1, f2)(e1, produced.concat(s)), b))
-                                    || thrust_macros::pre!(f2(e2, produced.concat(s).push(e1))))))))))
+                                        && thrust_macros::post!(Mut::new(f1, f2)(e1, produced.concat(s)), b),
+                                        thrust_macros::pre!(f2(e2, produced.concat(s).push(e1)))
+                                    ))))))))
     }
 
     // Creusot's `reinitialize`: after completion (`produced` reset to []), the next item's

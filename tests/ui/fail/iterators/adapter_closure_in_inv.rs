@@ -4,6 +4,7 @@
 // The twin of `pass/iterators/adapter_closure_in_inv.rs`: the closure panics on items the
 // adapter yields, so `inv` does not hold at the call.
 use thrust_macros::predicate;
+use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Closure, Seq}};
 use thrust_models::model::Int;
 
@@ -36,7 +37,7 @@ impl<P: Fn(&i64) -> bool> IteratorSpec for Keep<P> {
     #[predicate]
     fn inv(self) -> bool {
         self.0 <= self.1
-        && forall(|x: Int| !(self.0 <= x && x < self.1) || thrust_macros::pre!(self.2(&x)))
+        && forall(|x: Int| implies(self.0 <= x && x < self.1, thrust_macros::pre!(self.2(&x))))
     }
 
     #[predicate]

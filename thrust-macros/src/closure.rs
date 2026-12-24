@@ -57,9 +57,9 @@ use syn::{
     FnArg,
 };
 
-use crate::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
 use crate::formula_fn_lifting::{self, EnclosingContext, LiftedFormulaFn};
 use crate::FormulaFnTypeLowering;
+use thrust_spec_syntax::closure_clauses::{clause_of_attribute, leaves_types_to_inference};
 
 mod kw {
     syn::custom_keyword!(captures);
@@ -122,15 +122,8 @@ impl Parse for ClosureSpec {
     }
 }
 
-pub fn expand(input: TokenStream) -> TokenStream {
-    let spec = match syn::parse::<ClosureSpec>(input) {
-        Ok(spec) => spec,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_closure(spec, None) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand(input: TokenStream2) -> syn::Result<syn::ExprClosure> {
+    expand_closure(syn::parse2(input)?, None)
 }
 
 /// A `closure!` with the enclosing context `#[thrust_macros::context]` threads in.
@@ -149,15 +142,9 @@ impl Parse for ClosureSpecWithContext {
 
 /// Expands `_closure_with_context!(#outer_attr #sig; SPEC)`, the form
 /// `#[thrust_macros::context]` rewrites each `closure!` into.
-pub fn expand_with_context(input: TokenStream) -> TokenStream {
-    let ClosureSpecWithContext { context, spec } = match syn::parse(input) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.to_compile_error().into(),
-    };
-    match expand_closure(spec, Some(&context)) {
-        Ok(expr) => expr.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+pub fn expand_with_context(input: TokenStream2) -> syn::Result<syn::ExprClosure> {
+    let ClosureSpecWithContext { context, spec } = syn::parse2(input)?;
+    expand_closure(spec, Some(&context))
 }
 
 fn expand_closure(
@@ -571,7 +558,23 @@ pub fn expand_attributed(
     closure: syn::ExprClosure,
     context: Option<&EnclosingContext>,
 ) -> syn::Result<syn::ExprClosure> {
-    expand_closure(ClosureSpec::from_attributes(closure)?, context)
+    // The clause attributes are read here and gone from the expansion, so rustc never resolves
+    // the paths they were written with, and an import used only by them (`use
+    // thrust_macros::ensures;` for the `#[ensures]` that follows a `#[requires]`) would warn as
+    // unused. A `use` of each path keeps it used, as it is for the same attributes on a function.
+    let written: Vec<syn::Path> = closure
+        .attrs
+        .iter()
+        .filter(|attr| clause_of_attribute(attr).is_some())
+        .map(|attr| attr.path().clone())
+        .collect();
+    let mut expansion = expand_closure(ClosureSpec::from_attributes(closure)?, context)?;
+    let uses = written
+        .iter()
+        .map(|path| quote!(#[allow(unused_imports)] use #path as _;))
+        .collect();
+    splice_prelude(&mut expansion, uses);
+    Ok(expansion)
 }
 
 /// What a clause attribute is written on.
@@ -619,7 +622,7 @@ pub fn parse_subject(item: TokenStream) -> syn::Result<Subject> {
 fn starts_block_contract(input: ParseStream) -> bool {
     let fork = input.fork();
     fork.call(syn::Path::parse_mod_style)
-        .is_ok_and(|path| crate::block_contract::is_block_contract(&path))
+        .is_ok_and(|path| crate::block_contract::is_thrust_block_contract(&path))
         && fork.peek(syn::Token![!])
 }
 
@@ -627,18 +630,14 @@ fn starts_block_contract(input: ParseStream) -> bool {
 /// attributes, as `closure!` expands the same clauses.
 pub fn expand_attribute(
     name: &str,
-    attr: TokenStream,
+    attr: TokenStream2,
     mut closure: syn::ExprClosure,
-) -> TokenStream {
+) -> syn::Result<syn::ExprClosure> {
     let name = quote::format_ident!("{}", name);
-    let attr = TokenStream2::from(attr);
     closure
         .attrs
         .insert(0, syn::parse_quote!(#[::thrust_macros::#name(#attr)]));
-    match expand_attributed(closure, None) {
-        Ok(expansion) => expansion.into_token_stream().into(),
-        Err(e) => e.to_compile_error().into(),
-    }
+    expand_attributed(closure, None)
 }
 
 /// A compile error at the attribute, with the parse error of what it is written on if any.
@@ -701,6 +700,30 @@ mod tests {
     fn expanded(src: &str) -> syn::Result<String> {
         let spec: ClosureSpec = syn::parse_str(src).unwrap();
         Ok(expand_closure(spec, None)?.into_token_stream().to_string())
+    }
+
+    #[test]
+    fn attributed_closure_names_the_paths_of_its_attributes() {
+        let closure =
+            closure("#[requires(true)] #[thrust_macros::ensures(true)] |x: i32| -> i32 { x }");
+        let out = expand_attributed(closure, None)
+            .unwrap()
+            .into_token_stream()
+            .to_string();
+        assert!(out.contains("use requires as _"), "{out}");
+        assert!(out.contains("use thrust_macros :: ensures as _"), "{out}");
+    }
+
+    #[test]
+    fn renamed_import_is_not_a_clause_attribute() {
+        let renamed = closure("#[requires(true)] #[ens(true)] |x: i32| -> i32 { x }");
+        let out = expand_attributed(renamed, None)
+            .unwrap()
+            .into_token_stream()
+            .to_string();
+        assert!(out.contains("use requires as _"), "{out}");
+        assert!(!out.contains("ens as _"), "{out}");
+        assert!(!has_clause_attribute(&closure("#[ens(true)] |x: i32| x")));
     }
 
     #[test]

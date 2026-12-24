@@ -19,10 +19,9 @@ fn call_twice<G: FnMut(i64) -> i64>(g: &mut G, x: i64) -> i64 {
 #[ensures(exists(|c: Closure<F>, d: Closure<F>, y: i64|
     thrust_macros::hist_inv!(f, c) && thrust_macros::post!(Mut::new(c, d)(y), result)))]
 fn call_twice_through<F: FnMut(i64) -> i64>(mut f: F, x: i64) -> i64 {
-    let mut g = thrust_macros::closure!(
-        captures(f: &mut F),
-        move |y: i64| -> i64 { f(y) },
-    );
+    let mut g =
+        #[thrust_macros::captures(f: &mut F)]
+        move |y: i64| -> i64 { f(y) };
     call_twice(&mut g, x)
 }
 

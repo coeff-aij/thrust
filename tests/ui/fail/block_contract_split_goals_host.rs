@@ -12,16 +12,13 @@ use thrust_macros::{context, requires};
 #[thrust::split_goals]
 #[requires(x == 0 && y == 0)]
 fn host(mut x: i64, mut y: i64) -> i64 {
-    thrust_macros::block_contract!(
-        |mut x: i64, mut y: i64| -> ()
-            requires(x == 0 && y == 0),
-            ensures(x == 2),
-            ensures(y == 2),
-        {
-            x += 1;
-            y += 1;
-        }
-    );
+    #[requires(x == 0 && y == 0)]
+    #[thrust_macros::ensures(x == 2)]
+    #[thrust_macros::ensures(y == 2)]
+    thrust_macros::block_contract!(|mut x: i64, mut y: i64| -> () {
+        x += 1;
+        y += 1;
+    });
     x + y
 }
 

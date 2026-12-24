@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_CHECK_UNCALLED_FNS=1
 // A function that no other code of the crate names is checked for every argument of which the
 // type invariants of its parameters hold, as one marked `#[thrust::callable]` is: `check` and
 // `half` may rely on `Even`'s invariant.
