@@ -3255,13 +3255,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 ))
             };
             let param_ty = &fn_ty.params[idx].ty;
-            let facts =
-                rty::premise_formula(param_ty, args[idx].clone(), payload, &self.ctx.enum_defs)
-                    .unwrap_or_else(|enum_ty| {
-                        self.tcx
-                            .dcx()
-                            .span_fatal(span, rty::premise_error(param_ty, &enum_ty))
-                    });
+            let facts = rty::premise_formula(
+                param_ty,
+                None,
+                args[idx].clone(),
+                payload,
+                &self.ctx.enum_defs,
+            )
+            .unwrap_or_else(|enum_ty| {
+                self.tcx
+                    .dcx()
+                    .span_fatal(span, rty::premise_error(param_ty, &enum_ty))
+            });
             if let Some((payloads, facts)) = facts {
                 vars.extend(payloads);
                 pre = facts.and(pre);

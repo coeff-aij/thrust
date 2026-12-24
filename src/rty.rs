@@ -1578,11 +1578,16 @@ where
 /// it reads, also of an enum's payload, and what it uses of other laws holds only of values that have
 /// them, so the premise states every one, as Verus states `has_type` of a bound variable and
 /// Creusot the invariant of a lemma's parameter. A binding of a run is assumed to have fewer
-/// ([`RefinedType::formula_with`]), which weakens only what is known of it. The existentials are
-/// variables `fresh` makes, as in [`int_range_type_formula`]. An error names an enum whose
+/// ([`RefinedType::formula_with`]), which weakens only what is known of it.
+///
+/// `generic` is given for a formula that a proof shows at type parameters: `ty` as that proof reads
+/// it. The premise then states only the facts of the values that stand for one of a type parameter,
+/// of which the proof assumes nothing; the rest of the type reads alike in both. The existentials
+/// are variables `fresh` makes, as in [`int_range_type_formula`]. An error names an enum whose
 /// facts no finite formula states.
 pub fn premise_formula<FV, W>(
     ty: &Type<FV>,
+    generic: Option<Type<Closed>>,
     value: chc::Term<W>,
     fresh: impl FnMut() -> chc::UserQuantifiedVarId,
     defs: &dyn EnumDefProvider,
@@ -1593,6 +1598,8 @@ where
 {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
     cx.payload_facts = true;
+    cx.array_facts = true;
+    cx.generic = generic;
     let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
     match cx.unsupported {
         Some(ty) => Err(ty),
@@ -1697,6 +1704,22 @@ where
     chc::Formula::forall(vec![(var, chc::Sort::int())], in_bounds.implies(elem)).into()
 }
 
+/// `forall i. facts(v[i])` of a model `Array` `v`, the value, over `index`, as [`seq_elem_facts`].
+fn array_elem_facts(
+    facts: Refinement<Closed>,
+    index: chc::Sort,
+    depth: usize,
+) -> Refinement<Closed> {
+    if facts.is_top() {
+        return Refinement::top();
+    }
+    let var = seq_elem_var(depth);
+    let i = chc::Term::UserQuantifiedVar(index.clone(), var);
+    let elem = chc::Term::var(RefinedTypeVar::Value).select(i);
+    let facts = facts.subst_value_var(|| elem.clone()).body.into_formula();
+    chc::Formula::forall(vec![(var, index)], facts).into()
+}
+
 /// Whether facts of a type are stated of a value as an assumption (in a clause body) or as an
 /// obligation (in a clause head).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1732,6 +1755,13 @@ struct FactsCx<'a> {
     /// them: all of them when [`check_overflow_mode`] is on, and in a premise in every mode
     /// ([`premise_formula`]).
     payload_facts: bool,
+    /// Whether the facts of the elements of a model `Array` are stated: in a premise only, since
+    /// nothing checks those of an array a term makes.
+    array_facts: bool,
+    /// The type at the position before its type parameters were instantiated, when only the facts
+    /// of what stands for a type parameter are stated ([`premise_formula`]); none inside such a
+    /// part.
+    generic: Option<Type<Closed>>,
     /// Which facts are stated, of the elements of sequences and of the rest.
     seq_elems: SeqElems,
     /// An enum type whose facts no finite formula states, met on the way.
@@ -1747,6 +1777,8 @@ impl<'a> FactsCx<'a> {
             seq_depth: 0,
             chars_only: false,
             payload_facts: check_overflow_mode() != IntRange::Off,
+            array_facts: false,
+            generic: None,
             seq_elems: SeqElems::With,
             unsupported: None,
         }
@@ -1763,6 +1795,24 @@ impl<'a> FactsCx<'a> {
     /// stated everywhere.
     fn states_int_facts(&self) -> bool {
         !self.chars_only && (self.payload_facts || self.enclosing.is_empty())
+    }
+
+    /// `states` with `generic` as [`Self::generic`].
+    fn with_generic<R>(
+        &mut self,
+        generic: Option<Type<Closed>>,
+        states: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = std::mem::replace(&mut self.generic, generic);
+        let stated = states(self);
+        self.generic = outer;
+        stated
+    }
+
+    /// The child `index` of [`Self::generic`].
+    fn generic_child(&self, index: usize) -> Option<Type<Closed>> {
+        let generic = self.generic.as_ref()?;
+        Some(generic.children()[index].ty.clone())
     }
 
     /// Whether the payloads of the enum type `ty` have facts that the traversal states.
@@ -2125,10 +2175,15 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     }
     cx.enclosing.push(ty.clone());
     let mut facts = Refinement::top();
-    for variant in ty.variants(defs) {
+    let generic = match &cx.generic {
+        Some(Type::Enum(generic)) => Some(generic.variants(defs)),
+        _ => None,
+    };
+    for (index, variant) in ty.variants(defs).into_iter().enumerate() {
+        let generic = generic.as_ref().map(|variants| &variants[index]);
         let variant_facts = match cx.use_ {
-            FactsUse::Assumed => assumed_variant_facts(ty, variant, cx),
-            FactsUse::Checked => checked_variant_facts(ty, variant, cx),
+            FactsUse::Assumed => assumed_variant_facts(ty, variant, generic, cx),
+            FactsUse::Checked => checked_variant_facts(ty, variant, generic, cx),
         };
         facts.push_conj(variant_facts);
     }
@@ -2137,22 +2192,26 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
 }
 
 /// `exists f. discr(v) = d => v = C(f) && facts(f)` of `variant` of `ty`; top when its fields have
-/// no facts.
+/// no facts. `generic` is the variant of [`FactsCx::generic`].
 fn assumed_variant_facts(
     ty: &EnumType<Closed>,
     variant: EnumVariant,
+    generic: Option<&EnumVariant>,
     cx: &mut FactsCx,
 ) -> Refinement<Closed> {
     let value = || chc::Term::var(RefinedTypeVar::Value);
     let mut facts = Refinement::top();
     let mut fields = Vec::new();
-    for field_ty in &variant.field_tys {
+    for (index, field_ty) in variant.field_tys.iter().enumerate() {
         // `exists f. facts(f)`, `f` the first existential.
         let mut field = Refinement::new(
             IndexVec::from_raw(vec![field_ty.to_sort()]),
             chc::Body::top(),
         );
-        field.push_conj(RefinedType::unrefined(field_ty.clone()).facts(cx));
+        let generic = generic.map(|variant| variant.field_tys[index].clone());
+        field.push_conj(cx.with_generic(generic, |cx| {
+            RefinedType::unrefined(field_ty.clone()).facts(cx)
+        }));
         let field = field.subst_value_var(|| {
             chc::Term::var(RefinedTypeVar::Existential(ExistentialVarIdx::from_u32(0)))
         });
@@ -2172,9 +2231,11 @@ fn assumed_variant_facts(
 }
 
 /// `forall f. v = C(f) => checks(f)` of `variant` of `ty`; top when its fields have no facts.
+/// `generic` is the variant of [`FactsCx::generic`].
 fn checked_variant_facts(
     ty: &EnumType<Closed>,
     variant: EnumVariant,
+    generic: Option<&EnumVariant>,
     cx: &mut FactsCx,
 ) -> Refinement<Closed> {
     let depth = cx.enclosing.len() - 1;
@@ -2188,8 +2249,11 @@ fn checked_variant_facts(
         chc::Term::UserQuantifiedVar(sort.clone(), *var)
     };
     let mut checks = Refinement::top();
-    for (field_ty, var) in variant.field_tys.iter().zip(&vars) {
-        let field_checks = RefinedType::unrefined(field_ty.clone()).facts(cx);
+    for (index, (field_ty, var)) in variant.field_tys.iter().zip(&vars).enumerate() {
+        let generic = generic.map(|variant| variant.field_tys[index].clone());
+        let field_checks = cx.with_generic(generic, |cx| {
+            RefinedType::unrefined(field_ty.clone()).facts(cx)
+        });
         checks.push_conj(field_checks.subst_value_var(|| field(var)));
     }
     if checks.is_top() {
@@ -2813,6 +2877,18 @@ impl Type<Closed> {
     pub fn vacuous<FV>(self) -> Type<FV> {
         self.map_var(|v| match v {})
     }
+
+    /// Whether this type and `other` are composite types made alike, so that they can differ only
+    /// in their parts.
+    fn is_made_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Type::Tuple(ty), Type::Tuple(other)) => ty.elems.len() == other.elems.len(),
+            (Type::Pointer(ty), Type::Pointer(other)) => ty.kind == other.kind,
+            (Type::Enum(ty), Type::Enum(other)) => ty.symbol == other.symbol,
+            (Type::Seq { .. }, Type::Seq { .. }) | (Type::Array(_), Type::Array(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// A marker type for closed types.
@@ -3336,6 +3412,23 @@ impl<FV> RefinedType<FV> {
     where
         FV: chc::Var,
     {
+        let Some(generic) = cx.generic.clone() else {
+            return self.facts_of_parts(cx);
+        };
+        let ty = self.ty.clone().strip_refinement();
+        if generic == ty {
+            return self.refinement.clone();
+        }
+        // A type that differs here is what stands for a type parameter, or a projection of one.
+        let generic = Some(generic).filter(|generic| generic.is_made_as(&ty));
+        cx.with_generic(generic, |cx| self.facts_of_parts(cx))
+    }
+
+    /// [`Self::facts`] of a type that differs from [`FactsCx::generic`], if that is set, in a part.
+    fn facts_of_parts(&self, cx: &mut FactsCx) -> Refinement<FV>
+    where
+        FV: chc::Var,
+    {
         let mut formula = self.refinement.clone();
         match &self.ty {
             Type::UInt(_) | Type::Int(_) if !cx.states_int_facts() || cx.skips_outside_elems() => {}
@@ -3353,8 +3446,9 @@ impl<FV> RefinedType<FV> {
                 );
             }
             Type::Seq { elem, fixed_len } => {
-                if let Some(len) = fixed_len.filter(|_| !cx.chars_only && !cx.skips_outside_elems())
-                {
+                let states_len =
+                    !cx.chars_only && !cx.skips_outside_elems() && cx.generic.is_none();
+                if let Some(len) = fixed_len.filter(|_| states_len) {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
                 }
@@ -3364,34 +3458,35 @@ impl<FV> RefinedType<FV> {
                 // Those of an element are those of a value of its type. Its enums' payloads are
                 // stated in their checked form, `forall f. v = C(f) => facts(f)`, which needs no
                 // existential under the element's quantifier.
-                let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
-                cx.seq_depth += 1;
-                let elem_facts =
-                    RefinedType::unrefined(elem.ty.clone().strip_refinement()).facts(cx);
-                cx.seq_depth -= 1;
-                cx.use_ = use_;
-                formula.push_conj(seq_elem_facts(
-                    elem_facts.map_free_var(|v| match v {}),
-                    cx.seq_depth,
-                ));
+                formula.push_conj(elem.facts_under_quantifier(0, cx, seq_elem_facts));
+            }
+            Type::Array(ty) if cx.array_facts => {
+                let index = ty.index.ty.to_sort();
+                let elems = |facts, depth| array_elem_facts(facts, index, depth);
+                formula.push_conj(ty.elem.facts_under_quantifier(1, cx, elems));
             }
             Type::Tuple(ty) => {
                 for (index, elem) in ty.elems.iter().enumerate() {
-                    formula.push_conj(elem.facts(cx).subst_value_var(|| {
+                    let generic = cx.generic_child(index);
+                    let elem_facts = cx.with_generic(generic, |cx| elem.facts(cx));
+                    formula.push_conj(elem_facts.subst_value_var(|| {
                         chc::Term::var(RefinedTypeVar::Value).tuple_proj(index)
                     }));
                 }
             }
             Type::Pointer(ty) => {
+                let mut elem_facts = || {
+                    let generic = cx.generic_child(0);
+                    cx.with_generic(generic, |cx| ty.elem.facts(cx))
+                };
                 formula.push_conj(
-                    ty.elem.facts(cx).subst_value_var(|| {
+                    elem_facts().subst_value_var(|| {
                         ty.kind.deref_term(chc::Term::var(RefinedTypeVar::Value))
                     }),
                 );
                 if ty.is_mut() {
                     formula.push_conj(
-                        ty.elem
-                            .facts(cx)
+                        elem_facts()
                             .subst_value_var(|| chc::Term::var(RefinedTypeVar::Value).mut_final()),
                     );
                 }
@@ -3403,6 +3498,27 @@ impl<FV> RefinedType<FV> {
             _ => {}
         }
         formula
+    }
+
+    /// What `quantified` makes of the facts of a value of this type, the child `child` of the one
+    /// `cx` is at, and of the nesting depth of its quantifier over the elements.
+    fn facts_under_quantifier(
+        &self,
+        child: usize,
+        cx: &mut FactsCx,
+        quantified: impl FnOnce(Refinement<Closed>, usize) -> Refinement<Closed>,
+    ) -> Refinement<FV>
+    where
+        FV: chc::Var,
+    {
+        let elem = RefinedType::unrefined(self.ty.clone().strip_refinement());
+        let generic = cx.generic_child(child);
+        let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
+        cx.seq_depth += 1;
+        let facts = cx.with_generic(generic, |cx| elem.facts(cx));
+        cx.seq_depth -= 1;
+        cx.use_ = use_;
+        quantified(facts, cx.seq_depth).map_free_var(|v| match v {})
     }
 
     /// Moves the refinements of tuple elements, and of the content of an owned or shared

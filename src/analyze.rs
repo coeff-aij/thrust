@@ -1419,6 +1419,36 @@ impl<'tcx> Analyzer<'tcx> {
             && self.trait_method_contract_written(def_id)
     }
 
+    /// Whether nothing in this crate proves the contract that `carrier` states, at `args`: that of
+    /// a trusted function, or the extern spec of a function of another crate. The spec of a trait
+    /// method is proved by each impl of this crate, so it is unproved only where the method is
+    /// that of another crate's impl.
+    fn is_unproved_contract(
+        &self,
+        carrier: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> bool {
+        let Some(local) = carrier
+            .as_local()
+            .filter(|local| local_def::is_annotated_as_extern_spec_fn_impl(&self.tcx, local))
+        else {
+            return is_trusted(self.tcx, carrier);
+        };
+        let (target, target_args) = local_def::extern_spec_fn_target_def_id_impl(
+            &self.tcx,
+            &local,
+            self.tcx.optimized_mir(carrier),
+        );
+        if target.is_local() {
+            return is_trusted(self.tcx, target);
+        }
+        let target_args = mir_ty::EarlyBinder::bind(target_args).instantiate(self.tcx, args);
+        let typing_env = predicate_typing_env(self.tcx, owner_fn_id, self.def_ids().model_ty());
+        let resolved = mir_ty::Instance::try_resolve(self.tcx, typing_env, target, target_args);
+        matches!(resolved, Ok(Some(instance)) if !instance.def_id().is_local())
+    }
+
     /// The functions whose contract a `pre!`/`post!` naming the trait method `def_id` at `args`
     /// reads when the path resolves to `instance`, in the order a call takes them: the impl's own
     /// contract (an extern spec of a std impl, a local impl method's contract), then the

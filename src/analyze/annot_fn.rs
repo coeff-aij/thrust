@@ -413,6 +413,9 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     /// function this formula is the `requires` or `ensures` of: the formula's parameters are
     /// followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
+    /// Whether the formula is of a contract that nothing proves
+    /// ([`analyze::Analyzer::is_unproved_contract`]).
+    unproved: bool,
     /// The functions, at their generic arguments, whose formulas expand the inline predicate this
     /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
     inlined_into: Vec<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)>,
@@ -457,6 +460,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             env: HashMap::default(),
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
+            unproved: false,
             inlined_into: Vec::new(),
             inline_expansions: Rc::default(),
         };
@@ -491,6 +495,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .iter()
             .map(|ghost| ghost.param_index)
             .collect();
+        self.unproved = self.analyzer.is_unproved_contract(
+            contract_of,
+            self.generic_args,
+            self.type_builder.owner_fn_id(),
+        );
         self
     }
 
@@ -1044,6 +1053,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         self.tcx
             .try_normalize_erasing_regions(typing_env, instantiated)
             .unwrap_or(instantiated)
+    }
+
+    /// The type `ty` at the formula's own type parameters, as a proof for any of them reads it.
+    fn uninstantiated_ty(&self, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
+        let root = self.tcx.typeck_root_def_id(self.local_def_id.to_def_id());
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, root);
+        let ty = self
+            .tcx
+            .try_normalize_erasing_regions(typing_env, ty)
+            .unwrap_or(ty);
+        self.analyzer
+            .type_builder(self.def_ids.clone(), root)
+            .build(ty)
+            .strip_refinement()
     }
 
     /// The signature of the formula: a formula function's, or that of the clause closure of a
@@ -2626,31 +2649,42 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 self.analyzer
                     .generate_user_quantified_var(format!("a payload of {ident}"))
             };
+            let mut binder_facts = vec![rty::binder_facts_formula(
+                &closed_ty,
+                term.clone(),
+                fresh,
+                &self.analyzer.enum_defs,
+            )
+            .unwrap_or_else(|enum_ty| {
+                self.tcx.dcx().span_fatal(
+                    param.pat.span,
+                    format!(
+                        "thrust: the `char`s of a variable of type `{param_ty}` cannot all be \
+                         given their code points: `{}` recurs in its own payload or is nested \
+                         too deep",
+                        enum_ty.display()
+                    ),
+                )
+            })];
             // A formula over a type parameter is proved for a type of any values and holds at an
-            // instance of the values of the type there, whose facts are then all stated.
-            let of_type_param = self.typeck.pat_ty(param.pat).has_non_region_param();
-            let binder_facts = if of_type_param {
-                rty::premise_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
-                    .unwrap_or_else(|enum_ty| {
-                        self.tcx
-                            .dcx()
-                            .span_fatal(param.pat.span, rty::premise_error(&closed_ty, &enum_ty))
-                    })
-            } else {
-                rty::binder_facts_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
-                    .unwrap_or_else(|enum_ty| {
-                        self.tcx.dcx().span_fatal(
-                            param.pat.span,
-                            format!(
-                                "thrust: the `char`s of a variable of type `{param_ty}` cannot \
-                                 all be given their code points: `{}` recurs in its own \
-                                 payload or is nested too deep",
-                                enum_ty.display()
-                            ),
-                        )
-                    })
-            };
-            if let Some((payloads, fact)) = binder_facts {
+            // instance of the values of the type there, whose facts are then all stated. A
+            // contract that nothing proves holds as it is written.
+            let generic_ty = self.typeck.pat_ty(param.pat);
+            if generic_ty.has_non_region_param() && !self.unproved {
+                let generic_ty = Some(self.uninstantiated_ty(generic_ty));
+                let defs = &self.analyzer.enum_defs;
+                binder_facts.push(
+                    rty::premise_formula(&closed_ty, generic_ty, term, fresh, defs).unwrap_or_else(
+                        |enum_ty| {
+                            self.tcx.dcx().span_fatal(
+                                param.pat.span,
+                                rty::premise_error(&closed_ty, &enum_ty),
+                            )
+                        },
+                    ),
+                );
+            }
+            for (payloads, fact) in binder_facts.into_iter().flatten() {
                 fact_vars.extend(payloads);
                 facts = Some(match facts {
                     Some(facts) => facts.and(fact),
