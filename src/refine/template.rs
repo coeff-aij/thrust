@@ -1666,8 +1666,15 @@ impl<'tcx> TypeBuilder<'tcx> {
             .chain(std::iter::once(&ret))
             .map(|rty| rty.ty.to_sort())
             .collect();
-        let post_pred =
-            refine::method_post_forall_pred(self.tcx, def_id, type_args, type_params, sorts);
+        let post_pred = refine::trait_forall_pred(
+            self.tcx,
+            def_id,
+            "q_method_post",
+            self.owner_fn_id,
+            type_args,
+            type_params,
+            sorts,
+        );
         self.system
             .borrow_mut()
             .register_forall_pred(post_pred.clone());
