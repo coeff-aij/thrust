@@ -243,8 +243,8 @@ impl System {
     pub fn part(&self, ids: &[ClauseId], options: &Options) -> System {
         let kept: HashSet<ClauseId> = ids.iter().copied().collect();
         let reached = reached_definitions(self, ids);
-        // Only what the part keeps is copied: a crate has hundreds of parts, each a few of its
-        // clauses.
+        // Of the clauses and definitions, only those the part keeps are copied: a crate can have
+        // hundreds of parts, each a few of its clauses.
         let mut system = System {
             clauses: self
                 .clauses
