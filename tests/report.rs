@@ -1128,10 +1128,14 @@ fn a_struct_without_a_model_is_told_the_impl_to_write() {
 #[test]
 fn contracts_the_solver_gives_no_model_of_are_named() {
     let solver = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/answer-sat.sh");
-    let output = report_with("inferred_pass.rs", "1", &[("THRUST_SOLVER", solver)]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
     let note = "note: thrust: what the solver inferred for `uncalled`, `double` is not shown: the \
-                solver gave no model (only `z3` is asked for one)";
-    assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+                solver gave no model after `(get-model)`";
+    let whole = [("THRUST_SOLVER", solver)];
+    let split = [("THRUST_SOLVER", solver), ("THRUST_SPLIT", "2")];
+    for env in [&whole[..], &split] {
+        let output = report_with("inferred_pass.rs", "1", env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+    }
 }
