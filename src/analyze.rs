@@ -3156,7 +3156,7 @@ impl<'tcx> Analyzer<'tcx> {
         };
         self.verification_error(&self.system.borrow(), &err, at)
             .emit();
-        self.note_option_saying_more(&err, config.is_some(), false);
+        self.note_options_saying_more(&[&err], requests.proof, false);
     }
 
     /// Makes each `#[thrust::opaque]` predicate or logic function opaque in the system
@@ -3514,22 +3514,35 @@ impl<'tcx> Analyzer<'tcx> {
         diag
     }
 
-    /// Names the option that says more of the failure `err`: which obligation is refuted, unless
-    /// the report shows it (`reported`), or which is not decided, unless each goal is a part
-    /// (`by_goal`).
-    fn note_option_saying_more(&self, err: &chc::CheckSatError, reported: bool, by_goal: bool) {
-        match err {
-            chc::CheckSatError::Unsat if !reported => self.tcx.dcx().note(
-                "thrust: set `THRUST_REPORT=1` to see which obligation fails, where, and the values it \
-                 fails at",
-            ),
-            chc::CheckSatError::Timeout(_) | chc::CheckSatError::Unknown { .. } if !by_goal => {
-                self.tcx.dcx().note(
-                    "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on \
-                     its own and see which is not decided",
-                )
-            }
-            _ => {}
+    /// Names the options that say more of the failures `errs`: which obligation is refuted, unless
+    /// the report shows it (`refutations_shown`), and which is not decided, unless each goal is a
+    /// part (`by_goal`).
+    fn note_options_saying_more(
+        &self,
+        errs: &[&chc::CheckSatError],
+        refutations_shown: bool,
+        by_goal: bool,
+    ) {
+        let refuted = errs
+            .iter()
+            .any(|err| matches!(err, chc::CheckSatError::Unsat));
+        if refuted && !refutations_shown {
+            self.tcx.dcx().note(
+                "thrust: set `THRUST_REPORT=1` to see which obligation fails, where, and, if `z3` \
+                 reads the query, the values it fails at",
+            );
+        }
+        let undecided = errs.iter().any(|err| {
+            matches!(
+                err,
+                chc::CheckSatError::Timeout(_) | chc::CheckSatError::Unknown { .. }
+            )
+        });
+        if undecided && !by_goal {
+            self.tcx.dcx().note(
+                "thrust: set `THRUST_SPLIT=1` and `THRUST_SPLIT_GOALS=1` to solve each obligation on \
+                 its own and see which is not decided",
+            );
         }
     }
 
@@ -3566,12 +3579,12 @@ impl<'tcx> Analyzer<'tcx> {
             Some(config) => self.report_parts(config, jobs, &system, &parts, &summaries),
             None => vec![crate::report::Refuted::No; parts.len()],
         };
-        let mut failed = None;
+        let mut failed = Vec::new();
         for ((part, summary), refuted) in parts.iter().zip(&summaries).zip(refuted) {
             let Err(err) = &part.result else {
                 continue;
             };
-            failed.get_or_insert(err);
+            failed.push(err);
             let refuted = match refuted {
                 crate::report::Refuted::AsError => continue,
                 crate::report::Refuted::At(span) => Some(span),
@@ -3595,10 +3608,9 @@ impl<'tcx> Analyzer<'tcx> {
                 .emit();
         }
         crate::report::emit_part_notes(self.tcx, &summaries, kind);
-        if let Some(err) = failed {
-            let by_goal = kind == crate::report::Parts::GoalCones;
-            self.note_option_saying_more(err, report.is_some(), by_goal);
-        }
+        let refutations_shown = report.is_some_and(|config| config.requests().proof);
+        let by_goal = kind == crate::report::Parts::GoalCones;
+        self.note_options_saying_more(&failed, refutations_shown, by_goal);
     }
 
     /// The parts of `system` to solve on their own ([`chc::passes::split`]), each goal of a
