@@ -65,25 +65,34 @@ pub fn user_defined_pred_at_instance(
 /// closures included. Each function has its own symbol: what a trait's laws say of it is read under
 /// the function's own `where` clauses, which need not hold in another function of the same impl.
 /// Creusot translates each function into a module of its own, with the same effect.
-fn trait_item_symbol(tcx: mir_ty::TyCtxt<'_>, did: DefId, owner_fn_id: DefId) -> String {
+fn trait_item_symbol(
+    tcx: mir_ty::TyCtxt<'_>,
+    did: DefId,
+    prefix: &str,
+    owner_fn_id: DefId,
+) -> String {
     let function = tcx.typeck_root_def_id(owner_fn_id);
     format!(
         "{}_{}",
-        stable_def_id_symbol(tcx, did, "q"),
+        stable_def_id_symbol(tcx, did, prefix),
         stable_def_id_symbol(tcx, function, "in")
     )
 }
 
+/// The predicate of the trait item `did`: with the `prefix` `q`, the one a predicate stands for;
+/// with `q_method_post`, the postcondition of a method that has no specification, which its calls
+/// and the `post!` in the contracts that name it share.
 pub fn trait_forall_pred(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,
+    prefix: &str,
     owner_fn_id: DefId,
     type_arguments: String,
     type_parameters: Vec<Sort>,
     params: Vec<Sort>,
 ) -> ForallPred {
     ForallPred::new(
-        trait_item_symbol(tcx, did, owner_fn_id),
+        trait_item_symbol(tcx, did, prefix, owner_fn_id),
         type_arguments,
         type_parameters,
         params,
@@ -100,7 +109,7 @@ pub fn trait_forall_fn(
     result: Sort,
 ) -> ForallPred {
     ForallPred::function(
-        trait_item_symbol(tcx, did, owner_fn_id),
+        trait_item_symbol(tcx, did, "q", owner_fn_id),
         type_arguments,
         type_parameters,
         params,
@@ -132,24 +141,6 @@ pub fn closure_post_forall_pred(
 ) -> ForallPred {
     ForallPred::new(
         stable_def_id_symbol(tcx, did, "q_post"),
-        type_arguments,
-        type_parameters,
-        params,
-    )
-}
-
-/// The postcondition of the trait method `did` at type arguments that are still type
-/// parameters, when it has no specification: one symbol per method and type arguments, shared by
-/// its calls and by `post!` in the contracts that name it.
-pub fn method_post_forall_pred(
-    tcx: mir_ty::TyCtxt<'_>,
-    did: DefId,
-    type_arguments: String,
-    type_parameters: Vec<Sort>,
-    params: Vec<Sort>,
-) -> ForallPred {
-    ForallPred::new(
-        stable_def_id_symbol(tcx, did, "q_method_post"),
         type_arguments,
         type_parameters,
         params,

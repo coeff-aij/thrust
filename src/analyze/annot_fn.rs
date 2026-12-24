@@ -3676,6 +3676,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let pred = refine::trait_forall_pred(
             self.tcx,
             def_id,
+            "q",
             owner_fn_id,
             self.type_builder.generic_args_symbol(generic_args),
             type_params,
