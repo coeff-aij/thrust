@@ -1,5 +1,12 @@
 use std::process::{Command, Output};
 
+/// A solver to run in place of `z3`. Those of `tests/solvers` are checked in rather than written by
+/// the test that runs them: a process another test starts meanwhile holds a script being written
+/// open, and running it then fails with "Text file busy".
+fn solver(name: &str) -> String {
+    format!("{}/tests/solvers/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
 fn run(fixture: &str, split: Option<&str>) -> Output {
     run_with(fixture, split, &[])
 }
@@ -204,34 +211,20 @@ fn part_queries_have_the_comments_of_the_log_level() {
     }
 }
 
-/// A `z3` on `PATH` that answers `unknown` when asked for a model or a refutation, so that only
-/// the report's second runs fail.
-fn z3_without_evidence() -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-z3-no-evidence-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let z3 = dir.join("z3");
-    let script = "#!/bin/sh\n\
-        file=\"\"; for a in \"$@\"; do file=\"$a\"; done\n\
-        if grep -q 'get-model\\|get-proof' \"$file\"; then echo unknown; exit 0; fi\n\
-        PATH=\"${PATH#*:}\" exec z3 \"$@\"\n";
-    std::fs::write(&z3, script).unwrap();
-    std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755)).unwrap();
-    dir
-}
-
 /// When the second run of a part gives no refutation or no model, the report says so, with what
 /// it gave, rather than nothing or that the part has no solution.
 #[test]
 fn a_failed_second_run_is_reported_with_its_verdict() {
-    let dir = z3_without_evidence();
-    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let path = format!(
+        "{}:{}",
+        solver("no-evidence"),
+        std::env::var("PATH").unwrap()
+    );
     let output = run_with(
         "inferred_parts.rs",
         Some("2"),
         &[("THRUST_REPORT", "1,template"), ("PATH", &path)],
     );
-    std::fs::remove_dir_all(&dir).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
@@ -250,27 +243,17 @@ fn a_failed_second_run_is_reported_with_its_verdict() {
 /// each part is solved once.
 #[test]
 fn a_solver_without_evidence_solves_each_part_once() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-sat-solver-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let solver = dir.join("always-sat");
-    let log = dir.join("runs");
-    let script = format!("#!/bin/sh\necho run >> '{}'\necho sat\n", log.display());
-    std::fs::write(&solver, script).unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
     let output = run_with(
         "two_parts.rs",
         Some("2"),
         &[
             ("THRUST_REPORT", "1"),
-            ("THRUST_SOLVER", solver.to_str().unwrap()),
+            ("THRUST_SOLVER", &solver("record-run-answer-sat.sh")),
+            ("THRUST_SOLVER_ARGS", log.path().to_str().unwrap()),
         ],
     );
-    let runs = std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .lines()
-        .count();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let runs = std::fs::read_to_string(&log).unwrap().lines().count();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("thrust: 3 parts solved on their own"),
@@ -279,37 +262,16 @@ fn a_solver_without_evidence_solves_each_part_once() {
     assert_eq!(runs, 3, "{stderr}");
 }
 
-/// A solver other than `z3` that reads PCSat's declarations: the stand-in turns them into
-/// `z3`'s and runs `z3`, so that it refutes as PCSat would and gives no refutation.
-fn pcsat_stand_in() -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-pcsat-stand-in-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let solver = dir.join("pcsat");
-    let script = "#!/bin/sh\n\
-        file=\"\"; for a in \"$@\"; do file=\"$a\"; done\n\
-        sed 's/(declare-dep-exists-fun \\([^ ]*\\) () /(declare-fun \\1 /' \"$file\" > \"$file.z3\"\n\
-        z3 fp.engine=spacer -smt2 \"$file.z3\"; status=$?\n\
-        rm -f \"$file.z3\"; exit $status\n";
-    std::fs::write(&solver, script).unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    solver
-}
-
 /// A part a solver without refutations refutes is refuted by `z3` for the report when `z3` reads
 /// it, which the run says; so is the whole query.
 #[test]
 fn z3_gives_the_run_of_a_part_another_solver_refutes() {
-    let solver = pcsat_stand_in();
-    let env = [
-        ("THRUST_REPORT", "1"),
-        ("THRUST_SOLVER", solver.to_str().unwrap()),
-    ];
+    let solver = solver("pcsat-stand-in.sh");
+    let env = [("THRUST_REPORT", "1"), ("THRUST_SOLVER", solver.as_str())];
     let split = run_with("two_parts.rs", Some("2"), &env);
     let mut json_env = env.to_vec();
     json_env.push(("THRUST_REPORT_FORMAT", "json"));
     let whole = run_with("two_parts.rs", None, &json_env);
-    std::fs::remove_dir_all(solver.parent().unwrap()).unwrap();
     let stderr = String::from_utf8_lossy(&split.stderr);
     assert!(
         stderr.contains("thrust: refuted: ensures in `bad`"),
@@ -328,21 +290,12 @@ fn z3_gives_the_run_of_a_part_another_solver_refutes() {
 /// refutes satisfiable, the report says the solvers disagree rather than showing nothing.
 #[test]
 fn z3_finding_a_refuted_part_sat_is_a_disagreement() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-unsat-solver-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let solver = dir.join("always-unsat");
-    std::fs::write(&solver, "#!/bin/sh\necho unsat\n").unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let env = [
-        ("THRUST_REPORT", "1"),
-        ("THRUST_SOLVER", solver.to_str().unwrap()),
-    ];
+    let solver = solver("answer-unsat.sh");
+    let env = [("THRUST_REPORT", "1"), ("THRUST_SOLVER", solver.as_str())];
     let output = run_with("two_parts.rs", Some("2"), &env);
     let mut json_env = env.to_vec();
     json_env.push(("THRUST_REPORT_FORMAT", "json"));
     let json = run_with("two_parts.rs", Some("2"), &json_env);
-    std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&json.stdout);
     let part = stdout
         .lines()
@@ -411,16 +364,9 @@ fn a_part_of_one_goal_fails_at_the_goal() {
 /// fails first.
 #[test]
 fn every_kind_of_failure_has_its_option_named() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-two-failures-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let solver = dir.join("one-undecided");
-    let script = "#!/bin/sh\nif grep -q '(+ ' \"$1\"; then echo unsat; else echo unknown; fi\n";
-    std::fs::write(&solver, script).unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let env = [("THRUST_SOLVER", solver.to_str().unwrap())];
+    let solver = solver("refute-additions.sh");
+    let env = [("THRUST_SOLVER", solver.as_str())];
     let output = run_with("two_parts.rs", Some("1"), &env);
-    std::fs::remove_dir_all(&dir).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     let refuted = stderr.find("error: verification error: Unsat\n");
     let undecided = stderr.find("error: verification error: Unknown");
@@ -506,23 +452,16 @@ fn a_part_error_names_signatures() {
 /// verdict line names the first such part.
 #[test]
 fn a_part_without_an_answer_gives_the_solver_s_limit() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-slow-part-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let solver = dir.join("slow");
-    std::fs::write(&solver, "#!/bin/sh\nsleep 5\necho sat\n").unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
     let output = run_with(
         "two_parts.rs",
         Some("4"),
         &[
             ("THRUST_REPORT", "1"),
             ("THRUST_REPORT_FORMAT", "json"),
-            ("THRUST_SOLVER", solver.to_str().unwrap()),
+            ("THRUST_SOLVER", &solver("slow-sat.sh")),
             ("THRUST_SOLVER_TIMEOUT_SECS", "1"),
         ],
     );
-    std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per part","message":"part 1: Timeout(1s)","functions":null,"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
