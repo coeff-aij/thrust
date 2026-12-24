@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{closure, ensures, ghost, law, lemma, predicate, requires};
 use thrust_models::implies;
-use thrust_models::{FnParam, model::UInt};
+use thrust_models::model::UInt;
 // slow: RQ1 input, 42 s; MapInv with hist_inv! by default: fail/creusot/map_ext.rs; no default test covers the produces_trans witnesses as source-level lemmas
 // counter_creusot with the `produces_trans` witnesses written as source-level lemmas, as Creusot's Why3 session gives them by hand.
 use thrust_models::model::{Closure, Int, Mut, Seq};
@@ -415,10 +415,9 @@ impl FromIterator<u32> for Vec<u32> {
         let it = iter;
         let mut v: Vec<u32> = Vec::new();
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(|iter: FnParam<&mut I>|
-                !it == !iter.at_entry()
-                && I::invariant(*it)
-                && I::produces(*iter.at_entry(), v, *it));
+            thrust_macros::invariant!(
+                !it == !old!(iter) && I::invariant(*it) && I::produces(*old!(iter), v, *it)
+            );
             v.push(x);
         }
         v
