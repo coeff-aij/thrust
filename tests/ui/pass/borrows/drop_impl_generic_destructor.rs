@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_PER_INSTANCE_GENERICS=1
 
-// The twin of `fail/drop_impl_generic_destructor.rs`: the destructor's assertion holds of every
-// value it may run on.
+// The twin of `fail/borrows/drop_impl_generic_destructor.rs`: the destructor's assertion holds of
+// every value it may run on.
 use thrust_models::Model;
 struct G<T> {
     n: i32,

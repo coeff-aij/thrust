@@ -1,8 +1,8 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// Rejected, not Unsat. As `via_trusted`, through a trait method called at a type parameter whose
-// impl at `Small` is trusted.
+// Rejected, not Unsat. As `derived_via_trusted`, through a trait method called at a type parameter
+// whose impl at `Small` is trusted.
 use thrust_macros::{context, predicate};
 use thrust_models::{forall, Model};
 trait Iter {

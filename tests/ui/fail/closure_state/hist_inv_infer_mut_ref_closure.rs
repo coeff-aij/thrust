@@ -1,4 +1,4 @@
-//@ignore-on-host: not yet verifiable, the frontend panics on `&mut F` passed as an `FnMut` (see ../../pass/hist_inv_infer/README.md)
+//@ignore-on-host: not yet verifiable, the frontend panics on `&mut F` passed as an `FnMut` (see ../../pass/closure_state/hist_inv_infer.md)
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper

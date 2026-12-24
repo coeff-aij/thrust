@@ -1,8 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// The twin of `pass/closure_trusted_pre_predicate.rs`: the `pre!` stated through the predicate
-// does not hold at the call.
+// The twin of `pass/closures/closure_trusted_pre_predicate.rs`: the `pre!` stated through the
+// predicate does not hold at the call.
 
 use thrust_macros::{ensures, predicate, requires};
 #[predicate]

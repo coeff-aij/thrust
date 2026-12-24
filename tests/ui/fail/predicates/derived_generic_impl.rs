@@ -3,7 +3,7 @@
 
 // Rejected. A generic impl verified once over its type parameters may not leave a derived
 // predicate out: each instance needs a relation of its own, which only analyzing the impl at each
-// instance gives (`THRUST_PER_INSTANCE_GENERICS=1`, `generic_law_instance.rs`).
+// instance gives (`THRUST_PER_INSTANCE_GENERICS=1`, `derived_generic_law_instance.rs`).
 use thrust_macros::{context, predicate, requires};
 use thrust_models::Model;
 trait Iter {

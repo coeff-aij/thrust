@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/dyn_trait_generic_pack_written.rs`: `pack`, with a written contract, packs
-// at `T = C` a value whose invariant holds.
+// The twin of `fail/dyn_trait/dyn_trait_generic_pack_written.rs`: `pack`, with a written contract,
+// packs at `T = C` a value whose invariant holds.
 use thrust_macros::{ensures, predicate};
 use thrust_models::Model;
 trait Counter {

@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/dyn_trait_trusted_impl_requires.rs`: the `requires` of the trusted `S::m`
-// holds of every argument, so `S` may be packed into the trait object.
+// The twin of `fail/dyn_trait/dyn_trait_trusted_impl_requires.rs`: the `requires` of the trusted
+// `S::m` holds of every argument, so `S` may be packed into the trait object.
 use thrust_models::Model;
 trait Tr {
     fn m(&self, x: i32) -> i32;

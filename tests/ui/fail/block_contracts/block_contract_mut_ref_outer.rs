@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// wrong twin of `pass/block_contract_mut_ref_outer.rs`
+// wrong twin of `pass/block_contracts/block_contract_mut_ref_outer.rs`
 fn main() {
     let mut a = 0i64;
     let r = &mut a;

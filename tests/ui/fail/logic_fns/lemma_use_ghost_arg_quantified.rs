@@ -1,8 +1,9 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// Twin of `quantified` in `pass/lemma_use_ghost_arg.rs`: the quantified use assumes the lemma's
-// contract only where its precondition holds (`m > 0`), so `k >= 1` for every `k` is not given.
+// Twin of `quantified` in `pass/logic_fns/lemma_use_ghost_arg.rs`: the quantified use assumes the
+// lemma's contract only where its precondition holds (`m > 0`), so `k >= 1` for every `k` is not
+// given.
 
 use thrust_macros::{ensures, lemma, requires};
 use thrust_models::forall;

@@ -7,10 +7,10 @@ use thrust_macros::{context, ensures, law, predicate};
 use thrust_models::{forall, Model};
 // Verifies: the specialized `next` yields 0 as well, which the law allows.
 // `Wrap<T>` leaves the derived `produces` out, so its laws are checked at each instance
-// (`derived_pred/generic_law_instance.rs`). The impl for every `Wrap<T>` proves `only_zero`, and
-// the one specialized where `T: Fast` takes that proof and overrides `next`: the proof is checked
-// at `Wrap<i32>` against the base impl's `produces` and at `Wrap<u8>` against the specialized
-// impl's.
+// (`predicates/derived_generic_law_instance.rs`). The impl for every `Wrap<T>` proves `only_zero`,
+// and the one specialized where `T: Fast` takes that proof and overrides `next`: the proof is
+// checked at `Wrap<i32>` against the base impl's `produces` and at `Wrap<u8>` against the
+// specialized impl's.
 trait Fast: Model {}
 
 impl Fast for u8 {}

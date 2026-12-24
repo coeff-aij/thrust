@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // `t`'s `requires` states the `pre!` of `<T as Tr>::m`, which at the call is `U::m`, and the call
 // discharges it: `U::m` need not accept other arguments. The twin of
-// `fail/trusted_pre_trait_method_other_impl.rs`.
+// `fail/trust/trusted_pre_trait_method_other_impl.rs`.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 

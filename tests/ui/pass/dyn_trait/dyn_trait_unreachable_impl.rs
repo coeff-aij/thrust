@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/dyn_trait_unreachable_impl.rs`: a method a trait object may run from code
-// Thrust does not analyze must accept every argument, so `S::m`, whose parameters need no
+// The twin of `fail/dyn_trait/dyn_trait_unreachable_impl.rs`: a method a trait object may run from
+// code Thrust does not analyze must accept every argument, so `S::m`, whose parameters need no
 // `Model` either way, is written `#[thrust::trusted]` `#[thrust::callable]` rather than
 // `#[thrust::unreachable]`.
 use thrust_models::Model;

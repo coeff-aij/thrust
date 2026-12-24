@@ -1,8 +1,8 @@
 //@compile-flags: -C debug-assertions=off
 
 // An extern spec of `u64::is_power_of_two`, a function without type parameters, covers its one
-// instance. A second spec of it is rejected (`fail/extern_spec_overlap_concrete.rs`), as is a
-// crate's spec of a function std.rs specifies.
+// instance. A second spec of it is rejected (`fail/extern_specs/extern_spec_overlap_concrete.rs`),
+// as is a crate's spec of a function std.rs specifies.
 
 use thrust_macros::{ensures, requires};
 #[thrust::extern_spec_fn]

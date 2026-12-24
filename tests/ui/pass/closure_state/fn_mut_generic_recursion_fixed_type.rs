@@ -5,7 +5,7 @@
 // `g` is analyzed at `caller`'s closure, and its body calls it at the function item `inc`, a fixed
 // type no larger than the closure's: that instance's own recursive call hits the instance already
 // analyzed, so this is not polymorphic recursion
-// (`fail/fn_mut_generic_polymorphic_recursion.rs`).
+// (`fail/closure_state/fn_mut_generic_polymorphic_recursion.rs`).
 
 #[thrust::callable]
 fn g<F: FnMut(i32) -> i32>(mut f: F, n: i32) -> i32 {

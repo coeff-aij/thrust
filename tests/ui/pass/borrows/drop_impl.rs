@@ -1,7 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/drop_impl.rs`: the destructor's assertion holds of every value it may run on.
+// The twin of `fail/borrows/drop_impl.rs`: the destructor's assertion holds of every value it may
+// run on.
 
 struct Guard(i32);
 

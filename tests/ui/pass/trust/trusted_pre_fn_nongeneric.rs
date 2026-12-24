@@ -1,7 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/trusted_pre_fn_nongeneric.rs`: a non-generic trusted function states `pre!`
-// of a function, and its caller discharges it, so the function need not accept other arguments.
+// The twin of `fail/trust/trusted_pre_fn_nongeneric.rs`: a non-generic trusted function states
+// `pre!` of a function, and its caller discharges it, so the function need not accept other
+// arguments.
 
 use thrust_macros::{ensures, requires};
 fn g(x: i32) {

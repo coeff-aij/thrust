@@ -1,8 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `pass/loop_invariant_shadowed_name.rs`: the invariant states the outer `x`'s value
-// of the inner `x`, which it reads, so it does not hold.
+// The twin of `pass/loop_invariants/loop_invariant_shadowed_name.rs`: the invariant states the
+// outer `x`'s value of the inner `x`, which it reads, so it does not hold.
 
 use thrust_macros::invariant;
 use thrust_models::FnParam;

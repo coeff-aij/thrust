@@ -2,7 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 
 // A trusted body is not analyzed, so its call of an unreachable function is its author's
-// responsibility, as any call in a trusted body is (`fail/unreachable_call.rs` is a verified one).
+// responsibility, as any call in a trusted body is (`fail/trust/unreachable_call.rs` is a verified
+// one).
 
 use thrust_macros::{ensures, requires};
 

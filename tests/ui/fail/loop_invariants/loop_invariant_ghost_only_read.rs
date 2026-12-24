@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
-// The twin of `pass/loop_invariant_ghost_only_read.rs`: the invariant bounds `x` by the ghost
-// `x0` from above, which the first iteration breaks.
+// The twin of `pass/loop_invariants/loop_invariant_ghost_only_read.rs`: the invariant bounds `x` by
+// the ghost `x0` from above, which the first iteration breaks.
 
 use thrust_macros::{ghost, invariant};
 use thrust_models::Ghost;

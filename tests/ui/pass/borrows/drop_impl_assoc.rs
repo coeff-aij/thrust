@@ -1,7 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/drop_impl_assoc.rs`: dropping `_h` runs `W`'s destructor, which sets `a`.
+// The twin of `fail/borrows/drop_impl_assoc.rs`: dropping `_h` runs `W`'s destructor, which sets
+// `a`.
 
 use std::marker::PhantomData;
 

@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/partial_move_mut_ref.rs`: the write through the `&mut` moved out of `t`
+// The twin of `fail/borrows/partial_move_mut_ref.rs`: the write through the `&mut` moved out of `t`
 // reaches `a`.
 
 fn main() {

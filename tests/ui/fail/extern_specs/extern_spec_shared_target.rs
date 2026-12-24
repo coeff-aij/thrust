@@ -3,7 +3,7 @@
 
 // One extern spec covers the target `<Seq<i64> as Index<R>>::index` at every key type, with the
 // contract each key type gives through the spec trait `KeyValue`. Two specs of one target that
-// could cover one instance are rejected (`fail/extern_spec_overlap_*.rs`).
+// could cover one instance are rejected (`fail/extern_specs/extern_spec_overlap_*.rs`).
 use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 use std::ops::Index;

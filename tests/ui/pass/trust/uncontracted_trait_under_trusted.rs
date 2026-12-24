@@ -1,6 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/uncontracted_trait_under_trusted.rs`.
+// The twin of `fail/trust/uncontracted_trait_under_trusted.rs`.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 trait Tr {

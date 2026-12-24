@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// The twin of `pass/trusted_pre_fn_per_instance.rs`: `t`'s `requires` states `pre!(g(x))` at
+// The twin of `pass/trust/trusted_pre_fn_per_instance.rs`: `t`'s `requires` states `pre!(g(x))` at
 // `T = i32` only. The call `t(true, 0)` discharges nothing of `g`, so `g` must accept every
 // argument there, whatever the call at `i32` states.
 use thrust_macros::{ensures, predicate, requires};

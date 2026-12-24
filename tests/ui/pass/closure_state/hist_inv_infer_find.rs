@@ -9,8 +9,8 @@ use thrust_models::model::{Closure, Mut};
 use thrust_models::model::{Int, Seq};
 use thrust_models::Model;
 
-// `../creusot/generic/std/find.rs` without `check`'s `hist_inv` clause: `check`'s relation through
-// the predicate it owns is left to inference.
+// `pass/creusot/generic/std/find.rs` without `check`'s `hist_inv` clause: `check`'s relation
+// through the predicate it owns is left to inference.
 
 // Creusot's `common.rs`, the iterator specification every case shares: the trait predicates
 // `produces(self, visited, o)`, `completed` and `invariant` (`true` unless the impl says otherwise),

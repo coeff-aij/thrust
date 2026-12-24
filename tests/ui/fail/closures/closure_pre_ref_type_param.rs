@@ -1,9 +1,9 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// The twin of `pass/closure_pre_ref_type_param.rs`: the caller requires the closure's precondition
-// at `1` but calls `apply` with `0`, so it fails only if `apply`'s precondition at `G = &H` is the
-// closure's precondition at `0`.
+// The twin of `pass/closures/closure_pre_ref_type_param.rs`: the caller requires the closure's
+// precondition at `1` but calls `apply` with `0`, so it fails only if `apply`'s precondition at `G
+// = &H` is the closure's precondition at `0`.
 
 use thrust_macros::{ensures, requires};
 #[thrust::trusted]

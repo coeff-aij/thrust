@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // An inherent impl of `Range` concludes `produces` of an item `next` never yields. Accepted, as
-// `client_requires`.
+// `derived_client_requires`.
 use thrust_macros::{context, ensures, predicate};
 use thrust_models::{forall, Model};
 trait Iter {

@@ -3,7 +3,8 @@
 
 // An extern spec of `Option::zip` that fixes `U = u8` and keeps `T` is the contract of the
 // calls at `U = u8`. A second spec fixing `T = u64` instead would cover `zip::<u64, u8>` too,
-// although neither includes the other, and is rejected (`fail/extern_spec_overlap_partial.rs`).
+// although neither includes the other, and is rejected
+// (`fail/extern_specs/extern_spec_overlap_partial.rs`).
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[thrust::extern_spec_fn]

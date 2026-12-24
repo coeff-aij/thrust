@@ -1,7 +1,8 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// Rejected, not Unsat. As `trusted_generic`, through a trusted default method of another trait.
+// Rejected, not Unsat. As `derived_trusted_generic`, through a trusted default method of another
+// trait.
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
 trait Iter {

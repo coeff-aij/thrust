@@ -1,8 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// `fail/logic_fn_seq_elem_facts_guard.rs` through the `:law` of an opaque declaration: it states
-// the facts of `g`'s value's elements under `x >= 0` too.
+// `fail/logic_fns/logic_fn_seq_elem_facts_guard.rs` through the `:law` of an opaque declaration: it
+// states the facts of `g`'s value's elements under `x >= 0` too.
 use m::g;
 use thrust_macros::{ensures, logic};
 use thrust_models::model::{Seq, UInt};

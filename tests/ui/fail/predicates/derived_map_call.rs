@@ -3,8 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
-// The fail twin of `pass/derived_pred/map_call`: the mapper needs `x > 1`, which the first item
-// of `1..5` does not meet. The derived `Range::produces` cannot excuse it, since any solution
+// The fail twin of `pass/predicates/derived_map_call`: the mapper needs `x > 1`, which the first
+// item of `1..5` does not meet. The derived `Range::produces` cannot excuse it, since any solution
 // contains the least fixpoint, which holds of 1.
 use thrust_models::model::{Closure, Mut};
 use thrust_models::{exists, forall};

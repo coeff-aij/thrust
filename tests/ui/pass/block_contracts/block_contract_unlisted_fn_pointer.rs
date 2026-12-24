@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/block_contract_unlisted_fn_pointer.rs`: the variable is not named `g`,
-// so `g` is the module's function in place and in the extracted function.
+// The twin of `fail/block_contracts/block_contract_unlisted_fn_pointer.rs`: the variable is not
+// named `g`, so `g` is the module's function in place and in the extracted function.
 use thrust_macros::{context, ensures};
 fn g(a: i64) -> i64 {
     a * 100

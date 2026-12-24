@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A call inside `next` concludes `produces` of an item `next` never yields: the inferred relation
-// includes it. Accepted, as `client_requires`.
+// includes it. Accepted, as `derived_client_requires`.
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
 trait Iter {

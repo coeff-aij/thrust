@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/uncontracted_under_trusted.rs`: a written contract is the trusted caller's
-// to meet.
+// The twin of `fail/trust/uncontracted_under_trusted.rs`: a written contract is the trusted
+// caller's to meet.
 
 use thrust_macros::{ensures, requires};
 #[requires(x > 0)]

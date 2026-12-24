@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `generic_owner.rs` with the closure called from a generic function, at that function's type
-// parameter.
+// `hist_inv_infer_generic_owner.rs` with the closure called from a generic function, at that
+// function's type parameter.
 
 #[thrust::callable]
 fn mk<T>(_t: T) -> impl FnMut() -> i64 {

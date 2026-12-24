@@ -2,7 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `pass/unreachable_generic_call.rs`: `g` runs at `S`, whose `m` must not be reached.
+// The twin of `pass/trust/unreachable_generic_call.rs`: `g` runs at `S`, whose `m` must not be
+// reached.
 
 trait Tr {
     fn m(&self) -> i32;

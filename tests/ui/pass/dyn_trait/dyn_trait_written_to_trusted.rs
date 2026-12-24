@@ -2,8 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/dyn_trait_written_to_trusted.rs`: the trait's contract, which code Thrust
-// does not analyze is trusted to keep, is the precondition of a call through the trait object.
+// The twin of `fail/dyn_trait/dyn_trait_written_to_trusted.rs`: the trait's contract, which code
+// Thrust does not analyze is trusted to keep, is the precondition of a call through the trait
+// object.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 trait Call {

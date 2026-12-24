@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `pass/unreachable_default_method.rs`: `g`'s call of the trait method, whose contract
-// is `requires(false)`, is reached.
+// The twin of `pass/trust/unreachable_default_method.rs`: `g`'s call of the trait method, whose
+// contract is `requires(false)`, is reached.
 
 trait Tr {
     #[thrust::unreachable]

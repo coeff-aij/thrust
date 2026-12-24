@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/partial_move_mut_ref_join.rs`: `a` is written only on the path that moves
-// `t.0` out.
+// The twin of `fail/borrows/partial_move_mut_ref_join.rs`: `a` is written only on the path that
+// moves `t.0` out.
 
 fn cond() -> bool {
     true

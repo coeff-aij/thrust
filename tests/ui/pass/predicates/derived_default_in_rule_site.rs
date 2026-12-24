@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_PER_INSTANCE_GENERICS=1
 
 // A default method concluding `produces` of any item, called from `next` with each instance
-// analyzed: the inferred relation includes every pair. Accepted, as `client_requires`.
+// analyzed: the inferred relation includes every pair. Accepted, as `derived_client_requires`.
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
 trait Iter {

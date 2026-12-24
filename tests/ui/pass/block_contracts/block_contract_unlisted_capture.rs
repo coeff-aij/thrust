@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// The twin of `fail/block_contract_unlisted_capture.rs`: the block lists the captured
-// variable it uses.
+// The twin of `fail/block_contracts/block_contract_unlisted_capture.rs`: the block lists the
+// captured variable it uses.
 use thrust_macros::context;
 fn foo(a: i64) -> i64 {
     a + 10

@@ -1,8 +1,9 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// The twin of `pass/ghost_value_type_inferred.rs`: the ghost values are of the wrong value, so the
-// preconditions fail, which they could not if the inferred value sort differed from the written one.
+// The twin of `pass/ghost/ghost_value_type_inferred.rs`: the ghost values are of the wrong value,
+// so the preconditions fail, which they could not if the inferred value sort differed from the
+// written one.
 
 use thrust_macros::{ghost, requires};
 use thrust_models::model::{Int, Seq};

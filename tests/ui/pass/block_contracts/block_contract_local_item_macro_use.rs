@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/block_contract_local_item_macro_use.rs`: no macro declares the `use`.
+// The twin of `fail/block_contracts/block_contract_local_item_macro_use.rs`: no macro declares the
+// `use`.
 use thrust_macros::{context, ensures};
 mod other {
     pub fn f(a: i64) -> i64 {

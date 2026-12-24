@@ -1,7 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// The twin of `pass/seq_elem_field_facts.rs`: only `0 <=` is known of the field, not `1 <=`.
+// The twin of `pass/sequences/seq_elem_field_facts.rs`: only `0 <=` is known of the field, not `1
+// <=`.
 use thrust_macros::ensures;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};

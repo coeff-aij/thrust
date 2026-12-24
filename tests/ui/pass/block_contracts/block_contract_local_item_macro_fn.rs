@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/block_contract_local_item_macro_fn.rs`: no macro declares a local `g`.
+// The twin of `fail/block_contracts/block_contract_local_item_macro_fn.rs`: no macro declares a
+// local `g`.
 use thrust_macros::{context, ensures};
 #[ensures(result == a + 2)]
 fn g(a: i64) -> i64 {

@@ -2,7 +2,7 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/polymorphic_recursion.rs`: `f` calls itself at its own type parameter.
+// The twin of `fail/generics/polymorphic_recursion.rs`: `f` calls itself at its own type parameter.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 #[derive(Clone)]

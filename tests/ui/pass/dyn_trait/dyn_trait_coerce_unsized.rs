@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/dyn_trait_coerce_unsized.rs`: the field is coerced to `&dyn Shape` before
-// `W` is built, which is a packing of its own.
+// The twin of `fail/dyn_trait/dyn_trait_coerce_unsized.rs`: the field is coerced to `&dyn Shape`
+// before `W` is built, which is a packing of its own.
 
 #![feature(coerce_unsized, unsize)]
 use thrust_macros::ensures;

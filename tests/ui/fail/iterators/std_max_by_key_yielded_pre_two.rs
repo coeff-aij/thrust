@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
-// The fail twin of max_by_key_yielded_pre_two.rs: the key's precondition holds of the first item
-// the iterator yields and not of the second.
+// The fail twin of std_max_by_key_yielded_pre_two.rs: the key's precondition holds of the first
+// item the iterator yields and not of the second.
 fn main() {
     let key =
         #[thrust_macros::requires(*x == 3)]

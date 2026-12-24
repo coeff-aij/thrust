@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/drop_impl_swap.rs`: `mem::swap` drops neither value, and both are dropped at
-// the end of the block.
+// The twin of `fail/borrows/drop_impl_swap.rs`: `mem::swap` drops neither value, and both are
+// dropped at the end of the block.
 
 struct W<'a>(&'a mut i32);
 

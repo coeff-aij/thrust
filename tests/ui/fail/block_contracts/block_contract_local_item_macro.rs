@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 // A macro declares the host's local `const K = 1`, which the copy nested in the host sees as the
 // block in place does, so the contract written for the module's `K = 2` does not hold. Without a
-// local `K` it does: `pass/block_contract_local_item.rs`.
+// local `K` it does: `pass/block_contracts/block_contract_local_item.rs`.
 const K: i64 = 2;
 macro_rules! local_k {
     () => {

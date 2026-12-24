@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-// `fail/dyn_trait_trusted_impl_requires.rs` at a generic impl: the trusted `W::<T>::m` is
+// `fail/dyn_trait/dyn_trait_trusted_impl_requires.rs` at a generic impl: the trusted `W::<T>::m` is
 // packed at the instance `W<i32>`, where its own `requires` must hold of every argument as well.
 use thrust_models::Model;
 trait Tr {

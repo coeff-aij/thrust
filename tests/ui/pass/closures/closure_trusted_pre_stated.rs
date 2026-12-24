@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/closure_trusted_pre_stated.rs`: the stated `pre!` holds at the call, and the
-// closure need not accept other arguments.
+// The twin of `fail/closures/closure_trusted_pre_stated.rs`: the stated `pre!` holds at the call,
+// and the closure need not accept other arguments.
 
 use thrust_macros::{ensures, requires};
 #[thrust::trusted]

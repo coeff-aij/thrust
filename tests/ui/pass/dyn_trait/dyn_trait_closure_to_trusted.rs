@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/dyn_trait_closure_to_trusted.rs`: the closure accepts every argument.
+// The twin of `fail/dyn_trait/dyn_trait_closure_to_trusted.rs`: the closure accepts every argument.
 
 use thrust_macros::{ensures, requires};
 trait Call {

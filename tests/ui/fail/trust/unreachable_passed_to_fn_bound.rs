@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `pass/unreachable_passed_to_fn_bound.rs`: the verified body calls `helper`.
+// The twin of `pass/trust/unreachable_passed_to_fn_bound.rs`: the verified body calls `helper`.
 
 #[thrust::unreachable]
 fn helper(_x: i32) -> i32 {

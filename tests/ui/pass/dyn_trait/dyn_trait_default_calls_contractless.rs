@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/dyn_trait_default_calls_contractless.rs`: the method the default body calls
-// through `Self` has a contract on the trait.
+// The twin of `fail/dyn_trait/dyn_trait_default_calls_contractless.rs`: the method the default body
+// calls through `Self` has a contract on the trait.
 use thrust_macros::ensures;
 use thrust_models::Model;
 trait Tr {

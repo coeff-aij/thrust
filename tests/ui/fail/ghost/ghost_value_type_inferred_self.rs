@@ -1,7 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// Twin of the `Counter::record` of `pass/ghost_value_type_inferred.rs`: the pushed value is wrong.
+// Twin of the `Counter::record` of `pass/ghost/ghost_value_type_inferred.rs`: the pushed value is
+// wrong.
 
 use thrust_macros::{ensures, requires};
 use thrust_models::model::{Int, Seq};

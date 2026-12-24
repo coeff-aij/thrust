@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/drop_impl_field.rs`: `Outer`'s destructor runs before the destructor of its
-// field, both through the same `&mut`.
+// The twin of `fail/borrows/drop_impl_field.rs`: `Outer`'s destructor runs before the destructor of
+// its field, both through the same `&mut`.
 
 struct Inner<'a>(&'a mut i32);
 

@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
-// The twin of `pass/closure_trusted_pre_ref_arg.rs`: the closure behind the reference rejects the
-// argument `apply` calls it with.
+// The twin of `pass/closures/closure_trusted_pre_ref_arg.rs`: the closure behind the reference
+// rejects the argument `apply` calls it with.
 
 use thrust_macros::{ensures, requires};
 #[thrust::trusted]

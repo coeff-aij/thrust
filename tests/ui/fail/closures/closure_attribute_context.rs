@@ -9,8 +9,8 @@ fn apply<T, R, F: Fn(T) -> R>(f: F, x: T) -> R {
     f(x)
 }
 
-// `pass/closure_attribute_context.rs` with a wrong attribute-form postcondition: `result != x`
-// does not give `g`'s `result == d`.
+// `pass/closures/closure_attribute_context.rs` with a wrong attribute-form postcondition: `result
+// != x` does not give `g`'s `result == d`.
 #[context]
 #[requires(true)]
 #[ensures(result == d)]

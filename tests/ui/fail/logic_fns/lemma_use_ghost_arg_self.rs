@@ -1,8 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// Twin of `Pair::check` in `pass/lemma_use_ghost_arg.rs`: the ghost argument names `Self` and is
-// another value than the lemma's second argument, so the precondition fails at the use.
+// Twin of `Pair::check` in `pass/logic_fns/lemma_use_ghost_arg.rs`: the ghost argument names `Self`
+// and is another value than the lemma's second argument, so the precondition fails at the use.
 
 use thrust_macros::{ensures, lemma, requires};
 use thrust_models::Ghost;

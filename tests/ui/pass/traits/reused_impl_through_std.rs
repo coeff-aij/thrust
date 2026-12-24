@@ -2,8 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/reused_impl_through_std.rs`: `Wrapper`'s `deref` accepts any value, as `W`'s
-// generic `clone` assumes of `F`'s.
+// The twin of `fail/traits/reused_impl_through_std.rs`: `Wrapper`'s `deref` accepts any value, as
+// `W`'s generic `clone` assumes of `F`'s.
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 use std::ops::Deref;

@@ -1,9 +1,9 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `pass/unreachable_fn_pointer.rs`: `helper`, whose precondition is `false`, is handed
-// to the trusted `t` as a function pointer, which must accept every argument, on whatever path it
-// is made.
+// The twin of `pass/trust/unreachable_fn_pointer.rs`: `helper`, whose precondition is `false`, is
+// handed to the trusted `t` as a function pointer, which must accept every argument, on whatever
+// path it is made.
 
 #[thrust::unreachable]
 fn helper(_x: i32) -> i32 {

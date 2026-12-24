@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A call of the companion written by hand is allowed, with a warning (asserted in
-// fail/lemma_variant_companion_not_decreasing.rs), and proves the lemma when
+// fail/logic_fns/lemma_variant_companion_not_decreasing.rs), and proves the lemma when
 // the variant decreases.
 use thrust_macros::{ensures, lemma, requires};
 #[lemma]

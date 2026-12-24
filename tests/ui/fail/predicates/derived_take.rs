@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
 // The fail twin of `creusot/take` (`Take::produces` off by one) with `Range::produces` left out as in
-// `pass/derived_pred/take.rs`: a defect outside the derived predicate is still refuted.
+// `pass/predicates/derived_take.rs`: a defect outside the derived predicate is still refuted.
 use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::forall;
 use thrust_models::model::{Mut, Seq};

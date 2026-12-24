@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/fnptr_field_written_to_trusted.rs`: the recursive enum holds data, not a
-// function pointer, so following its fields finds nothing to stop at.
+// The twin of `fail/fn_items_and_pointers/fnptr_field_written_to_trusted.rs`: the recursive enum
+// holds data, not a function pointer, so following its fields finds nothing to stop at.
 
 use thrust_macros::{ensures, requires};
 fn g(x: i32) {

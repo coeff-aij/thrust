@@ -2,9 +2,9 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `counter.rs`'s closure written in a generic function and called at a concrete type argument:
-// the relation over its owned counter there is the one its body, analyzed at that argument,
-// constrains.
+// `hist_inv_infer_counter.rs`'s closure written in a generic function and called at a concrete type
+// argument: the relation over its owned counter there is the one its body, analyzed at that
+// argument, constrains.
 
 #[thrust::callable]
 fn mk<T>(_t: T) -> impl FnMut() -> i64 {

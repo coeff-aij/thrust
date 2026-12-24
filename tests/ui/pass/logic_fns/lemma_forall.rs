@@ -80,7 +80,7 @@ fn generic<T: Model + Copy>(x: T) {
 }
 
 // A `usize` binder ranges over the values `>= 0`: here `x`, which is one of them
-// (`fail/lemma_forall_binder_facts.rs` leaves `x` negative).
+// (`fail/logic_fns/lemma_forall_binder_facts.rs` leaves `x` negative).
 #[requires(x >= 0)]
 #[ensures(nonneg(x))]
 fn binder_facts(x: i64) {

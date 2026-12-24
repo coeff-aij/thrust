@@ -5,7 +5,7 @@
 // contract, so code Thrust does not analyze may call it through the trait object, and
 // `requires(false)` does not refine the omitted `requires(true)`: packing `S` is refused, as
 // handing an unreachable function to a trusted body as a function pointer is
-// (`fail/unreachable_fn_pointer.rs`).
+// (`fail/trust/unreachable_fn_pointer.rs`).
 use thrust_models::Model;
 trait Tr {
     fn m(&self, x: i32) -> i32;

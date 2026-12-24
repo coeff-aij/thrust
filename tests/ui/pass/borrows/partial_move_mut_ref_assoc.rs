@@ -1,8 +1,8 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/partial_move_mut_ref_assoc.rs`: the write through the `&mut` moved out of
-// `t` reaches `a`.
+// The twin of `fail/borrows/partial_move_mut_ref_assoc.rs`: the write through the `&mut` moved out
+// of `t` reaches `a`.
 
 use std::marker::PhantomData;
 

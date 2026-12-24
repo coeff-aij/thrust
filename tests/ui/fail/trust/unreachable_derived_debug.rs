@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `pass/unreachable_derived_debug.rs`: `W`'s `fmt`, entered from std under
+// The twin of `pass/trust/unreachable_derived_debug.rs`: `W`'s `fmt`, entered from std under
 // `requires(true)`, calls `Inner`'s derived `fmt`, which is unreachable.
 
 #[derive(Debug)]

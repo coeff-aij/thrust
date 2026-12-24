@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The impl of `Tr<bool>` concludes `p`, derived at `Tr<isize>` for the same type. Accepted, as
-// `client_requires`.
+// `derived_client_requires`.
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::Model;
 trait Tr<X> {

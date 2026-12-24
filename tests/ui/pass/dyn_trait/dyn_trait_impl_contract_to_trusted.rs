@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/dyn_trait_impl_contract_to_trusted.rs`: `S::call`'s own `requires` holds of
-// every argument.
+// The twin of `fail/dyn_trait/dyn_trait_impl_contract_to_trusted.rs`: `S::call`'s own `requires`
+// holds of every argument.
 use thrust_models::Model;
 trait Call {
     fn call(&self, x: &i64) -> bool;

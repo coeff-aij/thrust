@@ -1,8 +1,8 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `pass/dyn_trait_trusted_impl_requires.rs`: the trait gives `m` no contract, so
-// code Thrust does not analyze may call it through the trait object with any argument, and the
+// The twin of `pass/dyn_trait/dyn_trait_trusted_impl_requires.rs`: the trait gives `m` no contract,
+// so code Thrust does not analyze may call it through the trait object with any argument, and the
 // `requires` of the trusted `S::m` refines that omitted contract, `requires(true)`, as a verified
 // method's does: `x > 0` does not hold of every argument, so packing `S` is refused.
 use thrust_models::Model;

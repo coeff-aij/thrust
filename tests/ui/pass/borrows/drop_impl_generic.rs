@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/drop_impl_generic.rs`: `consume`'s contract says nothing of `a`, and the
-// program asserts nothing of it.
+// The twin of `fail/borrows/drop_impl_generic.rs`: `consume`'s contract says nothing of `a`, and
+// the program asserts nothing of it.
 
 use thrust_macros::{ensures, requires};
 struct W<'a>(&'a mut i32);

@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // A loop invariant concludes `produces` (in a disjunction) at the back edge. Accepted, as
-// `client_requires`.
+// `derived_client_requires`.
 use thrust_macros::{context, ensures, invariant, predicate};
 use thrust_models::{forall, Model};
 trait Iter {

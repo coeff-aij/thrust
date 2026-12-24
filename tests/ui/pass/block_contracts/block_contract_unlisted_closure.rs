@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
-// The twin of `fail/block_contract_unlisted_closure.rs`: no variable shadows the module's
-// `foo`, and a variable the body uses is a parameter.
+// The twin of `fail/block_contracts/block_contract_unlisted_closure.rs`: no variable shadows the
+// module's `foo`, and a variable the body uses is a parameter.
 use thrust_macros::{context, ensures};
 fn foo(a: i64) -> i64 {
     a + 10

@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `pass/unreachable_generic_mut_ref.rs`: the call of `g` runs.
+// The twin of `pass/trust/unreachable_generic_mut_ref.rs`: the call of `g` runs.
 
 #[thrust::unreachable]
 fn g<T>(_x: &mut T) {

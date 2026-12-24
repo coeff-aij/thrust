@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The loops of `pass/loop_invariant_old_param.rs`, whose invariants name a parameter's entry
-// value as `old!(x)`. Unsat: `push_two` pushes two items, not three.
+// The loops of `pass/loop_invariants/loop_invariant_old_param.rs`, whose invariants name a
+// parameter's entry value as `old!(x)`. Unsat: `push_two` pushes two items, not three.
 use thrust_macros::{context, ensures, requires};
 use thrust_models::Model;
 #[requires(true)]

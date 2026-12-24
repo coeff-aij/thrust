@@ -1,7 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `fail/drop_impl_flag.rs`: `w` is set, and so dropped, only when `c` holds.
+// The twin of `fail/borrows/drop_impl_flag.rs`: `w` is set, and so dropped, only when `c` holds.
 
 struct W<'a>(&'a mut i32);
 

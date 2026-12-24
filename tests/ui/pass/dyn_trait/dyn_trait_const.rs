@@ -2,7 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `fail/dyn_trait_const.rs`: the constant holds a `&Tri`, packed where it is used.
+// The twin of `fail/dyn_trait/dyn_trait_const.rs`: the constant holds a `&Tri`, packed where it is
+// used.
 use thrust_macros::ensures;
 use thrust_models::Model;
 trait Shape {
