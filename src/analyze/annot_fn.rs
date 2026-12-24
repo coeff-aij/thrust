@@ -13,6 +13,7 @@ use rustc_middle::ty::{self as mir_ty, TyCtxt, TypeFoldable};
 
 use crate::analyze::{self, did_cache::DefIdCache};
 use crate::chc;
+use crate::pretty::PrettyDisplayExt as _;
 use crate::refine::{self, TypeBuilder};
 use crate::rty;
 
@@ -384,10 +385,12 @@ impl<T> PatCond<T> {
 }
 
 /// The quantified variables of an `exists` / `forall` closure, the facts of their types, over
-/// which they range, and the body.
+/// which they range, the variables those facts state as existentials (the payloads of enums),
+/// and the body.
 struct QuantifiedBody {
     vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
     facts: Option<chc::Formula<rty::FunctionParamIdx>>,
+    fact_vars: rty::QuantifiedVars,
     body: chc::Formula<rty::FunctionParamIdx>,
 }
 
@@ -1279,10 +1282,17 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
         chc::Formula<rty::FunctionParamIdx>,
     ) {
-        let QuantifiedBody { vars, facts, body } =
-            self.to_formula_with_quantified_vars(self.closure_arg_body("exists", args));
+        let QuantifiedBody {
+            vars,
+            facts,
+            fact_vars,
+            body,
+        } = self.to_formula_with_quantified_vars(self.closure_arg_body("exists", args));
+        // `exists x. (exists f. facts) && body`: the variables of the facts are bound inside, so
+        // `vars` stay the written binders that a `witness` and `exists_over_payload` match.
         let body = match facts {
-            Some(facts) => facts.and(body),
+            Some(facts) if fact_vars.is_empty() => facts.and(body),
+            Some(facts) => chc::Formula::exists(fact_vars, facts).and(body),
             None => body,
         };
         (vars, body)
@@ -2459,7 +2469,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     .closure_hist_inv_definition(closure_ty, &upvars_sort, from, to)
             }
             mir_ty::TyKind::Param(param_ty) => {
-                let pred = self.closure_hist_inv_pred(*param_ty, model_ty, from_span);
+                let pred = self.closure_hist_inv_pred(*param_ty, model_ty);
                 chc::Atom::new(pred.into(), vec![from, to]).into()
             }
             _ => self.tcx.dcx().span_fatal(
@@ -2474,12 +2484,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// The relation of the closure type parameter `param_ty`, one symbol per parameter as its
-    /// contract is, with its laws; `span` is in the `hist_inv!` that asks for it.
+    /// contract is, with its laws.
     fn closure_hist_inv_pred(
         &self,
         param_ty: mir_ty::ParamTy,
         model_ty: mir_ty::Ty<'tcx>,
-        span: rustc_span::Span,
     ) -> chc::ForallPred {
         let contract = self
             .receiver_closure_fn_type(model_ty)
@@ -2499,8 +2508,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let mut system = self.analyzer.system.borrow_mut();
         if system.laws_of(&pred).is_empty() {
             for law in analyze::closure_hist_inv::laws(
-                self.tcx,
-                span,
                 &mut system,
                 &pred,
                 &contract,
@@ -2591,9 +2598,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// The parameters of an `exists` / `forall` closure as quantified variables, the facts of
     /// their types they range over ([`rty::binder_facts_formula`]), and the body.
     fn to_formula_with_quantified_vars(&self, closure: &rustc_hir::Body<'tcx>) -> QuantifiedBody {
+        use mir_ty::TypeVisitableExt as _;
         let mut inner_translator = self.clone();
         let mut vars = Vec::new();
         let mut facts: Option<chc::Formula<rty::FunctionParamIdx>> = None;
+        let mut fact_vars = Vec::new();
         for param in closure.params {
             let rustc_hir::PatKind::Binding(_, hir_id, ident, None) = param.pat.kind else {
                 panic!(
@@ -2613,14 +2622,36 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
             let closed_ty = param_rty.ty.clone().strip_refinement();
-            let binder_facts =
-                rty::binder_facts_formula(&closed_ty, term, &self.analyzer.enum_defs)
+            let fresh = || {
+                self.analyzer
+                    .generate_user_quantified_var(format!("a payload of {ident}"))
+            };
+            // A formula over a type parameter is proved for a type of any values and holds at an
+            // instance of the values of the type there, whose facts are then all stated.
+            let of_type_param = self.typeck.pat_ty(param.pat).has_non_region_param();
+            let binder_facts = if of_type_param {
+                rty::premise_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
                     .unwrap_or_else(|enum_ty| {
                         self.tcx
                             .dcx()
-                            .span_fatal(param.pat.span, rty::binder_facts_error(param_ty, &enum_ty))
-                    });
-            if let Some(fact) = binder_facts {
+                            .span_fatal(param.pat.span, rty::premise_error(&closed_ty, &enum_ty))
+                    })
+            } else {
+                rty::binder_facts_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
+                    .unwrap_or_else(|enum_ty| {
+                        self.tcx.dcx().span_fatal(
+                            param.pat.span,
+                            format!(
+                                "thrust: the `char`s of a variable of type `{param_ty}` cannot \
+                                 all be given their code points: `{}` recurs in its own \
+                                 payload or is nested too deep",
+                                enum_ty.display()
+                            ),
+                        )
+                    })
+            };
+            if let Some((payloads, fact)) = binder_facts {
+                fact_vars.extend(payloads);
                 facts = Some(match facts {
                     Some(facts) => facts.and(fact),
                     None => fact,
@@ -2632,7 +2663,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             vars.push((var, sort));
         }
         let body = inner_translator.to_formula(closure.value);
-        QuantifiedBody { vars, facts, body }
+        QuantifiedBody {
+            vars,
+            facts,
+            fact_vars,
+            body,
+        }
     }
 
     /// The body of a one-parameter closure as a term, with the parameter bound to a fresh
@@ -3487,12 +3523,18 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             let (vars, body) = self.exists_binders_and_body(args);
             FormulaOrTerm::Formula(chc::Formula::exists_over_payload(vars, body))
         } else if is(self.def_ids.forall()) {
-            let QuantifiedBody { vars, facts, body } =
-                self.to_formula_with_quantified_vars(self.closure_arg_body("forall", args));
+            let QuantifiedBody {
+                mut vars,
+                facts,
+                fact_vars,
+                body,
+            } = self.to_formula_with_quantified_vars(self.closure_arg_body("forall", args));
+            // `forall x. (exists f. facts) => body` is `forall x f. facts => body`.
             let body = match facts {
                 Some(facts) => facts.implies(body),
                 None => body,
             };
+            vars.extend(fact_vars);
             FormulaOrTerm::Formula(chc::Formula::forall(vars, body))
         } else if is(self.def_ids.implies()) {
             let [lhs, rhs] = args else {

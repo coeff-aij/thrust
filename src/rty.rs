@@ -947,17 +947,8 @@ impl EnumDatatypeDef {
 pub trait EnumDefProvider {
     fn enum_def(&self, name: &chc::DatatypeSymbol) -> EnumDatatypeDef;
 
-    /// Whether the invariant predicate `pred` ([`enum_payload_facts`]) is defined.
-    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool;
-
-    /// Defines the invariant predicate `pred` of a value of `sort` by `body`, of the value as
-    /// variable 0.
-    fn define_invariant(
-        &self,
-        pred: chc::UserDefinedPred,
-        sort: chc::Sort,
-        body: chc::Formula<chc::TermVarIdx>,
-    );
+    /// Whether the definition of the enum `name` is registered, so that [`Self::enum_def`] has it.
+    fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool;
 }
 
 impl<T: EnumDefProvider> EnumDefProvider for &T {
@@ -965,17 +956,8 @@ impl<T: EnumDefProvider> EnumDefProvider for &T {
         <T as EnumDefProvider>::enum_def(self, name)
     }
 
-    fn has_invariant(&self, pred: &chc::UserDefinedPred) -> bool {
-        <T as EnumDefProvider>::has_invariant(self, pred)
-    }
-
-    fn define_invariant(
-        &self,
-        pred: chc::UserDefinedPred,
-        sort: chc::Sort,
-        body: chc::Formula<chc::TermVarIdx>,
-    ) {
-        <T as EnumDefProvider>::define_invariant(self, pred, sort, body)
+    fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool {
+        <T as EnumDefProvider>::has_enum_def(self, name)
     }
 }
 
@@ -1341,49 +1323,336 @@ where
     )
 }
 
+/// The index variable of the formula over the elements of a sequence at nesting `depth`
+/// ([`char_domain_formula`]). The identifiers are reserved, as [`seq_elem_var`]'s is.
+fn char_seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
+    assert!(depth < 0x1_0000, "sequence nested too deep");
+    chc::UserQuantifiedVarId::from_usize(0xFFFC_0000 + depth)
+}
+
+/// The code points of the `char`s a value of `ty` holds, as a quantifier-free formula about
+/// `value` but for the elements of a sequence: through tuples, pointers (the current and final
+/// values of a `&mut`), the payloads of enums, each variant's as `is_C(v) => facts(sel_C(v))`, and
+/// the elements of sequences, as `forall k. 0 <= k < len(v) => facts(v[k])`. `Ok(None)` when it
+/// holds none. A variable an annotation's `forall` or `exists` binds ranges over them, and is
+/// rejected where this is an error ([`binder_facts_formula`]); the enums of `ty` are registered
+/// (`defs`).
+///
+/// An enum met again inside its own payload, or nested past [`ENUM_NESTING_LIMIT`], cannot be
+/// followed by a finite formula: when a `char` is in it, the error names it, as
+/// [`type_fact_checks`] names a recursive enum it cannot check.
+pub fn char_domain_formula<V>(
+    ty: &Type<Closed>,
+    value: chc::Term<V>,
+    defs: &dyn EnumDefProvider,
+) -> Result<Option<chc::Formula<V>>, Type<Closed>>
+where
+    V: Clone,
+{
+    char_domain_within(ty, value, defs, &mut Vec::new(), 0)
+}
+
+fn char_domain_within<V>(
+    ty: &Type<Closed>,
+    value: chc::Term<V>,
+    defs: &dyn EnumDefProvider,
+    enclosing: &mut Vec<EnumType<Closed>>,
+    seq_depth: usize,
+) -> Result<Option<chc::Formula<V>>, Type<Closed>>
+where
+    V: Clone,
+{
+    let conj = |a: Option<chc::Formula<V>>, b: Option<chc::Formula<V>>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.and(b)),
+        (a, b) => a.or(b),
+    };
+    match ty {
+        Type::Char => Ok(Some(char_code_point_formula(value))),
+        Type::Tuple(tuple) => {
+            let mut facts = None;
+            for (index, elem) in tuple.elems.iter().enumerate() {
+                let part = value.clone().tuple_proj(index);
+                facts = conj(
+                    facts,
+                    char_domain_within(&elem.ty, part, defs, enclosing, seq_depth)?,
+                );
+            }
+            Ok(facts)
+        }
+        Type::Pointer(pointer) => {
+            let current = pointer.kind.deref_term(value.clone());
+            let current =
+                char_domain_within(&pointer.elem.ty, current, defs, enclosing, seq_depth)?;
+            if !pointer.is_mut() {
+                return Ok(current);
+            }
+            let final_ = value.mut_final();
+            let final_ = char_domain_within(&pointer.elem.ty, final_, defs, enclosing, seq_depth)?;
+            Ok(conj(current, final_))
+        }
+        Type::Seq { elem, .. } => {
+            let var = char_seq_elem_var(seq_depth);
+            let k = chc::Term::UserQuantifiedVar(chc::Sort::int(), var);
+            let nth = value.clone().seq_nth(k.clone());
+            let Some(elem) = char_domain_within(&elem.ty, nth, defs, enclosing, seq_depth + 1)?
+            else {
+                return Ok(None);
+            };
+            let in_bounds = chc::Formula::Atom(chc::Atom::new(
+                chc::KnownPred::GREATER_THAN_OR_EQUAL.into(),
+                vec![k.clone(), chc::Term::int(0)],
+            ))
+            .and(chc::Formula::Atom(chc::Atom::new(
+                chc::KnownPred::LESS_THAN.into(),
+                vec![k, value.seq_len()],
+            )));
+            Ok(Some(chc::Formula::forall(
+                vec![(var, chc::Sort::int())],
+                in_bounds.implies(elem),
+            )))
+        }
+        Type::Enum(enum_ty) => enum_char_domain(enum_ty, value, defs, enclosing, seq_depth),
+        Type::Int(_)
+        | Type::UInt(_)
+        | Type::BitVec(_)
+        | Type::Bool
+        | Type::String
+        | Type::Opaque
+        | Type::Never
+        | Type::Param(_)
+        | Type::Alias(_)
+        | Type::Function(_)
+        | Type::Array(_) => Ok(None),
+    }
+}
+
+/// [`char_domain_formula`] of a value of the enum type `enum_ty`: `is_C(v) => facts(sel_C(v))` of
+/// each variant whose fields hold `char`s.
+fn enum_char_domain<V>(
+    enum_ty: &EnumType<Closed>,
+    value: chc::Term<V>,
+    defs: &dyn EnumDefProvider,
+    enclosing: &mut Vec<EnumType<Closed>>,
+    seq_depth: usize,
+) -> Result<Option<chc::Formula<V>>, Type<Closed>>
+where
+    V: Clone,
+{
+    if enclosing.contains(enum_ty) || enclosing.len() >= ENUM_NESTING_LIMIT {
+        let ty = Type::Enum(enum_ty.clone());
+        return if holds_char(&ty, defs, &mut Vec::new()) {
+            Err(ty)
+        } else {
+            Ok(None)
+        };
+    }
+    enclosing.push(enum_ty.clone());
+    let sort = chc::DatatypeSort::new(enum_ty.symbol.clone(), enum_ty.arg_sorts());
+    let mut facts = None;
+    for variant in enum_ty.variants(defs) {
+        let mut fields = None;
+        for (index, field_ty) in variant.field_tys.iter().enumerate() {
+            let field = chc::Term::datatype_selector(
+                sort.clone(),
+                variant.ctor.clone(),
+                index,
+                field_ty.to_sort(),
+                value.clone(),
+            );
+            let field = char_domain_within(field_ty, field, defs, enclosing, seq_depth)?;
+            fields = match (fields, field) {
+                (Some(a), Some(b)) => Some(chc::Formula::and(a, b)),
+                (a, b) => a.or(b),
+            };
+        }
+        let Some(fields) = fields else {
+            continue;
+        };
+        let is_variant = chc::Formula::Atom(chc::Atom::new(
+            chc::Pred::Tester(variant.ctor.clone()),
+            vec![value.clone()],
+        ));
+        let variant_facts = is_variant.implies(fields);
+        facts = Some(match facts {
+            Some(facts) => chc::Formula::and(facts, variant_facts),
+            None => variant_facts,
+        });
+    }
+    enclosing.pop();
+    Ok(facts)
+}
+
+/// Whether a value of `ty` holds a `char`, through tuples, pointers, sequences and the payloads of
+/// enums whose definitions are registered.
+fn holds_char(
+    ty: &Type<Closed>,
+    defs: &dyn EnumDefProvider,
+    visited: &mut Vec<chc::DatatypeSymbol>,
+) -> bool {
+    match ty {
+        Type::Char => true,
+        Type::Tuple(tuple) => tuple
+            .elems
+            .iter()
+            .any(|elem| holds_char(&elem.ty, defs, visited)),
+        Type::Pointer(pointer) => holds_char(&pointer.elem.ty, defs, visited),
+        Type::Seq { elem, .. } => holds_char(&elem.ty, defs, visited),
+        Type::Enum(enum_ty) if visited.contains(&enum_ty.symbol) => enum_ty
+            .args
+            .iter()
+            .any(|arg| holds_char(&arg.ty, defs, visited)),
+        Type::Enum(enum_ty) if !defs.has_enum_def(&enum_ty.symbol) => false,
+        Type::Enum(enum_ty) => {
+            visited.push(enum_ty.symbol.clone());
+            let found = enum_ty.variants(defs).iter().any(|variant| {
+                variant
+                    .field_tys
+                    .iter()
+                    .any(|field_ty| holds_char(field_ty, defs, visited))
+            });
+            visited.pop();
+            found
+        }
+        Type::Int(_)
+        | Type::UInt(_)
+        | Type::BitVec(_)
+        | Type::Bool
+        | Type::String
+        | Type::Opaque
+        | Type::Never
+        | Type::Param(_)
+        | Type::Alias(_)
+        | Type::Function(_)
+        | Type::Array(_) => false,
+    }
+}
+
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
-/// every value of `ty`, as [`enum_payload_facts`] states them.
-pub fn int_range_type_facts<FV>(ty: &Type<FV>, defs: &dyn EnumDefProvider) -> Refinement<FV>
+/// every value of `ty` when [`check_overflow_mode`] is on, and only those of the `char`s it holds when it
+/// is off, as [`enum_payload_facts`] states them; `None` when there are none.
+pub fn int_range_type_facts<FV>(ty: &Type<FV>, defs: &dyn EnumDefProvider) -> Option<Refinement<FV>>
 where
     FV: chc::Var,
 {
-    RefinedType::unrefined(ty.clone()).formula_with(Some(defs))
+    if check_overflow_mode() != IntRange::Off {
+        return Some(RefinedType::unrefined(ty.clone()).formula_with(Some(defs)));
+    }
+    // The refinements inside `ty` are the place's own, not facts of its type.
+    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+    cx.chars_only = true;
+    let facts = RefinedType::unrefined(ty.clone().strip_refinement()).facts(&mut cx);
+    (!facts.is_top()).then(|| facts.map_free_var(|v| match v {}))
 }
 
 /// Variables a quantifier binds, with their sorts.
 pub type QuantifiedVars = Vec<(chc::UserQuantifiedVarId, chc::Sort)>;
 
+/// The facts [`RefinedType::formula_with`] states of every value of `ty`, as a formula about
+/// `value`: the ranges of its integers through tuples, pointers, sequences and enum payloads when
+/// [`check_overflow_mode`] is on, and `0 <=` of the unsigned integers `ty` holds through tuples,
+/// pointers and sequences when it is off; and in every mode the code points of its `char`s. `None`
+/// when there are none.
+///
+/// A binding is assumed to have these facts, so a variable that stands for a binding of a proof,
+/// such as a law's, ranges over them: the law's quantifier gets them as a premise. Their
+/// existentials (an enum's payloads) are variables `fresh` makes, returned with their sorts to be
+/// quantified with the law's own, since `forall x. (exists f. p) => q` is
+/// `forall x f. p => q`.
+pub fn int_range_type_formula<FV, W>(
+    ty: &Type<FV>,
+    value: chc::Term<W>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> Option<(QuantifiedVars, chc::Formula<W>)>
+where
+    FV: chc::Var,
+    W: chc::Var,
+{
+    let facts = RefinedType::unrefined(ty.clone()).formula_with(Some(defs));
+    facts_formula(facts, value, fresh)
+}
+
+/// All the facts of a value of `ty`, as a formula about `value`, in every mode: the premise under
+/// which what a proof shows of a parameter of type `ty` is assumed of `value`, for a law's variable
+/// and a variable of `use_lemma!(forall(..))`. The proof assumes the facts of the type of each part
+/// it reads, also of an enum's payload, and what it uses of other laws holds only of values that have
+/// them, so the premise states every one, as Verus states `has_type` of a bound variable and
+/// Creusot the invariant of a lemma's parameter. A binding of a run is assumed to have fewer
+/// ([`RefinedType::formula_with`]), which weakens only what is known of it. The existentials are
+/// variables `fresh` makes, as in [`int_range_type_formula`]. An error names an enum whose
+/// facts no finite formula states.
+pub fn premise_formula<FV, W>(
+    ty: &Type<FV>,
+    value: chc::Term<W>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> Result<Option<(QuantifiedVars, chc::Formula<W>)>, Type<Closed>>
+where
+    FV: chc::Var,
+    W: chc::Var,
+{
+    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+    cx.payload_facts = true;
+    let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+    match cx.unsupported {
+        Some(ty) => Err(ty),
+        None => Ok(facts_formula(facts, value, fresh)),
+    }
+}
+
+/// The error of a variable of type `ty` whose facts [`premise_formula`] cannot state, because of
+/// `enum_ty`.
+pub fn premise_error<T: chc::Var>(ty: &Type<T>, enum_ty: &Type<Closed>) -> String {
+    use crate::pretty::PrettyDisplayExt as _;
+    format!(
+        "thrust: the facts of a variable of type `{}` cannot all be stated: `{}` recurs in its own \
+         payload or is nested too deep",
+        ty.clone().strip_refinement().display(),
+        enum_ty.display()
+    )
+}
+
 /// The facts of a logic function's value of result type `ty` ([`logic_fn_value_facts`]) as a
-/// formula about `value`, in their checked form ([`logic_fn_value_fact_checks`]), an enum's payload
-/// as `is_C(v) => facts(sel_C(v))`, which needs no existential, so that it is stated as a law over
-/// the function's parameters. `None` when there are none, and when a recursive enum's cannot be
-/// stated, of which the definition's check is an error.
+/// formula about `value`, as [`int_range_type_formula`] states those of every value.
 pub fn logic_fn_value_formula<W>(
     ty: &Type<Closed>,
     value: chc::Term<W>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
     defs: &dyn EnumDefProvider,
-) -> Option<chc::Formula<W>>
+) -> Option<(QuantifiedVars, chc::Formula<W>)>
 where
     W: chc::Var,
 {
-    checks_formula(logic_fn_value_fact_checks(ty, defs).ok()?, value)
+    facts_formula(logic_fn_value_facts(ty, defs), value, fresh)
 }
 
-/// `checks`, which state no existential, about `value`; `None` when they are top.
-fn checks_formula<W>(checks: Refinement<Closed>, value: chc::Term<W>) -> Option<chc::Formula<W>>
+/// `facts` about `value`, with a variable `fresh` makes for each existential; `None` when `facts`
+/// is top.
+fn facts_formula<FV, W>(
+    facts: Refinement<FV>,
+    value: chc::Term<W>,
+    mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+) -> Option<(QuantifiedVars, chc::Formula<W>)>
 where
+    FV: chc::Var,
     W: chc::Var,
 {
-    if checks.is_top() {
+    if facts.is_top() {
         return None;
     }
-    assert!(!checks.has_existentials(), "a check states no existential");
-    let formula = checks.body.subst_var(|v| match v {
+    let vars: Vec<_> = facts
+        .existentials()
+        .map(|(_, sort)| (fresh(), sort.clone()))
+        .collect();
+    let formula = facts.body.subst_var(|v| match v {
         RefinedTypeVar::Value => value.clone(),
-        RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
-        RefinedTypeVar::Free(v) => match v {},
+        RefinedTypeVar::Existential(ev) => {
+            let (var, sort) = &vars[ev.index()];
+            chc::Term::UserQuantifiedVar(sort.clone(), *var)
+        }
+        RefinedTypeVar::Free(_) => unreachable!("the facts of a type have no free variable"),
     });
-    Some(formula.into_formula())
+    Some((vars, formula.into_formula()))
 }
 
 /// The variable of the element facts of a sequence at nesting `depth` ([`seq_elem_facts`]).
@@ -1457,9 +1726,15 @@ struct FactsCx<'a> {
     defs: Option<&'a dyn EnumDefProvider>,
     enclosing: Vec<EnumType<Closed>>,
     seq_depth: usize,
+    /// Whether only the facts of `char`s are stated, of no integer.
+    chars_only: bool,
+    /// Whether all the facts of the payloads of enums are stated, or only those of the `char`s in
+    /// them: all of them when [`check_overflow_mode`] is on, and in a premise in every mode
+    /// ([`premise_formula`]).
+    payload_facts: bool,
     /// Which facts are stated, of the elements of sequences and of the rest.
     seq_elems: SeqElems,
-    /// A checked enum type whose facts no finite formula states, met on the way.
+    /// An enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
 }
 
@@ -1470,6 +1745,8 @@ impl<'a> FactsCx<'a> {
             defs,
             enclosing: Vec::new(),
             seq_depth: 0,
+            chars_only: false,
+            payload_facts: check_overflow_mode() != IntRange::Off,
             seq_elems: SeqElems::With,
             unsupported: None,
         }
@@ -1480,18 +1757,50 @@ impl<'a> FactsCx<'a> {
     fn skips_outside_elems(&self) -> bool {
         self.seq_elems == SeqElems::Only && self.seq_depth == 0
     }
+
+    /// Whether the facts of the integers at the position are stated: outside enum payloads, and in
+    /// them with [`Self::payload_facts`], unless only those of `char`s are. Those of a `char` are
+    /// stated everywhere.
+    fn states_int_facts(&self) -> bool {
+        !self.chars_only && (self.payload_facts || self.enclosing.is_empty())
+    }
+
+    /// Whether the payloads of the enum type `ty` have facts that the traversal states.
+    fn states_facts_of_payloads(&self, ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
+        if self.payload_facts {
+            has_facts_within(ty, defs, &mut Vec::new(), true)
+        } else {
+            holds_char(ty, defs, &mut Vec::new())
+        }
+    }
 }
 
 /// The facts of every value of `ty` ([`RefinedType::formula_with`]) as an obligation on a value,
 /// for a value made from a logical term, whose arithmetic is unbounded: the same traversal, with
-/// each enum payload checked as `is_C(v) => checks(sel_C(v))` for each variant. A recursive
+/// each enum payload checked as `forall f. v = C(f) => checks(f)` for each variant. A recursive
 /// enum whose payloads hold integers with facts cannot be checked by a finite formula: the error
 /// names it.
 pub fn type_fact_checks(
     ty: &Type<Closed>,
     defs: &dyn EnumDefProvider,
 ) -> Result<Refinement<Closed>, Type<Closed>> {
+    fact_checks(ty, FactsCx::new(FactsUse::Checked, Some(defs)))
+}
+
+/// [`type_fact_checks`] of a value that a formula alone describes (a `choose!`), with all the facts
+/// of enum payloads in every mode: rustc's types make the payload of any other value made from a
+/// term one that has them.
+pub fn chosen_value_checks(
+    ty: &Type<Closed>,
+    defs: &dyn EnumDefProvider,
+) -> Result<Refinement<Closed>, Type<Closed>> {
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    cx.payload_facts = true;
+    fact_checks(ty, cx)
+}
+
+/// The facts of a value of `ty` that `cx` states, or the enum whose facts no finite formula states.
+fn fact_checks(ty: &Type<Closed>, mut cx: FactsCx) -> Result<Refinement<Closed>, Type<Closed>> {
     let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
     match cx.unsupported {
         Some(ty) => Err(ty),
@@ -1503,8 +1812,8 @@ pub fn type_fact_checks(
 /// every value of `ty` ([`RefinedType::formula_with`]) but for those of the elements of sequences.
 /// Its definition is made total only by the quantifier-free facts of its parameters' types
 /// ([`domain_guard`]), which do not state the elements' either, so an argument whose elements lack
-/// them, such as one inside the payload of an enum that recurs in its own payload, may give a
-/// value whose elements lack them too (an identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
+/// them, such as a value a quantifier binds, may give a value whose elements lack them too (an
+/// identity function). Those are stated under a premise ([`logic_fn_elem_facts`]).
 pub fn logic_fn_value_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Refinement<Closed> {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
     cx.seq_elems = SeqElems::Without;
@@ -1518,16 +1827,12 @@ pub fn logic_fn_value_fact_checks(
 ) -> Result<Refinement<Closed>, Type<Closed>> {
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
     cx.seq_elems = SeqElems::Without;
-    let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
-    match cx.unsupported {
-        Some(ty) => Err(ty),
-        None => Ok(checks),
-    }
+    fact_checks(ty, cx)
 }
 
 /// The facts of the elements of the sequences a value of `ty` holds, the part of its facts
 /// ([`RefinedType::formula_with`]) that [`logic_fn_value_facts`] leaves out, in their checked form
-/// (an enum's payload as `is_C(v) => facts(sel_C(v))`), which needs no existential, so that it
+/// (an enum's payload as `forall f. v = C(f) => facts(f)`), which needs no existential, so that it
 /// is stated alike as an obligation, as an assumption and as a premise. A logic function's value
 /// has those of its result type where its arguments have those of their parameters' types, as a
 /// Creusot logic function's `ensures` holds where its `requires` does
@@ -1586,11 +1891,20 @@ pub fn domain_guard<V>(ty: &Type<Closed>, value: chc::Term<V>) -> Option<chc::Te
 where
     V: Clone,
 {
+    facts_guard(ty, value, true)
+}
+
+/// [`domain_guard`] with the ranges of the integers only when `ranges` is set.
+fn facts_guard<V>(ty: &Type<Closed>, value: chc::Term<V>, ranges: bool) -> Option<chc::Term<V>>
+where
+    V: Clone,
+{
     let conj = |a: Option<chc::Term<V>>, b: Option<chc::Term<V>>| match (a, b) {
         (Some(a), Some(b)) => Some(a.and(b)),
         (a, b) => a.or(b),
     };
     match ty {
+        Type::Int(_) | Type::UInt(_) if !ranges => None,
         Type::Int(_) | Type::UInt(_) => {
             let bounds = int_range_bounds(ty, value)?;
             // `lower` is `x >= min` and `upper` is `x < end`.
@@ -1604,18 +1918,23 @@ where
             });
             conj(lower.flatten(), upper.flatten())
         }
+        Type::Char if !ranges => None,
         Type::Char => Some(char_code_point_term(value)),
         Type::Tuple(tuple) => tuple
             .elems
             .iter()
             .enumerate()
-            .map(|(index, elem)| domain_guard(&elem.ty, value.clone().tuple_proj(index)))
+            .map(|(index, elem)| facts_guard(&elem.ty, value.clone().tuple_proj(index), ranges))
             .fold(None, conj),
         Type::Pointer(pointer) => {
-            let current = domain_guard(&pointer.elem.ty, pointer.kind.deref_term(value.clone()));
+            let current = facts_guard(
+                &pointer.elem.ty,
+                pointer.kind.deref_term(value.clone()),
+                ranges,
+            );
             let final_ = pointer
                 .is_mut()
-                .then(|| domain_guard(&pointer.elem.ty, value.mut_final()))
+                .then(|| facts_guard(&pointer.elem.ty, value.mut_final(), ranges))
                 .flatten();
             conj(current, final_)
         }
@@ -1627,35 +1946,36 @@ where
     }
 }
 
-/// The values a variable bound at type `ty` ranges over, as a formula about `value`: the facts of
-/// every value of `ty` ([`RefinedType::formula_with`]), which a value has in an enum's payload too,
-/// so a variable matched against one (`exists(|x| r == Ok(x))`, `forall(|i| r == Some(i) ==> ..)`)
-/// has what the payload has. They are stated in their checked form ([`type_fact_checks`]), an
-/// enum's payload as `is_C(v) => facts(sel_C(v))`, which binds no variable. Every variable a
-/// specification quantifies over ranges over them: one of an annotation's `forall` or `exists`,
-/// of a law, of `proof!(forall(..))` and of a closure's history-invariant law. An error names an
-/// enum whose payloads' facts no finite formula states: a variable over its type would range over
-/// values the type does not have ([`binder_facts_error`]).
+/// The values a variable an annotation's `forall` or `exists` binds at type `ty` ranges over, as
+/// a formula about `value`, with the variables it states as existentials (the payloads of enums).
+/// With [`check_overflow_mode`] on, they are the facts of every value of `ty`
+/// ([`int_range_type_formula`]), which values have in enum payloads too. With it off, a value's
+/// enum payloads have no facts of their integers, so a variable matched against one (`exists(|x|
+/// r == Ok(x))`, `forall(|i| r == Some(i) ==> ..)`) ranges over every integer, and only the
+/// lengths of arrays, through tuples and pointers, and the code points of `char`s
+/// ([`char_domain_formula`]) are stated. An error names an enum whose `char`s cannot be stated.
 pub fn binder_facts_formula<V>(
     ty: &Type<Closed>,
     value: chc::Term<V>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
     defs: &dyn EnumDefProvider,
-) -> Result<Option<chc::Formula<V>>, Type<Closed>>
+) -> Result<Option<(QuantifiedVars, chc::Formula<V>)>, Type<Closed>>
 where
     V: chc::Var,
 {
-    Ok(checks_formula(type_fact_checks(ty, defs)?, value))
-}
-
-/// The error of a variable of type `var_ty` whose facts [`binder_facts_formula`] cannot state,
-/// because of `enum_ty`.
-pub fn binder_facts_error(var_ty: impl std::fmt::Display, enum_ty: &Type<Closed>) -> String {
-    use crate::pretty::PrettyDisplayExt as _;
-    format!(
-        "thrust: the facts of a variable of type `{var_ty}` cannot all be stated: `{}` recurs in \
-         its own payload or is nested too deep",
-        enum_ty.display()
-    )
+    // With the option on, the facts below state the code points too, so `chars` is computed only
+    // for its error.
+    let chars = char_domain_formula(ty, value.clone(), defs)?;
+    if check_overflow_mode() != IntRange::Off {
+        return Ok(int_range_type_formula(ty, value, fresh, defs));
+    }
+    let lengths = facts_guard(ty, value, false)
+        .map(|guard| chc::Formula::Atom(guard.equal_to(chc::Term::bool(true))));
+    let facts = match (lengths, chars) {
+        (Some(lengths), Some(chars)) => Some(lengths.and(chars)),
+        (lengths, chars) => lengths.or(chars),
+    };
+    Ok(facts.map(|facts| (Vec::new(), facts)))
 }
 
 /// A value of `ty` that has the facts of its type (`type_fact_checks`), for the value of a logic
@@ -1775,36 +2095,33 @@ fn enum_value<V: Clone>(
 }
 
 /// The facts of the payloads of a value of the enum type `ty` when `cx` has the definitions, for each
-/// variant whose fields have facts (`0 <=` of an unsigned integer and a `char`'s code point in every
-/// mode, an integer's range when [`check_overflow_mode`] is on). Assumed:
+/// variant whose fields have facts: all of them or those of the `char`s
+/// ([`FactsCx::payload_facts`]). Assumed:
 /// `exists f. discr(v) = d => v = C(f) && facts(f)`, quantifier-free in a clause body; where the
 /// variant is the value's, `f` is its payload, and elsewhere the implication holds for any `f`.
-/// Checked: `inv(v)`, the type's invariant predicate ([`invariant_facts`]), defined by
-/// `is_C(v) => facts(sel_C(v))` for each variant. Both say of the value's payload what the facts
-/// of its type say, and nothing of the other variants. An assumption is not stated by the
-/// predicate: Z3's Spacer answers `unknown` on a selector in a clause body
-/// (tests/ui/fail/unsigned_soundness_enum_payload.rs, tests/ui/{pass,fail}/char_scalar_value.rs).
+/// Checked: `forall f. v = C(f) => facts(f)`. Both say of the value's payload what the facts of
+/// its type say, and nothing of the other variants.
+///
+/// Where only those of the `char`s are stated, an enum whose definition is not registered, or whose
+/// payloads hold no `char`, gets no facts, the same of a value and of a quantified variable.
 ///
 /// An enum type inside its own payload (the same type, as a recursive definition makes it) gets no
 /// facts, since a finite formula cannot follow it; nor does one nested past
-/// [`ENUM_NESTING_LIMIT`]. Its check is an error ([`type_fact_checks`]) when it holds integers with
-/// facts, so no fact is assumed that is not checked.
+/// [`ENUM_NESTING_LIMIT`]. When it has some, its check and a premise are errors
+/// ([`type_fact_checks`], [`premise_formula`]), so no fact is assumed that is not checked.
 fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Closed> {
     let Some(defs) = cx.defs else {
         return Refinement::top();
     };
     let enum_ty = Type::Enum(ty.clone());
+    if !cx.payload_facts && !cx.states_facts_of_payloads(&enum_ty, defs) {
+        return Refinement::top();
+    }
     if cx.enclosing.contains(ty) || cx.enclosing.len() >= ENUM_NESTING_LIMIT {
-        if cx.use_ == FactsUse::Checked && has_payload_facts(&enum_ty, defs) {
+        if cx.states_facts_of_payloads(&enum_ty, defs) {
             cx.unsupported.get_or_insert(enum_ty);
         }
         return Refinement::top();
-    }
-    let invariant = invariant_pred(ty, cx);
-    if let Some(pred) = &invariant {
-        if defs.has_invariant(pred) {
-            return invariant_atom(pred.clone());
-        }
     }
     cx.enclosing.push(ty.clone());
     let mut facts = Refinement::top();
@@ -1816,74 +2133,7 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         facts.push_conj(variant_facts);
     }
     cx.enclosing.pop();
-    match invariant {
-        Some(pred) => invariant_facts(pred, ty, facts, cx),
-        None => facts,
-    }
-}
-
-/// The invariant predicate of the enum type `ty` where `cx` checks its payloads: `inv_<ty>`, one
-/// for each instance of the enum and each of the scopes of [`SeqElems`] (all the facts are stated
-/// inside an element), as Verus states a datatype's invariant by
-/// its `has_type` (`vir/src/datatype_to_air.rs`) and Creusot a type's by its `inv`
-/// (`creusot/src/backend/ty_inv.rs`). `None` where the facts are assumed or the instance has a
-/// type parameter or a sort a forall predicate binds, whose facts are stated where they are used.
-fn invariant_pred(ty: &EnumType<Closed>, cx: &FactsCx) -> Option<chc::UserDefinedPred> {
-    if cx.use_ != FactsUse::Checked {
-        return None;
-    }
-    let arg_sorts = ty.arg_sorts();
-    let mut generic = false;
-    for sort in &arg_sorts {
-        sort.walk(|s| generic |= matches!(s, chc::Sort::Forall(_)));
-    }
-    if generic {
-        return None;
-    }
-    let scope = match cx.seq_elems {
-        _ if cx.seq_depth > 0 => "",
-        SeqElems::With => "",
-        SeqElems::Without => "_without_elems",
-        SeqElems::Only => "_elems_only",
-    };
-    let inner = format!("inv_{}{}", ty.symbol, scope);
-    Some(chc::UserDefinedPred::at_instance(inner, arg_sorts))
-}
-
-/// `pred(v)`, of the value.
-fn invariant_atom(pred: chc::UserDefinedPred) -> Refinement<Closed> {
-    let value = chc::Term::var(RefinedTypeVar::Value);
-    let mut facts = Refinement::top();
-    facts.push_conj(chc::Atom::new(chc::Pred::UserDefined(pred), vec![value]).into());
     facts
-}
-
-/// The checks `facts` of the payloads of a value of `ty` stated by its invariant predicate `pred`,
-/// defined by them. Left as they are when they are none, or when an enum met on the way cannot be
-/// checked ([`FactsCx::unsupported`]): they leave its part out, and no predicate is defined by
-/// a part.
-fn invariant_facts(
-    pred: chc::UserDefinedPred,
-    ty: &EnumType<Closed>,
-    facts: Refinement<Closed>,
-    cx: &FactsCx,
-) -> Refinement<Closed> {
-    let Some(defs) = cx.defs else {
-        return facts;
-    };
-    if cx.unsupported.is_some() {
-        return facts;
-    }
-    let Some(mut body) = checks_formula(facts, chc::Term::var(chc::TermVarIdx::from(0usize)))
-    else {
-        return Refinement::top();
-    };
-    // Simplified as a clause is: Z3's Spacer answers `unknown` on a goal whose head is a
-    // definition left as `true && ...` (tests/ui/fail/unsigned_soundness_enum_payload.rs).
-    body.simplify();
-    let sort = chc::Sort::datatype(ty.symbol.clone(), ty.arg_sorts());
-    defs.define_invariant(pred.clone(), sort, body);
-    invariant_atom(pred)
 }
 
 /// `exists f. discr(v) = d => v = C(f) && facts(f)` of `variant` of `ty`; top when its fields have
@@ -1921,77 +2171,106 @@ fn assumed_variant_facts(
     facts.guarded(discr.into())
 }
 
-/// `is_C(v) => checks(sel_C(v))` of `variant` of `ty`; top when its fields have no facts.
+/// `forall f. v = C(f) => checks(f)` of `variant` of `ty`; top when its fields have no facts.
 fn checked_variant_facts(
     ty: &EnumType<Closed>,
     variant: EnumVariant,
     cx: &mut FactsCx,
 ) -> Refinement<Closed> {
-    let value = || chc::Term::var(RefinedTypeVar::Value);
-    let sort = chc::DatatypeSort::new(ty.symbol.clone(), ty.arg_sorts());
+    let depth = cx.enclosing.len() - 1;
+    let vars: QuantifiedVars = variant
+        .field_tys
+        .iter()
+        .enumerate()
+        .map(|(index, field_ty)| (enum_payload_var(depth, index), field_ty.to_sort()))
+        .collect();
+    let field = |(var, sort): &(chc::UserQuantifiedVarId, chc::Sort)| {
+        chc::Term::UserQuantifiedVar(sort.clone(), *var)
+    };
     let mut checks = Refinement::top();
-    for (index, field_ty) in variant.field_tys.iter().enumerate() {
-        let field = || {
-            chc::Term::datatype_selector(
-                sort.clone(),
-                variant.ctor.clone(),
-                index,
-                field_ty.to_sort(),
-                value(),
-            )
-        };
+    for (field_ty, var) in variant.field_tys.iter().zip(&vars) {
         let field_checks = RefinedType::unrefined(field_ty.clone()).facts(cx);
-        checks.push_conj(field_checks.subst_value_var(field));
+        checks.push_conj(field_checks.subst_value_var(|| field(var)));
     }
     if checks.is_top() {
         return checks;
     }
     assert!(!checks.has_existentials(), "a check states no existential");
-    // The constructor's tester rather than `discr(v) = d`, on which Z3's Spacer answers `unknown`
-    // in a goal (tests/ui/fail/unsigned_soundness_enum_payload.rs).
-    let is_variant = chc::Atom::new(chc::Pred::Tester(variant.ctor), vec![value()]);
-    checks.guarded(is_variant.into())
+    let fields = vars.iter().map(field).collect();
+    let ctor = chc::Term::datatype_ctor(ty.symbol.clone(), ty.arg_sorts(), variant.ctor, fields);
+    let is_variant = chc::Formula::Atom(chc::Term::var(RefinedTypeVar::Value).equal_to(ctor));
+    chc::Formula::forall(vars, is_variant.implies(checks.body.into_formula())).into()
 }
 
-/// Whether the payloads of the enum type `ty` have facts to state ([`has_range_facts`]).
+/// The variable of the field `field` of a variant in the check of an enum's payloads at nesting
+/// `depth` ([`checked_variant_facts`]). Quantifiers of different depths nest, those of one depth
+/// do not; the identifiers are reserved, as [`seq_elem_var`]'s is.
+fn enum_payload_var(depth: usize, field: usize) -> chc::UserQuantifiedVarId {
+    assert!(
+        depth < 0x100 && field < 0x100,
+        "enum payload check too deep or too wide"
+    );
+    chc::UserQuantifiedVarId::from_usize(0xFFFE_0000 + (depth << 8) + field)
+}
+
+/// Whether the payloads of the enum type `ty` have facts a binding is assumed to have: those of
+/// [`has_range_facts`] when [`check_overflow_mode`] is on, and only those of a `char` when it is off.
 pub(super) fn has_payload_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
-    has_range_facts(ty, defs, &mut Vec::new())
+    FactsCx::new(FactsUse::Checked, Some(defs)).states_facts_of_payloads(ty, defs)
 }
 
 /// Whether a value of `ty` has facts: an integer with facts under [`check_overflow_mode`], a `char`, or an
-/// array of a fixed length, through tuples, pointers, sequences and enum payloads. An enum met
-/// again on the way (`visited`) is searched no further, except in its arguments: what its
-/// recursive fields add over the first visit comes from them.
+/// array of a fixed length, through tuples, pointers, sequences and enum payloads; an integer in an
+/// enum's payload has none when the mode is off ([`FactsCx::states_int_facts`]), nor does an enum
+/// whose definition is not registered ([`EnumDefProvider::has_enum_def`]). An enum met again on the
+/// way (`visited`) is searched no
+/// further, except in its arguments: what its recursive fields add over the first visit comes from
+/// them.
 pub(super) fn has_range_facts(
     ty: &Type<Closed>,
     defs: &dyn EnumDefProvider,
     visited: &mut Vec<chc::DatatypeSymbol>,
 ) -> bool {
+    let payload_facts = check_overflow_mode() != IntRange::Off;
+    has_facts_within(ty, defs, visited, payload_facts)
+}
+
+/// [`has_range_facts`], of the integers in enum payloads too when `payload_facts` is set
+/// ([`FactsCx::payload_facts`]); the enums are registered then.
+fn has_facts_within(
+    ty: &Type<Closed>,
+    defs: &dyn EnumDefProvider,
+    visited: &mut Vec<chc::DatatypeSymbol>,
+    payload_facts: bool,
+) -> bool {
     let value = chc::Term::<RefinedTypeVar<Closed>>::var(RefinedTypeVar::Value);
     match ty {
+        // `visited` holds the enums whose payloads enclose the position.
+        Type::Int(_) | Type::UInt(_) if !payload_facts && !visited.is_empty() => false,
         Type::Int(_) | Type::UInt(_) => {
             int_range_atoms(ty, value).is_some_and(|atoms| !atoms.is_empty())
         }
         Type::Char => true,
         Type::Seq { elem, fixed_len } => {
-            fixed_len.is_some() || has_range_facts(&elem.ty, defs, visited)
+            fixed_len.is_some() || has_facts_within(&elem.ty, defs, visited, payload_facts)
         }
         Type::Tuple(ty) => ty
             .elems
             .iter()
-            .any(|elem| has_range_facts(&elem.ty, defs, visited)),
-        Type::Pointer(ty) => has_range_facts(&ty.elem.ty, defs, visited),
+            .any(|elem| has_facts_within(&elem.ty, defs, visited, payload_facts)),
+        Type::Pointer(ty) => has_facts_within(&ty.elem.ty, defs, visited, payload_facts),
         Type::Enum(ty) if visited.contains(&ty.symbol) => ty
             .args
             .iter()
-            .any(|arg| has_range_facts(&arg.ty, defs, visited)),
+            .any(|arg| has_facts_within(&arg.ty, defs, visited, payload_facts)),
+        Type::Enum(ty) if !payload_facts && !defs.has_enum_def(&ty.symbol) => false,
         Type::Enum(ty) => {
             visited.push(ty.symbol.clone());
             let found = ty.variants(defs).iter().any(|variant| {
                 variant
                     .field_tys
                     .iter()
-                    .any(|field_ty| has_range_facts(field_ty, defs, visited))
+                    .any(|field_ty| has_facts_within(field_ty, defs, visited, payload_facts))
             });
             visited.pop();
             found
@@ -2119,6 +2398,16 @@ where
 }
 
 impl<T> Type<T> {
+    /// An integer type without its width, so that no range is a fact of it: that of an unbounded
+    /// result, checked where it enters a machine integer's type. Any other type is left as it is.
+    pub fn without_width(self) -> Self {
+        match self {
+            Type::Int(_) => Type::Int(None),
+            Type::UInt(_) => Type::UInt(None),
+            ty => ty,
+        }
+    }
+
     pub fn inherit_pointer_types<U: chc::Var>(
         &mut self,
         source: Type<U>,
@@ -3049,7 +3338,7 @@ impl<FV> RefinedType<FV> {
     {
         let mut formula = self.refinement.clone();
         match &self.ty {
-            Type::UInt(_) | Type::Int(_) if cx.skips_outside_elems() => {}
+            Type::UInt(_) | Type::Int(_) if !cx.states_int_facts() || cx.skips_outside_elems() => {}
             Type::UInt(_) | Type::Int(_) => {
                 let atoms = int_range_atoms(&self.ty, chc::Term::var(RefinedTypeVar::Value))
                     .expect("an integer type");
@@ -3064,7 +3353,8 @@ impl<FV> RefinedType<FV> {
                 );
             }
             Type::Seq { elem, fixed_len } => {
-                if let Some(len) = fixed_len.filter(|_| !cx.skips_outside_elems()) {
+                if let Some(len) = fixed_len.filter(|_| !cx.chars_only && !cx.skips_outside_elems())
+                {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
                 }
@@ -3072,7 +3362,7 @@ impl<FV> RefinedType<FV> {
                     return formula;
                 }
                 // Those of an element are those of a value of its type. Its enums' payloads are
-                // stated in their checked form, `is_C(v) => facts(sel_C(v))`, which needs no
+                // stated in their checked form, `forall f. v = C(f) => facts(f)`, which needs no
                 // existential under the element's quantifier.
                 let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
                 cx.seq_depth += 1;

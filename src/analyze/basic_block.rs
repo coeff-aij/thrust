@@ -2907,9 +2907,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.cover_unanalyzed_call(def_id, generic_args, &operands, &expected_args);
             self.push_ghost_const_args(def_id, generic_args, &mut expected_args);
         }
-        let rty::Type::Function(func_ty) = func_ty else {
+        let rty::Type::Function(mut func_ty) = func_ty else {
             panic!("unexpected def type: {:?}", func_ty);
         };
+        if self.in_proof {
+            // The length of a slice is in the range of `usize` because a run's slices fit in
+            // memory (see [`Self::in_proof`]): here the range is a goal, where the result enters
+            // the type.
+            func_ty.ret.ty = func_ty.ret.ty.without_width();
+        }
         (func_ty, expected_args)
     }
 
@@ -3160,6 +3166,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .unwrap_or_else(|(span, msg)| self.tcx.dcx().span_fatal(span, msg));
         let (def_id, generic_args) = (quantified.lemma, quantified.generic_args);
         self.reject_ghost_fn_items_in(generic_args);
+        self.ctx
+            .register_enums_of_params(def_id, generic_args, self.type_builder.clone());
         self.record_called_fn(def_id, generic_args);
         let ty = self.callable_ty(def_id, generic_args);
         if self.ctx.pass_options.wants_loop_heads() {
@@ -3225,7 +3233,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         for value in ghost_consts {
             args.push(chc::Term::var(self.env.immut_bind_tmp(value)));
         }
-        let vars: Vec<_> = binders.into_iter().flatten().collect();
+        let mut vars: Vec<_> = binders.into_iter().flatten().collect();
         let mut fresh = || {
             self.ctx.generate_user_quantified_var(format!(
                 "a part of an argument of use_lemma!(forall(..)) at {span:?}"
@@ -3241,14 +3249,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             }
             let idx = rty::FunctionParamIdx::from(idx);
-            let ty = fn_ty.params[idx].ty.clone().strip_refinement();
-            let facts = rty::binder_facts_formula(&ty, args[idx].clone(), &self.ctx.enum_defs)
-                .unwrap_or_else(|enum_ty| {
-                    self.tcx
-                        .dcx()
-                        .span_fatal(span, rty::binder_facts_error(ty.display(), &enum_ty))
-                });
-            if let Some(facts) = facts {
+            let payload = || {
+                self.ctx.generate_user_quantified_var(format!(
+                    "a payload of a value use_lemma!(forall(..)) binds at {span:?}"
+                ))
+            };
+            let param_ty = &fn_ty.params[idx].ty;
+            let facts =
+                rty::premise_formula(param_ty, args[idx].clone(), payload, &self.ctx.enum_defs)
+                    .unwrap_or_else(|enum_ty| {
+                        self.tcx
+                            .dcx()
+                            .span_fatal(span, rty::premise_error(param_ty, &enum_ty))
+                    });
+            if let Some((payloads, facts)) = facts {
+                vars.extend(payloads);
                 pre = facts.and(pre);
             }
         }
@@ -3453,7 +3468,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .terminator()
             .source_info
             .span;
-        let checks = self.value_fact_checks(&value_ty, "a ghost term", terminator_span);
+        let checks = rty::type_fact_checks(&value_ty, &self.ctx.enum_defs)
+            .unwrap_or_else(|ty| self.unstatable_checks(&ty, "a ghost term", terminator_span));
         let term_check = (!checks.is_top()).then(|| (params.clone(), formula_fn.to_refinement()));
         let func_ty = rty::FunctionType::new(params, value_rty);
         let args =
@@ -3540,7 +3556,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.check_formula(goal);
 
         let value_ty = self.type_builder.build(*value_ty).ty.strip_refinement();
-        let checks = self.value_fact_checks(&value_ty, "a chosen value", span);
+        let checks = rty::chosen_value_checks(&value_ty, &self.ctx.enum_defs)
+            .unwrap_or_else(|ty| self.unstatable_checks(&ty, "a chosen value", span));
         let witnessed = formula_fn.to_witnessed_refinement();
         if !checks.is_top() {
             let clauses = self.check_ghost_term(params, args, &value_ty, witnessed.clone(), checks);
@@ -3551,24 +3568,22 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.with_type_facts(value.subst_var(|idx| chc::Term::var(vars[idx])))
     }
 
-    /// The facts of `value_ty` to check of a ghost term or a chosen value (`what`); stops when
-    /// they cannot be stated.
-    fn value_fact_checks(
+    /// Stops because no finite formula states the facts of `ty`, met in the type of a ghost term or a
+    /// chosen value (`what`), which have to be checked.
+    fn unstatable_checks(
         &self,
-        value_ty: &rty::Type<rty::Closed>,
+        ty: &rty::Type<rty::Closed>,
         what: &str,
         span: rustc_span::Span,
-    ) -> rty::Formula<rty::RefinedTypeVar<rty::Closed>> {
-        rty::type_fact_checks(value_ty, &self.ctx.enum_defs).unwrap_or_else(|ty| {
-            self.tcx.dcx().span_fatal(
-                span,
-                format!(
-                    "{what} of type {}: the ranges of the integers a recursive enum holds cannot \
-                     be checked",
-                    ty.display()
-                ),
-            )
-        })
+    ) -> ! {
+        self.tcx.dcx().span_fatal(
+            span,
+            format!(
+                "{what} of type {}: the ranges of the integers a recursive enum holds cannot \
+                 be checked",
+                ty.display()
+            ),
+        )
     }
 
     /// `value` with the facts of its type in its refinement, as a binding takes them; a value of a

@@ -18,7 +18,6 @@
 //! substitution is handed to the emitter, which is the first place the datatype
 //! naming is settled.
 
-use crate::pretty::PrettyDisplayExt as _;
 use std::collections::{HashMap, HashSet};
 
 use rustc_middle::ty as mir_ty;
@@ -146,7 +145,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let Some(fn_ty) = def_ty.ty.as_function() else {
                 continue;
             };
-            let vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = fn_ty
+            let builder = self.type_builder(self.def_ids(), owner_fn_id);
+            self.register_enums_of_params(law_def_id, generic_args, builder);
+            let mut vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = fn_ty
                 .params
                 .iter_enumerated()
                 .map(|(idx, param)| {
@@ -170,15 +171,19 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             };
             let mut pre = fn_ty.precondition_formula(&args, &mut parts);
             for (param, arg) in fn_ty.params.iter().zip(&args) {
-                let ty = param.ty.clone().strip_refinement();
-                let facts = rty::binder_facts_formula(&ty, arg.clone(), &self.enum_defs)
+                let payload = || {
+                    let name = format!("law payload of {:?}", law_def_id);
+                    self.system.borrow_mut().new_named_user_quantified_var(name)
+                };
+                let facts = rty::premise_formula(&param.ty, arg.clone(), payload, &self.enum_defs)
                     .unwrap_or_else(|enum_ty| {
                         self.tcx.dcx().span_fatal(
                             self.tcx.def_span(law_def_id),
-                            rty::binder_facts_error(ty.display(), &enum_ty),
+                            rty::premise_error(&param.ty, &enum_ty),
                         )
                     });
-                if let Some(facts) = facts {
+                if let Some((payloads, facts)) = facts {
+                    vars.extend(payloads);
                     pre = facts.and(pre);
                 }
             }

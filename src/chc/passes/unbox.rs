@@ -212,7 +212,6 @@ pub fn unbox(system: System) -> System {
         user_quantified_var_names,
         opaque_preds,
         defined_copies,
-        type_invariants,
     } = system;
     let datatypes = datatypes.into_iter().map(unbox_datatype).collect();
     let clauses = clauses.into_iter().map(unbox_clause).collect();
@@ -256,6 +255,5 @@ pub fn unbox(system: System) -> System {
         user_quantified_var_names,
         opaque_preds,
         defined_copies,
-        type_invariants,
     }
 }

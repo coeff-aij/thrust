@@ -203,9 +203,6 @@ fn reached_definitions(system: &System, ids: &[ClauseId]) -> HashSet<UserDefined
             continue;
         };
         pending.extend(def.callees().into_iter().cloned());
-        if let Some(facts) = &def.result_facts {
-            pending.extend(user_defined_in(facts.iter_atoms()).into_iter().cloned());
-        }
         if let UserDefinedPredBody::Raw(text) = &def.body {
             pending.extend(named_in(text));
         }
@@ -280,7 +277,6 @@ impl System {
             user_quantified_var_names: self.user_quantified_var_names.clone(),
             opaque_preds: self.opaque_preds.clone(),
             defined_copies: self.defined_copies.clone(),
-            type_invariants: self.type_invariants.clone(),
         };
         // An unknown the part's query does not declare has no sorts there, so that the part
         // declares no datatype (a sequence) only another part applies.
