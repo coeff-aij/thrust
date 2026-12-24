@@ -438,22 +438,16 @@ fn json_states_columns_facts_and_the_solver_s_limit() {
     let step = r#""pred":"main.loop#1","args":[{"name":"x","value":"1"},{"name":"y","value":"1"}]"#;
     assert!(stdout.contains(step), "{stdout}");
 
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("thrust-slow-solver-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let solver = dir.join("slow");
-    std::fs::write(&solver, "#!/bin/sh\nsleep 5\necho sat\n").unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let solver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/solvers/slow-sat.sh");
     let slow = report_with(
         "loop_fail.rs",
         "1",
         &[
             ("THRUST_REPORT_FORMAT", "json"),
-            ("THRUST_SOLVER", solver.to_str().unwrap()),
+            ("THRUST_SOLVER", solver),
             ("THRUST_SOLVER_TIMEOUT_SECS", "1"),
         ],
     );
-    std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&slow.stdout);
     // A whole query without an answer names the functions of its clauses, as a part does.
     let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per query","message":"Timeout(1s)","functions":[{"fn":"main","span":{"file":"tests/report/loop_fail.rs","line":6,"column":1,"end_line":16,"end_column":2}}],"z3_answer":null,"no_failure":null}"#;
@@ -997,34 +991,24 @@ fn a_struct_without_a_model_is_told_the_impl_to_write() {
     }
 }
 
-/// A solver without refutations that refutes a query of several goals, and answers one of a single
-/// goal `with_70707` when that number is in it and `other` when not. It lasts as long as its
-/// directory, the first returned.
-fn refutes_together(with_70707: &str, other: &str) -> (tempfile::TempDir, String) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().unwrap();
-    let solver = dir.path().join("solver");
-    let script = format!(
-        "#!/bin/sh\n\
-         for file; do :; done\n\
-         if [ \"$(grep -c ' false)))$' \"$file\")\" -gt 1 ]; then echo unsat\n\
-         elif grep -q 70707 \"$file\"; then echo {with_70707}\n\
-         else echo {other}; fi\n"
+/// The settings of a solver without refutations that refutes a query of several goals, and answers
+/// one of a single goal by `answers`: the first when the number 70707 is in it, the second when
+/// not.
+fn refutes_together(answers: &str) -> [(&str, &str); 2] {
+    let solver = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/solvers/refute-goals-together.sh"
     );
-    std::fs::write(&solver, script).unwrap();
-    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = solver.to_str().unwrap().to_owned();
-    (dir, path)
+    [("THRUST_SOLVER", solver), ("THRUST_SOLVER_ARGS", answers)]
 }
 
 /// Of a query refuted by a solver that gives no refutation, and that `z3` does not read, the goal
 /// refuted is found by solving the goals apart, and is the error, without values or a run.
 #[test]
 fn the_goal_is_named_without_a_refutation() {
-    let (_dir, solver) = refutes_together("unsat", "sat");
-    let env = [("THRUST_SOLVER", solver.as_str())];
+    let env = refutes_together("unsat sat");
     let human = report_with("goal_without_refutation.rs", "failure", &env);
-    let json_env = [env[0], ("THRUST_REPORT_FORMAT", "json")];
+    let json_env = [env[0], env[1], ("THRUST_REPORT_FORMAT", "json")];
     let json = report_with("goal_without_refutation.rs", "failure", &json_env);
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(
@@ -1052,8 +1036,7 @@ fn the_goal_is_named_without_a_refutation() {
 /// A goal the solver does not decide, here the first asked, does not hide the one it refutes.
 #[test]
 fn an_undecided_goal_does_not_end_the_search() {
-    let (_dir, solver) = refutes_together("unknown", "unsat");
-    let env = [("THRUST_SOLVER", solver.as_str())];
+    let env = refutes_together("unknown unsat");
     let output = report_with("goal_without_refutation.rs", "failure", &env);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1066,8 +1049,7 @@ fn an_undecided_goal_does_not_end_the_search() {
 /// The one goal the solver does not decide, the others being satisfied, is named, as what is left.
 #[test]
 fn a_goal_found_by_elimination_is_said_to_be() {
-    let (_dir, solver) = refutes_together("unknown", "sat");
-    let env = [("THRUST_SOLVER", solver.as_str())];
+    let env = refutes_together("unknown sat");
     let output = report_with("goal_without_refutation.rs", "failure", &env);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1080,10 +1062,9 @@ fn a_goal_found_by_elimination_is_said_to_be() {
 /// A solver that satisfies each goal of a query it refutes contradicts itself, which is said.
 #[test]
 fn a_solver_against_its_own_refutation_is_told() {
-    let (_dir, solver) = refutes_together("sat", "sat");
-    let env = [("THRUST_SOLVER", solver.as_str())];
+    let env = refutes_together("sat sat");
     let human = report_with("goal_without_refutation.rs", "failure", &env);
-    let json_env = [env[0], ("THRUST_REPORT_FORMAT", "json")];
+    let json_env = [env[0], env[1], ("THRUST_REPORT_FORMAT", "json")];
     let json = report_with("goal_without_refutation.rs", "failure", &json_env);
     let told = "on its own the solver satisfies every obligation, against its `unsat`";
     let stderr = String::from_utf8_lossy(&human.stderr);
@@ -1096,12 +1077,14 @@ fn a_solver_against_its_own_refutation_is_told() {
 /// output there is that of the whole query.
 #[test]
 fn the_search_does_not_overwrite_the_preprocessor_s_output() {
-    let (dir, solver) = refutes_together("unsat", "sat");
+    let dir = tempfile::tempdir().unwrap();
+    let [solver, answers] = refutes_together("unsat sat");
     let written = |items: &str| {
         let out = dir.path().join(format!("out-{items}"));
         std::fs::create_dir(&out).unwrap();
         let env = [
-            ("THRUST_SOLVER", solver.as_str()),
+            solver,
+            answers,
             ("THRUST_PREPROCESSOR", "cat"),
             ("THRUST_OUTPUT_DIR", out.to_str().unwrap()),
         ];
@@ -1137,8 +1120,7 @@ fn a_failure_in_an_unlisted_function_is_at_its_place() {
 /// The run of a goal whose clauses `z3` reads is `z3`'s, though `z3` does not read the query.
 #[test]
 fn z3_gives_the_run_of_a_goal_found_apart() {
-    let (_dir, solver) = refutes_together("unsat", "sat");
-    let env = [("THRUST_SOLVER", solver.as_str())];
+    let env = refutes_together("unsat sat");
     let output = report_with("goal_z3_reads.rs", "failure", &env);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
