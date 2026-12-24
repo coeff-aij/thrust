@@ -1059,3 +1059,23 @@ fn an_underflow_is_an_overflow_check() {
     );
     assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
 }
+
+/// A report of other items leaves a failure without its obligation, so the option showing it is
+/// named; one that shows failures does not name it.
+#[test]
+fn the_option_showing_failures_is_named_until_it_is_set() {
+    for (items, named) in [
+        ("functions", true),
+        ("inferred", true),
+        ("failure", false),
+        ("1", false),
+    ] {
+        let output = report("underflow.rs", items);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.contains("thrust: set `THRUST_REPORT=1`"),
+            named,
+            "{items}: {stderr}"
+        );
+    }
+}
