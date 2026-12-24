@@ -973,3 +973,68 @@ fn a_function_line_lists_the_functions_its_body_calls() {
         assert!(line.ends_with(&calls), "{name}: {line}");
     }
 }
+
+/// A solver without refutations that refutes the queries `70707` is in, and no other.
+fn refutes_70707() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("thrust-refutes-70707-{}-{nth}", std::process::id());
+    let solver = std::env::temp_dir().join(name);
+    let script = "#!/bin/sh\n\
+        for file; do :; done\n\
+        if grep -q 70707 \"$file\"; then echo unsat; else echo sat; fi\n";
+    std::fs::write(&solver, script).unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    solver
+}
+
+/// Of a query refuted by a solver that gives no refutation, and that `z3` does not read, the goal
+/// refuted is found by solving the goals apart, and is the error, without values or a run.
+#[test]
+fn the_goal_is_named_without_a_refutation() {
+    let solver = refutes_70707();
+    let env = [("THRUST_SOLVER", solver.to_str().unwrap())];
+    let human = report_with("goal_without_refutation.rs", "failure", &env);
+    let json_env = [env[0], ("THRUST_REPORT_FORMAT", "json")];
+    let json = report_with("goal_without_refutation.rs", "failure", &json_env);
+    std::fs::remove_file(&solver).unwrap();
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(
+        stderr.contains("verification error: Unsat (thrust: refuted: assertion in `main`)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tests/report/goal_without_refutation.rs:5:5"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("no values or run to show: the solver gives no refutation, and `z3`"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    let failure = stdout.lines().last().unwrap_or_default();
+    assert!(
+        failure.contains(r#""line":5,"column":5,"#) && failure.contains(r#""run":[]"#),
+        "{stdout}"
+    );
+}
+
+/// The run of a goal whose clauses `z3` reads is `z3`'s, though `z3` does not read the query.
+#[test]
+fn z3_gives_the_run_of_a_goal_found_apart() {
+    let solver = refutes_70707();
+    let env = [("THRUST_SOLVER", solver.to_str().unwrap())];
+    let output = report_with("goal_z3_reads.rs", "failure", &env);
+    std::fs::remove_file(&solver).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("verification error: Unsat (thrust: refuted: ensures in `twice`)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("where it fails: "), "{stderr}");
+    assert!(
+        stderr.contains("how `z3` (asked for the run, as the solver gives none) reaches it"),
+        "{stderr}"
+    );
+}

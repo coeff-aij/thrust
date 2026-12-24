@@ -352,8 +352,8 @@ fn z3_finding_a_refuted_part_sat_is_a_disagreement() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "thrust: no failing obligation to show for part 1: `z3`, asked for the run as the \
-             solver gives none, answers `sat`: the two solvers disagree on the query"
+            "no values or run to show: `z3`, asked for the run as the solver gives none, answers \
+             `sat`: the two solvers disagree on the query"
         ),
         "{stderr}"
     );

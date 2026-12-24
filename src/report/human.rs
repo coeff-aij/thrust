@@ -20,6 +20,33 @@ pub(super) fn constraint_line(tcx: TyCtxt<'_>, c: &Constraint) -> String {
     format!("{:?} {}{at}: {}", c.id, c.kind, c.formula)
 }
 
+/// Why there is no refutation of `answer`, which refutes its query, to read a run from.
+fn why_no_refutation(answer: &chc::Answer) -> String {
+    let refused = match &answer.z3_refused {
+        Some(refused) => refused.to_string(),
+        None => "none".to_owned(),
+    };
+    let disagrees = answer.z3_refused == Some(chc::Refused::Sat);
+    match (&answer.proof, answer.goal_markers.is_empty()) {
+        (None, true) => "the solver gives no refutation, and `z3`, asked in its place, does not \
+                         read the query (it has forall sorts or sequences)"
+            .to_owned(),
+        // A `sat` here contradicts the solver's verdict.
+        (None, false) if answer.proof_by_z3 && disagrees => {
+            "`z3`, asked for the run as the solver gives none, answers `sat`: the two solvers \
+             disagree on the query"
+                .to_owned()
+        }
+        (None, false) if answer.proof_by_z3 => {
+            format!("`z3`, asked for the run as the solver gives none, gave none ({refused})")
+        }
+        (None, false) => {
+            format!("the second run, asked for a refutation, gave none ({refused})")
+        }
+        (Some(_), _) => "the refutation derives no goal of the system".to_owned(),
+    }
+}
+
 pub(super) struct Human<'a, 'tcx> {
     pub(super) tcx: TyCtxt<'tcx>,
     pub(super) items: Items,
@@ -183,29 +210,7 @@ impl Human<'_, '_> {
             return;
         }
         let Some(failure) = failure else {
-            let refused = match &answer.z3_refused {
-                Some(refused) => refused.to_string(),
-                None => "none".to_owned(),
-            };
-            let disagrees = answer.z3_refused == Some(chc::Refused::Sat);
-            let why = match (&answer.proof, answer.goal_markers.is_empty()) {
-                (None, true) => "the solver gives no refutation, and `z3`, asked in its place, \
-                                 does not read the query (it has forall sorts or sequences)"
-                    .to_owned(),
-                // A `sat` here contradicts the solver's verdict.
-                (None, false) if answer.proof_by_z3 && disagrees => {
-                    "`z3`, asked for the run as the solver gives none, answers `sat`: the two \
-                     solvers disagree on the query"
-                        .to_owned()
-                }
-                (None, false) if answer.proof_by_z3 => format!(
-                    "`z3`, asked for the run as the solver gives none, gave none ({refused})"
-                ),
-                (None, false) => {
-                    format!("the second run, asked for a refutation, gave none ({refused})")
-                }
-                (Some(_), _) => "the refutation derives no goal of the system".to_owned(),
-            };
+            let why = why_no_refutation(answer);
             let part = asked
                 .map(|a| format!(" for part {}", a.part))
                 .unwrap_or_default();
@@ -230,6 +235,12 @@ impl Human<'_, '_> {
             if !values.is_empty() {
                 notes.push(format!("where it fails: {}", values.join(", ")));
             }
+        }
+        if answer.proof.is_none() {
+            notes.push(format!(
+                "no values or run to show: {}",
+                why_no_refutation(answer)
+            ));
         }
         let mut lines = Vec::new();
         for step in &failure.run {

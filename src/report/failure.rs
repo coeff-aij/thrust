@@ -44,6 +44,18 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// The goal alone, refuted by a solver that gives no refutation.
+    fn without_run(goal: chc::ClauseId) -> Self {
+        Failure {
+            goal,
+            run: Vec::new(),
+            truncated: false,
+            values: Vec::new(),
+            inferred: Vec::new(),
+            by_z3: false,
+        }
+    }
+
     /// The values where the goal fails of the variables of `goal` the program names, and of those
     /// it does not name that its formula still reads, once each.
     pub fn named_values(&self, goal: &super::constraints::Constraint) -> Vec<(String, String)> {
@@ -217,13 +229,17 @@ fn single_same(fact: &Fact) -> Option<&Fact> {
     same.next().is_none().then_some(next)
 }
 
-/// The refuted goal and its run, if the answer is a refutation that derives a goal's marker.
+/// The refuted goal and its run, if the answer is a refutation that derives a goal's marker, or
+/// the goal alone when it was found without a refutation.
 pub fn read(
     answer: &chc::Answer,
     names: &Names,
     symbols: &crate::chc::answer::Symbols,
 ) -> Option<Failure> {
-    let facts = proof::read(answer.proof.as_ref()?, symbols);
+    let Some(proof) = &answer.proof else {
+        return answer.refuted_goal.map(Failure::without_run);
+    };
+    let facts = proof::read(proof, symbols);
     let (marker, goal) = answer
         .goal_markers
         .iter()
