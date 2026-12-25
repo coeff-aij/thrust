@@ -5,7 +5,7 @@
 use thrust_macros::ghost;
 use thrust_models::{Ghost, Model};
 
-enum Kept<'a> { //~ ERROR: holds itself through a `Ghost` and a `&mut`
+enum Kept<'a> {
     Nothing,
     Borrow(Ghost<&'a mut Kept<'a>>),
 }
@@ -15,7 +15,7 @@ impl<'a> Model for Kept<'a> {
 }
 
 fn main() {
-    let mut kept = Kept::Nothing;
+    let mut kept = Kept::Nothing; //~ ERROR: may keep a value whose type holds itself through a `&mut`
     let k = &mut kept;
     *k = Kept::Borrow(ghost!(|k: &mut Kept| -> &mut Kept { k }));
     assert!(false);

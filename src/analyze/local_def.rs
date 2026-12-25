@@ -1436,16 +1436,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             };
             let location = body.terminator_loc(block);
-            let idents = self.tcx.fn_arg_idents(formula_def_id.to_def_id());
-            for ident in idents.iter().skip(first_named_param).flatten() {
-                let name = analyze::annot_fn::lifted_param_source_name(*ident);
-                let scope = terminator.source_info.scope;
-                for info in analyze::basic_block::bindings_in_scope(self.tcx, body, name, scope) {
-                    if let mir::VarDebugInfoContents::Place(place) = info.value {
-                        reads.push((place.local, location, name.name));
-                    }
-                }
-            }
+            let named = analyze::basic_block::places_named(
+                self.tcx,
+                body,
+                formula_def_id.to_def_id(),
+                first_named_param,
+                terminator.source_info.scope,
+            );
+            reads.extend(
+                named
+                    .into_iter()
+                    .map(|(name, place)| (place.local, location, name.name)),
+            );
         }
         reads
     }
@@ -3048,6 +3050,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.unelaborate_derefs();
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
+        self.ctx
+            .reject_ghost_of_own_borrow(&self.body, &self.type_builder);
         self.window_reads =
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);

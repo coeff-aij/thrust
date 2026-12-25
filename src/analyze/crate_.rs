@@ -1131,7 +1131,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// raw or function pointer, a trait object; `model_eq::modelless_part`), such as `impl Model
     /// for S { type Ty = S; }` of a struct holding a `&str`: the part has the null sort, so a
     /// specification comparing models of the type, also at a type parameter instantiated with it,
-    /// would hold of any two values (`==`) or of none (`!=`).
+    /// would hold of any two values (`==`) or of none (`!=`). Stops as well at the model of a type
+    /// holding a `&mut` that has no part whose type shows a final value: a contract over the model
+    /// could give one where a `ghost!` may read it (`ghost_final_value`).
     fn check_model_impls(&self) {
         let Some(model_ty) = self.ctx.def_ids().model_ty() else {
             return;
@@ -1157,6 +1159,22 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     format!(
                         "thrust: the model `{ty}` holds `{part}`, which has no model, so \
                          specifications could not tell its values apart"
+                    ),
+                );
+            }
+            let type_builder = self
+                .ctx
+                .type_builder(self.ctx.def_ids(), impl_did.to_def_id());
+            let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, impl_did);
+            if analyze::may_hold_mut_ref(self.tcx, typing_env, self_ty)
+                && !type_builder.shows_final_value(ty)
+            {
+                self.tcx.dcx().span_fatal(
+                    self.tcx.def_span(impl_did),
+                    format!(
+                        "thrust: `{self_ty}` holds a `&mut`, but its model `{ty}` has no \
+                         `model::Mut<_>` or `model::Final<_>`: a final value that it gives as any \
+                         other type could be read in a `ghost!`"
                     ),
                 );
             }

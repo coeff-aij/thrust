@@ -1,22 +1,26 @@
 //! Keeps a ghost value from deciding the final value of a `&mut` by that final value itself.
 //!
-//! The program can store a ghost value through a borrow that the ghost's term names, and the final
-//! value of the borrow is then made of what is stored. Two rules keep it from being made of
-//! itself, which nothing satisfies, so that everything after the store would hold:
+//! The program can store a ghost value through a borrow, whose final value is then made of it.
+//! Three rules keep that final value from being made of itself, which nothing satisfies, so that
+//! everything after the store would hold:
 //!
 //! - The term of a `ghost!`, and the formula of a `choose!`, read no final value
 //!   ([`analyze::Analyzer::reject_final_value_read`]): `*r = ghost!(!r + 1)` would make `!r` one
 //!   more than `!r`. A term may keep a whole `&mut`, whose final value it then does not read.
-//! - No enum holds itself through a ghost and a `&mut`
-//!   ([`analyze::Analyzer::reject_ghost_of_own_borrow`]): `*r = L::Cons(ghost!(r))` would make `!r`
-//!   a value with `!r` inside. In any other type, what a ghost keeps inside the value of a borrow
-//!   is a borrow of a strictly smaller type.
+//! - They name no variable that is mutably borrowed ([`borrowed_variable`]): its value in the
+//!   logic is the final value of the borrow.
+//! - They keep no value whose type holds itself through a `&mut` ([`own_borrow`]): `!r` would be a
+//!   value with `!r` inside. With any other type, the final values that a ghost keeps are of
+//!   places that cannot hold a ghost of that type again, at any depth.
 //!
 //! Creusot allows neither `^` nor a `#[logic(prophetic)]` function in `snapshot!`, and Verus no
 //! prophetic value in `Ghost(..)`. Unlike theirs, a predicate or logic function that reads a final
 //! value is not declared so: its body is read here, at the type arguments of the call. A trait's
 //! item at a type parameter stands for the items of all the impls that the parameter's bounds
 //! leave possible in the crate, as in [`super::derived_pred`].
+
+pub mod borrowed_variable;
+mod own_borrow;
 
 use std::collections::HashSet;
 
@@ -47,8 +51,6 @@ struct SpecFnInstance<'tcx> {
     /// The expression that gives its value; `None` for a function without a body in the
     /// specification language (raw SMT-LIB2, a derived predicate, a function of the program).
     body: Option<&'tcx Expr<'tcx>>,
-    /// The calls it is reached through from the `ghost!`, the outermost first.
-    calls: Vec<Span>,
 }
 
 /// An expression that reads a final value, or may read one, and how.
@@ -68,76 +70,41 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner: DefId,
     ) {
-        let body = self.tcx.hir_body_owned_by(formula_fn).value;
-        let (what, body) = match marker {
-            FormulaMarker::Ghost => ("ghost!", ghost_term(body)),
-            FormulaMarker::Choose => ("choose!", chosen_formula(body)),
+        let term = written_term(self.tcx.hir_body_owned_by(formula_fn).value);
+        let Some(read) = self.final_value_read(SpecFnInstance {
+            def_id: formula_fn.to_def_id(),
+            generic_args,
+            owner,
+            body: Some(term),
+        }) else {
+            return;
+        };
+        let what = match marker {
+            FormulaMarker::Ghost => "ghost!",
+            FormulaMarker::Choose => "choose!",
             FormulaMarker::Assert | FormulaMarker::Assume => {
                 unreachable!("a statement gives the program no value")
             }
         };
-        let Some((calls, read)) = self.final_value_read(SpecFnInstance {
-            def_id: formula_fn.to_def_id(),
-            generic_args,
-            owner,
-            body: Some(body),
-            calls: Vec::new(),
-        }) else {
-            return;
-        };
-        let mut diag = self.tcx.dcx().struct_span_fatal(
-            body.span,
-            format!(
-                "this `{what}` reads the final value of a `&mut`, which would be defined by itself \
-                 if the ghost value were stored through that borrow"
-            ),
-        );
-        for call in calls {
-            diag.span_note(call, "it is read in what this calls");
-        }
-        diag.span_note(read.span, read.how);
-        diag.help(
-            "after the last use of a borrow `r`, the final value is `*r`, and the value of the \
-             variable it borrows; contracts, invariants and `proof_assert!` may read `!r`",
-        );
-        diag.emit()
-    }
-
-    /// Stops if the enum type `ty` holds itself through a `Ghost` and a `&mut`, in either order.
-    pub fn reject_ghost_of_own_borrow(
-        &self,
-        ty: mir_ty::Ty<'tcx>,
-        type_builder: &TypeBuilder<'tcx>,
-    ) {
-        if self.enums_without_own_ghost.borrow().contains(&ty) {
-            return;
-        }
-        let held = type_builder.specified_parts(ty);
-        let holds_itself_through = |is_link: fn(&TypeBuilder<'tcx>, mir_ty::Ty<'tcx>) -> bool| {
-            held.iter().any(|part| {
-                is_link(type_builder, *part) && type_builder.specified_parts(*part).contains(&ty)
-            })
-        };
-        if holds_itself_through(TypeBuilder::is_ghost)
-            && holds_itself_through(TypeBuilder::has_final_value)
-        {
-            let span = ty
-                .ty_adt_def()
-                .map_or(DUMMY_SP, |adt| self.tcx.def_span(adt.did()));
-            self.tcx.dcx().span_fatal(
-                span,
+        self.tcx
+            .dcx()
+            .struct_span_fatal(
+                term.span,
                 format!(
-                    "`{ty}` holds itself through a `Ghost` and a `&mut`: a ghost of a borrow of \
-                     it, stored through that borrow, would make the final value a part of itself"
+                    "this `{what}` reads the final value of a `&mut`, which would be defined by \
+                     itself if the ghost value were stored through that borrow"
                 ),
-            );
-        }
-        self.enums_without_own_ghost.borrow_mut().insert(ty);
+            )
+            .with_span_note(read.span, read.how)
+            .with_help(
+                "after the last use of a borrow `r`, the final value is `*r`, and the value of \
+                 the variable it borrows; contracts, invariants and `proof_assert!` may read `!r`",
+            )
+            .emit()
     }
 
-    /// The first final value found read by `root` or by what it calls, with the calls that lead
-    /// there.
-    fn final_value_read(&self, root: SpecFnInstance<'tcx>) -> Option<(Vec<Span>, FinalValueRead)> {
+    /// The first final value found read by `root` or by what it calls.
+    fn final_value_read(&self, root: SpecFnInstance<'tcx>) -> Option<FinalValueRead> {
         let mut pending = vec![root];
         let mut seen = HashSet::new();
         while let Some(instance) = pending.pop() {
@@ -153,8 +120,8 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 }
                 None => self.read_by_unknown_body(&instance),
             };
-            if let Some(read) = read {
-                return Some((instance.calls, read));
+            if read.is_some() {
+                return read;
             }
         }
         None
@@ -162,27 +129,18 @@ impl<'tcx> analyze::Analyzer<'tcx> {
 
     /// What `instance` says may depend on the final value of any `&mut` in its signature.
     fn read_by_unknown_body(&self, instance: &SpecFnInstance<'tcx>) -> Option<FinalValueRead> {
-        let tcx = self.tcx;
-        let sig = tcx
-            .fn_sig(instance.def_id)
-            .instantiate(tcx, instance.generic_args);
-        let sig = tcx.instantiate_bound_regions_with_erased(sig);
         let type_builder = self.type_builder(self.def_ids(), instance.owner);
-        let ty = sig
-            .inputs_and_output
-            .iter()
-            .find(|ty| type_builder.may_hold_final_value(*ty))?;
+        let mut tys = self.signature_tys(instance).iter();
+        let ty = tys.find(|ty| type_builder.may_hold_final_value(*ty))?;
         Some(FinalValueRead {
-            span: tcx.def_span(instance.def_id),
-            how: format!(
-                "what this says of a value of type `{ty}`, which may hold a `&mut`, may depend on \
-                 its final value"
-            ),
+            span: self.tcx.def_span(instance.def_id),
+            how: depends_on_all_of(ty),
         })
     }
 
-    /// The definitions a call of `def_id` at `generic_args` in `caller`, at `span`, may stand for:
-    /// the one it resolves to, or, at a type parameter, the item's in the trait and in every impl.
+    /// The definitions that a call of `def_id` at `generic_args`, at `span` in the body of `caller`,
+    /// may stand for: the one it resolves to, or, at a type parameter, the item's in the trait and
+    /// in every impl.
     fn called_spec_fns(
         &self,
         caller: &SpecFnInstance<'tcx>,
@@ -199,7 +157,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 .as_local()
                 .filter(|def_id| self.is_formula_fn(*def_id))
                 .map(|def_id| tcx.hir_body_owned_by(def_id).value),
-            calls: caller.calls.iter().copied().chain([span]).collect(),
         };
         let typing_env =
             analyze::predicate_typing_env(tcx, caller.owner, self.def_ids().model_ty());
@@ -215,6 +172,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             .expect("only a trait's item stands for several definitions");
         let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, generic_args);
         let reached = self.impls_reached(trait_ref, caller.owner);
+        let no_impl = reached.is_empty();
         let in_impls = reached.into_iter().filter_map(|(impl_def_id, impl_args)| {
             let item = *tcx.impl_item_implementor_ids(impl_def_id).get(&def_id)?;
             // An operation on models, such as `Ghost`'s `deref`, has no contract to name.
@@ -222,20 +180,36 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 return None;
             }
             let args = mir_ty::GenericArgs::identity_for_item(tcx, item);
-            Some(instance(
-                item,
-                args.rebase_onto(tcx, impl_def_id, impl_args),
-                item,
-            ))
+            let item = instance(item, args.rebase_onto(tcx, impl_def_id, impl_args), item);
+            self.reject_own_borrow_in_signature(&item, span);
+            Some(item)
         });
         // An impl may leave the item out where the trait gives it, as a default body or derived
         // from the impl, and a derived `PartialOrd` has a `compares` with no impl of its trait.
         let given_by_trait = tcx.defaultness(def_id).has_value()
             || self.is_derived_predicate(def_id)
             || Some(trait_def_id) == self.def_ids().partial_ord_spec();
-        in_impls
-            .chain(given_by_trait.then(|| instance(def_id, generic_args, caller.owner)))
-            .collect()
+        // With no impl in the crate, nothing is known of the item but its signature.
+        let from_trait = (given_by_trait || no_impl).then(|| {
+            let item = instance(def_id, generic_args, caller.owner);
+            let body = item.body.filter(|_| given_by_trait);
+            SpecFnInstance { body, ..item }
+        });
+        in_impls.chain(from_trait).collect()
+    }
+
+    /// The types of the arguments and of the result of `instance`.
+    fn signature_tys(
+        &self,
+        instance: &SpecFnInstance<'tcx>,
+    ) -> &'tcx mir_ty::List<mir_ty::Ty<'tcx>> {
+        let sig = self
+            .tcx
+            .fn_sig(instance.def_id)
+            .instantiate(self.tcx, instance.generic_args);
+        self.tcx
+            .instantiate_bound_regions_with_erased(sig)
+            .inputs_and_output
     }
 
     /// The impls that `trait_ref`, written in the type parameters of `owner`, may stand for at an
@@ -258,9 +232,14 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let owner_args = infcx.fresh_args_for_item(DUMMY_SP, owner);
             let impl_args = infcx.fresh_args_for_item(DUMMY_SP, impl_def_id);
             let wanted = mir_ty::EarlyBinder::bind(trait_ref).instantiate(tcx, owner_args);
+            let wanted = ocx.normalize(&cause, no_env, wanted);
             let given = tcx.impl_trait_ref(impl_def_id)?.instantiate(tcx, impl_args);
             let given = ocx.normalize(&cause, no_env, given);
-            ocx.eq(&cause, no_env, wanted, given).ok()?;
+            // Two types differ for good only if neither names an associated type still unknown.
+            let differ = ocx.eq(&cause, no_env, wanted, given).is_err();
+            if differ && !wanted.has_aliases() && !given.has_aliases() {
+                return None;
+            }
             let bounds = mir_ty::EarlyBinder::bind(bounds).instantiate(tcx, owner_args);
             ocx.register_obligations(
                 bounds
@@ -287,13 +266,16 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     }
 }
 
-/// The term of a `ghost!`, given the body of its formula function: `log_eq_args(&value,
-/// &term).log_eq()`. That equation defines the value, and is itself no read of the term's `&mut`s.
-fn ghost_term<'tcx>(body: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
-    let ExprKind::MethodCall(_, operands, [], _) = peel_wrappers(body).kind else {
-        panic!("the formula of a `ghost!` is an equation");
+/// What a `ghost!` or a `choose!` is written with, given the body of its formula function:
+/// `log_eq_args(&value, &term).log_eq()` or `witness(formula, value)`. The equation defines the
+/// value, and is itself no read of the `&mut`s in the term.
+fn written_term<'tcx>(body: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
+    let equated = match peel_wrappers(body).kind {
+        ExprKind::Call(_, [formula, _]) => return formula,
+        ExprKind::MethodCall(_, operands, [], _) => operands.kind,
+        _ => panic!("the formula of a `ghost!` or a `choose!` relates its value to a term"),
     };
-    let ExprKind::Call(_, [_, term]) = operands.kind else {
+    let ExprKind::Call(_, [_, term]) = equated else {
         panic!("the formula of a `ghost!` equates two operands");
     };
     let ExprKind::AddrOf(_, _, term) = term.kind else {
@@ -302,12 +284,17 @@ fn ghost_term<'tcx>(body: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
     term
 }
 
-/// The formula of a `choose!`, given the body of its formula function: `witness(formula, value)`.
-fn chosen_formula<'tcx>(body: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
-    let ExprKind::Call(_, [formula, _]) = peel_wrappers(body).kind else {
-        panic!("the formula of a `choose!` is given a witness");
+fn depends_on_all_of(ty: mir_ty::Ty<'_>) -> String {
+    let or_param = if ty.has_param() {
+        "; no bound says that a type parameter holds none, but a trait's logic function can give \
+         what is needed of the value"
+    } else {
+        ""
     };
-    formula
+    format!(
+        "this depends on all of a value of type `{ty}`, which may hold a `&mut`, its final value \
+         included{or_param}"
+    )
 }
 
 /// The walk over the body of one instance, the closures of its quantifiers included.
@@ -351,49 +338,36 @@ impl<'a, 'tcx> BodySearch<'a, 'tcx> {
     /// How `expr` reads a final value itself, apart from its operands and what it calls.
     fn read_by(&self, expr: &'tcx Expr<'tcx>) -> Option<String> {
         let def_ids = self.analyzer.def_ids();
-        let holding_a_borrow = |operands: &'tcx [Expr<'tcx>]| {
-            operands
-                .iter()
-                .map(|operand| self.expr_ty(operand))
-                .find(|ty| self.type_builder.may_hold_final_value(*ty))
-        };
-        match expr.kind {
+        let read_whole: Vec<_> = match expr.kind {
             ExprKind::Unary(UnOp::Not, operand) => {
-                let ty = self.expr_ty(operand);
-                self.type_builder
-                    .has_final_value(ty)
-                    .then(|| "it is read here".to_owned())
+                let is_final = self.type_builder.has_final_value(self.expr_ty(operand));
+                return is_final.then(|| "it is read here".to_owned());
             }
             ExprKind::Binary(op, lhs, rhs) if matches!(op.node, BinOpKind::Eq | BinOpKind::Ne) => {
-                let ty = holding_a_borrow(std::slice::from_ref(lhs))
-                    .or_else(|| holding_a_borrow(std::slice::from_ref(rhs)))?;
-                Some(compares_note(ty))
+                vec![lhs, rhs]
             }
             // An array indexed by a type that holds a `&mut` compares the index with its keys.
-            ExprKind::Index(_, index, _) => {
-                holding_a_borrow(std::slice::from_ref(index)).map(compares_note)
-            }
+            ExprKind::Index(_, index, _) => vec![index],
             ExprKind::Call(func, operands) => {
-                let callee = self.callee(func)?;
-                if Some(callee) == def_ids.log_eq_args() {
-                    return holding_a_borrow(operands).map(compares_note);
-                }
-                let of_closure = [
+                let reads_operands = [
+                    def_ids.log_eq_args(),
                     def_ids.closure_precondition(),
                     def_ids.closure_postcondition(),
                     def_ids.closure_hist_inv(),
                 ];
-                if !of_closure.contains(&Some(callee)) || self.contract_named(expr).is_some() {
+                let callee = self.callee(func)?;
+                if !reads_operands.contains(&Some(callee)) || self.followed(expr).is_some() {
                     return None;
                 }
-                let ty = holding_a_borrow(operands)?;
-                Some(format!(
-                    "a contract may read the final value of a `&mut`, which this value of type \
-                     `{ty}` may hold"
-                ))
+                operands.iter().collect()
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        read_whole
+            .into_iter()
+            .map(|operand| self.expr_ty(operand))
+            .find(|ty| self.type_builder.may_hold_final_value(*ty))
+            .map(depends_on_all_of)
     }
 
     fn callee(&self, func: &Expr<'tcx>) -> Option<DefId> {
@@ -403,59 +377,36 @@ impl<'a, 'tcx> BodySearch<'a, 'tcx> {
         self.typeck.qpath_res(qpath, func.hir_id).opt_def_id()
     }
 
-    /// The function whose contract `expr` names, when it is a `pre!` or `post!` of one.
-    fn contract_named(&self, expr: &Expr<'tcx>) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
-        let ExprKind::Call(func, [receiver, ..]) = expr.kind else {
+    /// The function whose body or signature decides what `expr` reads besides its operands: the
+    /// predicate or logic function it calls, or the function whose `pre!` or `post!` it is.
+    fn followed(&self, expr: &Expr<'tcx>) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+        let ExprKind::Call(func, operands) = expr.kind else {
             return None;
         };
-        let def_ids = self.analyzer.def_ids();
+        let callee = self.callee(func)?;
+        let (tcx, def_ids) = (self.analyzer.tcx, self.analyzer.def_ids());
+        let spec_fn_paths = [
+            analyze::annot::predicate_path(),
+            analyze::annot::logic_path(),
+        ];
+        if spec_fn_paths
+            .iter()
+            .any(|path| analyze::annot::has_thrust_attr(tcx, callee, path))
+        {
+            let generic_args = self.instantiated(self.typeck.node_args(func.hir_id));
+            return Some((callee, generic_args));
+        }
         let of_fn = [
             def_ids.closure_precondition(),
             def_ids.closure_postcondition(),
         ];
-        match *self.expr_ty(receiver).kind() {
-            mir_ty::TyKind::FnDef(def_id, args) if of_fn.contains(&self.callee(func)) => {
+        match *self.expr_ty(operands.first()?).kind() {
+            mir_ty::TyKind::FnDef(def_id, args) if of_fn.contains(&Some(callee)) => {
                 Some((def_id, args))
             }
             _ => None,
         }
     }
-
-    /// The predicate or logic function `expr` calls.
-    fn spec_fn_called(&self, expr: &Expr<'tcx>) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
-        let ExprKind::Call(func, _) = expr.kind else {
-            return None;
-        };
-        let callee = self.callee(func)?;
-        let spec_fn_paths = [
-            analyze::annot::predicate_path(),
-            analyze::annot::logic_path(),
-        ];
-        spec_fn_paths
-            .iter()
-            .any(|path| analyze::annot::has_thrust_attr(self.analyzer.tcx, callee, path))
-            .then(|| {
-                let generic_args = self.instantiated(self.typeck.node_args(func.hir_id));
-                (callee, generic_args)
-            })
-    }
-
-    fn called_by(&self, expr: &Expr<'tcx>) -> Vec<SpecFnInstance<'tcx>> {
-        let called = self
-            .spec_fn_called(expr)
-            .or_else(|| self.contract_named(expr));
-        called.map_or(Vec::new(), |(def_id, generic_args)| {
-            self.analyzer
-                .called_spec_fns(self.instance, def_id, generic_args, expr.span)
-        })
-    }
-}
-
-fn compares_note(ty: mir_ty::Ty<'_>) -> String {
-    format!(
-        "this compares values of type `{ty}`, which may hold a `&mut`: two are equal only if \
-         their final values are"
-    )
 }
 
 impl<'tcx> Visitor<'tcx> for BodySearch<'_, 'tcx> {
@@ -472,7 +423,12 @@ impl<'tcx> Visitor<'tcx> for BodySearch<'_, 'tcx> {
                 how,
             });
         }
-        self.called.extend(self.called_by(expr));
+        if let Some((def_id, generic_args)) = self.followed(expr) {
+            let called =
+                self.analyzer
+                    .called_spec_fns(self.instance, def_id, generic_args, expr.span);
+            self.called.extend(called);
+        }
         intravisit::walk_expr(self, expr);
     }
 }

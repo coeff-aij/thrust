@@ -178,6 +178,7 @@ pub fn mir_borrowck_skip_formula_fn(
     analyze::block_contract::check_blocks_stay_in_host(tcx, local_def_id);
     analyze::block_contract::check_closure_parameters(tcx, local_def_id);
     analyze::block_contract::check_mut_ref_parameters(tcx, local_def_id);
+    analyze::ghost_final_value::borrowed_variable::check(tcx, local_def_id);
     (rustc_interface::DEFAULT_QUERY_PROVIDERS
         .queries
         .mir_borrowck)(tcx, local_def_id)
@@ -871,8 +872,6 @@ pub struct Analyzer<'tcx> {
     def_ids: did_cache::DefIdCache<'tcx>,
 
     enum_defs: Rc<RefCell<EnumDefs>>,
-    /// The enum types [`Analyzer::reject_ghost_of_own_borrow`] has let pass.
-    enums_without_own_ghost: Rc<RefCell<HashSet<mir_ty::Ty<'tcx>>>>,
 
     type_params: Rc<RefCell<TypeParamMap<'tcx>>>,
     closure_type_params: Rc<RefCell<HashMap<TypeParam, rty::FunctionType>>>,
@@ -1236,7 +1235,6 @@ impl<'tcx> Analyzer<'tcx> {
             basic_blocks,
             def_ids: did_cache::DefIdCache::new(tcx),
             enum_defs,
-            enums_without_own_ghost: Default::default(),
             type_params,
             closure_type_params,
             forall_pred_origins,
@@ -1363,7 +1361,6 @@ impl<'tcx> Analyzer<'tcx> {
             tcx: TyCtxt<'tcx>,
             builder: TypeBuilder<'tcx>,
             enums: rustc_data_structures::fx::FxIndexSet<DefId>,
-            instances: Vec<mir_ty::Ty<'tcx>>,
             visited: HashSet<mir_ty::Ty<'tcx>>,
         }
         impl<'tcx> mir_ty::TypeVisitor<TyCtxt<'tcx>> for EnumCollector<'tcx> {
@@ -1377,7 +1374,6 @@ impl<'tcx> Analyzer<'tcx> {
                 if let mir_ty::TyKind::Adt(def, args) = ty.kind() {
                     if def.is_enum() {
                         self.enums.insert(def.did());
-                        self.instances.push(ty);
                     }
                     for field in def.all_fields() {
                         field.ty(self.tcx, args).visit_with(self);
@@ -1390,14 +1386,10 @@ impl<'tcx> Analyzer<'tcx> {
             tcx: self.tcx,
             builder,
             enums: Default::default(),
-            instances: Vec::new(),
             visited: HashSet::new(),
         };
         for ty in tys {
             ty.visit_with(&mut visitor);
-        }
-        for ty in visitor.instances {
-            self.reject_ghost_of_own_borrow(ty, &visitor.builder);
         }
         for def_id in visitor.enums {
             self.get_or_register_enum_def(def_id);

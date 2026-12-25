@@ -1,9 +1,8 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use num_bigint::BigInt;
-use rustc_data_structures::fx::FxIndexSet;
 use rustc_index::IndexVec;
 use rustc_middle::mir::{Local, Mutability};
 use rustc_middle::ty as mir_ty;
@@ -870,18 +869,13 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// may have a `&mut` in it, also behind a shared reference, by its Rust type or by a written
     /// `Model`, or a value of a type parameter or a trait object, which may stand for one.
     pub fn may_hold_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
-        analyze::reaches(self.tcx, self.typing_env, ty, |ty| match ty.kind() {
-            _ if self.has_final_value(ty) => Reach::Found,
-            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..) => {
-                Reach::Found
-            }
-            mir_ty::TyKind::RawPtr(..) => Reach::Stop,
-            _ => Reach::PartsAndModel(self.resolve_model_ty(ty)),
+        self.any_part(ty, |ty| {
+            let is_open = matches!(
+                ty.kind(),
+                mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..)
+            );
+            is_open || self.has_final_value(ty)
         })
-    }
-
-    pub fn is_ghost(&self, ty: mir_ty::Ty<'tcx>) -> bool {
-        self.ghost_content(ty).is_some()
     }
 
     /// Whether `!` reads a final value of `ty`: a `&mut`, its model, or a final value a model
@@ -897,27 +891,52 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
     }
 
-    /// The types of the values that the logic has in a value of `ty`, at any depth: those of its
-    /// model where the logic has it otherwise than Rust. `ty` itself is among them only if it
-    /// holds itself. A polymorphically recursive type never does, and the search stops in it.
-    pub fn specified_parts(&self, ty: mir_ty::Ty<'tcx>) -> FxIndexSet<mir_ty::Ty<'tcx>> {
-        let mut parts = FxIndexSet::default();
-        let mut pending = vec![ty];
-        while let Some(ty) = pending.pop() {
-            let model = self.resolve_model_ty(ty);
-            let within = match ty.kind() {
-                mir_ty::TyKind::RawPtr(..) => Vec::new(),
-                mir_ty::TyKind::Closure(..) => analyze::held_tys(self.tcx, self.typing_env, ty),
-                _ if self.is_ghost(ty) || self.has_final_value(ty) || model == ty => {
-                    analyze::held_tys(self.tcx, self.typing_env, ty)
-                }
-                _ => vec![model],
+    /// Whether a value of `ty` has a part whose type says that it is a final value.
+    pub fn shows_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |ty| self.has_final_value(ty))
+    }
+
+    /// Whether a ghost in a value of `ty` may keep a value whose type holds itself through a `&mut`.
+    pub fn may_hold_ghost_of_own_borrow(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |part| {
+            self.ghost_content(part)
+                .is_some_and(|content| self.may_hold_own_borrow(content))
+        })
+    }
+
+    /// Whether a type in `ty` may hold itself through a `&mut`, as `enum L { Nil, Cons(&mut L) }`.
+    pub fn may_hold_own_borrow(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |part| {
+            let borrowed = match part.kind() {
+                mir_ty::TyKind::Ref(_, borrowed, mir_ty::Mutability::Mut) => *borrowed,
+                mir_ty::TyKind::Adt(_, args) if self.has_final_value(part) => args.type_at(0),
+                _ => return false,
             };
-            if parts.len() < analyze::MAX_REACHED_TYS {
-                pending.extend(within.into_iter().filter(|part| parts.insert(*part)));
+            self.any_part(borrowed, |inner| inner == part)
+        })
+    }
+
+    /// Whether `found` holds of `ty`, of the type of a value in it or of one in their models, a type
+    /// parameter and an associated type of one standing for themselves alone. The answer is yes as
+    /// well where the types have no end, as those of a polymorphically recursive type.
+    fn any_part(&self, ty: mir_ty::Ty<'tcx>, found: impl Fn(mir_ty::Ty<'tcx>) -> bool) -> bool {
+        let mut visited = HashSet::new();
+        // A model comes with `true`: it is what the logic has, whatever its own model is.
+        let mut pending = vec![(ty, false)];
+        while let Some((ty, is_model)) = pending.pop() {
+            if !visited.insert((ty, is_model)) || matches!(ty.kind(), mir_ty::TyKind::RawPtr(..)) {
+                continue;
             }
+            if visited.len() > analyze::MAX_REACHED_TYS || found(ty) {
+                return true;
+            }
+            if !is_model {
+                pending.push((self.resolve_model_ty(ty), true));
+            }
+            let held = analyze::held_tys(self.tcx, self.typing_env, ty);
+            pending.extend(held.into_iter().map(|ty| (ty, false)));
         }
-        parts
+        false
     }
 
     /// The parts of a value of `ty` that a specification does not take as resolved when the value
