@@ -12,14 +12,26 @@
 //!
 //! [`resolve`] replaces it by the reborrow it amounts to, `_0 = &(*_1)`, which Thrust types by the
 //! models. A body that does anything else keeps its raw pointers, which are then refused.
+//!
+//! That the body is defined and is this reborrow follows from what the Rust reference asks:
+//!
+//! - It reads and writes nothing, so only the references it makes have to be right. Each is to the
+//!   type of the parameter's referent or of the result's. One of these wraps the other: it is
+//!   `repr(transparent)`, its other fields are `PhantomData`, and it does not restrict the values
+//!   of its field. Both types then have the same layout and the same valid values.
+//! - No `&mut` is made from a pointer that may not write. The chain is the whole body and the
+//!   result has the parameter's lifetime, so the parameter is not used while the result lives.
+//! - What a type promises beyond its valid values rests on the lifetimes in it and on its private
+//!   fields. The lifetimes agree, and every field of the wrapper is accessible to the function, as
+//!   writing `Wrapper { field }` asks. A type invariant is part of the function's contract.
 
 use std::ops::Bound;
 
-use rustc_abi::FieldIdx;
 use rustc_middle::mir::{self, Body, BorrowKind, Local, RawPtrKind, Rvalue, StatementKind};
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::DefId;
 
+use crate::analyze;
 use crate::refine::TypeBuilder;
 
 /// Replaces `body`, the MIR of `def_id` at `generic_args`, when it is such a cast.
@@ -30,10 +42,12 @@ pub fn resolve<'tcx>(
     generic_args: mir_ty::GenericArgsRef<'tcx>,
     body: &mut Body<'tcx>,
 ) {
-    let Some((source, writable)) = returned_parameter(body) else {
+    let Some(source) = returned_parameter(body) else {
         return;
     };
-    if tcx.is_closure_like(def_id) {
+    // The optimizations of `THRUST_OPTIMIZED_MIR` remove references the body makes without looking
+    // at whether they are valid.
+    if tcx.is_closure_like(def_id) || tcx.sess.mir_opt_level() > 1 {
         return;
     }
     // A cast of raw pointers may change any lifetime. `body` and `generic_args` have them erased, so
@@ -53,10 +67,8 @@ pub fn resolve<'tcx>(
         let instance = mir_ty::EarlyBinder::bind(wrapper).instantiate(tcx, generic_args);
         type_builder.transparent_field(tcx.erase_regions(instance))
     };
-    let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
-    let wraps = |wrapper, content| is_wrapper_of(tcx, typing_env, &model_field, wrapper, content);
+    let wraps = |wrapper, content| is_wrapper_of(tcx, def_id, &model_field, wrapper, content);
     if source_region != result_region
-        || (mutbl.is_mut() && !writable)
         || !(wraps(result_ty, source_ty) || wraps(source_ty, result_ty))
     {
         return;
@@ -83,17 +95,18 @@ pub fn resolve<'tcx>(
 }
 
 /// The parameter whose referent `body` returns a reference to, when its assignments are a chain
-/// of reborrows and casts of the parameter, each of the one before, and whether each of them
-/// lets the next one write.
-fn returned_parameter(body: &Body<'_>) -> Option<(Local, bool)> {
+/// of reborrows and casts of the parameter, each of the one before, that makes a `&mut` only from
+/// what may write, and references only to the type of the parameter's referent or the result's.
+fn returned_parameter(body: &Body<'_>) -> Option<Local> {
     let [block] = &body.basic_blocks.raw else {
         return None;
     };
+    let ty = |local: Local| body.local_decls[local].ty;
     let mut writable = true;
     let mut chain: Option<(Local, Local)> = None;
     for statement in &block.statements {
         let (target, rvalue) = match &statement.kind {
-            StatementKind::Assign(assign) => &**assign,
+            StatementKind::Assign(assign) => (assign.0.as_local()?, &assign.1),
             StatementKind::StorageLive(_) | StatementKind::StorageDead(_) | StatementKind::Nop => {
                 continue
             }
@@ -103,24 +116,29 @@ fn returned_parameter(body: &Body<'_>) -> Option<(Local, bool)> {
             Rvalue::Use(operand) | Rvalue::Cast(mir::CastKind::PtrToPtr, operand, _) => {
                 operand.place()?.as_local()?
             }
-            Rvalue::Ref(_, kind, place) => {
-                writable &= matches!(kind, BorrowKind::Mut { .. });
-                dereferenced_local(place)?
-            }
-            Rvalue::RawPtr(kind, place) => {
-                writable &= *kind == RawPtrKind::Mut;
-                dereferenced_local(place)?
-            }
+            Rvalue::Ref(_, _, place) | Rvalue::RawPtr(_, place) => dereferenced_local(place)?,
             _ => return None,
         };
-        let source = match chain {
-            Some((source, last)) if last == operand => source,
-            None if (1..=body.arg_count).contains(&operand.as_usize()) => operand,
-            _ => return None,
-        };
-        chain = Some((source, target.as_local()?));
+        let (source, last) = chain.unwrap_or((operand, operand));
+        if operand != last {
+            return None;
+        }
+        writable &= ty(operand).ref_mutability() != Some(mir_ty::Mutability::Not);
+        if let Rvalue::RawPtr(kind, _) = rvalue {
+            writable &= *kind == RawPtrKind::Mut;
+        }
+        if let Some(mutability) = ty(target).ref_mutability() {
+            let ends = [source, mir::RETURN_PLACE].map(|end| ty(end).builtin_deref(false));
+            if mutability.is_mut() && !writable || !ends.contains(&ty(target).builtin_deref(false))
+            {
+                return None;
+            }
+        }
+        chain = Some((source, target));
     }
-    chain.and_then(|(source, last)| (last == mir::RETURN_PLACE).then_some((source, writable)))
+    let (source, last) = chain?;
+    let is_parameter = body.args_iter().any(|parameter| parameter == source);
+    (is_parameter && last == mir::RETURN_PLACE).then_some(source)
 }
 
 /// The local `p` of the place `*p`.
@@ -128,11 +146,12 @@ fn dereferenced_local(place: &mir::Place<'_>) -> Option<Local> {
     (place.projection.as_slice() == [mir::PlaceElem::Deref]).then_some(place.local)
 }
 
-/// Whether a `content` in memory is a valid `wrapper` with the same value in the logic, where
-/// `model_field` gives the field of a struct whose value is the struct's.
+/// Whether every `content` in memory is a `wrapper` with the same value in the logic, and
+/// `function` may access the fields between them. `model_field` gives the field of a struct whose
+/// value is the struct's.
 fn is_wrapper_of<'tcx>(
     tcx: TyCtxt<'tcx>,
-    typing_env: mir_ty::TypingEnv<'tcx>,
+    function: DefId,
     model_field: &impl Fn(mir_ty::Ty<'tcx>) -> Option<usize>,
     wrapper: mir_ty::Ty<'tcx>,
     content: mir_ty::Ty<'tcx>,
@@ -140,20 +159,24 @@ fn is_wrapper_of<'tcx>(
     let mir_ty::TyKind::Adt(adt, args) = wrapper.kind() else {
         return false;
     };
-    // Not every value of the field is one of a struct with a restricted range, as `NonZero`'s.
+    // Not every value of the field is one of a struct with a restricted range.
     let any_value = (Bound::Unbounded, Bound::Unbounded);
     if !adt.repr().transparent() || tcx.layout_scalar_valid_range(adt.did()) != any_value {
         return false;
     }
-    let Some(idx) = model_field(wrapper) else {
+    let Some(wrapped) = model_field(wrapper) else {
         return false;
     };
-    let field = adt.non_enum_variant().fields[FieldIdx::from_usize(idx)].ty(tcx, args);
-    // rustc checks that a `repr(transparent)` struct has at most one field that is not a
-    // zero-sized type of alignment 1, whose layout it has. The model may be another field's, a
-    // `Ghost`'s.
-    let is_1zst = tcx
-        .layout_of(typing_env.as_query_input(tcx.erase_regions(field)))
-        .is_ok_and(|layout| layout.is_1zst());
-    !is_1zst && (field == content || is_wrapper_of(tcx, typing_env, model_field, field, content))
+    // `repr(transparent)` allows more fields: the one the struct has the layout of, where the model
+    // is that of a `Ghost`, and zero-sized ones, which may be of a type without values.
+    let mut fields = adt.non_enum_variant().fields.iter().enumerate();
+    fields.all(|(idx, field)| {
+        let ty = field.ty(tcx, args);
+        let expected = if idx == wrapped {
+            ty == content || is_wrapper_of(tcx, function, model_field, ty, content)
+        } else {
+            analyze::derive::is_phantom_data(tcx, ty)
+        };
+        expected && field.vis.is_accessible_from(function, tcx)
+    })
 }

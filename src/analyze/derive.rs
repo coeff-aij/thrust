@@ -236,7 +236,7 @@ fn field_tys<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> Vec<mir_ty::Ty<'t
     adt.all_fields().map(|field| field.ty(tcx, args)).collect()
 }
 
-fn is_phantom_data(tcx: TyCtxt<'_>, ty: mir_ty::Ty<'_>) -> bool {
+pub fn is_phantom_data(tcx: TyCtxt<'_>, ty: mir_ty::Ty<'_>) -> bool {
     ty.ty_adt_def().map(|adt| adt.did()) == tcx.lang_items().phantom_data()
 }
 
