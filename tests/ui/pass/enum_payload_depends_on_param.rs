@@ -1,29 +1,32 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 
-// The payload is related to a local of the caller, as the refinement of the parameter asks.
+// The payload is related to a parameter of the caller, as the refinement of `wrap` asks.
+
+use thrust_macros::{context, ensures, requires, sig};
+use thrust_models::Model;
 
 enum Wrap<T> {
     Of(T),
 }
 
-impl<T: thrust_models::Model> thrust_models::Model for Wrap<T> {
-    type Ty = Wrap<<T as thrust_models::Model>::Ty>;
+impl<T: Model> Model for Wrap<T> {
+    type Ty = Wrap<<T as Model>::Ty>;
 }
 
-#[thrust_macros::sig(fn(n: i64, wrap: Wrap<{ v: i64 | v == n }>) -> { r: i64 | r == n })]
-fn unwrap(n: i64, wrap: Wrap<i64>) -> i64 {
+#[sig(fn(n: T, wrap: Wrap<{ v: T | v == n }>) -> { r: T | r == n })]
+fn unwrap<T: Copy + Model>(n: T, wrap: Wrap<T>) -> T {
     let Wrap::Of(v) = wrap;
     v
 }
 
-#[thrust_macros::requires(n < 100)]
-#[thrust_macros::ensures(result == n + 1)]
-fn wrap_next(n: i64) -> i64 {
-    let next = n + 1;
-    unwrap(next, Wrap::Of(next))
+#[context]
+#[requires(true)]
+#[ensures(result == n)]
+fn wrap_and_unwrap<T: Copy + Model>(n: T, m: T) -> T {
+    unwrap(n, Wrap::Of(n))
 }
 
 fn main() {
-    wrap_next(1);
+    wrap_and_unwrap(1_i64, 2_i64);
 }

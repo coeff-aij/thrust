@@ -227,13 +227,6 @@ trait TyMode<'tcx> {
 /// A term over a value, with its sort.
 type ValuePart<V> = (chc::Term<V>, chc::Sort);
 
-/// What may hold the final value of a `&mut`: the `&mut` itself, or a ghost, as a snapshot.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FinalHolder {
-    MutRef,
-    Ghost,
-}
-
 struct Unrefined;
 
 impl<'tcx> TyMode<'tcx> for Unrefined {
@@ -833,9 +826,10 @@ impl<'tcx> TypeBuilder<'tcx> {
         ghosts
     }
 
-    /// The parts of `value`, of type `ty`, that a refinement nested in a type may name, with their
-    /// sorts, and `value` rebuilt from them: `Some` of a part's index, `None` where a final value
-    /// of a `&mut` is or may be.
+    /// Adds to `parts` the parts of `value`, of type `ty`, that a refinement nested in a type may
+    /// name, and gives `value` rebuilt from them: `Some` of a part's index, `None` where a final
+    /// value of a `&mut` is or may be. The refinement is of a value of type `payload`, of which
+    /// `value` is a part or the whole.
     ///
     /// A nested refinement holds of a place for as long as the place has the type, and so of the
     /// final value of a borrow into it: that is assumed as soon as the borrow is made, and each
@@ -843,49 +837,32 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// value, the final value of that `&mut` is the borrow's. A refinement that named it would
     /// therefore be assumed of what a write stores before the write is checked.
     ///
-    /// A ghost beside a `&mut` may be a snapshot of its final value. Nothing is left of an enum or
-    /// a sequence that holds a `&mut` or, beside one, a ghost, nor of a value that the logic does
-    /// not have as Rust does. A value of a type parameter is opaque and stays whole.
+    /// Of an enum, a sequence or a ghost that may hold a final value nothing is left, nor of such a
+    /// value that the logic does not have as Rust does.
     fn parts_without_finals<V: chc::Var>(
         &self,
-        ty: mir_ty::Ty<'tcx>,
-        value: chc::Term<V>,
-    ) -> (Vec<ValuePart<V>>, chc::Term<Option<usize>>) {
-        if !self.may_hold(ty, |held| held == FinalHolder::MutRef) {
-            let part = (value, self.build(ty).to_sort());
-            return (vec![part], chc::Term::var(Some(0)));
-        }
-        let mut parts = Vec::new();
-        let rebuilt = self.take_apart_at_finals(ty, value, &mut parts);
-        (parts, rebuilt)
-    }
-
-    fn take_apart_at_finals<V: chc::Var>(
-        &self,
+        payload: mir_ty::Ty<'tcx>,
         ty: mir_ty::Ty<'tcx>,
         value: chc::Term<V>,
         parts: &mut Vec<ValuePart<V>>,
     ) -> chc::Term<Option<usize>> {
-        if !self.may_hold_final(ty) {
+        if !self.may_hold_final_value_of(ty, payload) {
             parts.push((value, self.build(ty).to_sort()));
             return chc::Term::var(Some(parts.len() - 1));
         }
+        let mut without_finals = |ty, value| self.parts_without_finals(payload, ty, value, parts);
         match ty.kind() {
             mir_ty::TyKind::Ref(_, content, mir_ty::Mutability::Mut) => {
-                let current = self.take_apart_at_finals(*content, value.mut_current(), parts);
+                let current = without_finals(*content, value.mut_current());
                 return chc::Term::mut_(current, chc::Term::var(None));
             }
             mir_ty::TyKind::Ref(_, content, mir_ty::Mutability::Not) => {
-                return self
-                    .take_apart_at_finals(*content, value.box_current(), parts)
-                    .boxed();
+                return without_finals(*content, value.box_current()).boxed();
             }
             _ => {}
         }
         if let Some(content) = ty.boxed_ty() {
-            return self
-                .take_apart_at_finals(content, value.box_current(), parts)
-                .boxed();
+            return without_finals(content, value.box_current()).boxed();
         }
         if ty.is_enum() || self.ghost_content(ty).is_some() {
             return chc::Term::var(None);
@@ -896,34 +873,9 @@ impl<'tcx> TypeBuilder<'tcx> {
         let rebuilt = part_tys.into_iter().enumerate().map(|(idx, part_ty)| {
             // elaboration: all fields are boxed
             let part = value.clone().tuple_proj(idx).box_current();
-            self.take_apart_at_finals(part_ty, part, parts).boxed()
+            without_finals(part_ty, part).boxed()
         });
         chc::Term::tuple(rebuilt.collect())
-    }
-
-    /// Whether a value of `ty` may hold the final value of a `&mut`, a snapshot of it included.
-    pub fn may_hold_final(&self, ty: mir_ty::Ty<'tcx>) -> bool {
-        self.may_hold(ty, |_| true)
-    }
-
-    /// Whether a value of `ty` may hold a final value in one of the ways `counts` accepts.
-    fn may_hold(&self, ty: mir_ty::Ty<'tcx>, counts: impl Fn(FinalHolder) -> bool) -> bool {
-        analyze::reaches(self.tcx, self.typing_env, ty, |ty| {
-            let holder = match ty.kind() {
-                mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) => return Reach::Stop,
-                mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Mut) => FinalHolder::MutRef,
-                mir_ty::TyKind::Adt(adt, _) if Some(adt.did()) == self.def_ids.mut_model() => {
-                    FinalHolder::MutRef
-                }
-                _ if self.ghost_content(ty).is_some() => FinalHolder::Ghost,
-                _ => return Reach::PartsAndModel(self.resolve_model_ty(ty)),
-            };
-            if counts(holder) {
-                Reach::Found
-            } else {
-                Reach::Stop
-            }
-        })
     }
 
     /// Stops where `refinement`, written at `steps` into the type `ty` of a parameter or a result,
@@ -957,7 +909,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             return;
         }
         let value = chc::Term::<rty::FunctionParamIdx>::var(rty::FunctionParamIdx::from(0_usize));
-        let (_, rebuilt) = self.parts_without_finals(ty, value);
+        let rebuilt = self.parts_without_finals(ty, ty, value, &mut Vec::new());
         let of_parts = refinement.body.clone().subst_var(|var| match var {
             rty::RefinedTypeVar::Value => rebuilt.clone(),
             rty::RefinedTypeVar::Free(_) | rty::RefinedTypeVar::Existential(_) => {
@@ -967,8 +919,8 @@ impl<'tcx> TypeBuilder<'tcx> {
         if of_parts.relevant_vars().contains(&None) {
             self.tcx.dcx().span_fatal(
                 self.tcx.def_span(self.owner_fn_id),
-                "thrust: a refinement nested in a type names the final value of a `&mut`, or a \
-                 ghost beside a `&mut`; state it with `requires` or `ensures`",
+                "thrust: a refinement nested in a type names the final value of a `&mut`; state it \
+                 with `requires` or `ensures`",
             );
         }
     }
@@ -1096,12 +1048,49 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// Whether a type in `ty` may hold itself through a `&mut`, as `enum L { Nil, Cons(&mut L) }`.
     pub fn may_hold_own_borrow(&self, ty: mir_ty::Ty<'tcx>) -> bool {
         self.any_part(ty, |part| {
-            let borrowed = match part.kind() {
-                mir_ty::TyKind::Ref(_, borrowed, mir_ty::Mutability::Mut) => *borrowed,
-                mir_ty::TyKind::Adt(_, args) if self.has_final_value(part) => args.type_at(0),
-                _ => return false,
-            };
-            self.any_part(borrowed, |inner| inner == part)
+            self.borrowed_ty(part)
+                .is_some_and(|borrowed| self.any_part(borrowed, |inner| inner == part))
+        })
+    }
+
+    /// The type a `&mut` or a model of one borrows; `None` where `!` reads no final value of `ty`.
+    fn borrowed_ty(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+        match ty.kind() {
+            mir_ty::TyKind::Ref(_, borrowed, mir_ty::Mutability::Mut) => Some(*borrowed),
+            mir_ty::TyKind::Adt(_, args) if self.has_final_value(ty) => Some(args.type_at(0)),
+            _ => None,
+        }
+    }
+
+    /// The type that `ty` is the model of, where it is written so (`<T as Model>::Ty`), or `ty`.
+    fn modelled_ty(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        match ty.kind() {
+            mir_ty::TyKind::Alias(_, alias) if Some(alias.def_id) == self.def_ids.model_ty() => {
+                self.modelled_ty(alias.args.type_at(0))
+            }
+            _ => ty,
+        }
+    }
+
+    /// Whether a value of `ty` may hold, as a `&mut` or in a ghost, the final value of a borrow
+    /// that a value of `payload` holds or lies in. A type parameter may stand for a type that does,
+    /// unless each of these borrows is of a place that itself holds a value of the parameter: no
+    /// ghost keeps a value whose type holds itself through a `&mut` ([`Self::may_hold_own_borrow`]).
+    pub fn may_hold_final_value_of(&self, ty: mir_ty::Ty<'tcx>, payload: mir_ty::Ty<'tcx>) -> bool {
+        let holds = |place, held| {
+            let held = self.modelled_ty(held);
+            self.any_part(place, |part| self.modelled_ty(part) == held)
+        };
+        self.any_part(ty, |part| match part.kind() {
+            mir_ty::TyKind::Dynamic(..) => true,
+            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) => {
+                let borrowed_without = |inner| {
+                    self.borrowed_ty(inner)
+                        .is_some_and(|borrowed| !holds(borrowed, part))
+                };
+                !holds(payload, part) || self.any_part(payload, borrowed_without)
+            }
+            _ => self.has_final_value(part),
         })
     }
 
@@ -2003,7 +1992,9 @@ where
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<S::Var> {
-        let (parts, _) = b.parts_without_finals(ty, chc::Term::var(rty::RefinedTypeVar::Value));
+        let mut parts = Vec::new();
+        let value = chc::Term::var(rty::RefinedTypeVar::Value);
+        b.parts_without_finals(ty, ty, value, &mut parts);
         let ty = self.unscoped_ty(b, ty);
         let tmpl = self.scope.build_template().build_of_parts(ty, parts);
         self.registry.register_template(tmpl)
@@ -2083,8 +2074,8 @@ where
     }
 
     /// Builds the type of a type argument `ty` of an enum, whose refinement is an unknown
-    /// predicate. The scope must hold no final value of a `&mut`
-    /// ([`TypeBuilder::may_hold_final`]).
+    /// predicate. The scope must hold no final value of a borrow of the argument
+    /// ([`TypeBuilder::may_hold_final_value_of`]).
     pub fn build_enum_arg(&mut self, ty: mir_ty::Ty<'tcx>) -> rty::RefinedType<S::Var> {
         let mut mode = Templated {
             registry: &mut *self.registry,
