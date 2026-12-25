@@ -703,7 +703,7 @@ fn fatal_at(tcx: TyCtxt<'_>, body: &Body<'_>, location: Location, msg: &'static 
     tcx.dcx().span_fatal(body.source_info(location).span, msg)
 }
 
-fn visit_location<'tcx>(
+pub fn visit_location<'tcx>(
     body: &Body<'tcx>,
     visitor: &mut impl mir::visit::Visitor<'tcx>,
     location: Location,

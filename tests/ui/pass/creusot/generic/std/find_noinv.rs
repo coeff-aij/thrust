@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{closure, ensures, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::Ghost;
 // `find.rs` with `try_fold`'s loop invariant removed: it is left to inference.
 use thrust_models::{exists, forall};
 use thrust_models::model::{Closure, Mut};
@@ -163,10 +162,7 @@ where
             ControlFlow::Continue(()) => {}
             ControlFlow::Break(b) => return ControlFlow::Break(b),
         }
-        gs = thrust_macros::ghost!(|
-            gs: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-            gx: Ghost<<I as Iterator>::Item>
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
+        gs = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { gs.push(gx) });
     }
     ControlFlow::Continue(())
 }

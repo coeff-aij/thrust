@@ -1875,16 +1875,6 @@ fn _extern_spec_i32_abs(x: i32) -> i32 {
 
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
-#[thrust_macros::ensures(
-    (x >= y && result == (x - y))
-    || (x < y && result == (y - x))
-)]
-fn _extern_spec_i32_abs_diff(x: i32, y: i32) -> u32 {
-    i32::abs_diff(x, y)
-}
-
-#[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
 #[thrust_macros::ensures((x == 0 && result == 0) || (x > 0 && result == 1) || (x < 0 && result == -1))]
 fn _extern_spec_i32_signum(x: i32) -> i32 {
     i32::signum(x)
@@ -2027,6 +2017,34 @@ uint_div_ceil_spec!(u8, _extern_spec_u8_div_ceil);
 uint_div_ceil_spec!(u16, _extern_spec_u16_div_ceil);
 uint_div_ceil_spec!(u32, _extern_spec_u32_div_ceil);
 uint_div_ceil_spec!(u64, _extern_spec_u64_div_ceil);
+
+// `abs_diff` is the distance of the two values, returned in the unsigned type of their width, which
+// holds it for every pair, so it requires nothing (as Creusot's `spec_abs_diff!` and Verus's).
+macro_rules! int_abs_diff_spec {
+    ($T:ty, $U:ty, $abs_diff:ident) => {
+        #[thrust::extern_spec_fn]
+        #[thrust_macros::requires(true)]
+        #[thrust_macros::ensures(
+            (x >= y && result == x - y) || (x < y && result == y - x)
+        )]
+        fn $abs_diff(x: $T, y: $T) -> $U {
+            <$T>::abs_diff(x, y)
+        }
+    };
+}
+
+int_abs_diff_spec!(isize, usize, _extern_spec_isize_abs_diff);
+int_abs_diff_spec!(i8, u8, _extern_spec_i8_abs_diff);
+int_abs_diff_spec!(i16, u16, _extern_spec_i16_abs_diff);
+int_abs_diff_spec!(i32, u32, _extern_spec_i32_abs_diff);
+int_abs_diff_spec!(i64, u64, _extern_spec_i64_abs_diff);
+int_abs_diff_spec!(i128, u128, _extern_spec_i128_abs_diff);
+int_abs_diff_spec!(usize, usize, _extern_spec_usize_abs_diff);
+int_abs_diff_spec!(u8, u8, _extern_spec_u8_abs_diff);
+int_abs_diff_spec!(u16, u16, _extern_spec_u16_abs_diff);
+int_abs_diff_spec!(u32, u32, _extern_spec_u32_abs_diff);
+int_abs_diff_spec!(u64, u64, _extern_spec_u64_abs_diff);
+int_abs_diff_spec!(u128, u128, _extern_spec_u128_abs_diff);
 
 // A conversion to `U` that fails exactly when the value does not fit, specified through the
 // source type: `fits` says the value is one of `U`, and `converts_to` relates it to the `U` it
@@ -5247,6 +5265,19 @@ fn _extern_spec_vec_split_off<T>(vec: &mut Vec<T>, at: usize) -> Vec<T>
     Vec::split_off(vec, at)
 }
 
+// `Vec::insert` panics when `index > len`, as Verus's contract requires; Creusot's states the same
+// elements one by one and has no precondition.
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(index <= (*vec).len())]
+#[thrust_macros::ensures(
+    !vec == (*vec).subsequence(0, index).push(element).concat((*vec).subsequence(index, (*vec).len()))
+)]
+fn _extern_spec_vec_insert<T>(vec: &mut Vec<T>, index: usize, element: T)
+    where T: thrust_models::Model
+{
+    Vec::insert(vec, index, element)
+}
+
 // Creusot's `Vec::extend` and `FromIterator::from_iter` (creusot-std src/std/vec.rs, whose
 // `from_iter_post` is `prod == res@`, and src/std/iter.rs): the iterator runs from what
 // `into_iter` gives to completion, and what it produced is appended (`extend`) or is the vector
@@ -5341,6 +5372,13 @@ fn _extern_spec_iterator_collect<I, B>(it: I) -> B
           B: FromIteratorSpec<I::Item>
 {
     <I as std::iter::Iterator>::collect::<B>(it)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(result == *slice)]
+fn _extern_spec_slice_into_vec<T>(slice: Box<[T]>) -> Vec<T> where T: thrust_models::Model {
+    <[T]>::into_vec(slice)
 }
 
 #[thrust::extern_spec_fn]

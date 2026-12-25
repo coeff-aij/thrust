@@ -39,8 +39,10 @@ mod ghost_const;
 mod invariant_args;
 mod lemma;
 mod local_def;
+mod mem_drop;
 mod model_eq;
 mod pred_inst;
+mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
 mod two_phase_borrow;
@@ -611,6 +613,26 @@ pub fn body_args<'tcx>(
         _ => return args,
     };
     mir_ty::EarlyBinder::bind(own_args).instantiate(tcx, args)
+}
+
+/// The environment that gives the types of the const parameters of `owner` and nothing else. rustc
+/// needs them to select an impl over a const parameter (`impl<const N: usize> Model for S<N>`) and
+/// panics in an empty environment.
+pub fn const_param_typing_env<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId) -> mir_ty::TypingEnv<'tcx> {
+    let const_types = tcx
+        .param_env(owner)
+        .caller_bounds()
+        .iter()
+        .filter(|clause| {
+            matches!(
+                clause.kind().skip_binder(),
+                mir_ty::ClauseKind::ConstArgHasType(..)
+            )
+        });
+    mir_ty::TypingEnv {
+        param_env: mir_ty::ParamEnv::new(tcx.mk_clauses_from_iter(const_types)),
+        ..mir_ty::TypingEnv::fully_monomorphized()
+    }
 }
 
 /// Whether Thrust injects its `std.rs` into the crate; with `THRUST_NO_INJECT_STD=1` the crate

@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{ensures, invariant, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Model;
@@ -105,10 +104,10 @@ impl Iterator for Range {
 fn find(start: isize, end: isize, k: isize) -> Option<isize> {
     let mut it = Range { start, end };
     while let Some(x) = it.next() {
-        invariant!(|it: Range, start: FnParam<isize>, end: FnParam<isize>, k: isize|
-            it.start >= start.at_entry()
-            && it.end == end.at_entry()
-            && (it.start <= start.at_entry() || it.start <= k));
+        invariant!(|it: Range|
+            it.start >= old!(start)
+            && it.end == old!(end)
+            && (it.start <= old!(start) || it.start <= k));
         if x >= k {
             return Some(x);
         }

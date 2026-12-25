@@ -409,10 +409,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     // `Analyzer::known_function_ty_with_args` once formula translation can call a read-only
     // `def_ty_with_args` directly.
     fn precompute_callable_param_contracts(&mut self, sig: &mir_ty::FnSig<'tcx>) {
+        let typing_env = analyze::const_param_typing_env(self.tcx, self.owner_fn_id);
         for input_ty in sig.inputs() {
             let inst = self
                 .tcx
-                .try_normalize_erasing_regions(mir_ty::TypingEnv::fully_monomorphized(), *input_ty)
+                .try_normalize_erasing_regions(typing_env, *input_ty)
                 .unwrap_or(*input_ty);
 
             // Eagerly register closure type parameters (e.g. `F: Fn(...)` declared on
@@ -3045,6 +3046,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .record(self.local_def_id, analyze::BodyCheck::Checked);
         self.ctx.enter_body(self.local_def_id);
         self.unelaborate_derefs();
+        analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
+        analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
         self.window_reads =
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);

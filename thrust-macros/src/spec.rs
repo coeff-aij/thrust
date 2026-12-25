@@ -763,9 +763,8 @@ struct ExpandedTokens {
     def_generics: TokenStream2,
     /// Turbofish instantiating a companion, over `sig`'s generics.
     turbofish: TokenStream2,
-    /// Turbofish for the call to the annotated function itself: empty when it takes an
-    /// argument-position `impl Trait`, since rustc rejects explicit generic arguments
-    /// for such a function and infers them from the call's arguments instead.
+    /// Turbofish for the call to the annotated function itself: without the parameters of its
+    /// argument-position `impl Trait`s, which rustc infers and does not let a call give.
     target_turbofish: TokenStream2,
 
     outer_context: Option<FnOuterItem>,
@@ -795,11 +794,7 @@ impl ExpandedTokens {
         let sig = apit::desugar_signature(func.sig(), &impl_trait_names);
         let def_generics = generic_params_tokens(&sig.generics);
         let turbofish = generic_turbofish(&sig.generics);
-        let target_turbofish = if apit::count_arg_position_impl_traits(func.sig()) > 0 {
-            quote!()
-        } else {
-            turbofish.clone()
-        };
+        let target_turbofish = generic_turbofish(&func.sig().generics);
 
         if func.sig().receiver().is_some() {
             rewrite_self_in_expr(&mut req_expr);
@@ -1051,16 +1046,26 @@ pub fn generic_params_tokens(generics: &Generics) -> TokenStream2 {
     quote!(<#params>)
 }
 
+/// A parameter passed on as a generic argument; `None` for a lifetime, which is left to inference.
+/// A const parameter is in braces: rustc reads a bare `N` as a type where the crate has one of
+/// that name.
+pub fn generic_argument(param: &GenericParam) -> Option<TokenStream2> {
+    match param {
+        GenericParam::Type(tp) => Some(tp.ident.to_token_stream()),
+        GenericParam::Const(cp) => {
+            let name = &cp.ident;
+            Some(quote!({ #name }))
+        }
+        GenericParam::Lifetime(_) => None,
+    }
+}
+
 /// Returns `::<T, U>` for turbofish use, or nothing if no generic params.
 pub fn generic_turbofish(generics: &Generics) -> TokenStream2 {
     let args: Vec<TokenStream2> = generics
         .params
         .iter()
-        .flat_map(|p| match p {
-            GenericParam::Type(tp) => Some(tp.ident.to_token_stream()),
-            GenericParam::Lifetime(_) => None,
-            GenericParam::Const(cp) => Some(cp.ident.to_token_stream()),
-        })
+        .filter_map(generic_argument)
         .collect();
     if args.is_empty() {
         return quote!();

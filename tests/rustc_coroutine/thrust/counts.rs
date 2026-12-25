@@ -392,16 +392,12 @@ pub fn map_selected_entries<'a, J, L, K, T, P, M, B>(
     filter_selects(it, fields, a, e);
     selection_of_intro(fields, a, e, l);
     // The `ensures`, checked at the call's witness.
-    thrust_macros::proof_assert!(|
-        it: &SelectedMap<'a, L, P, M>,
-        fields: &IndexVec<J, L>,
-        a: &IndexVec<K, T>,
-        e: &T,
-        l: &IndexSlice<L, B>
+    thrust_macros::proof_assert!(forall(|
+        v: Seq<<B as Model>::Ty>,
+        o: <SelectedMap<'a, L, P, M> as Model>::Ty
     |
-        forall(|v: Seq<<B as Model>::Ty>, o: <SelectedMap<'a, L, P, M> as Model>::Ty|
-            <SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, o)
-            ==> selection_of::<J, L, K, T, B>(&v, *fields, *a, *e, l)));
+        <SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, o)
+        ==> selection_of::<J, L, K, T, B>(&v, *fields, *a, *e, l)));
 }
 
 /// A selection of the entries of class `e` below `k` has no more positions than the locals of
@@ -622,20 +618,14 @@ pub fn map_count_exact<'a, J, L, K, T, P, M, B>(
     filter_selects_all(it, fields, a, e);
     map_exact(fields, a, e, k);
     // The `ensures`, checked at the call's witness.
-    thrust_macros::proof_assert!(|
-        it: &SelectedMap<'a, L, P, M>,
-        fields: &IndexVec<J, L>,
-        a: &IndexVec<K, T>,
-        e: &T
+    thrust_macros::proof_assert!(forall(|
+        v: Seq<<B as Model>::Ty>,
+        mid: <SelectedMap<'a, L, P, M> as Model>::Ty,
+        fin: <SelectedMap<'a, L, P, M> as Model>::Ty
     |
-        forall(|
-            v: Seq<<B as Model>::Ty>,
-            mid: <SelectedMap<'a, L, P, M> as Model>::Ty,
-            fin: <SelectedMap<'a, L, P, M> as Model>::Ty
-        |
-            (<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
-                && <SelectedMap<'a, L, P, M> as IteratorSpec>::completed(Mut::new(mid, fin)))
-            ==> v.len() == acc_cnt::<J, L, K, T>(*fields, *a, *e, (*fields).len())));
+        (<SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
+            && <SelectedMap<'a, L, P, M> as IteratorSpec>::completed(Mut::new(mid, fin)))
+        ==> v.len() == acc_cnt::<J, L, K, T>(*fields, *a, *e, (*fields).len())));
 }
 
 /// The items a `Map` over a `Filter` of `fields` yields are no more than the locals of class
@@ -676,10 +666,12 @@ pub fn filter_count<'a, J, L, K, T, P, M, B>(
     filter_selects(it, fields, a, e);
     selects_count(fields, a, e, k, n);
     // The `ensures`, checked at the call's witness.
-    thrust_macros::proof_assert!(|it: &SelectedMap<'a, L, P, M>, a: &IndexVec<K, T>, e: &T|
-        forall(|v: Seq<<B as Model>::Ty>, mid: <SelectedMap<'a, L, P, M> as Model>::Ty|
-            <SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
-            ==> v.len() <= class_cnt::<K, T>(*a, (*a).len(), *e)));
+    thrust_macros::proof_assert!(forall(|
+        v: Seq<<B as Model>::Ty>,
+        mid: <SelectedMap<'a, L, P, M> as Model>::Ty
+    |
+        <SelectedMap<'a, L, P, M> as IteratorSpec>::produces(*it, v, mid)
+        ==> v.len() <= class_cnt::<K, T>(*a, (*a).len(), *e)));
 }
 
 /// The items a `Filter` over a slice iterator yields are entries of the slice at or after the

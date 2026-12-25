@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{closure, context, ensures, lemma, predicate, proof_assert, requires};
 use thrust_models::implies;
-use thrust_models::FnParam;
 // slow: Creusot's Filter form; the pass side gets no answer within 120 s and answers within 300 s
 // Creusot's `examples/iterators/17_filter.rs` (3620de437): `Filter` and its `Iterator` impl, with
 // Creusot's code and Thrust's annotations, in Creusot's own form: `produces` relates the visited
@@ -176,15 +175,16 @@ where
         let s = self;
         I::produces_refl(&s.iter);
         loop {
-            thrust_macros::invariant!(|s: &mut Self, self: FnParam<&mut Self>|
-                !s == !self.at_entry()
+            thrust_macros::invariant!(
+                !s == !old!(self)
                 && Self::invariant(*s)
-                && (*s).1 == (*self.at_entry()).1
+                && (*s).1 == (*old!(self)).1
                 && exists(|t: Seq<<<I as Iterator>::Item as Model>::Ty>|
                     forall(|i: Int|
                         0 <= i && i < t.len()
                         ==> thrust_macros::post!(Mut::new((*s).1, (*s).1)(t[i]), false))
-                    && I::produces((*self.at_entry()).0, t, (*s).0)));
+                    && I::produces((*old!(self)).0, t, (*s).0))
+            );
             match s.iter.next() {
                 None => return None,
                 Some(n) => {
@@ -233,15 +233,11 @@ where
     }
 
     fn produces_trans(a: &Self, ab: Seq<<Self::Item as Model>::Ty>, b: &Self, bc: Seq<<Self::Item as Model>::Ty>, c: &Self) {
-        let ga = thrust_macros::ghost!(|a: &Self| -> Self { *a });
-        let gb = thrust_macros::ghost!(|b: &Self| -> Self { *b });
-        let gc = thrust_macros::ghost!(|c: &Self| -> Self { *c });
-        let gab = thrust_macros::ghost!(|
-            ab: Seq<<<I as Iterator>::Item as Model>::Ty>
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { ab });
-        let gbc = thrust_macros::ghost!(|
-            bc: Seq<<<I as Iterator>::Item as Model>::Ty>
-        | -> Seq<<<I as Iterator>::Item as Model>::Ty> { bc });
+        let ga = thrust_macros::ghost!(|| -> Self { *a });
+        let gb = thrust_macros::ghost!(|| -> Self { *b });
+        let gc = thrust_macros::ghost!(|| -> Self { *c });
+        let gab = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { ab });
+        let gbc = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> { bc });
         Self::produces_trans_split(ga, gab, gb, gbc, gc);
         // Keeps the parameters live at the snapshots above.
         let _live = (a, &ab, b, &bc, c);
