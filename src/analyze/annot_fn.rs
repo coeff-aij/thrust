@@ -2115,7 +2115,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// contract a call there is given: the trait-level spec when there is one, and otherwise one
     /// whose precondition is `true`, which holds at an instance only if the impl reached accepts
     /// any arguments, so `pre!` records it to be checked there as a call does. At other type
-    /// arguments it is the contract of the function the path resolves to.
+    /// arguments it is the contract of the function the path resolves to; where that is the one the
+    /// trait writes, the formula takes it as a call at a type parameter does, so it is recorded for
+    /// the code that runs there to be checked against it.
     fn fn_item_contract(
         &self,
         receiver: &'tcx rustc_hir::Expr<'tcx>,
@@ -2162,6 +2164,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     self.analyzer
                         .known_function_ty_with_args(def_id, generic_args, owner_fn_id)
                 {
+                    self.analyzer
+                        .record_dispatched_call(owner_fn_id, def_id, generic_args);
                     return fn_ty;
                 }
                 if self.analyzer.trait_contract_promised(def_id) {
@@ -2192,6 +2196,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .analyzer
                 .known_function_ty_with_args(source, args, owner_fn_id);
             if let Some(fn_ty) = fn_ty {
+                // Not the contract of the crate's function that runs there: the trait's, or a
+                // std function's.
+                if source != instance.def_id() || !source.is_local() {
+                    self.analyzer
+                        .record_dispatched_call(owner_fn_id, source, args);
+                }
                 return fn_ty;
             }
             // A formula proved over the type parameters would mean something else at the instance.

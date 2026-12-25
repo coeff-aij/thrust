@@ -2649,6 +2649,43 @@ impl<'tcx> Analyzer<'tcx> {
         self.def_ty_at(def_id, generic_args, caller_def_id, DefUse::Contract)
     }
 
+    /// Stops at a call of the impl method `local_def_id`, whose body is not analyzed, at arguments
+    /// where it has no contract: it writes none, and the std contract of the trait method it
+    /// implements covers its type parameters under an assumption (`W<A>: ModelEq`) that fails
+    /// there. Nothing would define the type the call takes.
+    fn stop_without_contract(
+        &self,
+        local_def_id: LocalDefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) {
+        let def_id = local_def_id.to_def_id();
+        if self.contract_written(local_def_id) {
+            return;
+        }
+        let Some(trait_args) = trait_item_args(self.tcx, def_id, generic_args) else {
+            return;
+        };
+        let Some(trait_item) = self.tcx.associated_item(def_id).trait_item_def_id else {
+            return;
+        };
+        if !matches!(self.defs.get(&trait_item), Some(DefTy::Deferred(_)))
+            || self
+                .covering_spec(trait_item, trait_args, caller_def_id)
+                .is_some()
+        {
+            return;
+        }
+        self.tcx.dcx().fatal(format!(
+            "`{}` calls `{}`, whose body is not analyzed (it is trusted, or outside \
+             `THRUST_VERIFY_ONLY`), and the contract of `{}` does not cover it there: without \
+             `#[thrust::trusted]` the body is analyzed at the call",
+            self.tcx.def_path_str(caller_def_id),
+            self.tcx.def_path_str_with_args(def_id, generic_args),
+            self.tcx.def_path_str(trait_item),
+        ));
+    }
+
     fn def_ty_at(
         &mut self,
         def_id: DefId,
@@ -2730,6 +2767,10 @@ impl<'tcx> Analyzer<'tcx> {
         }
         if let Some(rty) = instantiated_ty_cache.borrow().get(&key) {
             return Some(rty.clone());
+        }
+        let is_own_contract = local_def_id.to_def_id() == def_id;
+        if is_own_contract && deferred_ty_mode.is_some_and(|mode| !mode.should_analyze()) {
+            self.stop_without_contract(local_def_id, call_args, caller_def_id);
         }
 
         let expected = {

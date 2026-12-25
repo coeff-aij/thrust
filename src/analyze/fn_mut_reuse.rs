@@ -343,7 +343,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// at an instance that the analysis of a reused caller does not reach, the closure among them
     /// being a type of that caller (`t.apply(|x| ..)` in `gen<T: Ap>`). A bound of the impl's
     /// own parameters is fixed by `Self`; the instance a dispatched call resolves to is analyzed
-    /// where the reused caller's instance is checked (`Analyzer::expand_dispatched_instances`).
+    /// where the reused caller's instance is checked (`Analyzer::check_dispatched_call`).
     pub fn record_dispatched_fn_mut_impls(&self, def_id: DefId) {
         let Some(trait_def_id) = self.tcx.trait_of_assoc(def_id) else {
             return;
@@ -378,7 +378,7 @@ impl<'tcx> Analyzer<'tcx> {
     ///
     /// Only bounds whose self type names the parameter are read: a bound `U: Tr<T>` names the
     /// closure at `T` as a trait argument, and `impl<F: FnMut()> Tr<F> for S` is not found here.
-    /// What keeps that sound is `Analyzer::expand_dispatched_instances`, which analyzes the impl
+    /// What keeps that sound is `Analyzer::check_dispatched_call`, which analyzes the impl
     /// method a call through the bound dispatches to at the instance, where the reused instance
     /// is checked; this check only chooses reuse for the impls it does find.
     fn fn_mut_defs_reached_by_bounds(&self, def_id: DefId, idx: usize) -> Vec<DefId> {

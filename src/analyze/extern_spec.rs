@@ -34,7 +34,8 @@ pub(super) struct SpecAssumptions<'tcx> {
     /// [`Analyzer::check_reused_total_methods`].
     assumed_total_methods: RefCell<HashMap<DefId, Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>>,
     /// The trait methods a body called at its type parameters with the trait's specification,
-    /// keyed like `assumed_spec_bounds`; see [`Analyzer::expand_dispatched_instances`].
+    /// or a formula named where it reads that specification, keyed like `assumed_spec_bounds`; see
+    /// [`Analyzer::check_dispatched_calls`].
     dispatched_calls: RefCell<HashMap<DefId, Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>>,
     /// The trait bounds of std impls a body called at its type parameters, keyed like
     /// `assumed_spec_bounds`; see [`Analyzer::check_reused_bound_impls`].
@@ -138,8 +139,8 @@ fn bind_args<'tcx>(
 }
 
 /// Whether some instance of a target is covered by both extern specs: the arguments their own
-/// calls give the target unify, with the specs' type parameters free and their bounds
-/// disregarded, as Rust's coherence check finds two impls overlapping.
+/// calls give the target unify, with the specs' type parameters and projections free and their
+/// bounds disregarded, as Rust's coherence check finds two impls overlapping.
 pub(super) fn specs_overlap<'tcx>(
     tcx: TyCtxt<'tcx>,
     spec: &DeferredDefTy<'tcx>,
@@ -153,7 +154,8 @@ pub(super) fn specs_overlap<'tcx>(
     let infcx = tcx.infer_ctxt().build(mir_ty::TypingMode::Coherence);
     let fresh = |local_def_id: LocalDefId, args: mir_ty::GenericArgsRef<'tcx>| {
         let fresh = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, local_def_id.to_def_id());
-        mir_ty::EarlyBinder::bind(args).instantiate(tcx, fresh)
+        let args = mir_ty::EarlyBinder::bind(args).instantiate(tcx, fresh);
+        free_projections(&infcx, args)
     };
     let spec_args = fresh(spec.local_def_id, spec_args);
     let other_args = fresh(other.local_def_id, other_args);
@@ -173,6 +175,28 @@ fn unify_args<'tcx>(
             || at
                 .eq(rustc_infer::infer::DefineOpaqueTypes::No, a, b)
                 .is_ok()
+    })
+}
+
+/// `args` with each projection and unevaluated constant in it (`<B as Out>::O`) replaced by a
+/// variable of `infcx`: an instance may normalize it to anything.
+fn free_projections<'tcx>(
+    infcx: &rustc_infer::infer::InferCtxt<'tcx>,
+    args: mir_ty::GenericArgsRef<'tcx>,
+) -> mir_ty::GenericArgsRef<'tcx> {
+    use mir_ty::TypeFoldable as _;
+
+    args.fold_with(&mut mir_ty::BottomUpFolder {
+        tcx: infcx.tcx,
+        ty_op: |ty| match ty.kind() {
+            mir_ty::TyKind::Alias(..) => infcx.next_ty_var(rustc_span::DUMMY_SP),
+            _ => ty,
+        },
+        lt_op: |lt| lt,
+        ct_op: |ct| match ct.kind() {
+            mir_ty::ConstKind::Unevaluated(_) => infcx.next_const_var(rustc_span::DUMMY_SP),
+            _ => ct,
+        },
     })
 }
 
@@ -467,14 +491,23 @@ type MethodCall<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>);
 /// A def whose generic contract is reused at generic arguments, and the caller that reuses it.
 type ReusedInstance<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>, DefId);
 
+/// `call`, recorded in a generic def, at the def's `args`. At concrete arguments its projections
+/// are normalized, as in a call written there.
 fn instantiate_method_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     (method, method_args): MethodCall<'tcx>,
     args: mir_ty::GenericArgsRef<'tcx>,
 ) -> MethodCall<'tcx> {
+    use mir_ty::TypeVisitableExt as _;
+
+    let method_args = mir_ty::EarlyBinder::bind(method_args).instantiate(tcx, args);
+    if method_args.has_param() {
+        return (method, method_args);
+    }
+    let typing_env = mir_ty::TypingEnv::fully_monomorphized();
     (
         method,
-        mir_ty::EarlyBinder::bind(method_args).instantiate(tcx, args),
+        tcx.normalize_erasing_regions(typing_env, method_args),
     )
 }
 
@@ -533,10 +566,13 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
-    /// Whether no extern spec of `def_id` covers `generic_args`, which name type parameters of
-    /// `owner`, and one may cover an instance of them: the spec's own call unifies with them, those
-    /// parameters free, and no bound of the spec is ruled out there (`It<A>: IteratorSpec` where
-    /// only `It<i64>` implements it). `ModelEq`, which no impl states, counts as one that may hold.
+    /// Whether no extern spec of `def_id` covers `generic_args`, written in `owner`, and one may
+    /// cover the same call written at other arguments, so that the two would take different
+    /// contracts: an instance of `generic_args`, or arguments `generic_args` is an instance of. The
+    /// spec's own call unifies with them, the type parameters and the projections of both free, and
+    /// no bound of the spec is ruled out there (`It<A>: IteratorSpec` where only `It<i64>`
+    /// implements it). `ModelEq`, which no impl states, counts as one that may hold. A spec whose
+    /// own call names no projection covers whatever is an instance of a call it covers.
     pub(super) fn covers_only_some_instances(
         &self,
         def_id: DefId,
@@ -554,20 +590,27 @@ impl<'tcx> Analyzer<'tcx> {
         else {
             return false;
         };
-        if !generic_args.has_param() || self.covering_spec(def_id, generic_args, owner).is_some() {
+        if self.covering_spec(def_id, generic_args, owner).is_some() {
             return false;
         }
         specs.iter().any(|spec| {
             let Some(target_args) = spec.target_args else {
                 return true;
             };
+            if !generic_args.has_param() && !target_args.has_aliases() {
+                return false;
+            }
             let infcx = tcx
                 .infer_ctxt()
                 .build(mir_ty::TypingMode::non_body_analysis());
             let fresh = |item| infcx.fresh_args_for_item(rustc_span::DUMMY_SP, item);
+            let at = |args, params| {
+                let args = mir_ty::EarlyBinder::bind(args).instantiate(tcx, params);
+                free_projections(&infcx, args)
+            };
             let spec_params = fresh(spec.local_def_id.to_def_id());
-            let spec_args = mir_ty::EarlyBinder::bind(target_args).instantiate(tcx, spec_params);
-            let named_args = mir_ty::EarlyBinder::bind(generic_args).instantiate(tcx, fresh(owner));
+            let spec_args = at(target_args, spec_params);
+            let named_args = at(generic_args, fresh(owner));
             unify_args(&infcx, spec_args, named_args)
                 && tcx
                     .predicates_of(spec.local_def_id)
@@ -1015,9 +1058,10 @@ impl<'tcx> Analyzer<'tcx> {
         );
     }
 
-    /// Records that a body analysed under `owner_fn_id` called the trait method `def_id` at
-    /// `generic_args` that name type parameters, taking the trait's specification. Returns
-    /// whether it is new.
+    /// Records that a body or a formula under `owner_fn_id` took the contract the trait writes for
+    /// its method `def_id` at `generic_args`, where nothing else checks the code that runs there
+    /// against it: at type parameters, through a trait object, or in a formula, which may also take
+    /// a std function's. Returns whether it is new.
     pub fn record_dispatched_call(
         &self,
         owner_fn_id: DefId,
@@ -1035,64 +1079,118 @@ impl<'tcx> Analyzer<'tcx> {
         true
     }
 
-    /// Adds to the reused instances the impl methods that a reused generic body reaches through
-    /// a trait method called at its type parameters ([`Self::record_dispatched_call`]), resolved at
-    /// the instance's arguments, to a fixpoint. A generic impl method verified once may assume
-    /// `ModelEq` bounds or total methods at its own type parameters, and an instance reached only
-    /// through such a call would otherwise never check them. A call still at a type parameter of
-    /// the instance's caller is recorded for that caller in turn. An override taking there a spec
-    /// that does not cover its own type parameters is checked at the instance instead
-    /// ([`Self::check_override_at_instance`]).
-    fn expand_dispatched_instances(&mut self, seen: &mut HashSet<(MethodCall<'tcx>, DefId)>) {
+    /// Checks the code that runs where a trait method's contract was taken at type parameters
+    /// ([`Self::record_dispatched_call`]), at the arguments of each instance that reuses the
+    /// contract of the body or formula that took it, to a fixpoint. A call still at a type parameter
+    /// of the instance's caller is recorded for that caller in turn, and one recorded at concrete
+    /// arguments (a formula at an instance) is checked there, whoever recorded it.
+    fn check_dispatched_calls(&mut self, seen: &mut HashSet<(MethodCall<'tcx>, DefId)>) {
         use mir_ty::TypeVisitableExt as _;
 
+        for (call, owner) in self.closed_dispatched_calls() {
+            if seen.insert((call, owner)) {
+                self.check_dispatched_call(call, owner);
+            }
+        }
         self.propagate_reused(
             |this| &this.spec_assumptions.dispatched_calls,
             instantiate_method_call,
             |(_, args)| args.to_vec(),
             seen,
-            |this, (method, method_args), (_, _, caller_def_id)| {
-                if method_args.has_param() {
-                    return this.record_dispatched_call(caller_def_id, method, method_args);
+            |this, call, (_, _, caller_def_id)| {
+                if call.1.has_param() {
+                    return this.record_dispatched_call(caller_def_id, call.0, call.1);
                 }
-                let typing_env = mir_ty::TypingEnv::fully_monomorphized();
-                let Ok(Some(instance)) =
-                    mir_ty::Instance::try_resolve(this.tcx, typing_env, method, method_args)
-                else {
-                    return false;
-                };
-                if !instance.def_id().is_local() {
-                    return false;
-                }
-                if this.takes_narrower_trait_spec(instance.def_id(), instance.args, caller_def_id) {
-                    this.check_override_at_instance(
-                        (method, method_args),
-                        (instance.def_id(), instance.args),
-                        caller_def_id,
-                    );
-                    return true;
-                }
-                if !matches!(this.defs.get(&instance.def_id()), Some(DefTy::Generic(_))) {
-                    return false;
-                }
-                // An `FnMut`-bounded impl method, by its own or its impl's parameters, is verified
-                // at the concrete closures calls reach (D34), and its analysis over its type
-                // parameters may not be emitted; this instance is found only now, so it is
-                // analyzed here, as `check_total_method` analyzes an impl on the abstract path.
-                if !fn_mut_bounded_params(this.tcx, instance.def_id()).is_empty() {
-                    this.analyze_per_instance_too(instance.def_id());
-                    this.def_ty_with_args(instance.def_id(), instance.args, caller_def_id);
-                    return true;
-                }
-                let reached = (instance.def_id(), instance.args, caller_def_id);
-                let mut reused = this.reused_generic_instances.borrow_mut();
-                if reused.contains(&reached) {
-                    return false;
-                }
-                reused.push(reached);
-                true
+                this.check_dispatched_call(call, caller_def_id)
             },
         );
+    }
+
+    /// The recorded calls of trait methods at concrete arguments, each with the def it was recorded
+    /// for, in the order of the defs in the crate.
+    fn closed_dispatched_calls(&self) -> Vec<(MethodCall<'tcx>, DefId)> {
+        use mir_ty::TypeVisitableExt as _;
+
+        let dispatched = self.spec_assumptions.dispatched_calls.borrow();
+        let mut closed: Vec<_> = dispatched
+            .iter()
+            .flat_map(|(owner, calls)| calls.iter().map(|call| (*call, *owner)))
+            .filter(|((_, args), _)| !args.has_param())
+            .collect();
+        closed.sort_by_key(|(_, owner)| (owner.krate, owner.index));
+        closed
+    }
+
+    /// Checks the crate's method that runs for `(method, method_args)`, a trait method at concrete
+    /// arguments whose contract a call or a formula took there: it must meet that contract. An impl
+    /// whose own type parameters the contract covers met it in its analysis, over them, whose
+    /// assumptions (`ModelEq` bounds, total methods) are checked at these arguments like those of
+    /// any reused instance; one covered only at some arguments is checked here
+    /// ([`Self::check_override_at_instance`]). One of std is described by its spec, which rests on
+    /// the crate's impls its bounds select ([`Self::check_bound_impls`]). Returns whether something
+    /// is left to check.
+    fn check_dispatched_call(
+        &mut self,
+        (method, method_args): MethodCall<'tcx>,
+        caller_def_id: DefId,
+    ) -> bool {
+        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
+        let Ok(Some(instance)) =
+            mir_ty::Instance::try_resolve(self.tcx, typing_env, method, method_args)
+        else {
+            return false;
+        };
+        if self.covers_only_some_instances(method, method_args, caller_def_id) {
+            self.tcx.dcx().fatal(format!(
+                "`{}` relies on the contract of `{}`, taken at type parameters through a \
+                 projection, which does not cover `{}`: write the extern spec over a type \
+                 parameter instead of the projection",
+                self.tcx.def_path_str(caller_def_id),
+                self.tcx.def_path_str(method),
+                self.tcx.def_path_str_with_args(method, method_args),
+            ));
+        }
+        if !instance.def_id().is_local() {
+            let bounds = trait_bounds(self.tcx, instance.def_id(), instance.args);
+            return self.check_bound_impls(caller_def_id, typing_env, bounds);
+        }
+        // An operation on models (`==` of `UIntN` with any integer) is code of formulas: it is
+        // neither typed nor run.
+        if annot::has_thrust_attr(self.tcx, instance.def_id(), &annot::model_operation_path()) {
+            return false;
+        }
+        if self.takes_narrower_trait_spec(instance.def_id(), instance.args, caller_def_id) {
+            self.check_override_at_instance(
+                (method, method_args),
+                (instance.def_id(), instance.args),
+                caller_def_id,
+            );
+            return true;
+        }
+        if !matches!(self.defs.get(&instance.def_id()), Some(DefTy::Generic(_))) {
+            return false;
+        }
+        // An `FnMut`-bounded impl method, by its own or its impl's parameters, is verified
+        // at the concrete closures calls reach (D34), and its analysis over its type
+        // parameters may not be emitted; this instance is found only now, so it is
+        // analyzed here, as `check_total_method` analyzes an impl on the abstract path.
+        if !fn_mut_bounded_params(self.tcx, instance.def_id()).is_empty() {
+            self.analyze_per_instance_too(instance.def_id());
+            self.def_ty_with_args(instance.def_id(), instance.args, caller_def_id);
+            return true;
+        }
+        self.reuse_instance((instance.def_id(), instance.args, caller_def_id))
+    }
+
+    /// Adds `reached` to the instances that reuse a generic def's contract. Returns whether it is
+    /// new.
+    fn reuse_instance(&self, reached: ReusedInstance<'tcx>) -> bool {
+        let mut reused = self.reused_generic_instances.borrow_mut();
+        if reused.contains(&reached) {
+            return false;
+        }
+        reused.push(reached);
+        true
     }
 
     /// Follows `bounds`, which a call of a std function or a trusted derive in `owner_fn_id`
@@ -1189,9 +1287,11 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// Adds the methods of the crate's generic impl `impl_def_id`, at `impl_args`, to the instances
     /// that reuse a generic def's contract for `caller_def_id`. A std function whose specification
-    /// rests on the impl runs its methods there, so the assumptions their generic analysis made at
-    /// the impl's parameters (total methods, dispatched calls, spec bounds) are checked at these
-    /// arguments, as at a direct call. Returns whether an instance is new.
+    /// rests on the impl runs its methods there and relies on the contracts of the trait's, so the
+    /// assumptions their generic analysis made at the impl's parameters (total methods, dispatched
+    /// calls, spec bounds) are checked at these arguments, as at a direct call, and a contract of
+    /// the trait's that covers only some instances of the impl as where a call takes it
+    /// ([`Self::check_dispatched_call`]). Returns whether an instance is new.
     fn reuse_impl_methods(
         &self,
         impl_def_id: DefId,
@@ -1209,14 +1309,33 @@ impl<'tcx> Analyzer<'tcx> {
             if !self.tcx.def_kind(method).is_fn_like() || own_generics {
                 continue;
             }
-            let reached = (method, impl_args, caller_def_id);
-            let mut reused = self.reused_generic_instances.borrow_mut();
-            if !reused.contains(&reached) {
-                reused.push(reached);
-                grew = true;
-            }
+            grew |= self.reuse_instance((method, impl_args, caller_def_id));
+            grew |= self.record_bound_method(caller_def_id, method, impl_args);
         }
         grew
+    }
+
+    /// Records the std trait method that the crate impl's `method`, without type parameters of its
+    /// own, implements, at `impl_args`, as called under `owner_fn_id`. Returns whether it is new.
+    fn record_bound_method(
+        &self,
+        owner_fn_id: DefId,
+        method: DefId,
+        impl_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> bool {
+        let Some(trait_item) = self.tcx.associated_item(method).trait_item_def_id else {
+            return false;
+        };
+        if !matches!(self.defs.get(&trait_item), Some(DefTy::Deferred(_))) {
+            return false;
+        }
+        let Some(trait_args) = trait_item_args(self.tcx, method, impl_args) else {
+            return false;
+        };
+        let trait_args = trait_args.extend_to(self.tcx, trait_item, |_, _| {
+            self.tcx.lifetimes.re_erased.into()
+        });
+        self.record_dispatched_call(owner_fn_id, trait_item, trait_args)
     }
 
     fn record_assumed_bound_impl(&self, owner_fn_id: DefId, bound: mir_ty::TraitRef<'tcx>) -> bool {
@@ -1318,15 +1437,21 @@ impl<'tcx> Analyzer<'tcx> {
         let mut checked_methods = HashSet::new();
         let mut spec_bounds = HashSet::new();
         loop {
-            let instances = self.reused_generic_instances.borrow().len();
-            self.expand_dispatched_instances(&mut dispatched);
+            let known = self.recorded_uses();
+            self.check_dispatched_calls(&mut dispatched);
             self.check_reused_bound_impls(&mut bound_impls);
             self.check_reused_total_methods(&mut total_methods, &mut checked_methods);
             self.check_reused_spec_bounds(&mut spec_bounds);
-            if self.reused_generic_instances.borrow().len() == instances {
+            if self.recorded_uses() == known {
                 return;
             }
         }
+    }
+
+    /// How many reused instances, and calls of trait methods at concrete arguments, are recorded.
+    fn recorded_uses(&self) -> (usize, usize) {
+        let instances = self.reused_generic_instances.borrow().len();
+        (instances, self.closed_dispatched_calls().len())
     }
 
     /// Runs `check` on each assumption that `recorded` keeps for the typeck root of a reused
@@ -1412,10 +1537,19 @@ impl<'tcx> Analyzer<'tcx> {
         else {
             panic!("unknown def (reached at a type parameter): {instance}");
         };
-        let fn_ty = def_ty
-            .ty
-            .as_function()
-            .expect("a method has a function type");
+        self.check_accepts_all(&def_ty, instance);
+        // `pre!` reads there the trait's contract, when it covers the instance only.
+        if self.takes_narrower_trait_spec(instance.def_id(), instance.args, caller_def_id) {
+            let spec_ty = self
+                .def_ty_with_args(def_id, generic_args, caller_def_id)
+                .expect("a spec covers the instance");
+            self.check_accepts_all(&spec_ty, instance);
+        }
+    }
+
+    /// Checks that the precondition of `ty`, a contract of `instance`, holds of any arguments.
+    fn check_accepts_all(&mut self, ty: &rty::RefinedType, instance: mir_ty::Instance<'tcx>) {
+        let fn_ty = ty.ty.as_function().expect("a method has a function type");
         let mut builder = chc::ClauseBuilder::default();
         let args: IndexVec<rty::FunctionParamIdx, _> = fn_ty
             .params
