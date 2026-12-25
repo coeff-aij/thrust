@@ -589,7 +589,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 continue;
             };
-            for (source, source_args) in self.ctx.named_contract_sources(def_id, args, instance) {
+            // Each source is analyzed, whichever the clause reads.
+            for (source, source_args) in self
+                .ctx
+                .named_contract_sources(def_id, args, instance, true)
+            {
                 if source != self.local_def_id.to_def_id() {
                     let _ = self
                         .ctx

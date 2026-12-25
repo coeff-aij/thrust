@@ -2153,11 +2153,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             analyze::predicate_typing_env(self.tcx, owner_fn_id, self.def_ids.model_ty());
         let instance =
             mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
+        let names_trait_contract = self
+            .analyzer
+            .names_trait_contract(def_id, names_precondition);
         let Some(instance) = instance else {
-            // A spec that leaves the contract to the impls does not say what `post!` is at them.
-            let is_unknown_post =
-                !names_precondition && self.analyzer.trait_specs_leave_contract_to_impls(def_id);
-            if self.analyzer.trait_method_contract_written(def_id) && !is_unknown_post {
+            if names_trait_contract {
                 if let Some(fn_ty) =
                     self.analyzer
                         .known_function_ty_with_args(def_id, generic_args, owner_fn_id)
@@ -2179,9 +2179,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     .build_unspecified_method_type(def_id, generic_args)
             };
         };
+        if names_trait_contract {
+            self.check_named_contract_is_stable(span, def_id, generic_args, instance);
+        }
         let fn_ty = self
             .analyzer
-            .named_contract_sources(def_id, generic_args, instance)
+            .named_contract_sources(def_id, generic_args, instance, names_trait_contract)
             .into_iter()
             .find_map(|(source, args)| {
                 self.analyzer
@@ -2193,6 +2196,49 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 format!("`pre!`/`post!` names `{instance}`, which has no contract here"),
             )
         })
+    }
+
+    /// Stops where a `pre!`/`post!` that reads the trait's contract of the method `def_id` at a
+    /// type parameter reads another one at `instance`, the impl's: a formula proved over the type
+    /// parameter would mean something else where it is instantiated. The trait's contract does not
+    /// describe an impl of another crate, which nothing checks against it; and an impl's contract
+    /// read at type parameters gives way to the trait's at an instance that its spec covers.
+    fn check_named_contract_is_stable(
+        &self,
+        span: rustc_span::Span,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        instance: mir_ty::Instance<'tcx>,
+    ) {
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        let covered = self
+            .analyzer
+            .covering_spec(def_id, generic_args, owner_fn_id)
+            .is_some();
+        let trait_method = self.tcx.def_path_str(def_id);
+        let message = if covered {
+            if !analyze::is_unchecked_foreign_impl(self.tcx, def_id, instance.def_id()) {
+                return;
+            }
+            format!(
+                "`pre!`/`post!` names `{instance}`, a method of another crate that nothing checks \
+                 against the contract of `{trait_method}`, which the formula reads at a type \
+                 parameter: state what the formula needs of it directly"
+            )
+        } else {
+            if !self
+                .analyzer
+                .may_cover_an_instance(def_id, generic_args, owner_fn_id)
+            {
+                return;
+            }
+            format!(
+                "`pre!`/`post!` names `{instance}`, which the contract of `{trait_method}` covers \
+                 only at some type arguments, where the formula would read it instead of the \
+                 impl's: bound the type parameters so that it covers every instance"
+            )
+        };
+        self.tcx.dcx().span_fatal(span, message)
     }
 
     /// Records that the formula reads the precondition of `ty` ([`FormulaFn::pre_receivers`]).

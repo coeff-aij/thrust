@@ -287,17 +287,19 @@ impl<'a> Iterator for WordIter<'a> {
     }
 }
 
-// The words from the cursor on, as std.rs's `IteratorSpec` of `slice::Iter`.
+// The words from the cursor on, as std.rs's `IteratorSpec` of `slice::Iter`. `next` reads the word
+// only below the length, so it takes any cursor.
 impl<'a> IteratorSpec for WordIter<'a> {
     #[predicate]
     fn inv(self) -> bool {
-        self.1 <= self.0.len()
+        true
     }
 
     #[predicate]
     fn produces(self, visited: Vec<&'a Word>, o: Self) -> bool {
         Self::same_words(self, o)
-        && self.1 <= o.1 && o.1 <= self.0.len()
+        && self.1 <= o.1
+        && implies(0 < visited.len(), o.1 <= self.0.len())
         && visited.len() == o.1 - self.1
         && forall(|i: USize|
             implies(0 <= i && i < visited.len(), visited[i] == &self.0[self.1 + i]))

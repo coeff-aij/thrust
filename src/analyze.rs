@@ -1484,19 +1484,29 @@ impl<'tcx> Analyzer<'tcx> {
             && self.trait_method_contract_written(def_id)
     }
 
+    /// Whether a `pre!` (`names_precondition`) or a `post!` of the trait method `def_id` reads the
+    /// contract the trait writes. `#[thrust::callable]` on a std trait's spec gives the precondition
+    /// and leaves the postcondition to the impls.
+    pub fn names_trait_contract(&self, def_id: DefId, names_precondition: bool) -> bool {
+        self.trait_method_contract_written(def_id)
+            && (names_precondition || !self.trait_specs_leave_contract_to_impls(def_id))
+    }
+
     /// The functions whose contract a `pre!`/`post!` naming the trait method `def_id` at `args`
-    /// reads when the path resolves to `instance`, the first that covers `args`: the contract the
-    /// trait writes, which it reads at a type parameter as well, so that a formula proved there
-    /// means the same at the instance; then the impl's (an extern spec of a std impl, a local impl
-    /// method's contract, or the type inferred for it). A call at the instance takes the impl's
-    /// first, which may say more. Where the trait leaves the contract to its impls, a type
-    /// parameter has an unknown one, and the instance the impl's. An impl of another crate is
-    /// checked by nothing, so the trait's contract does not describe it.
+    /// reads when the path resolves to `instance`, the first that covers `args`: with
+    /// `trait_first` ([`Self::names_trait_contract`]) the contract the trait writes, which it reads
+    /// at a type parameter as well, so that a formula proved there means the same at the instance;
+    /// then the impl's (an extern spec of a std impl, a local impl method's contract, or the type
+    /// inferred for it). A call at the instance takes the impl's first, which may say more. Where
+    /// the trait leaves the postcondition to its impls, a type parameter has an unknown one, and
+    /// the instance the impl's. An impl of another crate is checked by nothing, so the trait's
+    /// contract does not describe it.
     pub fn named_contract_sources(
         &self,
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
         instance: mir_ty::Instance<'tcx>,
+        trait_first: bool,
     ) -> Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let resolved = instance.def_id();
         let of_trait = (def_id, args);
@@ -1507,9 +1517,7 @@ impl<'tcx> Analyzer<'tcx> {
         if is_unchecked_foreign_impl(self.tcx, def_id, resolved) {
             return vec![of_impl];
         }
-        let trait_writes = self.trait_method_contract_written(def_id)
-            && !self.trait_specs_leave_contract_to_impls(def_id);
-        if trait_writes {
+        if trait_first {
             vec![of_trait, of_impl]
         } else {
             vec![of_impl, of_trait]

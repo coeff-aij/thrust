@@ -276,7 +276,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let has_constrained_type_param = !self.constrained_type_params(local_def_id).is_empty();
         let has_const_param = self.has_const_param(local_def_id);
         let is_law_impl = self.is_law_impl(local_def_id);
-        let takes_trait_contract = is_law_impl || self.takes_local_trait_contract(local_def_id);
+        let takes_trait_contract = is_law_impl
+            || self
+                .ctx
+                .covering_trait_contract(local_def_id.to_def_id())
+                .is_some();
         let outside_selection = self.is_outside_selection(local_def_id);
         let per_instance_requested = self.ctx.per_instance_generics();
         let mut analyzer = self.ctx.local_def_analyzer(local_def_id);
@@ -624,18 +628,26 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.check_impl_refinement(def_id);
                 continue;
             }
-            self.tcx.dcx().span_err(
-                self.tcx
-                    .def_ident_span(def_id)
-                    .unwrap_or_else(|| self.tcx.def_span(def_id)),
-                format!(
-                    "`{}` has a contract of its own, and the contract of the trait method `{}` \
-                     applies to it: write the contract on one of them, and put what depends on the \
-                     impl in a trait predicate that the impl defines",
-                    self.tcx.def_path_str(def_id),
-                    self.tcx.def_path_str(trait_item),
-                ),
+            let span = self
+                .tcx
+                .def_ident_span(def_id)
+                .unwrap_or_else(|| self.tcx.def_span(def_id));
+            let message = format!(
+                "`{}` has a contract of its own, and the contract of the trait method `{}` applies \
+                 to it",
+                self.tcx.def_path_str(def_id),
+                self.tcx.def_path_str(trait_item),
             );
+            self.tcx
+                .dcx()
+                .struct_span_err(span, message)
+                .with_help(
+                    "delete it if it repeats the trait's; what depends on the impl goes into a \
+                     trait predicate that the trait's contract names and the impl defines, or, \
+                     where the trait can declare none (another crate's trait, or one used as \
+                     `dyn`), into the contract of an inherent method that this one calls",
+                )
+                .emit();
         }
     }
 
@@ -696,16 +708,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
              parameters",
             self.tcx.def_path_str(def_id),
         ))
-    }
-
-    /// Whether `local_def_id` implements a method that a local trait writes the contract of.
-    fn takes_local_trait_contract(&self, local_def_id: LocalDefId) -> bool {
-        self.tcx
-            .opt_associated_item(local_def_id.to_def_id())
-            .and_then(|item| item.trait_item_def_id)
-            .is_some_and(|trait_item| {
-                trait_item.is_local() && self.ctx.trait_method_contract_written(trait_item)
-            })
     }
 
     /// Whether `local_def_id` is an impl's definition of a `#[thrust::law]` of its trait.

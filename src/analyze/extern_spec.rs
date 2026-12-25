@@ -157,9 +157,18 @@ pub(super) fn specs_overlap<'tcx>(
     };
     let spec_args = fresh(spec.local_def_id, spec_args);
     let other_args = fresh(other.local_def_id, other_args);
+    unify_args(&infcx, spec_args, other_args)
+}
+
+/// Unifies two argument lists of one item in `infcx`, lifetimes left out.
+fn unify_args<'tcx>(
+    infcx: &rustc_infer::infer::InferCtxt<'tcx>,
+    args: mir_ty::GenericArgsRef<'tcx>,
+    other: mir_ty::GenericArgsRef<'tcx>,
+) -> bool {
     let cause = rustc_infer::traits::ObligationCause::dummy();
     let at = infcx.at(&cause, mir_ty::ParamEnv::empty());
-    spec_args.iter().zip(other_args.iter()).all(|(a, b)| {
+    args.iter().zip(other.iter()).all(|(a, b)| {
         a.as_region().is_some()
             || at
                 .eq(rustc_infer::infer::DefineOpaqueTypes::No, a, b)
@@ -509,7 +518,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// The index of the spec of `def_id`, a std trait's method, that covers a call at
     /// `generic_args` made in `caller_def_id`, as [`Analyzer::def_ty_with_args`] picks it, without
     /// recording the spec bounds the call would assume.
-    fn covering_spec(
+    pub(super) fn covering_spec(
         &self,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
@@ -524,11 +533,67 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
+    /// Whether a spec of the trait method `def_id` may cover an instance of `generic_args`, which
+    /// name type parameters of `owner`: the spec's own call unifies with them, those parameters
+    /// free, and no bound of the spec is ruled out there (`It<A>: IteratorSpec` where only `It<i64>`
+    /// implements it). `ModelEq`, which no impl states, counts as one that may hold.
+    pub(super) fn may_cover_an_instance(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        owner: DefId,
+    ) -> bool {
+        use mir_ty::TypeVisitableExt as _;
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+        use rustc_trait_selection::traits::{Obligation, ObligationCause};
+
+        let tcx = self.tcx;
+        let (Some(DefTy::Deferred(specs)), Some(model_ty)) =
+            (self.defs.get(&def_id), self.def_ids().model_ty())
+        else {
+            return false;
+        };
+        if !generic_args.has_param() {
+            return false;
+        }
+        specs.iter().any(|spec| {
+            let Some(target_args) = spec.target_args else {
+                return true;
+            };
+            let infcx = tcx
+                .infer_ctxt()
+                .build(mir_ty::TypingMode::non_body_analysis());
+            let fresh = |item| infcx.fresh_args_for_item(rustc_span::DUMMY_SP, item);
+            let spec_params = fresh(spec.local_def_id.to_def_id());
+            let spec_args = mir_ty::EarlyBinder::bind(target_args).instantiate(tcx, spec_params);
+            let named_args = mir_ty::EarlyBinder::bind(generic_args).instantiate(tcx, fresh(owner));
+            unify_args(&infcx, spec_args, named_args)
+                && tcx
+                    .predicates_of(spec.local_def_id)
+                    .instantiate(tcx, spec_params)
+                    .predicates
+                    .into_iter()
+                    .filter(|clause| {
+                        is_spec_bound(*clause, tcx.parent(model_ty))
+                            && !is_model_eq_clause(tcx, *clause)
+                    })
+                    .all(|clause| {
+                        infcx.predicate_may_hold(&Obligation::new(
+                            tcx,
+                            ObligationCause::dummy(),
+                            mir_ty::ParamEnv::empty(),
+                            clause,
+                        ))
+                    })
+        })
+    }
+
     /// The trait method whose contract applies to the crate impl's method `def_id`, at the impl's own
     /// type parameters: one a local trait writes, or an extern spec that covers the impl, such as
-    /// `Iterator::next`'s for a type implementing `IteratorSpec`. `None` when the trait leaves the
-    /// contract to its impls, or its spec covers only some instances of `def_id`, where it is
-    /// checked ([`Self::check_override_at_instance`]).
+    /// `Iterator::next`'s for a type implementing `IteratorSpec`. `None` when the trait writes no
+    /// contract, or its spec covers only some instances of `def_id`, where it is checked
+    /// ([`Self::check_override_at_instance`]).
     pub fn covering_trait_contract(&self, def_id: DefId) -> Option<DefId> {
         let trait_item = self.tcx.opt_associated_item(def_id)?.trait_item_def_id?;
         if !self.trait_method_contract_written(trait_item) {
