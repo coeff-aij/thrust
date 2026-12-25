@@ -1485,12 +1485,13 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// The functions whose contract a `pre!`/`post!` naming the trait method `def_id` at `args`
-    /// reads when the path resolves to `instance`, in the order a call takes them: the impl's own
-    /// contract (an extern spec of a std impl, a local impl method's contract), then the
-    /// trait-level spec, which describes std's impls and the crate's own, whose bodies are
-    /// checked against it, then the type inferred for a local impl method that has no contract
-    /// of its own, which a call falls back to when the trait gives none. An impl of another
-    /// crate is checked by nothing, so it has none.
+    /// reads when the path resolves to `instance`, the first that covers `args`: the contract the
+    /// trait writes, which it reads at a type parameter as well, so that a formula proved there
+    /// means the same at the instance; then the impl's (an extern spec of a std impl, a local impl
+    /// method's contract, or the type inferred for it). A call at the instance takes the impl's
+    /// first, which may say more. Where the trait leaves the contract to its impls, a type
+    /// parameter has an unknown one, and the instance the impl's. An impl of another crate is
+    /// checked by nothing, so the trait's contract does not describe it.
     pub fn named_contract_sources(
         &self,
         def_id: DefId,
@@ -1498,20 +1499,21 @@ impl<'tcx> Analyzer<'tcx> {
         instance: mir_ty::Instance<'tcx>,
     ) -> Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let resolved = instance.def_id();
-        let mut sources = Vec::new();
-        if resolved != def_id && !self.takes_trait_contract(def_id, resolved) {
-            sources.push((resolved, instance.args));
+        let of_trait = (def_id, args);
+        let of_impl = (resolved, instance.args);
+        if resolved == def_id {
+            return vec![of_trait];
         }
         if is_unchecked_foreign_impl(self.tcx, def_id, resolved) {
-            return sources;
+            return vec![of_impl];
         }
-        sources.push((def_id, args));
-        // A local impl method that takes the trait's contract falls back to its own inferred
-        // type when the trait has no spec to give (`Deref::deref` of a local impl), as a call does.
-        if resolved != def_id && self.takes_trait_contract(def_id, resolved) {
-            sources.push((resolved, instance.args));
+        let trait_writes = self.trait_method_contract_written(def_id)
+            && !self.trait_specs_leave_contract_to_impls(def_id);
+        if trait_writes {
+            vec![of_trait, of_impl]
+        } else {
+            vec![of_impl, of_trait]
         }
-        sources
     }
 
     /// The roots of a walk over what the crate can run: `roots`, the runtime's `start` at `main`'s
