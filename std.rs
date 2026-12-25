@@ -5403,6 +5403,13 @@ fn _extern_spec_iterator_collect<I, B>(it: I) -> B
 
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
+#[thrust_macros::ensures(result == *slice)]
+fn _extern_spec_slice_into_vec<T>(slice: Box<[T]>) -> Vec<T> where T: thrust_models::Model {
+    <[T]>::into_vec(slice)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == array)]
 fn _extern_spec_array_into_vec<T, const N: usize>(array: [T; N]) -> Vec<T>
     where T: thrust_models::Model
