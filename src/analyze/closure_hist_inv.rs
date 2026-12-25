@@ -298,40 +298,13 @@ pub fn explicit_laws(
     clauses
 }
 
-/// Whether the type parameter `param_def_id` is bounded by `Fn` on the item that declares it, so
-/// that it is an `Fn` closure wherever it is in scope. A bound written on one method of an impl
-/// whose parameter it is does not count: the parameter's `hist_inv!` relation is shared by every
-/// method of the impl.
-pub fn fn_bounded_where_declared(tcx: mir_ty::TyCtxt<'_>, param_def_id: DefId) -> bool {
-    let Some(fn_trait) = tcx.lang_items().fn_trait() else {
-        return false;
-    };
-    let declaring = tcx.parent(param_def_id);
-    let Some(index) = tcx
-        .generics_of(declaring)
-        .param_def_id_to_index(tcx, param_def_id)
-    else {
-        return false;
-    };
-    tcx.predicates_of(declaring)
-        .predicates
-        .iter()
-        .filter_map(|(clause, _)| clause.as_trait_clause())
-        .any(|pred| {
-            let pred = pred.skip_binder();
-            pred.def_id() == fn_trait
-                && matches!(pred.self_ty().kind(), mir_ty::TyKind::Param(p) if p.index == index)
-        })
-}
-
-/// The laws of the relation `pred` of a closure type parameter whose contract is `contract`;
-/// when the parameter is an `Fn` closure wherever it is in scope (`fn_bounded`, see
-/// [`fn_bounded_where_declared`]), as in Creusot, the relation is the equality of states.
+/// The laws of the relation `pred` of a closure type parameter whose contract in the function
+/// that reads it is `contract`; when that function bounds the parameter by `Fn`, as in Creusot,
+/// the relation is the equality of states.
 pub fn laws(
     system: &mut chc::System,
     pred: &chc::ForallPred,
     contract: &rty::FunctionType,
-    fn_bounded: bool,
     enum_defs: &dyn rty::EnumDefProvider,
 ) -> Vec<chc::Formula<chc::TermVarIdx>> {
     let sort = pred.params()[0].clone();
@@ -354,7 +327,9 @@ pub fn laws(
     );
     let mut laws = vec![refl, trans];
 
-    if fn_bounded {
+    let receiver = &contract.params[rty::FunctionParamIdx::from_usize(0)].ty;
+    let receiver_kind = receiver.as_pointer().map(|ty| ty.kind);
+    if receiver_kind == Some(rty::PointerKind::Ref(rty::RefKind::Immut)) {
         // An `Fn` call takes its state by `&`, so no call changes it (Creusot's `fn_hist_inv`).
         let [f, g] = ["hist_inv_f", "hist_inv_g"].map(|n| fresh(system, n));
         let unchanged = chc::Formula::forall(
@@ -363,8 +338,6 @@ pub fn laws(
         );
         laws.push(unchanged);
     }
-    let receiver = &contract.params[rty::FunctionParamIdx::from_usize(0)].ty;
-    let receiver_kind = receiver.as_pointer().map(|ty| ty.kind);
     if receiver_kind == Some(rty::PointerKind::Ref(rty::RefKind::Mut)) {
         let mut params: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = contract
             .params
