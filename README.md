@@ -214,6 +214,8 @@ A lemma's parameter of type `Ghost<T>` takes a value made by `thrust_macros::gho
 Its value type may be written, `|v: &Vec<Word>| -> Seq<USize> { *v }`, or left out. It is then the `T` of the `Ghost<T>` the value is used at (a lemma's parameter, or the type of the `let`), as Creusot's `snapshot!` and Verus's proof-mode arguments take it from the context, and the term is related to the value at the model of that type, as a written type would.
 If nothing fixes the type, rustc reports "type annotations needed" at the `ghost!`. The term's model type must be the value's, or one `LogEq` relates to it (two integers, a model and the type it is the model of); otherwise Thrust reports the `ghost!`. A value whose type has no model, or is a closure type parameter, is rejected so and takes `-> T`. `choose!` still writes its type.
 
+The model of an array `[T; N]` is a sequence, so a term can give a `Ghost<[T; N]>` a sequence of another length. Where a `ghost!` or `choose!` is written, Thrust therefore checks that every array in the value's type has its length, at any depth: also one in an array, a tuple, a field, an enum payload, a type argument, an associated type or a written `Model`. The variables the term names have the lengths of their own types. The length `N` of a const parameter is the value the function is called with, of which it knows what it requires: under `requires(N == 2)` a sequence of two elements is a `[T; N]`, and without it only an array of that length is. In a trait method or a closure nothing is known of `N`. Of an enum that recurs in its own payload, the parts that the term computes are checked. The term may take such a value from a variable, also from a field or, where the index is in bounds, from an element of a sequence, or make it by constructors, conditionals and `Seq` operations; otherwise, and for a `choose!` of such a type, where a `ghost!` is the way out, Thrust reports it. `Ghost<Seq<_>>` states no length.
+
 The value of a ghost may not depend on the final value of a `&mut`: stored through that borrow, as in `*r = ghost!(!r + 1)`, it would define the final value by itself, and everything after the store would hold. Creusot forbids the same in `snapshot!` and Verus in `Ghost(..)`. So the term of a `ghost!`, and the formula of a `choose!` (`tests/ui/{pass,fail}/ghost_final_value/`):
 
 - reads no final value `!r`, itself or in a predicate or logic function it calls;
@@ -309,7 +311,7 @@ fn g(x: i32) -> i32 {
 }
 ```
 
-Refinements may be nested inside generic arguments and reference types, e.g. `Box<{ v: i64 | v > 0 }>` or `&mut { v: i32 | v >= 0 }`.
+Refinements may be nested inside generic arguments and reference types, e.g. `Box<{ v: i64 | v > 0 }>` or `&mut { v: i32 | v >= 0 }`. A nested refinement holds for as long as the value has the type, so it may not name the final value of a `&mut`, neither one inside (`Option<{ p: &mut i64 | !p > 0 }>` is an error) nor one in an earlier parameter, such as a `Ghost<&mut i64>`. State that of the whole parameter or result, as in `requires(exists(|p: Mut<Int>| x == Some(p) && !p > 0))`.
 
 A refinement on any parameter makes the precondition written, as `requires` does: it is the conjunction of the parameter refinements, a parameter without one is unconstrained, and the body is checked under it whether or not any function calls it. A parameter's refinement may refer only to the parameters before it. `param`, `ret` and `sig` cannot be combined with `requires` or `ensures` on one function.
 

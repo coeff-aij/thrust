@@ -43,6 +43,7 @@ mod local_def;
 mod mem_drop;
 mod model_eq;
 mod pred_inst;
+pub(crate) use pred_inst::assoc_ty_in_impl;
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
@@ -439,7 +440,30 @@ pub fn held_tys<'tcx>(
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
-        _ => Vec::new(),
+        mir_ty::TyKind::Pat(base, _) => vec![*base],
+        mir_ty::TyKind::Bool
+        | mir_ty::TyKind::Char
+        | mir_ty::TyKind::Int(_)
+        | mir_ty::TyKind::Uint(_)
+        | mir_ty::TyKind::Float(_)
+        | mir_ty::TyKind::Str
+        | mir_ty::TyKind::Never
+        | mir_ty::TyKind::FnDef(..)
+        | mir_ty::TyKind::FnPtr(..) => Vec::new(),
+        // What these stand for is not known here; a caller that must not miss it asks for them.
+        mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..) => {
+            Vec::new()
+        }
+        // The logic has no value of these (`TypeBuilder::build`).
+        mir_ty::TyKind::Foreign(_)
+        | mir_ty::TyKind::UnsafeBinder(_)
+        | mir_ty::TyKind::CoroutineClosure(..)
+        | mir_ty::TyKind::Coroutine(..)
+        | mir_ty::TyKind::CoroutineWitness(..)
+        | mir_ty::TyKind::Bound(..)
+        | mir_ty::TyKind::Placeholder(_)
+        | mir_ty::TyKind::Infer(_)
+        | mir_ty::TyKind::Error(_) => Vec::new(),
     }
 }
 
@@ -634,6 +658,45 @@ pub fn const_param_typing_env<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId) -> mir_ty::
     mir_ty::TypingEnv {
         param_env: mir_ty::ParamEnv::new(tcx.mk_clauses_from_iter(const_types)),
         ..mir_ty::TypingEnv::fully_monomorphized()
+    }
+}
+
+/// The `Fn`, `FnMut` or `FnOnce` bound that `param_env` gives the type parameter `param`, and which
+/// of the three it is: the most specific one when several bound it, the one its calls go through.
+pub fn closure_param_bound<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    param_env: mir_ty::ParamEnv<'tcx>,
+    param: mir_ty::ParamTy,
+) -> Option<(mir_ty::ClosureKind, mir_ty::PolyTraitPredicate<'tcx>)> {
+    param_env
+        .caller_bounds()
+        .iter()
+        .filter_map(|clause| clause.as_trait_clause())
+        .filter(|pred| pred.skip_binder().self_ty() == param.to_ty(tcx))
+        .filter_map(|pred| Some((tcx.fn_trait_kind_from_def_id(pred.def_id())?, pred)))
+        .reduce(|first, other| {
+            if first.0.extends(other.0) {
+                first
+            } else {
+                other
+            }
+        })
+}
+
+/// The trait whose method the contract of the closure `callee_ty` describes, a closure or a closure
+/// type parameter of `param_env`: a call through a less specific trait borrows the receiver into the
+/// one that method takes. `None` at any other type.
+pub fn closure_contract_kind<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    param_env: mir_ty::ParamEnv<'tcx>,
+    callee_ty: mir_ty::Ty<'tcx>,
+) -> Option<mir_ty::ClosureKind> {
+    match callee_ty.kind() {
+        mir_ty::TyKind::Closure(_, args) => Some(args.as_closure().kind()),
+        mir_ty::TyKind::Param(param) => {
+            closure_param_bound(tcx, param_env, *param).map(|(kind, _)| kind)
+        }
+        _ => None,
     }
 }
 
@@ -2299,6 +2362,7 @@ impl<'tcx> Analyzer<'tcx> {
         let mut clauses = Vec::new();
         if !checks.is_top() {
             let mut builder = builder.clone();
+            let checks = checks.map_free_var(|v| match v {});
             clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), checks);
         }
         if !elem_checks.is_top() {
@@ -2313,7 +2377,7 @@ impl<'tcx> Analyzer<'tcx> {
                 &mut builder,
                 ret,
                 value,
-                elem_checks,
+                elem_checks.map_free_var(|v| match v {}),
             ));
         }
 

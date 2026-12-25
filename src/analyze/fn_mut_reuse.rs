@@ -10,7 +10,7 @@ use rustc_middle::mir;
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze::{closure_hist_inv, Analyzer};
+use crate::analyze::{self, closure_hist_inv, Analyzer};
 use crate::chc;
 use crate::rty;
 
@@ -57,29 +57,22 @@ pub fn fn_mut_bounded_params(tcx: TyCtxt<'_>, def_id: DefId) -> Vec<DefId> {
     closure_bounded_params(tcx, def_id, |kind| kind == mir_ty::ClosureKind::FnMut)
 }
 
-/// The type parameters in scope of `def_id` bounded by a closure trait whose kind `kind` accepts.
+/// The type parameters in scope of `def_id` whose closure bound, the one their calls go through
+/// ([`analyze::closure_param_bound`]), is of a kind that `kind` accepts.
 fn closure_bounded_params(
     tcx: TyCtxt<'_>,
     def_id: DefId,
     kind: impl Fn(mir_ty::ClosureKind) -> bool,
 ) -> Vec<DefId> {
-    let generics = tcx.generics_of(def_id);
-    let predicates = tcx.predicates_of(def_id).instantiate_identity(tcx);
-    predicates
-        .predicates
-        .iter()
-        .filter_map(|clause| {
-            let trait_ref = clause.as_trait_clause()?.skip_binder().trait_ref;
-            if !tcx
-                .fn_trait_kind_from_def_id(trait_ref.def_id)
-                .is_some_and(&kind)
-            {
-                return None;
-            }
-            let mir_ty::TyKind::Param(param_ty) = trait_ref.self_ty().kind() else {
+    let param_env = tcx.param_env(def_id);
+    mir_ty::GenericArgs::identity_for_item(tcx, def_id)
+        .types()
+        .filter_map(|ty| {
+            let mir_ty::TyKind::Param(param) = ty.kind() else {
                 return None;
             };
-            Some(generics.type_param(*param_ty, tcx).def_id)
+            let (bound, _) = analyze::closure_param_bound(tcx, param_env, *param)?;
+            kind(bound).then(|| tcx.generics_of(def_id).type_param(*param, tcx).def_id)
         })
         .collect()
 }

@@ -1,4 +1,4 @@
-use crate::analyze::basic_block::peel_shared_refs;
+use crate::analyze::{self, basic_block::peel_shared_refs};
 use rustc_abi::FieldIdx;
 use rustc_middle::mir::{self, Local};
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
@@ -154,31 +154,38 @@ impl<'a, 'tcx, 'ctx> mir::visit::MutVisitor<'tcx> for RustCallVisitor<'a, 'tcx, 
                     self.untuple_args(args);
                     return;
                 }
-                let mir_ty::TyKind::Closure(resolved_def_id, _) = callee_ty.kind() else {
+                if let mir_ty::TyKind::Closure(resolved_def_id, _) = callee_ty.kind() {
+                    let fn_sig = self.analyzer.ctx().fn_sig(*resolved_def_id);
+                    if !matches!(fn_sig.abi, rustc_abi::ExternAbi::RustCall) {
+                        self.super_terminator(terminator, location);
+                        return;
+                    }
+                }
+                let Some(contract_kind) = analyze::closure_contract_kind(
+                    self.tcx,
+                    self.analyzer.typing_env.param_env,
+                    callee_ty,
+                ) else {
                     return;
                 };
-                let fn_sig = self.analyzer.ctx().fn_sig(*resolved_def_id);
-                if !matches!(fn_sig.abi, rustc_abi::ExternAbi::RustCall) {
-                    self.super_terminator(terminator, location);
-                    return;
-                }
-                tracing::info!(?def_id, ?resolved_def_id, "handling RustCall function call");
+                tracing::info!(
+                    ?def_id,
+                    ?callee_ty,
+                    ?contract_kind,
+                    "handling RustCall function call"
+                );
 
-                // three cases to consider:
-                // 1. function of resolved_def_id takes &{closure} but def_id is FnMut::call_mut
-                // 2. function of resolved_def_id takes &{closure} but def_id is FnOnce::call_once
-                // 3. function of resolved_def_id takes &mut {closure} but def_id is FnOnce::call_once
-                let resolved_closure_ty = fn_sig.inputs().first().unwrap();
+                // three cases to consider, of a closure and of a closure type parameter:
+                // 1. the contract takes &{closure} but def_id is FnMut::call_mut
+                // 2. the contract takes &{closure} but def_id is FnOnce::call_once
+                // 3. the contract takes &mut {closure} but def_id is FnOnce::call_once
                 let arg_closure_ty = args
                     .first()
                     .unwrap()
                     .node
                     .ty(&self.analyzer.local_decls, self.tcx);
                 let arg_closure_place = args.first().unwrap().node.place().unwrap();
-                if matches!(
-                    resolved_closure_ty.ref_mutability(),
-                    Some(mir_ty::Mutability::Not)
-                ) {
+                if contract_kind == mir_ty::ClosureKind::Fn {
                     if let mir_ty::TyKind::Ref(_, closure_ty, mir_ty::Mutability::Mut) =
                         arg_closure_ty.kind()
                     {
@@ -202,16 +209,14 @@ impl<'a, 'tcx, 'ctx> mir::visit::MutVisitor<'tcx> for RustCallVisitor<'a, 'tcx, 
                         }
                         tracing::debug!("applied immut-borrow for closure argument");
                     }
-                } else if matches!(
-                    resolved_closure_ty.ref_mutability(),
-                    Some(mir_ty::Mutability::Mut)
-                    if arg_closure_ty.ref_mutability().is_none()
-                ) {
+                } else if contract_kind == mir_ty::ClosureKind::FnMut
+                    && arg_closure_ty.ref_mutability().is_none()
+                {
                     // case 3: {closure} -> &mut {closure}
                     let borrowed_closure_local =
                         self.insert_mut_borrow(arg_closure_place, arg_closure_ty);
                     args[0].node = mir::Operand::Move(borrowed_closure_local.into());
-                    // FnOnce::call_once consumes the closure, but the resolved function
+                    // FnOnce::call_once consumes the closure, but the contract's method
                     // only borrows it: drop the borrow and the environment after the
                     // call to resolve the prophecies of the captured mutable borrows.
                     self.analyzer.drop_after_terminator(borrowed_closure_local);
