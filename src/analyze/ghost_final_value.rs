@@ -172,7 +172,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             .expect("only a trait's item stands for several definitions");
         let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, generic_args);
         let reached = self.impls_reached(trait_ref, caller.owner);
-        let no_impl = reached.is_empty();
+        let none_admitted = reached.is_empty() && tcx.all_impls(trait_def_id).next().is_some();
         let in_impls = reached.into_iter().filter_map(|(impl_def_id, impl_args)| {
             let item = *tcx.impl_item_implementor_ids(impl_def_id).get(&def_id)?;
             // An operation on models, such as `Ghost`'s `deref`, has no contract to name.
@@ -189,8 +189,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         let given_by_trait = tcx.defaultness(def_id).has_value()
             || self.is_derived_predicate(def_id)
             || Some(trait_def_id) == self.def_ids().partial_ord_spec();
-        // With no impl in the crate, nothing is known of the item but its signature.
-        let from_trait = (given_by_trait || no_impl).then(|| {
+        // Where the bounds admit none of the trait's impls, nothing is known of the item but its
+        // signature. A trait with no impl at all has no item that this crate can call.
+        let from_trait = (given_by_trait || none_admitted).then(|| {
             let item = instance(def_id, generic_args, caller.owner);
             let body = item.body.filter(|_| given_by_trait);
             SpecFnInstance { body, ..item }
