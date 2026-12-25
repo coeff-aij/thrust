@@ -416,33 +416,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .try_normalize_erasing_regions(typing_env, *input_ty)
                 .unwrap_or(*input_ty);
 
-            // Eagerly register closure type parameters (e.g. `F: Fn(...)` declared on
-            // this function) so that basic-block analysis can look up the contract
-            // when it later sees `<F as Fn<...>>::call(...)`.
-            let param_ty = match inst.kind() {
-                mir_ty::TyKind::Param(p) => Some(*p),
-                mir_ty::TyKind::Ref(_, inner, _) => {
-                    if let mir_ty::TyKind::Param(p) = inner.kind() {
-                        Some(*p)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            // No resolution here: `sig` comes from the body, which `Self::generic_args`
-            // has already instantiated, so `param_ty` is a parameter of the caller
-            // already -- applying the arguments a second time would be out of range.
-            // The bound is read from this def's predicates at those same arguments, so
-            // that it is stated over the caller's parameters as `param_ty` is.
-            if let Some(param_ty) = param_ty {
-                self.type_builder.closure_param_contract(
-                    param_ty,
-                    self.local_def_id,
-                    self.generic_args,
-                );
-            }
-
             // A callable passed by reference (`g: &mut G` at a closure) is looked up the same way.
             let callable = match inst.kind() {
                 mir_ty::TyKind::Ref(_, inner, _) => *inner,
@@ -461,16 +434,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let _ = self
                 .ctx
                 .def_ty_with_args(fn_def_id, fn_args, self.owner_fn_id);
-        }
-
-        let parent_def_id = self.tcx.parent(self.local_def_id.to_def_id());
-        if matches!(
-            self.tcx.def_kind(parent_def_id),
-            rustc_hir::def::DefKind::Impl { .. }
-        ) {
-            if let Some(impl_local_def_id) = parent_def_id.as_local() {
-                self.precompute_impl_closure_type_params(impl_local_def_id);
-            }
         }
     }
 
@@ -613,50 +576,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx
             .is_formula_fn(local)
             .then_some((local, instance.args))
-    }
-
-    /// Walks `impl_local_def_id`'s `predicates_of` and registers any
-    /// `Fn`/`FnMut`/`FnOnce` type parameters declared on the impl.
-    fn precompute_impl_closure_type_params(&mut self, impl_local_def_id: LocalDefId) {
-        for (clause, _) in self
-            .tcx
-            .predicates_of(impl_local_def_id.to_def_id())
-            .predicates
-            .iter()
-        {
-            let Some(trait_clause) = clause.as_trait_clause() else {
-                continue;
-            };
-            let trait_ref = trait_clause.skip_binder();
-            if self
-                .tcx
-                .fn_trait_kind_from_def_id(trait_ref.def_id())
-                .is_none()
-            {
-                continue;
-            }
-            let mir_ty::TyKind::Param(p) = trait_ref.self_ty().kind() else {
-                continue;
-            };
-            // `p` is declared by the impl block. Only the parameter this analysis's
-            // arguments map it to lives in the index space `param_local_idx` reads.
-            let Some(p) = self.type_builder.resolve_param_ty(*p, self.generic_args) else {
-                continue;
-            };
-            if let Some(fun_ty) = self.type_builder.build_closure_type_for_param(
-                p,
-                impl_local_def_id,
-                self.generic_args,
-            ) {
-                self.type_builder.register_closure_type_param(
-                    analyze::TypeParam::GenericType {
-                        param_def_id: self.type_builder.param_def_id(&p),
-                        local_idx: self.type_builder.param_local_idx(&p),
-                    },
-                    fun_ty,
-                );
-            }
-        }
     }
 
     // Note that we do not expect predicate variables to be generated here

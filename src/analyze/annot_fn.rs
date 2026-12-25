@@ -441,7 +441,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             def_ids.clone(),
             owner_fn_id,
             analyzer.type_params.clone(),
-            analyzer.closure_type_params.clone(),
             analyzer.system.clone(),
             analyzer.enum_defs.clone(),
         );
@@ -1780,41 +1779,19 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
-    /// Where the `Fn` bound of a receiver's closure type parameter is stated, `refs` shared
-    /// references in: behind a reference, the parameter is the analyzed function's (`G = &H`),
-    /// whose own predicates state `H: Fn(..)`; otherwise it is the annotated function's.
-    fn closure_bound_owner(&self, refs: usize) -> (LocalDefId, mir_ty::GenericArgsRef<'tcx>) {
-        match self.type_builder.owner_fn_id().as_local() {
-            Some(owner) if refs > 0 => (owner, mir_ty::GenericArgs::empty()),
-            _ => (self.local_def_id, self.generic_args),
-        }
-    }
-
     /// Resolves the [`rty::FunctionType`] of the closure contract referred to by the receiver.
     ///
     /// The receiver type is instantiated to the actual closure type in the formula function; its
     /// `DefId` is used to look up the contract collected by the analyzer.
     fn receiver_closure_fn_type(&self, receiver_ty: mir_ty::Ty<'tcx>) -> Option<rty::FunctionType> {
-        let (closure_ty, refs) = self.receiver_closure_behind_refs(receiver_ty)?;
+        let (closure_ty, _) = self.receiver_closure_behind_refs(receiver_ty)?;
         let mir_ty::TyKind::Closure(def_id, args) = closure_ty.kind() else {
             if let mir_ty::TyKind::Param(ty) = closure_ty.kind() {
                 tracing::debug!("ParamTy is found: {ty:?}");
-                let (bound_owner, bound_args) = self.closure_bound_owner(refs);
-                let closure_fun_ty =
-                    self.type_builder
-                        .build_closure_type_for_param(*ty, bound_owner, bound_args);
+                let closure_fun_ty = self.type_builder.closure_param_contract(*ty);
                 tracing::debug!(
                     "the obtained FunctionType for the closure {ty:?}: {closure_fun_ty:#?}"
                 );
-                if let Some(closure_fun_ty) = closure_fun_ty.clone() {
-                    self.type_builder.register_closure_type_param(
-                        analyze::TypeParam::GenericType {
-                            param_def_id: self.type_builder.param_def_id(ty),
-                            local_idx: self.type_builder.param_local_idx(ty),
-                        },
-                        closure_fun_ty,
-                    );
-                };
                 return closure_fun_ty;
             }
             return None;
@@ -2090,7 +2067,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// [`Self::receiver_closure_fn_type`] finds it. It is read after that function has found the
     /// closure's contract, so the receiver is a closure and a type parameter has its bound.
     fn closure_sig(&self, receiver_ty: mir_ty::Ty<'tcx>) -> CalleeSig<'tcx> {
-        let (closure_ty, refs) = self
+        let (closure_ty, _) = self
             .receiver_closure_behind_refs(receiver_ty)
             .expect("the receiver of a closure contract is a closure");
         match *closure_ty.kind() {
@@ -2104,10 +2081,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 }
             }
             mir_ty::TyKind::Param(param) => {
-                let (bound_owner, bound_args) = self.closure_bound_owner(refs);
                 let (call, output) = self
                     .type_builder
-                    .closure_param_bound(param, bound_owner, bound_args)
+                    .closure_param_bound(param)
                     .expect("a closure type parameter has an `Fn` bound");
                 let call = self.tcx.instantiate_bound_regions_with_erased(call);
                 let output = self.tcx.instantiate_bound_regions_with_erased(output);
@@ -2492,8 +2468,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         FormulaOrTerm::Formula(formula)
     }
 
-    /// The relation of the closure type parameter `param_ty`, one symbol per parameter as its
-    /// contract is, with its laws.
+    /// The relation of the closure type parameter `param_ty`, one symbol per parameter and
+    /// function as its contract is, with its laws.
     fn closure_hist_inv_pred(
         &self,
         param_ty: mir_ty::ParamTy,
@@ -2508,19 +2484,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let pred = refine::closure_hist_inv_forall_pred(
             self.tcx,
             param_def_id,
+            self.type_builder.owner_fn_id(),
             self.type_builder
                 .generic_args_symbol(self.tcx.mk_args(&[param.into()])),
             vec![sort.clone()],
             vec![sort.clone(), sort],
         );
         self.register_forall_pred(pred.clone());
+        self.analyzer.record_hist_inv_param(param_def_id);
         let mut system = self.analyzer.system.borrow_mut();
         if system.laws_of(&pred).is_empty() {
             for law in analyze::closure_hist_inv::laws(
                 &mut system,
                 &pred,
                 &contract,
-                analyze::closure_hist_inv::fn_bounded_where_declared(self.tcx, param_def_id),
                 &self.analyzer.enum_defs,
             ) {
                 system.add_law(pred.clone(), law);

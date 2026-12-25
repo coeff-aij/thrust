@@ -874,7 +874,6 @@ pub struct Analyzer<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
 
     type_params: Rc<RefCell<TypeParamMap<'tcx>>>,
-    closure_type_params: Rc<RefCell<HashMap<TypeParam, rty::FunctionType>>>,
 
     /// Where each [`chc::ForallPred`] standing for a trait predicate came from,
     /// so that an instantiation of the item that quantified over it can say
@@ -1213,7 +1212,6 @@ impl<'tcx> Analyzer<'tcx> {
         let basic_blocks = Default::default();
         let enum_defs = Default::default();
         let type_params = Default::default();
-        let closure_type_params = Default::default();
         let forall_pred_origins = Default::default();
         let pending_pred_instances = Default::default();
         let trait_laws = Default::default();
@@ -1236,7 +1234,6 @@ impl<'tcx> Analyzer<'tcx> {
             def_ids: did_cache::DefIdCache::new(tcx),
             enum_defs,
             type_params,
-            closure_type_params,
             forall_pred_origins,
             pending_pred_instances,
             trait_laws,
@@ -1866,10 +1863,6 @@ impl<'tcx> Analyzer<'tcx> {
                 target_takes_ghost_consts,
             }),
         );
-    }
-
-    pub fn get_closure_type(&self, type_param: TypeParam) -> Option<rty::FunctionType> {
-        self.closure_type_params.borrow().get(&type_param).cloned()
     }
 
     /// Whether a generic def with a body is analyzed at each instance a call reaches rather than
@@ -3182,7 +3175,6 @@ impl<'tcx> Analyzer<'tcx> {
             def_ids,
             owner_fn_id,
             self.type_params.clone(),
-            self.closure_type_params.clone(),
             self.system.clone(),
             self.enum_defs.clone(),
         )
