@@ -169,8 +169,9 @@ impl Callbacks for CompilerCalls {
             return Compilation::Stop;
         }
         if compile_only() {
+            // Not a warning, which `-Awarnings` and `--cap-lints` would hide.
             tcx.dcx()
-                .warn("nothing is verified: `THRUST_COMPILE_ONLY=1` only compiles the program");
+                .note("nothing is verified: `THRUST_COMPILE_ONLY=1` only compiles the program");
             return Compilation::Continue;
         }
         thrust::verify_crate(tcx);

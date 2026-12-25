@@ -13,7 +13,8 @@ a run without a panic proves nothing.
 Every `*.rs` file under --tests whose `main` is not empty is compiled as the ui harness does, with
 `THRUST_COMPILE_ONLY=1`. A trusted stub that may return any integer or `bool` (`ensures(true)`, no
 parameter, `unimplemented!()`) returns a small random value instead, and its program runs 20 times.
-`<out>/results.tsv` gets a line per program: path, outcome, first error. `--list` only prints the
+`<out>/results.tsv` gets a line per program: path, outcome, first error. The lines of those that panic
+are printed too. `--list` only prints the
 programs that would run.
 """
 import argparse
@@ -109,7 +110,10 @@ def main():
         results = list(pool.map(lambda program: run_program(program, options), programs))
     with open(options.out / "results.tsv", "w") as table:
         for program, (outcome, error) in zip(programs, results):
-            print(program.relative_to(options.tests), outcome, error, sep="\t", file=table)
+            line = f"{program.relative_to(options.tests)}\t{outcome}\t{error}"
+            print(line, file=table)
+            if outcome == "panicked":
+                print(line)
     counts = collections.Counter(outcome for outcome, _ in results)
     print(f"{len(programs)} programs:", ", ".join(f"{n} {outcome}" for outcome, n in counts.most_common()))
 
