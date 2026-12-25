@@ -455,10 +455,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     /// no `dyn Tr` of a trait with such a function (`check_dyn_trait` in `basic_block`), so the impl
     /// is the one meant, as in Creusot (`TraitResolved::resolve_item`). Taken as open, the
     /// function would have the trait's laws, also in the check of the impl's own.
-    ///
-    /// `Model` is assumed of the type parameters, as in a formula's types, only where an impl or a
-    /// where-clause is selected no other way: an impl for types with a model may specialize the one
-    /// that holds of every type.
     pub fn resolve_formula_fn(
         &self,
         def_id: DefId,
@@ -466,31 +462,88 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         owner_fn_id: DefId,
     ) -> Option<mir_ty::Instance<'tcx>> {
         let tcx = self.tcx();
-        let model_ty = self.def_ids().model_ty();
-        let assuming_model = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
-        let Some(trait_def_id) = tcx.trait_of_assoc(def_id) else {
-            return mir_ty::Instance::try_resolve(tcx, assuming_model, def_id, args).ok()?;
-        };
-        let trait_args = tcx.erase_regions(args);
-        let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, trait_args);
-        let owner_env = mir_ty::TypingEnv::post_analysis(tcx, owner_fn_id);
-        let (typing_env, selected) = match selected_impl(tcx, owner_env, trait_ref, owner_fn_id) {
-            SelectedImpl::Unknown => {
-                let selected = selected_impl(tcx, assuming_model, trait_ref, owner_fn_id);
-                (assuming_model, selected)
-            }
-            selected => (owner_env, selected),
-        };
-        if let Some(instance) = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()? {
+        if let Some(instance) = self.resolve_named_fn(def_id, args, owner_fn_id) {
             return Some(instance);
         }
+        let trait_def_id = tcx.trait_of_assoc(def_id)?;
+        let args = tcx.erase_regions(args);
+        let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, args);
+        let (typing_env, selected) = self.formula_impl(trait_ref, owner_fn_id);
         let SelectedImpl::Impl(impl_def_id, impl_args) = selected else {
             return None;
         };
-        let impl_ = (impl_def_id, impl_args);
-        let (leaf, args) = item_at_impl(tcx, typing_env, def_id, trait_args, impl_)?;
+        let (leaf, args) = item_at_impl(tcx, typing_env, def_id, args, (impl_def_id, impl_args))?;
         leaf.is_final()
             .then(|| mir_ty::Instance::new_raw(leaf.item.def_id, args))
+    }
+
+    /// The function that a formula of `owner_fn_id` names by `def_id` at `args`, as rustc resolves it, or
+    /// `None` where it stays open.
+    pub fn resolve_named_fn(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> Option<mir_ty::Instance<'tcx>> {
+        let tcx = self.tcx();
+        let typing_env = match tcx.trait_of_assoc(def_id) {
+            Some(trait_def_id) => {
+                let args = tcx.erase_regions(args);
+                let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, args);
+                self.formula_impl(trait_ref, owner_fn_id).0
+            }
+            None => analyze::predicate_typing_env(tcx, owner_fn_id, self.def_ids().model_ty()),
+        };
+        mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()?
+    }
+
+    /// What gives the items of `trait_ref` in a formula of `owner_fn_id`, with the environment it is
+    /// selected in.
+    ///
+    /// `Model` is assumed of the type parameters, as in a formula's types, only where nothing is
+    /// selected without. A type without a model may then have another impl, or give the impl other
+    /// arguments, by an associated type of its own (`impl<U: P<Assoc = V>, V> R<U> for S`). So an impl
+    /// selected this way is taken only if no other can apply, whatever the parameters are, and the
+    /// projections in its where-clauses hold without the assumption.
+    fn formula_impl(
+        &self,
+        trait_ref: mir_ty::TraitRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> (mir_ty::TypingEnv<'tcx>, SelectedImpl<'tcx>) {
+        let tcx = self.tcx();
+        let owner_env = mir_ty::TypingEnv::post_analysis(tcx, owner_fn_id);
+        let selected = selected_impl(tcx, owner_env, trait_ref, owner_fn_id);
+        if !matches!(selected, SelectedImpl::Unknown) {
+            return (owner_env, selected);
+        }
+        let model_ty = self.def_ids().model_ty();
+        let assuming_model = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
+        let assumed = selected_impl(tcx, assuming_model, trait_ref, owner_fn_id);
+        let SelectedImpl::Impl(impl_def_id, impl_args) = assumed else {
+            return (assuming_model, assumed);
+        };
+        let can_apply = |other| {
+            let of_other = tcx.impl_trait_ref(other).unwrap().skip_binder();
+            mir_ty::fast_reject::DeepRejectCtxt::relate_infer_infer(tcx)
+                .args_may_unify(trait_ref.args, of_other.args)
+        };
+        let mut impls = tcx.all_impls(trait_ref.def_id);
+        let another = impls.any(|other| other != impl_def_id && can_apply(other));
+        let holds = |clause: mir_ty::Clause<'tcx>| {
+            let Some(projection) = clause.as_projection_clause() else {
+                return true;
+            };
+            let projection = tcx.instantiate_bound_regions_with_erased(projection);
+            let projected = tcx.erase_regions(projection.projection_term.to_term(tcx));
+            tcx.try_normalize_erasing_regions(owner_env, projected)
+                .unwrap_or(projected)
+                == tcx.erase_regions(projection.term)
+        };
+        let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, impl_args);
+        if another || !where_clauses.predicates.into_iter().all(holds) {
+            return (owner_env, SelectedImpl::Unknown);
+        }
+        (assuming_model, assumed)
     }
 
     fn resolve_forall_pred(
