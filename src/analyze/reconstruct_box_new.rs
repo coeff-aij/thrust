@@ -1,7 +1,7 @@
 //! Puts a call of `Box::new` where rustc builds a box in place, as `vec![a, b]` does.
 //!
-//! The macro expands to `<[_]>::into_vec(#[rustc_box] Box::new([a, b]))`, which is lowered without
-//! a call of `Box::new`:
+//! The macro expands to `<[_]>::into_vec(box_new([a, b]))`, where `box_new` is an intrinsic that is
+//! lowered without a call:
 //!
 //! ```text
 //! _size = SizeOf([T; 2]);
@@ -13,7 +13,8 @@
 //! ```
 //!
 //! The first four statements go, and the last becomes `_box = Box::new([move _a, move _b])`. What
-//! comes between does not read the box.
+//! comes between does not read the box. Where an element diverges there is no last statement, and
+//! where rustc duplicated the block that holds it there are several.
 
 use rustc_middle::mir::{
     self, BasicBlock, Body, Local, Operand, Rvalue, StatementKind, TerminatorKind,
@@ -24,7 +25,9 @@ use rustc_span::source_map::Spanned;
 pub fn reconstruct<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     while let Some((boxed, raw)) = remove_box_without_contents(body) {
         remove_allocation(tcx, body, raw);
-        call_box_new(tcx, body, boxed);
+        while let Some(location) = find_assignment(body, tcx.mk_place_deref(boxed.into())) {
+            call_box_new(tcx, body, boxed, location);
+        }
     }
 }
 
@@ -70,40 +73,35 @@ fn remove_allocation<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>, raw: Local)
                 statement.kind = StatementKind::Nop;
             }
         }
-        return;
     }
-    unreachable!("no allocation for {raw:?}");
 }
 
-/// Replaces `(*boxed) = value` by `boxed = Box::new(value)`. There is no such assignment where an
-/// element diverges.
-fn call_box_new<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>, boxed: Local) {
-    let contents = tcx.mk_place_deref(boxed.into());
-    let assignments: Vec<mir::Location> = body
-        .basic_blocks
+/// The first assignment to `place`.
+fn find_assignment<'tcx>(body: &Body<'tcx>, place: mir::Place<'tcx>) -> Option<mir::Location> {
+    body.basic_blocks
         .iter_enumerated()
-        .flat_map(|(block, data)| {
-            let assigns = move |(index, statement): (usize, &mir::Statement<'tcx>)| {
-                let (place, _) = statement.kind.as_assign()?;
-                (*place == contents).then_some(mir::Location {
-                    block,
-                    statement_index: index,
-                })
+        .find_map(|(block, data)| {
+            let assigns = |statement: &mir::Statement<'tcx>| {
+                statement
+                    .kind
+                    .as_assign()
+                    .is_some_and(|(to, _)| *to == place)
             };
-            data.statements.iter().enumerate().filter_map(assigns)
+            let statement_index = data.statements.iter().position(assigns)?;
+            Some(mir::Location {
+                block,
+                statement_index,
+            })
         })
-        .collect();
-    let [location] = assignments[..] else {
-        if assignments.is_empty() {
-            return;
-        }
-        let span = body.local_decls[boxed].source_info.span;
-        tcx.dcx().span_fatal(
-            span,
-            "thrust: a box built in place is supported in `vec![..]` only",
-        );
-    };
+}
 
+/// Replaces the `(*boxed) = value` at `location` by `boxed = Box::new(value)`.
+fn call_box_new<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mut Body<'tcx>,
+    boxed: Local,
+    location: mir::Location,
+) {
     let target = split_after(body, location);
     let data = &mut body.basic_blocks.as_mut()[location.block];
     let mir::Statement {
