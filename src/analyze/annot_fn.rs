@@ -421,6 +421,12 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     inline_expansions: Rc<Cell<usize>>,
 }
 
+fn binds_a_variable(pat: &rustc_hir::Pat<'_>) -> bool {
+    let mut binds = false;
+    pat.each_binding(|_, _, _, _| binds = true);
+    binds
+}
+
 /// How many inline predicates one formula may expand: nested calls grow the expanded formula
 /// exponentially (a predicate calling another twice, ten deep, expands it 1024 times).
 const INLINE_EXPANSION_LIMIT: usize = 1000;
@@ -2645,20 +2651,21 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
-    /// Stops at a variable of a quantifier whose type, as written, has no values or holds a type
-    /// without values: the logic has a value of every type, so a `forall` that is true in Rust,
-    /// since there is nothing to check it for, could be false in the query, and an `exists` that
-    /// is false in Rust true. A type parameter counts as having values, so that a formula says at
-    /// an instance what was proved of it at the parameter.
+    /// Stops at a variable that a quantifier or `Array::from_fn` binds if its type, as written, has
+    /// no values or names a type without values: the logic has a value of every type, so a `forall`
+    /// that is true in Rust, since there is nothing to check it for, could be false in the query,
+    /// and an `exists` that is false in Rust true. A type parameter counts as having values, so
+    /// that a formula says at an instance what was proved of it at the parameter.
     fn check_binder_has_rust_values(&self, pat: &'tcx rustc_hir::Pat<'tcx>) {
         let ty = self.typeck.pat_ty(pat);
         if self.may_hold_type_without_values(ty) {
             self.tcx.dcx().span_fatal(
                 pat.span,
                 format!(
-                    "thrust: a quantifier cannot bind a variable of type `{ty}`, which has no \
-                     values or holds a type without values: the logic has a value of every type, \
-                     so the variable would range over values that no program has"
+                    "thrust: a formula cannot bind a variable of type `{ty}`, which has no values \
+                     or names a type without values: the logic has a value of every type, so the \
+                     variable could range over values that no program has; bind one of a type that \
+                     has values, `i64` for `Result<i64, Infallible>`"
                 ),
             );
         }
@@ -2698,6 +2705,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 param.pat
             );
         };
+        self.check_binder_has_rust_values(param.pat);
         let param_ty = self.pat_ty(param.pat);
         let sort = self.type_builder.build(param_ty).to_sort();
         let var = self
@@ -2717,6 +2725,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// condition, which holds the tester of each variant whose fields they read. Where rustc lets
     /// the arms omit a variant, since it has no values, the logic has values of it, which take the
     /// last arm without a guard, as in [`Self::match_term`]; an arm after it matches nothing.
+    /// If that arm binds a part of the value, its body is read only where its pattern matches, and
+    /// the `match` is true elsewhere.
     fn match_formula(
         &self,
         scrutinee: &'tcx rustc_hir::Expr<'tcx>,
@@ -2731,9 +2741,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .filter(|&i| self.may_hold_type_without_values(self.typeck.pat_ty(arms[i].pat)));
         for (i, arm) in arms.iter().enumerate() {
             if untested == Some(i) {
-                let body = self
-                    .untested_arm(scrutinee.clone(), arm.pat)
-                    .to_formula(arm.body);
+                let (cond, arm_translator) = self.arm_pattern(scrutinee.clone(), arm.pat);
+                let mut body = arm_translator.to_formula(arm.body);
+                if binds_a_variable(arm.pat) {
+                    body = cond.into_formula().implies(body);
+                }
                 earlier_misses.push(body);
                 disjuncts.push(chc::Formula::And(earlier_misses));
                 break;
@@ -2825,13 +2837,16 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// value `term` may be: the parts of `term` they name. If the type holds a type without
     /// values, the logic has values of it that `pat` does not match, at which a binding is a value
     /// with the facts of its type, as a logic function outside its domain is
-    /// ([`rty::fact_witness`]). A selector alone would give a value there that a proof at a type
-    /// parameter takes for one of the parameter's.
+    /// ([`rty::fact_witness`]). A binding whose type names a generic parameter is refused: a proof
+    /// at the parameter takes it for one of the parameter's values, and an instance does not say
+    /// which values of its sort are.
     fn untested_bindings(
         &self,
         term: chc::Term<rty::FunctionParamIdx>,
         pat: &'tcx rustc_hir::Pat<'tcx>,
     ) -> Vec<(HirId, chc::Term<rty::FunctionParamIdx>)> {
+        use mir_ty::TypeVisitableExt as _;
+
         let mut bindings = Vec::new();
         let cond = self.pat_cond(term, pat, &mut bindings);
         if bindings.is_empty() || !self.may_hold_type_without_values(self.typeck.pat_ty(pat)) {
@@ -2844,10 +2859,23 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         bindings
             .into_iter()
             .map(|(hir_id, bound)| {
-                let ty = self.normalized_ty(self.unmodeled_ty(self.typeck.node_type(hir_id)));
+                let ty = self.typeck.node_type(hir_id);
+                if ty.has_param() {
+                    self.tcx.dcx().span_fatal(
+                        pat.span,
+                        format!(
+                            "thrust: this pattern may omit a variant without values, of which the \
+                             logic has values, and it binds a variable of type `{ty}`, for which \
+                             there is no value to take there; write a Boolean `match` around the \
+                             formula that uses the variable, `match e {{ E::A(x) => p(x) }}` \
+                             instead of `p(match e {{ E::A(x) => x }})`"
+                        ),
+                    );
+                }
+                let instance_ty = self.normalized_ty(ty);
                 self.analyzer
-                    .register_enum_defs([ty], self.type_builder.clone());
-                let rty = self.type_builder.build(ty).ty.strip_refinement();
+                    .register_enum_defs([instance_ty], self.type_builder.clone());
+                let rty = self.type_builder.build(instance_ty).ty.strip_refinement();
                 let otherwise = rty::fact_witness(&rty, bound.clone(), &self.analyzer.enum_defs)
                     .unwrap_or_else(|| {
                         self.tcx.dcx().span_fatal(
@@ -2867,25 +2895,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 (hir_id, bound)
             })
             .collect()
-    }
-
-    /// `ty` with the model of a type parameter, or of an associated type of one, replaced by the
-    /// parameter or the associated type itself, whose instance has facts its model does not state,
-    /// such as the length of an array.
-    fn unmodeled_ty(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
-        ty.fold_with(&mut mir_ty::BottomUpFolder {
-            tcx: self.tcx,
-            ty_op: |ty| match ty.kind() {
-                mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias)
-                    if Some(alias.def_id) == self.def_ids.model_ty() =>
-                {
-                    alias.args.type_at(0)
-                }
-                _ => ty,
-            },
-            lt_op: |lt| lt,
-            ct_op: |ct| ct,
-        })
     }
 
     /// The condition under which `term` matches `pat`, with the term each binding of `pat`
@@ -3150,8 +3159,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
             ExprKind::Match(_, [], _) => self.tcx.dcx().span_fatal(
                 hir.span,
-                "thrust: a `match` without arms is not supported in formulas: the logic has a \
-                 value of every type",
+                "thrust: a `match` without arms says nothing in a formula, where every type has a \
+                 value; write `true` or `false`, or match on the value that holds this one and \
+                 omit its variant",
             ),
             ExprKind::Match(scrutinee, arms, _) => {
                 if self.expr_ty(hir).is_bool() {

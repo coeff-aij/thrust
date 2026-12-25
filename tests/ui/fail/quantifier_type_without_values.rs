@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use thrust_models::forall;
 
 fn f(x: i64) {
-    thrust_macros::assume!(|x: i64| x == 0 && forall(|i: Infallible| false)); //~ ERROR: a quantifier cannot bind
+    thrust_macros::assume!(|x: i64| x == 0 && forall(|i: Infallible| false)); //~ ERROR: a formula cannot bind
     assert!(x == 1);
 }
 

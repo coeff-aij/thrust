@@ -2,9 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off -A unused-variables -A unreachable-patterns
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `first` proves `T::good` of the payload of `A` by the law, for every value of `r`. At `E::B`, which
-// only the logic has, the payload is a value of `T` of each call's own, not one sequence of length 2
-// and of length 3.
+// `first` proves `T::good` of a part of the payload of `A` by the law, for every value of `r`. At
+// `E::B`, which only the logic has, it says nothing of a payload: one there would be a sequence of
+// length 2 for one call and of length 3 for the other.
 use std::convert::Infallible;
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::model::{Int, Seq};
@@ -38,7 +38,7 @@ impl Good for [i64; 3] {
 }
 
 enum E<X> {
-    A(X),
+    A((X, X)),
     B(Infallible),
 }
 
@@ -48,7 +48,7 @@ impl<X> Model for E<X> {
 
 #[context]
 #[requires(true)]
-#[ensures(T::good(match r { E::A(x) => x }))]
+#[ensures(match r { E::A(p) => T::good(p.0) })]
 fn first<T: Good>(r: Ghost<E<T::Ty>>, _t: T) {}
 
 #[requires(!matches!(r, E::A(_)) && z == 1)]

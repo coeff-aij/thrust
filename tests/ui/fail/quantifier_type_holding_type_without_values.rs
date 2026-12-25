@@ -16,5 +16,5 @@ impl Model for E<'_> {
 }
 
 fn main() {
-    thrust_macros::proof_assert!(exists(|e: E<'_>| matches!(e, E::B(Err(_))))); //~ ERROR: a quantifier cannot bind
+    thrust_macros::proof_assert!(exists(|e: E<'_>| matches!(e, E::B(Err(_))))); //~ ERROR: a formula cannot bind
 }
