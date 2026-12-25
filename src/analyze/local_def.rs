@@ -2239,17 +2239,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// The places a call reads that its operands do not name: the variables of a formula
     /// (`ghost!`, `proof_assert!`, `assume!`, and a written loop invariant), and the ghost
-    /// arguments of this body that a call passes on as const arguments
-    /// ([`analyze::ghost_const`]).
+    /// arguments of this body ([`analyze::ghost_const`]) that a call passes on as const arguments,
+    /// or that the types of a `ghost!` or `choose!` name, as the lengths of its arrays.
     fn ghost_reads(&self, terminator: &mir::Terminator<'tcx>) -> Vec<mir::Place<'tcx>> {
-        let mir::TerminatorKind::Call { func, args, .. } = &terminator.kind else {
+        let mir::TerminatorKind::Call {
+            func,
+            args,
+            destination,
+            ..
+        } = &terminator.kind
+        else {
             return Vec::new();
         };
         let mir::SourceInfo { span, scope } = terminator.source_info;
         let Some(names) = self.ghost_term_reads(func, args, scope, span) else {
             return self.ghost_consts_passed_by(func);
         };
-        names
+        let mut places: Vec<_> = names
             .into_iter()
             .flat_map(|name| {
                 analyze::basic_block::bindings_in_scope(self.tcx, &self.body, name, scope)
@@ -2262,7 +2268,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 self.window_reads
                     .read_by_formula(self.tcx, &self.body, span, place)
             })
-            .collect()
+            .collect();
+        let marker =
+            analyze::basic_block::formula_marker_call(self.ctx, &self.body.local_decls, func, args);
+        if marker.is_some_and(|(marker, _, _)| marker.makes_ghost_value()) {
+            let made = destination.ty(&self.body.local_decls, self.tcx).ty;
+            let read = places
+                .iter()
+                .map(|place| place.ty(&self.body.local_decls, self.tcx).ty);
+            let tys = std::iter::once(made).chain(read).collect();
+            let key = self.analysis_key();
+            let lengths = analyze::ghost_const::ghost_locals_named(self.ctx, key, tys);
+            places.extend(lengths.into_iter().map(mir::Place::from));
+        }
+        places
     }
 
     /// The locals of the ghost const arguments of this body that a call of `func`, or the lemma

@@ -544,10 +544,12 @@ impl PlaceType {
                 .seq_len()
                 .sub(start.clone())
                 .sub(chc::Term::int(to));
+            let fixed_len = fixed_len.and_then(rty::ArrayLen::known);
             (length, fixed_len.map(|len| len - from - to))
         } else {
             (chc::Term::int(to - from), Some(to - from))
         };
+        let fixed_len = fixed_len.map(rty::ArrayLen::Known);
         let ty = rty::Type::Seq { elem, fixed_len };
         builder.build(ty, seq.seq_extract(start, length))
     }
