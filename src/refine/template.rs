@@ -214,12 +214,23 @@ trait TyMode<'tcx> {
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> Option<rty::Type<Self::Var>>;
-    /// The type of a type argument `ty` of an enum.
+    /// The type of a type argument `ty` of an enum. Its refinement names no final value of the
+    /// argument ([`TypeBuilder::parts_without_finals`]).
     fn enum_arg(
         &mut self,
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<Self::Var>;
+}
+
+/// A term over a value, with its sort.
+type ValuePart<V> = (chc::Term<V>, chc::Sort);
+
+/// What may hold the final value of a `&mut`: the `&mut` itself, or a ghost, as a snapshot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FinalHolder {
+    MutRef,
+    Ghost,
 }
 
 struct Unrefined;
@@ -819,6 +830,146 @@ impl<'tcx> TypeBuilder<'tcx> {
             enclosing.pop();
         }
         ghosts
+    }
+
+    /// The parts of `value`, of type `ty`, that a refinement nested in a type may name, with their
+    /// sorts, and `value` rebuilt from them: `Some` of a part's index, `None` where a final value
+    /// of a `&mut` is or may be.
+    ///
+    /// A nested refinement holds of a place for as long as the place has the type, and so of the
+    /// final value of a borrow into it: that is assumed as soon as the borrow is made, and each
+    /// write through the borrow is checked under it. Where the borrow goes through a `&mut` in the
+    /// value, the final value of that `&mut` is the borrow's. A refinement that named it would
+    /// therefore be assumed of what a write stores before the write is checked.
+    ///
+    /// A ghost beside a `&mut` may be a snapshot of its final value. Nothing is left of an enum or
+    /// a sequence that holds a `&mut` or, beside one, a ghost, nor of a value that the logic does
+    /// not have as Rust does. A value of a type parameter is opaque and stays whole.
+    fn parts_without_finals<V: chc::Var>(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        value: chc::Term<V>,
+    ) -> (Vec<ValuePart<V>>, chc::Term<Option<usize>>) {
+        if !self.may_hold(ty, |held| held == FinalHolder::MutRef) {
+            let part = (value, self.build(ty).to_sort());
+            return (vec![part], chc::Term::var(Some(0)));
+        }
+        let mut parts = Vec::new();
+        let rebuilt = self.take_apart_at_finals(ty, value, &mut parts);
+        (parts, rebuilt)
+    }
+
+    fn take_apart_at_finals<V: chc::Var>(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        value: chc::Term<V>,
+        parts: &mut Vec<ValuePart<V>>,
+    ) -> chc::Term<Option<usize>> {
+        if !self.may_hold_final(ty) {
+            parts.push((value, self.build(ty).to_sort()));
+            return chc::Term::var(Some(parts.len() - 1));
+        }
+        match ty.kind() {
+            mir_ty::TyKind::Ref(_, content, mir_ty::Mutability::Mut) => {
+                let current = self.take_apart_at_finals(*content, value.mut_current(), parts);
+                return chc::Term::mut_(current, chc::Term::var(None));
+            }
+            mir_ty::TyKind::Ref(_, content, mir_ty::Mutability::Not) => {
+                return self
+                    .take_apart_at_finals(*content, value.box_current(), parts)
+                    .boxed();
+            }
+            _ => {}
+        }
+        if let Some(content) = ty.boxed_ty() {
+            return self
+                .take_apart_at_finals(content, value.box_current(), parts)
+                .boxed();
+        }
+        if ty.is_enum() || self.ghost_content(ty).is_some() {
+            return chc::Term::var(None);
+        }
+        let Some(part_tys) = self.resolved_part_tys(ty) else {
+            return chc::Term::var(None);
+        };
+        let rebuilt = part_tys.into_iter().enumerate().map(|(idx, part_ty)| {
+            // elaboration: all fields are boxed
+            let part = value.clone().tuple_proj(idx).box_current();
+            self.take_apart_at_finals(part_ty, part, parts).boxed()
+        });
+        chc::Term::tuple(rebuilt.collect())
+    }
+
+    /// Whether a value of `ty` may hold the final value of a `&mut`, a snapshot of it included.
+    pub fn may_hold_final(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.may_hold(ty, |_| true)
+    }
+
+    /// Whether a value of `ty` may hold a final value in one of the ways `counts` accepts.
+    fn may_hold(&self, ty: mir_ty::Ty<'tcx>, counts: impl Fn(FinalHolder) -> bool) -> bool {
+        analyze::reaches(self.tcx, self.typing_env, ty, |ty| {
+            let holder = match ty.kind() {
+                mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) => return Reach::Stop,
+                mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Mut) => FinalHolder::MutRef,
+                mir_ty::TyKind::Adt(adt, _) if Some(adt.did()) == self.def_ids.mut_model() => {
+                    FinalHolder::MutRef
+                }
+                _ if self.ghost_content(ty).is_some() => FinalHolder::Ghost,
+                _ => return Reach::PartsAndModel(self.resolve_model_ty(ty)),
+            };
+            if counts(holder) {
+                Reach::Found
+            } else {
+                Reach::Stop
+            }
+        })
+    }
+
+    /// Stops where `refinement`, written at `steps` into the type `ty` of a parameter or a result,
+    /// is nested in a type and names a final value ([`Self::parts_without_finals`]).
+    fn reject_nested_final(
+        &self,
+        mut ty: mir_ty::Ty<'tcx>,
+        steps: &[rty::TypePositionStep],
+        refinement: &rty::Refinement<rty::FunctionParamIdx>,
+    ) {
+        let mut nested = false;
+        for step in steps {
+            (ty, nested) = match (step, ty.kind()) {
+                (rty::TypePositionStep::TypeArg(idx), mir_ty::TyKind::Adt(_, args)) => {
+                    (args.types().nth(*idx).expect("a type argument"), true)
+                }
+                (rty::TypePositionStep::TypeArg(_), mir_ty::TyKind::Ref(_, content, _)) => {
+                    (*content, true)
+                }
+                (rty::TypePositionStep::Param(idx), mir_ty::TyKind::FnPtr(sig, _)) => {
+                    (sig.skip_binder().inputs()[idx.index()], false)
+                }
+                (rty::TypePositionStep::Return, mir_ty::TyKind::FnPtr(sig, _)) => {
+                    (sig.skip_binder().output(), false)
+                }
+                // `install_refinement_at` stops at any other type.
+                _ => return,
+            };
+        }
+        if !nested {
+            return;
+        }
+        let value = chc::Term::<rty::FunctionParamIdx>::var(rty::FunctionParamIdx::from(0_usize));
+        let (_, rebuilt) = self.parts_without_finals(ty, value);
+        let of_parts = refinement.body.clone().subst_var(|var| match var {
+            rty::RefinedTypeVar::Value => rebuilt.clone(),
+            rty::RefinedTypeVar::Free(_) | rty::RefinedTypeVar::Existential(_) => {
+                chc::Term::var(Some(0))
+            }
+        });
+        if of_parts.relevant_vars().contains(&None) {
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(self.owner_fn_id),
+                "thrust: a refinement nested in a type names the final value of a `&mut`, or a \
+                 ghost beside a `&mut`; state it with `requires` or `ensures`",
+            );
+        }
     }
 
     /// The type a ghost of type `ty` is a snapshot of; `None` where `ty` is no ghost.
@@ -1724,7 +1875,10 @@ where
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<S::Var> {
-        self.refined(b, ty)
+        let (parts, _) = b.parts_without_finals(ty, chc::Term::var(rty::RefinedTypeVar::Value));
+        let ty = self.unscoped_ty(b, ty);
+        let tmpl = self.scope.build_template().build_of_parts(ty, parts);
+        self.registry.register_template(tmpl)
     }
 }
 
@@ -1735,14 +1889,18 @@ where
 {
     /// A refinement type of `ty` whose refinement is an unknown predicate.
     fn refined(&mut self, b: &TypeBuilder<'tcx>, ty: mir_ty::Ty<'tcx>) -> rty::RefinedType<S::Var> {
+        let ty = self.unscoped_ty(b, ty);
+        let tmpl = self.scope.build_template().build(ty);
+        self.registry.register_template(tmpl)
+    }
+
+    fn unscoped_ty(&mut self, b: &TypeBuilder<'tcx>, ty: mir_ty::Ty<'tcx>) -> rty::Type<S::Var> {
         // TODO: consider building ty with scope
         let mut unscoped = Templated {
             registry: &mut *self.registry,
             scope: &EmptyTemplateScope,
         };
-        let ty = b.build_ty_in(&mut unscoped, ty).vacuous();
-        let tmpl = self.scope.build_template().build(ty);
-        self.registry.register_template(tmpl)
+        b.build_ty_in(&mut unscoped, ty).vacuous()
     }
 }
 
@@ -1794,6 +1952,17 @@ where
             scope: &self.scope,
         };
         mode.refined(&self.inner, ty)
+    }
+
+    /// Builds the type of a type argument `ty` of an enum, whose refinement is an unknown
+    /// predicate. The scope must hold no final value of a `&mut`
+    /// ([`TypeBuilder::may_hold_final`]).
+    pub fn build_enum_arg(&mut self, ty: mir_ty::Ty<'tcx>) -> rty::RefinedType<S::Var> {
+        let mut mode = Templated {
+            registry: &mut *self.registry,
+            scope: &self.scope,
+        };
+        mode.enum_arg(&self.inner, ty)
     }
 
     fn build_basic_block_with_precondition(
@@ -1917,8 +2086,10 @@ impl<'tcx, 'a, R> FunctionTemplateTypeBuilder<'tcx, 'a, R> {
         };
         match first {
             rty::TypePositionStep::Param(idx) => {
+                let param_ty = self.param_tys[idx.index()].ty;
+                self.inner.reject_nested_final(param_ty, rest, &refinement);
                 if !self.param_rtys.contains_key(idx) {
-                    let rty = self.inner.build(self.param_tys[idx.index()].ty).vacuous();
+                    let rty = self.inner.build(param_ty).vacuous();
                     self.param_rtys.insert(*idx, rty);
                 }
                 self.param_rtys
@@ -1927,6 +2098,8 @@ impl<'tcx, 'a, R> FunctionTemplateTypeBuilder<'tcx, 'a, R> {
                     .install_refinement_at(rest, refinement);
             }
             rty::TypePositionStep::Return => {
+                self.inner
+                    .reject_nested_final(self.ret_ty, rest, &refinement);
                 if self.ret_rty.is_none() {
                     self.ret_rty = Some(self.inner.build(self.ret_ty).vacuous());
                 }
