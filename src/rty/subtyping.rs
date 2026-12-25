@@ -7,8 +7,8 @@ use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt;
 
 use super::{
-    ClauseBuilderExt as _, EnumDefProvider, FunctionParamIdx, FunctionType, PointerKind, RefKind,
-    RefinedType, RefinedTypeVar, Refinement, Type,
+    ClauseBuilderExt as _, Closed, EnumDefProvider, FunctionParamIdx, FunctionType, PointerKind,
+    RefKind, RefinedType, RefinedTypeVar, Refinement, Type,
 };
 
 #[cfg(test)]
@@ -331,14 +331,7 @@ where
     let mut facts = Refinement::top();
     match (got, expected) {
         (Type::Int(_) | Type::UInt(_), Type::Int(_) | Type::UInt(_)) => {
-            let bounds = super::int_range_bounds(expected, value()).expect("an integer type");
-            // An unsigned value entering an unsigned type is already `>= 0`.
-            let nonnegative = matches!((got, expected), (Type::UInt(_), Type::UInt(_)));
-            let in_range = fits(got, expected);
-            if let Some(atom) = bounds.lower.filter(|_| !in_range && !nonnegative) {
-                facts.push_conj(atom.into());
-            }
-            if let Some(atom) = bounds.upper.filter(|_| !in_range) {
+            for atom in bounds_to_check(got, expected, value()) {
                 facts.push_conj(atom.into());
             }
         }
@@ -552,6 +545,84 @@ pub fn relate_refining_function_type(
         );
     }
     clauses
+}
+
+/// The bounds of the integer type `expected` that the value `x` of the integer type `got` may be
+/// outside of.
+fn bounds_to_check<T, U, V>(
+    got: &Type<T>,
+    expected: &Type<U>,
+    x: chc::Term<V>,
+) -> impl Iterator<Item = chc::Atom<V>>
+where
+    V: Clone,
+{
+    let bounds = super::int_range_bounds(expected, x).expect("an integer type");
+    // An unsigned value entering an unsigned type is already `>= 0`.
+    let nonnegative = matches!((got, expected), (Type::UInt(_), Type::UInt(_)));
+    let in_range = fits(got, expected);
+    let lower = bounds.lower.filter(|_| !nonnegative);
+    lower
+        .into_iter()
+        .chain(bounds.upper)
+        .filter(move |_| !in_range)
+}
+
+/// Whether every value of `got` has the facts that are assumed of a value of `expected`, a type of
+/// the same sort: the ranges of integers, the code points of `char`s and the lengths of arrays,
+/// also behind a pointer, for the final value of a `&mut` as for the current one.
+pub fn has_facts_of<T, U>(got: &Type<T>, expected: &Type<U>) -> bool {
+    let holds =
+        |got: &RefinedType<T>, expected: &RefinedType<U>| has_facts_of(&got.ty, &expected.ty);
+    match (got, expected) {
+        (Type::Int(_) | Type::UInt(_) | Type::Char, Type::Int(_) | Type::UInt(_)) => {
+            let x = chc::Term::var(RefinedTypeVar::<Closed>::Value);
+            bounds_to_check(got, expected, x).next().is_none()
+        }
+        (_, Type::Char) => matches!(got, Type::Char),
+        (Type::Pointer(got), Type::Pointer(expected)) => holds(&got.elem, &expected.elem),
+        (
+            Type::Seq {
+                elem: got,
+                fixed_len: got_len,
+            },
+            Type::Seq {
+                elem: expected,
+                fixed_len: len,
+            },
+        ) => (len.is_none() || got_len == len) && holds(got, expected),
+        (Type::Array(got), Type::Array(expected)) => {
+            holds(&got.index, &expected.index) && holds(&got.elem, &expected.elem)
+        }
+        (Type::Tuple(got), Type::Tuple(expected)) => {
+            let mut elems = got.elems.iter().zip(&expected.elems);
+            elems.all(|(got, expected)| holds(got, expected))
+        }
+        (Type::Enum(got), Type::Enum(expected)) => {
+            let mut args = got.args.iter().zip(&expected.args);
+            args.all(|(got, expected)| holds(got, expected))
+        }
+        // The types without facts, and those of another kind than `got`, whose common sort with it
+        // is the null sort.
+        (
+            _,
+            Type::Int(_)
+            | Type::UInt(_)
+            | Type::BitVec(_)
+            | Type::Bool
+            | Type::String
+            | Type::Opaque
+            | Type::Never
+            | Type::Param(_)
+            | Type::Alias(_)
+            | Type::Pointer(_)
+            | Type::Function(_)
+            | Type::Tuple(_)
+            | Type::Array(_)
+            | Type::Seq { .. }
+            | Type::Enum(_),
+        ) => true,
+    }
 }
 
 /// Whether every value of the integer type `got` is in the range of the integer type `expected`.

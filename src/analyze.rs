@@ -34,6 +34,7 @@ mod derive;
 pub(crate) mod derived_pred;
 mod did_cache;
 mod extern_spec;
+mod field_models;
 mod fn_mut_reuse;
 mod ghost_const;
 mod invariant_args;

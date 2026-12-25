@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use num_bigint::BigInt;
+use rustc_abi::FieldIdx;
 use rustc_index::IndexVec;
 use rustc_middle::mir::{Local, Mutability};
 use rustc_middle::ty as mir_ty;
@@ -74,6 +75,12 @@ fn mut_seq_iter_model_type<V: Clone>(seq_ty: rty::Type<V>) -> rty::Type<V> {
         rty::PointerType::own(rty::Type::int()).into(),
     ])
     .into()
+}
+
+/// Whether every value of `ty` is one of `model`: they have the same sort, and the facts that
+/// `model` has are facts of `ty`.
+fn holds(model: &rty::Type<rty::Closed>, ty: &rty::Type<rty::Closed>) -> bool {
+    model.to_sort() == ty.to_sort() && rty::has_facts_of(ty, model)
 }
 
 /// The element type of one of the three sequence iterators.
@@ -726,7 +733,7 @@ impl<'tcx> TypeBuilder<'tcx> {
     ///
     /// The struct is user code that cannot be marked -- unlike `Closure<T>` and `Ghost<T>`,
     /// which are lowered through their content by an attribute -- so this is checked: exactly
-    /// one field is not of singleton sort, and it has the sort of the struct's model. That keeps
+    /// one field is not of singleton sort, and the struct's model [`holds`] its values. That keeps
     /// the answer in step with the lowering actually chosen: where the model cannot be resolved
     /// and the struct is traversed after all, the fields really are projections and this says
     /// so. The other fields are inert, so the identity does not drop anything the model carries.
@@ -737,15 +744,47 @@ impl<'tcx> TypeBuilder<'tcx> {
         if !def.is_struct() {
             return None;
         }
-        let model_sort = self.build(ty).to_sort();
+        let model = self.build(ty).ty;
         let mut live = def.all_fields().enumerate().filter_map(|(idx, field)| {
-            let sort = self.build(field.ty(self.tcx, args)).to_sort();
-            (!sort.is_singleton()).then_some((idx, sort))
+            let field = self.build(field.ty(self.tcx, args)).ty;
+            (!field.to_sort().is_singleton()).then_some((idx, field))
         });
         match (live.next(), live.next()) {
-            (Some((idx, sort)), None) if sort == model_sort => Some(idx),
+            (Some((idx, field)), None) if holds(&model, &field) => Some(idx),
             _ => None,
         }
+    }
+
+    /// Whether the logic has every value of the field `idx`, a `field_ty`, of the struct or enum
+    /// `ty`: the struct is [transparent](Self::transparent_field), or its model is a tuple whose
+    /// component `idx` [`holds`] the field; the model of the enum holds the enum of its type
+    /// arguments' models. A tuple without a component `idx` is reported where the field is read.
+    pub fn models_field(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        idx: FieldIdx,
+        field_ty: mir_ty::Ty<'tcx>,
+    ) -> bool {
+        if self.transparent_field(ty).is_some() {
+            return true;
+        }
+        let model = self.build(ty).ty;
+        if let mir_ty::TyKind::Adt(adt, args) = ty.kind() {
+            if adt.is_enum() {
+                let symbol = refine::datatype_symbol(self.tcx, adt.did());
+                let args = args.types().map(|arg| self.build(arg)).collect();
+                return holds(&model, &rty::EnumType::new(symbol, args).into());
+            }
+        }
+        let Some(tuple) = model.as_tuple() else {
+            return false;
+        };
+        // elaboration: all fields are boxed
+        let component = tuple
+            .elems
+            .get(idx.as_usize())
+            .and_then(|elem| elem.ty.as_pointer());
+        component.is_none_or(|component| holds(&component.elem.ty, &self.build(field_ty).ty))
     }
 
     /// The types of the fields of a tuple or a struct, when the logic has its value as a tuple of

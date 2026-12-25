@@ -3053,6 +3053,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);
         self.normalize_switch_int_discriminant_order();
         analyze::block_contract::take_copy_branches(self.tcx, self.local_def_id, &mut self.body);
+        analyze::field_models::check(self.tcx, &self.type_builder, &self.body);
         let move_data = self.move_data();
         self.reassign_local_mutabilities(&move_data);
         self.refine_basic_blocks(&move_data);

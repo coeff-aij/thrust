@@ -193,3 +193,41 @@ fn sequence_entering_elements_without_facts_needs_no_check() {
     let expected = seq(Type::Int(None));
     assert!(int_range_facts(&got, &expected, Some(&NoEnums)).is_top());
 }
+
+fn mut_ref(elem: Type<Closed>) -> Type<Closed> {
+    PointerType::mut_to(elem).into()
+}
+
+#[test]
+fn a_signed_integer_lacks_the_facts_of_an_unsigned_one() {
+    let (int, uint) = (|| Type::Int(Some(64)), || Type::UInt(None));
+    assert!(!has_facts_of(&int(), &uint()));
+    assert!(!has_facts_of(&mut_ref(int()), &mut_ref(uint())));
+    assert!(!has_facts_of(&seq(int()), &seq(uint())));
+    assert!(has_facts_of(&Type::<Closed>::UInt(Some(64)), &uint()));
+    assert!(has_facts_of(&uint(), &Type::<Closed>::Int(None)));
+}
+
+#[test]
+fn a_vector_lacks_the_length_of_an_array() {
+    let array: Type<Closed> = Type::Seq {
+        elem: Box::new(RefinedType::unrefined(Type::Int(None))),
+        fixed_len: Some(2),
+    };
+    let vector = seq(Type::Int(None));
+    assert!(!has_facts_of(&vector, &array));
+    assert!(has_facts_of(&array, &vector));
+    assert!(has_facts_of(&array, &array));
+}
+
+#[test]
+fn an_integer_lacks_the_facts_of_a_char() {
+    assert!(!has_facts_of(
+        &Type::<Closed>::UInt(Some(32)),
+        &Type::<Closed>::Char
+    ));
+    assert!(has_facts_of(
+        &Type::<Closed>::Char,
+        &Type::<Closed>::Int(None)
+    ));
+}
