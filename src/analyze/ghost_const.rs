@@ -223,6 +223,17 @@ impl<'tcx> MutVisitor<'tcx> for Rewrite<'_, 'tcx> {
         *local = shift(self.first, self.ghosts.len(), *local);
     }
 
+    /// The length a bounds check reports stays the const parameter, as the type of the array names
+    /// it; the condition of the check reads the argument.
+    fn visit_assert_message(&mut self, message: &mut mir::AssertMessage<'tcx>, location: Location) {
+        if let mir::AssertMessage::BoundsCheck { len, index } = message {
+            self.super_operand(len, location);
+            self.super_operand(index, location);
+            return;
+        }
+        self.super_assert_message(message, location);
+    }
+
     fn visit_operand(&mut self, operand: &mut Operand<'tcx>, location: Location) {
         let ghost = operand_const_param(operand).and_then(|index| {
             self.ghosts
