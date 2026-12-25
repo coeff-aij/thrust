@@ -1103,16 +1103,72 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// The type `ty` before the formula's type parameters are instantiated, with `!` for them.
     fn uninstantiated_ty(&self, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
         let root = self.tcx.typeck_root_def_id(self.local_def_id.to_def_id());
-        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, root);
-        let ty = self
-            .tcx
-            .try_normalize_erasing_regions(typing_env, ty)
-            .unwrap_or(ty);
+        self.analyzer.uninstantiated_ty(ty, root)
+    }
+
+    /// The element of `seq` at `index`, written at the type `elem_ty`. A proof of the formula over
+    /// its type parameters takes the element for a value of its type also outside the length, where
+    /// the logic gives any value of the sort. At an instance it is there a fixed value that has the
+    /// facts of the type ([`rty::value_with_all_facts`]): what holds of every meaning of such a read
+    /// holds of this one. Verus gives `s[i]` outside the length the same meaning, some value of the
+    /// element type (`vstd/seq.rs`).
+    ///
+    /// Every formula reads so, a contract that nothing proves and the predicates it calls alike: what
+    /// a read means depends on the type written for it and on the instance only. With another meaning
+    /// in some contracts, a contract that states a formula and the predicate defined as the same
+    /// formula would equate the two meanings, a false fact.
+    fn seq_elem(
+        &self,
+        seq: chc::Term<rty::FunctionParamIdx>,
+        index: chc::Term<rty::FunctionParamIdx>,
+        elem_ty: mir_ty::Ty<'tcx>,
+        span: rustc_span::Span,
+    ) -> chc::Term<rty::FunctionParamIdx> {
+        use mir_ty::TypeVisitableExt as _;
+        let elem = seq.clone().seq_nth(index.clone());
+        if !elem_ty.has_non_region_param() {
+            return elem;
+        }
+        let instance_ty = self.normalized_ty(elem_ty);
         self.analyzer
-            .type_builder(self.def_ids.clone(), root)
-            .erasing_params()
-            .build(ty)
-            .strip_refinement()
+            .register_enum_defs([instance_ty], self.type_builder.clone());
+        let ty = self.analyzer.facts_ty(
+            elem_ty,
+            self.generic_args,
+            self.type_builder.owner_fn_id(),
+            self.type_builder.build(instance_ty).ty.strip_refinement(),
+        );
+        let defs = &self.analyzer.enum_defs;
+        if !rty::has_facts_at_params(&ty, self.uninstantiated_ty(elem_ty), defs) {
+            return elem;
+        }
+        let Some(outside) = rty::value_with_all_facts(&ty, elem.clone(), defs) else {
+            self.tcx
+                .dcx()
+                .struct_span_fatal(
+                    span,
+                    format!(
+                        "thrust: an element of type `{}` outside the length of a sequence: no value \
+                         with the facts of the type can be built",
+                        ty.display()
+                    ),
+                )
+                .with_span_note(
+                    self.tcx.def_span(self.type_builder.owner_fn_id()),
+                    "the formula is used here at this type",
+                )
+                .with_help(
+                    "each variant of an enum in the type holds the enum itself or a function: give \
+                     the enum a variant that does not",
+                )
+                .emit()
+        };
+        let below_len = index.clone().lt(seq.seq_len());
+        let within = match index {
+            chc::Term::Int(n) if n >= num_bigint::BigInt::ZERO => below_len,
+            index => index.ge(chc::Term::int(0)).and(below_len),
+        };
+        chc::Term::ite(within, elem, outside)
     }
 
     /// Records that the formula reads `body`, the formula of a predicate it calls, whose variables
@@ -3168,7 +3224,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 let array_term = self.to_term(array);
                 let is_seq = self.is_seq_modeled(self.seq_target_ty(self.adjusted_expr_ty(array)));
                 FormulaOrTerm::Term(if is_seq {
-                    array_term.seq_nth(index_term)
+                    self.seq_elem(array_term, index_term, self.typeck.expr_ty(hir), hir.span)
                 } else {
                     array_term.select(index_term)
                 })
