@@ -36,6 +36,7 @@ mod did_cache;
 mod extern_spec;
 mod fn_mut_reuse;
 mod ghost_const;
+mod ghost_final_value;
 mod invariant_args;
 mod lemma;
 mod local_def;
@@ -367,7 +368,7 @@ pub enum Reach<'tcx> {
 /// The number of types [`reaches`] looks at before it gives up and answers yes, which every caller
 /// takes as the cautious answer. A polymorphically recursive type
 /// (`struct N<T>(Option<Box<N<(T, T)>>>)`) holds unboundedly many.
-const MAX_REACHED_TYS: usize = 1024;
+pub const MAX_REACHED_TYS: usize = 1024;
 
 /// The longest chain of nested instances of one `FnMut`-bounded def, each at a strictly deeper
 /// type than the one it was reached from, that is analyzed before the recursion counts as
@@ -868,6 +869,8 @@ pub struct Analyzer<'tcx> {
     def_ids: did_cache::DefIdCache<'tcx>,
 
     enum_defs: Rc<RefCell<EnumDefs>>,
+    /// The enum types [`Analyzer::reject_ghost_of_own_borrow`] has let pass.
+    enums_without_own_ghost: Rc<RefCell<HashSet<mir_ty::Ty<'tcx>>>>,
 
     type_params: Rc<RefCell<TypeParamMap<'tcx>>>,
     closure_type_params: Rc<RefCell<HashMap<TypeParam, rty::FunctionType>>>,
@@ -1231,6 +1234,7 @@ impl<'tcx> Analyzer<'tcx> {
             basic_blocks,
             def_ids: did_cache::DefIdCache::new(tcx),
             enum_defs,
+            enums_without_own_ghost: Default::default(),
             type_params,
             closure_type_params,
             forall_pred_origins,
@@ -1357,6 +1361,7 @@ impl<'tcx> Analyzer<'tcx> {
             tcx: TyCtxt<'tcx>,
             builder: TypeBuilder<'tcx>,
             enums: rustc_data_structures::fx::FxIndexSet<DefId>,
+            instances: Vec<mir_ty::Ty<'tcx>>,
             visited: HashSet<mir_ty::Ty<'tcx>>,
         }
         impl<'tcx> mir_ty::TypeVisitor<TyCtxt<'tcx>> for EnumCollector<'tcx> {
@@ -1370,6 +1375,7 @@ impl<'tcx> Analyzer<'tcx> {
                 if let mir_ty::TyKind::Adt(def, args) = ty.kind() {
                     if def.is_enum() {
                         self.enums.insert(def.did());
+                        self.instances.push(ty);
                     }
                     for field in def.all_fields() {
                         field.ty(self.tcx, args).visit_with(self);
@@ -1382,10 +1388,14 @@ impl<'tcx> Analyzer<'tcx> {
             tcx: self.tcx,
             builder,
             enums: Default::default(),
+            instances: Vec::new(),
             visited: HashSet::new(),
         };
         for ty in tys {
             ty.visit_with(&mut visitor);
+        }
+        for ty in visitor.instances {
+            self.reject_ghost_of_own_borrow(ty, &visitor.builder);
         }
         for def_id in visitor.enums {
             self.get_or_register_enum_def(def_id);

@@ -4247,6 +4247,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         self.type_builder.owner_fn_id(),
                     )
                     .expect("choose! formula function is not registered");
+                self.ctx.reject_final_value_read(
+                    FormulaMarker::Choose,
+                    formula_def_id,
+                    generic_args,
+                    self.type_builder.owner_fn_id(),
+                );
                 let rty = self.type_chosen_value(
                     formula_def_id.to_def_id(),
                     generic_args,
@@ -4310,6 +4316,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         self.type_builder.owner_fn_id(),
                     )
                     .expect("ghost formula function is not registered");
+                self.ctx.reject_final_value_read(
+                    FormulaMarker::Ghost,
+                    formula_def_id,
+                    generic_args,
+                    self.type_builder.owner_fn_id(),
+                );
                 self.type_ghost_value(
                     formula_def_id.to_def_id(),
                     generic_args,

@@ -36,10 +36,10 @@ fn clear(v: &mut IndexVec<Idx, i64>) {
     while let Some(x) = it.next() {
         thrust_macros::invariant!(|it: IterMut<'_, i64>, v: FnParam<&mut IndexVec<Idx, i64>>|
             it.0 == *v.at_entry()
-            && it.1 == !v.at_entry()
-            && it.1.len() == it.0.len()
+            && !it.1 == !v.at_entry()
+            && (!it.1).len() == it.0.len()
             && it.2 <= it.0.len()
-            && forall(|j: Int| (0 <= j && j < it.2) ==> (it.1[j] == 0)));
+            && forall(|j: Int| (0 <= j && j < it.2) ==> ((!it.1)[j] == 0)));
         *x = 1;
     }
 }

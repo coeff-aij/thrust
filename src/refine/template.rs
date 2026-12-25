@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use num_bigint::BigInt;
+use rustc_data_structures::fx::FxIndexSet;
 use rustc_index::IndexVec;
 use rustc_middle::mir::{Local, Mutability};
 use rustc_middle::ty as mir_ty;
@@ -865,6 +866,60 @@ impl<'tcx> TypeBuilder<'tcx> {
         })
     }
 
+    /// Whether a specification can read the final value of a `&mut` in a value of `ty`: the logic
+    /// may have a `&mut` in it, also behind a shared reference, by its Rust type or by a written
+    /// `Model`, or a value of a type parameter or a trait object, which may stand for one.
+    pub fn may_hold_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        analyze::reaches(self.tcx, self.typing_env, ty, |ty| match ty.kind() {
+            _ if self.has_final_value(ty) => Reach::Found,
+            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..) => {
+                Reach::Found
+            }
+            mir_ty::TyKind::RawPtr(..) => Reach::Stop,
+            _ => Reach::PartsAndModel(self.resolve_model_ty(ty)),
+        })
+    }
+
+    pub fn is_ghost(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.ghost_content(ty).is_some()
+    }
+
+    /// Whether `!` reads a final value of `ty`: a `&mut`, its model, or a final value a model
+    /// keeps apart (`Final`).
+    pub fn has_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        match ty.kind() {
+            mir_ty::TyKind::Ref(_, _, mutability) => mutability.is_mut(),
+            mir_ty::TyKind::Adt(adt, _) => {
+                let models = [self.def_ids.mut_model(), self.def_ids.final_model()];
+                models.contains(&Some(adt.did()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The types of the values that the logic has in a value of `ty`, at any depth: those of its
+    /// model where the logic has it otherwise than Rust. `ty` itself is among them only if it
+    /// holds itself. A polymorphically recursive type never does, and the search stops in it.
+    pub fn specified_parts(&self, ty: mir_ty::Ty<'tcx>) -> FxIndexSet<mir_ty::Ty<'tcx>> {
+        let mut parts = FxIndexSet::default();
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            let model = self.resolve_model_ty(ty);
+            let within = match ty.kind() {
+                mir_ty::TyKind::RawPtr(..) => Vec::new(),
+                mir_ty::TyKind::Closure(..) => analyze::held_tys(self.tcx, self.typing_env, ty),
+                _ if self.is_ghost(ty) || self.has_final_value(ty) || model == ty => {
+                    analyze::held_tys(self.tcx, self.typing_env, ty)
+                }
+                _ => vec![model],
+            };
+            if parts.len() < analyze::MAX_REACHED_TYS {
+                pending.extend(within.into_iter().filter(|part| parts.insert(*part)));
+            }
+        }
+        parts
+    }
+
     /// The parts of a value of `ty` that a specification does not take as resolved when the value
     /// is dropped: its ghosts, and all of it when the drop runs a destructor of the crate, whose
     /// effect a specification does not see (README, destructors).
@@ -948,6 +1003,11 @@ impl<'tcx> TypeBuilder<'tcx> {
         if Some(adt.did()) == self.def_ids.mut_model() {
             let elem_ty = self.build_in(m, args.type_at(0));
             return Some(rty::PointerType::mut_to_refined(elem_ty).into());
+        }
+
+        // The value itself: what tells it from a current value is its type alone.
+        if Some(adt.did()) == self.def_ids.final_model() {
+            return Some(self.build_ty_in(m, args.type_at(0)));
         }
 
         if Some(adt.did()) == self.def_ids.box_model() {
