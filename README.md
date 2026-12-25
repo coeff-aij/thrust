@@ -216,7 +216,7 @@ The term of a `ghost!`, and the formula of a `choose!`, may not read the final v
 
 - `==` or `!=` at a type that may hold a `&mut`, as a type parameter may: two `&mut` are equal only if their final values are;
 - `pre!`, `post!` or `hist_inv!` of a value of such a type;
-- `!` on a `model::Final<T>`, the final value that a model keeps outside a `Mut<T>`: `slice::IterMut`'s model is `(current, Final<final>, cursor)`.
+- `!` on a `model::Final<T>`, the final value that a model keeps outside a `Mut<T>`: `slice::IterMut`'s model is `(current, Final<final>, cursor)`. A `Model` written for another type has to give a final value one of these two types; Thrust does not check that it does.
 
 Thrust reads the bodies of what the term calls, so a function that reads a final value needs no mark such as Creusot's `#[logic(prophetic)]`; a trait's item at a type parameter stands for the items of all the impls in the crate. The term may read `*r`, which after the last use of `r` is the final value, and may keep the whole `&mut`, as a `Ghost<&mut T>`, whose final value contracts, invariants and `proof_assert!` may read. An enum may not hold itself through a `Ghost` and a `&mut` (`enum L<'a> { Nil, Cons(Ghost<&'a mut L<'a>>) }`): a ghost of a borrow `r` of it, stored through `r`, would make `!r` a part of itself (`tests/ui/{pass,fail}/ghost_final_value/`).
 
