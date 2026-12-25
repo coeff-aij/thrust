@@ -260,18 +260,6 @@ pub struct WordIter<'a> {
 // field's model (`&Seq<Int>`), so the predicates read `self.0` (the sequence)
 // and `self.1` (the cursor) and can index by the model `Int`.
 impl<'a> WordIter<'a> {
-    /// `self.words.len() == n`.
-    #[predicate]
-    fn words_len_is(self, n: USize) -> bool {
-        n == self.0.len()
-    }
-
-    /// `self.words[i] == w`.
-    #[predicate]
-    fn word_is(self, i: USize, w: USize) -> bool {
-        w == self.0[i]
-    }
-
     /// `dist.words == self.words`.
     #[predicate]
     fn same_words(self, dist: Self) -> bool {
@@ -284,18 +272,10 @@ impl<'a> WordIter<'a> {
     }
 }
 
-// `Option<&'a Word>` models as `Option<&'a Int>`, so the yielded word is named by
-// `exists(|x: Int| result == Some(&x) && ..)`.
+// `next` takes std.rs's contract of `Iterator::next` over `WordIter`'s `IteratorSpec` below.
 impl<'a> Iterator for WordIter<'a> {
     type Item = &'a Word;
 
-    #[thrust_macros::ensures(Self::same_words(*self, !self))]
-    #[thrust_macros::ensures(forall(|n: USize, p: USize|
-        Self::words_len_is(*self, n) && p == (*self).1
-        ==> ((p < n
-            ==> (exists(|x: USize| result == Some(&x) && Self::word_is(*self, p, x))
-                && p + 1 == (!self).1))
-            && (n <= p ==> result == None && (!self).1 == (*self).1))))]
     fn next(&mut self) -> Option<&'a Word> {
         if self.pos < self.words.len() {
             let item = &self.words[self.pos];
@@ -442,13 +422,6 @@ impl<'a, T: Idx + Model> Iterator for BitIter<'a, T>
     type Item = T;
 
     #[thrust::reveal]
-    #[thrust_macros::requires(<Self as IteratorSpec>::inv(*self))]
-    #[thrust_macros::ensures(
-        <Self as IteratorSpec>::inv(!self)
-        && (result == None ==> <Self as IteratorSpec>::completed(self))
-        && forall(|x: <T as Model>::Ty|
-            result == Some(x) ==> <Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self))
-    )]
     fn next(&mut self) -> Option<T> {
         // Rewrite (rewrites.md S11): `self` is named `this`, which the loop invariant reads, and
         // the ghost state drops the member yielded.
