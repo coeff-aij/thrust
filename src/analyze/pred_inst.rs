@@ -146,7 +146,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         let trait_ref = mir_ty::TraitRef::new_from_args(self.tcx(), trait_def_id, trait_args);
         self.stated_laws
             .borrow_mut()
-            .entry(owner_fn_id)
+            .entry(self.tcx().typeck_root_def_id(owner_fn_id))
             .or_default()
             .insert(trait_ref);
         let laws = self
