@@ -2778,11 +2778,15 @@ impl<'tcx> Analyzer<'tcx> {
         let may_analyze_body =
             may_analyze && deferred_ty_mode.is_some_and(|mode| mode.should_analyze());
         if other_contract && !may_analyze_body {
+            let other = if self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id) {
+                "takes there a spec of the trait method that does not cover its own type \
+                 parameters; its body cannot be checked against that spec"
+            } else {
+                "has in its signature there a type with another `Model` than over its own type \
+                 parameters; its body cannot be checked at that model"
+            };
             self.tcx.dcx().fatal(format!(
-                "`{}` calls `{}`, which takes there a spec of the trait method that does not \
-                 cover its own type parameters, or a type with a `Model` that they do not have; \
-                 its body cannot be checked against that contract inside its own analysis, which \
-                 is not supported",
+                "`{}` calls `{}`, which {other} inside its own analysis, which is not supported",
                 self.tcx.def_path_str(caller_def_id),
                 self.tcx.def_path_str_with_args(def_id, generic_args),
             ));

@@ -532,7 +532,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// against another contract, was not checked against the one a call at `generic_args` takes.
     /// Creusot checks once, at the impl, that an impl's method refines its trait's contract,
     /// since a spec there is generic; a spec that exists only at an instance is checked there.
-    fn takes_narrower_trait_spec(
+    pub(super) fn takes_narrower_trait_spec(
         &self,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
