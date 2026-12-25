@@ -1713,24 +1713,11 @@ impl<'tcx> TypeBuilder<'tcx> {
         mir_ty::PolyTraitPredicate<'tcx>,
         mir_ty::PolyProjectionPredicate<'tcx>,
     )> {
-        let bounds = self.tcx.param_env(self.owner_fn_id).caller_bounds();
+        let param_env = self.tcx.param_env(self.owner_fn_id);
+        let (_, call) = analyze::closure_param_bound(self.tcx, param_env, param_ty)?;
         let param = param_ty.to_ty(self.tcx);
-        let (_, call) = bounds
-            .iter()
-            .filter_map(|clause| clause.as_trait_clause())
-            .filter(|pred| pred.skip_binder().self_ty() == param)
-            .filter_map(|pred| {
-                let kind = self.tcx.fn_trait_kind_from_def_id(pred.def_id())?;
-                Some((kind, pred))
-            })
-            .reduce(|first, other| {
-                if first.0.extends(other.0) {
-                    first
-                } else {
-                    other
-                }
-            })?;
-        let output = bounds
+        let output = param_env
+            .caller_bounds()
             .iter()
             .filter_map(|clause| clause.as_projection_clause())
             .find(|pred| {

@@ -1512,15 +1512,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// A const parameter of the function being analyzed: its ghost argument when it takes one,
     /// otherwise any value of its type, as the body is checked for every instance.
     fn const_param_ty(&self, ty: mir_ty::Ty<'tcx>, ct: mir_ty::Const<'tcx>) -> PlaceType {
-        let mir_ty::ConstKind::Param(param) = ct.kind() else {
-            unreachable!("a const parameter");
-        };
-        let ghost = analyze::ghost_const::ghost_local(
-            self.ctx(),
-            self.local_def_id.to_def_id(),
-            param.index,
-        );
-        match ghost {
+        match analyze::ghost_const::ghost_local(self.ctx(), self.analysis_key, ct) {
             Some(local) => self.place_type(&mir::Place::from(local)),
             None => self.unknown_value_ty(ty),
         }

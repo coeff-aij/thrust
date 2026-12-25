@@ -638,6 +638,45 @@ pub fn const_param_typing_env<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId) -> mir_ty::
     }
 }
 
+/// The `Fn`, `FnMut` or `FnOnce` bound that `param_env` gives the type parameter `param`, and which
+/// of the three it is: the most specific one when several bound it, the one its calls go through.
+pub fn closure_param_bound<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    param_env: mir_ty::ParamEnv<'tcx>,
+    param: mir_ty::ParamTy,
+) -> Option<(mir_ty::ClosureKind, mir_ty::PolyTraitPredicate<'tcx>)> {
+    param_env
+        .caller_bounds()
+        .iter()
+        .filter_map(|clause| clause.as_trait_clause())
+        .filter(|pred| pred.skip_binder().self_ty() == param.to_ty(tcx))
+        .filter_map(|pred| Some((tcx.fn_trait_kind_from_def_id(pred.def_id())?, pred)))
+        .reduce(|first, other| {
+            if first.0.extends(other.0) {
+                first
+            } else {
+                other
+            }
+        })
+}
+
+/// The trait whose method the contract of the closure `callee_ty` describes, a closure or a closure
+/// type parameter of `param_env`: a call through a less specific trait borrows the receiver into the
+/// one that method takes. `None` at any other type.
+pub fn closure_contract_kind<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    param_env: mir_ty::ParamEnv<'tcx>,
+    callee_ty: mir_ty::Ty<'tcx>,
+) -> Option<mir_ty::ClosureKind> {
+    match callee_ty.kind() {
+        mir_ty::TyKind::Closure(_, args) => Some(args.as_closure().kind()),
+        mir_ty::TyKind::Param(param) => {
+            closure_param_bound(tcx, param_env, *param).map(|(kind, _)| kind)
+        }
+        _ => None,
+    }
+}
+
 /// Whether Thrust injects its `std.rs` into the crate; with `THRUST_NO_INJECT_STD=1` the crate
 /// includes `std.rs` as a source file instead, or does without it.
 pub fn std_injected() -> bool {
