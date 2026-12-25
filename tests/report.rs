@@ -1219,7 +1219,9 @@ fn a_function_pointer_in_an_array_is_named() {
     let output = report("fn_pointer_in_array.rs", "failure");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("refuted: a function pointer in an array, whose type has no precondition"),
+        stderr.contains(
+            "refuted: a function pointer in an array, whose elements' type states no precondition"
+        ),
         "{stderr}"
     );
     assert!(

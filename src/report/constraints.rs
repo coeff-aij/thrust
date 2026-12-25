@@ -188,8 +188,8 @@ fn kind(
     }
     if span_name == "array_element" && goal {
         return plain(
-            "a function pointer in an array, whose type has no precondition: `Some` or a tuple \
-             keeps the one of the function"
+            "a function pointer in an array, whose elements' type states no precondition: a \
+             tuple, a struct or a `Some` instead of the array keeps the one of the function"
                 .to_owned(),
         );
     }

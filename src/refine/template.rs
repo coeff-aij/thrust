@@ -764,6 +764,13 @@ impl<'tcx> TypeBuilder<'tcx> {
         Some(rty::TupleType::new(fields).into())
     }
 
+    /// Whether the logic has the value of the struct `ty` as the one built from its fields. Its
+    /// model may still state more of the value than the types of the fields do.
+    pub fn is_value_of_fields(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let from_fields = self.type_from_fields(ty);
+        from_fields.is_some_and(|from_fields| from_fields.to_sort() == self.build(ty).to_sort())
+    }
+
     /// The field of the struct `ty` when it is the only one not of singleton sort and
     /// `is_model_of` holds of the struct's model and it.
     fn only_field(
