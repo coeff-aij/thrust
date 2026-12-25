@@ -10,7 +10,10 @@
 //!   (`PartialEq` is not derivable for a type holding a `Ghost`, which has none). A clone acts
 //!   on the model of every type, as std.rs's spec states.
 //! - `Hash::hash` and `Default::default` call the same method of each field, whose contracts
-//!   (no panic, nothing more) they then have.
+//!   (no panic, nothing more) they then have. The result of `default` is also taken to have what
+//!   the type's model states of every value, which its fields give when that is the model of them
+//!   ([`is_modelled_by_fields`]); a model that may state more, such as the range of a `u64` for an
+//!   `i64`, is proved of the body.
 //! - `Eq::assert_receiver_is_total_eq` only names `AssertParamIsEq<F>` of each field type `F` in
 //!   a `let _:`, a check at type-checking time; its body does nothing at run time, so it has
 //!   std.rs's contract (no panic, nothing more).
@@ -52,7 +55,8 @@ pub fn is_trusted<'tcx>(
             || has_transparent_model(tcx, def_ids, type_builder, self_ty)
     };
     match tcx.get_diagnostic_name(trait_did) {
-        Some(sym::Hash | sym::Default | sym::Eq) => true,
+        Some(sym::Hash | sym::Eq) => true,
+        Some(sym::Default) => is_modelled_by_fields(tcx, def_ids, self_ty),
         Some(sym::PartialEq) => {
             // Without std.rs's `Model` (THRUST_NO_INJECT_STD) nothing says the fields' `==` is
             // model equality, so the derive is analyzed.
@@ -197,17 +201,58 @@ fn has_transparent_model<'tcx>(
     type_builder: &TypeBuilder<'tcx>,
     ty: mir_ty::Ty<'tcx>,
 ) -> bool {
-    if !ty.ty_adt_def().is_some_and(|adt| adt.is_struct()) {
-        return false;
-    }
-    let live: Vec<_> = field_tys(tcx, ty)
+    live_field(tcx, ty).is_some_and(|field_ty| {
+        model_of(def_ids, type_builder, field_ty) == model_of(def_ids, type_builder, ty)
+    })
+}
+
+/// The type of the one field of the struct `ty` that is not a `PhantomData`.
+fn live_field<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+    ty.ty_adt_def().filter(|adt| adt.is_struct())?;
+    let mut live = field_tys(tcx, ty)
         .into_iter()
-        .filter(|field_ty| !is_phantom_data(tcx, *field_ty))
-        .collect();
-    let [field_ty] = live[..] else {
-        return false;
+        .filter(|field_ty| !is_phantom_data(tcx, *field_ty));
+    live.next().filter(|_| live.next().is_none())
+}
+
+/// Whether each `Model` impl of the ADT `ty`, also one for some of its type arguments only, gives it
+/// the model of its fields: the ADT at the models of its type arguments, or the model of its one
+/// field besides `PhantomData`s. A type without an impl has that model.
+fn is_modelled_by_fields<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_ids: &DefIdCache<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+) -> bool {
+    let Some(model_ty) = def_ids.model_ty() else {
+        return true;
     };
-    model_of(def_ids, type_builder, field_ty) == model_of(def_ids, type_builder, ty)
+    let has_model_of_fields = |impl_did| {
+        let typing_env = mir_ty::TypingEnv::post_analysis(tcx, impl_did);
+        let model_of = |ty| {
+            let model = mir_ty::Ty::new_projection(tcx, model_ty, [ty]);
+            analyze::normalize(tcx, typing_env, model)
+        };
+        let is_model_of = |model, ty| model == ty || model == model_of(ty);
+        let ty = tcx.type_of(impl_did).instantiate_identity();
+        let ty = analyze::normalize(tcx, typing_env, ty);
+        let model = model_of(ty);
+        if let (mir_ty::TyKind::Adt(model, model_args), mir_ty::TyKind::Adt(adt, args)) =
+            (model.kind(), ty.kind())
+        {
+            if model == adt {
+                let mut args = model_args.iter().zip(args.iter());
+                return args.all(|(model, arg)| match (model.as_type(), arg.as_type()) {
+                    (Some(model), Some(arg)) => is_model_of(model, arg),
+                    _ => model == arg,
+                });
+            }
+        }
+        live_field(tcx, ty).is_some_and(|field_ty| {
+            is_model_of(model, analyze::normalize(tcx, typing_env, field_ty))
+        })
+    };
+    tcx.non_blanket_impls_for_ty(tcx.parent(model_ty), ty)
+        .all(has_model_of_fields)
 }
 
 /// The model of `ty`, with a `<X as Model>::Ty` left unresolved taken as the model of `X`, as

@@ -904,6 +904,8 @@ pub struct Analyzer<'tcx> {
     /// The instances `(def, generic args, caller)` that use a generic def's contract as
     /// instantiated; see [`Analyzer::check_reused_spec_bounds`].
     reused_generic_instances: RefCell<Vec<(DefId, mir_ty::GenericArgsRef<'tcx>, DefId)>>,
+    /// See [`Analyzer::adts_with_model_of_some_instances`].
+    adts_with_model_of_some_instances: std::cell::OnceCell<HashSet<DefId>>,
     /// The instances of `FnMut`-bounded defs whose bodies are being analyzed, innermost last.
     fn_mut_instances_in_analysis: RefCell<Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>,
     /// See [`Analyzer::contract_written`].
@@ -1244,6 +1246,7 @@ impl<'tcx> Analyzer<'tcx> {
             fn_mut_reuse: Default::default(),
             spec_assumptions: Default::default(),
             reused_generic_instances: Default::default(),
+            adts_with_model_of_some_instances: Default::default(),
             fn_mut_instances_in_analysis: Default::default(),
             contract_written: Default::default(),
             per_instance_too: Default::default(),
@@ -2761,23 +2764,25 @@ impl<'tcx> Analyzer<'tcx> {
         // arguments, whose by-value receiver the instantiated `pre!` reads at a final state equal
         // to the current one; and when the contract at the instance is a trait method's spec that
         // does not cover the def's own type parameters, which the generic check did not use
-        // (`Iterator::sum`'s at `S = usize`). An `FnMut`-bounded def whose contract does not
+        // (`Iterator::sum`'s at `S = usize`), or when a type of its signature has another written
+        // `Model` there, which the generic check did not use either. An `FnMut`-bounded def whose contract does not
         // relate the closure's states by `hist_inv!` is analyzed at every instance, whatever its
         // type arguments (a function item, an `Fn` closure, a type parameter of the caller): its
         // generic analysis is emitted only while no concrete instance has analyzed its body
         // (D34), so an instance that used its contract as instantiated would rely on an analysis
         // that may never be emitted. Otherwise the contract is used as instantiated.
         let fn_mut_bounded = !fn_mut_bounded_params(self.tcx, def_id).is_empty();
-        let narrower_spec = may_analyze
+        let other_contract = may_analyze
             && is_generic
-            && self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id);
+            && self.is_checked_at_instance(def_id, generic_args, caller_def_id);
         let may_analyze_body =
             may_analyze && deferred_ty_mode.is_some_and(|mode| mode.should_analyze());
-        if narrower_spec && !may_analyze_body {
+        if other_contract && !may_analyze_body {
             self.tcx.dcx().fatal(format!(
                 "`{}` calls `{}`, which takes there a spec of the trait method that does not \
-                 cover its own type parameters; its body cannot be checked against that spec \
-                 inside its own analysis, which is not supported",
+                 cover its own type parameters, or a type with a `Model` that they do not have; \
+                 its body cannot be checked against that contract inside its own analysis, which \
+                 is not supported",
                 self.tcx.def_path_str(caller_def_id),
                 self.tcx.def_path_str_with_args(def_id, generic_args),
             ));
@@ -2792,7 +2797,7 @@ impl<'tcx> Analyzer<'tcx> {
                     caller_def_id,
                     fn_mut_bounded,
                 )
-                || narrower_spec);
+                || other_contract);
         if is_generic && !analyze_body {
             self.reused_generic_instances
                 .borrow_mut()

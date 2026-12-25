@@ -5531,6 +5531,34 @@ fn _extern_spec_default<T>() -> T
     T::default()
 }
 
+macro_rules! extern_spec_default_int {
+    ($($spec:ident $ty:ty,)*) => {
+        $(
+            #[thrust::extern_spec_fn]
+            #[thrust_macros::requires(true)]
+            #[thrust_macros::ensures(result == 0)]
+            fn $spec() -> $ty {
+                <$ty as Default>::default()
+            }
+        )*
+    };
+}
+
+extern_spec_default_int! {
+    _extern_spec_default_u8 u8,
+    _extern_spec_default_u16 u16,
+    _extern_spec_default_u32 u32,
+    _extern_spec_default_u64 u64,
+    _extern_spec_default_u128 u128,
+    _extern_spec_default_usize usize,
+    _extern_spec_default_i8 i8,
+    _extern_spec_default_i16 i16,
+    _extern_spec_default_i32 i32,
+    _extern_spec_default_i64 i64,
+    _extern_spec_default_i128 i128,
+    _extern_spec_default_isize isize,
+}
+
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(result == None)]
