@@ -12,7 +12,7 @@ use rustc_middle::mir::{
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing, TypeParam};
+use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing};
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
@@ -864,7 +864,8 @@ pub(super) fn peel_shared_refs(mut ty: mir_ty::Ty<'_>) -> mir_ty::Ty<'_> {
 
 enum ResolvedCallable<'tcx> {
     Concrete(DefId, mir_ty::GenericArgsRef<'tcx>),
-    Generic(TypeParam),
+    /// A call of a closure type parameter of the function being analyzed.
+    Generic(mir_ty::ParamTy),
     /// A trait method whose impl depends on the caller's type parameters.
     Unresolved,
 }
@@ -1588,15 +1589,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// A const parameter of the function being analyzed: its ghost argument when it takes one,
     /// otherwise any value of its type, as the body is checked for every instance.
     fn const_param_ty(&self, ty: mir_ty::Ty<'tcx>, ct: mir_ty::Const<'tcx>) -> PlaceType {
-        let mir_ty::ConstKind::Param(param) = ct.kind() else {
-            unreachable!("a const parameter");
-        };
-        let ghost = analyze::ghost_const::ghost_local(
-            self.ctx(),
-            self.local_def_id.to_def_id(),
-            param.index,
-        );
-        match ghost {
+        match analyze::ghost_const::ghost_local(self.ctx(), self.analysis_key, ct) {
             Some(local) => self.place_type(&mir::Place::from(local)),
             None => self.unknown_value_ty(ty),
         }
@@ -2538,10 +2531,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // A call through `dyn Fn*`, which `check_dyn_instance` rejects.
                 mir_ty::TyKind::Dynamic(..) => ResolvedCallable::Concrete(def_id, args),
-                mir_ty::TyKind::Param(ty) => ResolvedCallable::Generic(TypeParam::GenericType {
-                    param_def_id: self.type_builder.param_def_id(ty),
-                    local_idx: self.type_builder.param_local_idx(ty),
-                }),
+                mir_ty::TyKind::Param(ty) => ResolvedCallable::Generic(*ty),
                 // A function item is a closure without captures: the call runs the function
                 // under its own contract. `RustCallVisitor` passes it the call's arguments
                 // untupled.
@@ -2640,13 +2630,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ));
         }
         match resolved {
-            ResolvedCallable::Generic(type_param) => {
-                tracing::debug!(?type_param, ?self.ctx.closure_type_params);
-                self.ctx
-                    .get_closure_type(type_param)
-                    .expect("unknown closure type")
-                    .into()
-            }
+            ResolvedCallable::Generic(param_ty) => self
+                .type_builder
+                .closure_param_contract(param_ty)
+                .expect("unknown closure type")
+                .into(),
             ResolvedCallable::Unresolved => {
                 // The type inferred from a default body is not the type of the impls that
                 // override it, so a call that may reach any of them takes the unspecified type.

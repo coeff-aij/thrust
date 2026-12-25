@@ -166,7 +166,6 @@ pub struct TypeBuilder<'tcx> {
     /// See [`rty::TypeParamIdx`] for more details.
     param_idx_mapping: HashMap<u32, rty::TypeParamIdx>,
     type_params: Rc<RefCell<TypeParamMap<'tcx>>>,
-    closure_type_params: Rc<RefCell<HashMap<TypeParam, rty::FunctionType>>>,
     system: Rc<RefCell<chc::System>>,
     enum_defs: Rc<RefCell<EnumDefs>>,
     /// The structs whose fields are being built, outermost first.
@@ -323,7 +322,6 @@ impl<'tcx> TypeBuilder<'tcx> {
         def_ids: DefIdCache<'tcx>,
         owner_fn_id: DefId,
         type_params: Rc<RefCell<TypeParamMap<'tcx>>>,
-        closure_type_params: Rc<RefCell<HashMap<TypeParam, rty::FunctionType>>>,
         system: Rc<RefCell<chc::System>>,
         enum_defs: Rc<RefCell<EnumDefs>>,
     ) -> Self {
@@ -349,7 +347,6 @@ impl<'tcx> TypeBuilder<'tcx> {
             typing_env,
             param_idx_mapping,
             type_params,
-            closure_type_params,
             system,
             enum_defs,
             structs_in_progress: Default::default(),
@@ -380,7 +377,6 @@ impl<'tcx> TypeBuilder<'tcx> {
             self.def_ids.clone(),
             def_id,
             self.type_params.clone(),
-            self.closure_type_params.clone(),
             self.system.clone(),
             self.enum_defs.clone(),
         );
@@ -540,41 +536,6 @@ impl<'tcx> TypeBuilder<'tcx> {
             });
 
         rty::AliasType::new(*index, args).into()
-    }
-
-    /// The contract of the closure-typed parameter `param_ty` of the function being analyzed,
-    /// registering it on first use from the bound `local_def_id` states at `generic_args`.
-    ///
-    /// A contract already registered for `param_ty` is kept: it was built from the bound of the
-    /// function declaring `param_ty`, while `local_def_id` may be a callee analyzed at that
-    /// function's arguments, whose bound can be of another closure kind.
-    pub(crate) fn closure_param_contract(
-        &self,
-        param_ty: mir_ty::ParamTy,
-        local_def_id: rustc_hir::def_id::LocalDefId,
-        generic_args: mir_ty::GenericArgsRef<'tcx>,
-    ) -> Option<rty::FunctionType> {
-        let type_param = TypeParam::GenericType {
-            param_def_id: self.param_def_id(&param_ty),
-            local_idx: self.param_local_idx(&param_ty),
-        };
-        if let Some(contract) = self.closure_type_params.borrow().get(&type_param) {
-            return Some(contract.clone());
-        }
-        let contract = self.build_closure_type_for_param(param_ty, local_def_id, generic_args)?;
-        self.register_closure_type_param(type_param, contract.clone());
-        Some(contract)
-    }
-
-    pub(crate) fn register_closure_type_param(
-        &self,
-        type_param: TypeParam,
-        fun_type: rty::FunctionType,
-    ) {
-        tracing::info!(?type_param, ?fun_type, "register_closure_type_param");
-        self.closure_type_params
-            .borrow_mut()
-            .insert(type_param, fun_type);
     }
 
     /// Replaces {closure} types with thrust_models::Closure<{closure}>.
@@ -1618,80 +1579,25 @@ impl<'tcx> TypeBuilder<'tcx> {
         Some(ret_ty)
     }
 
-    /// Builds the [`rty::FunctionType`] for a type parameter `param_ty` declared
-    /// on the function identified by `local_def_id`, when `param_ty` is bounded
-    /// by `Fn` / `FnMut` / `FnOnce`.
+    /// The `Fn`, `FnMut` or `FnOnce` bound of the closure type parameter `param_ty` in the function
+    /// this analysis runs for, and the `FnOnce::Output` projection it states.
     ///
-    /// `generic_args` are the generic arguments of the enclosing function
-    /// (the function whose body is being type-checked). When the enclosing
-    /// function is itself generic, `predicates_of(local_def_id)` is the raw
-    /// predicate list which is then instantiated with `generic_args`. When
-    /// `generic_args` is empty, predicates are used un-instantiated.
-    ///
-    /// Returns `None` if `param_ty` has no `Fn` / `FnMut` / `FnOnce` trait bound.
-    /// As a side effect, the closure pre/post forall predicates are registered
-    /// with the [`chc::System`].
-    /// Resolves `param_ty`, declared by some other item, at the generic arguments
-    /// this analysis runs with.
-    ///
-    /// Returns the type parameter those arguments map it to -- which is the one the
-    /// current [`Self::param_local_idx`] can read -- or `None` when it maps to a
-    /// concrete type, which carries its own contract and needs no parameter-keyed one.
-    pub fn resolve_param_ty(
-        &self,
-        param_ty: mir_ty::ParamTy,
-        generic_args: mir_ty::GenericArgsRef<'tcx>,
-    ) -> Option<mir_ty::ParamTy> {
-        if generic_args.is_empty() {
-            return Some(param_ty);
-        }
-        // Bind the *type*, not the `ParamTy`: instantiating a `ParamTy` can only ever
-        // return a `ParamTy`, so it cannot substitute a concrete argument.
-        let ty =
-            mir_ty::EarlyBinder::bind(param_ty.to_ty(self.tcx)).instantiate(self.tcx, generic_args);
-        match ty.kind() {
-            mir_ty::TyKind::Param(p) => Some(*p),
-            _ => None,
-        }
-    }
-
-    /// The `Fn`, `FnMut` or `FnOnce` bound of the closure type parameter `param_ty` among the
-    /// predicates of `local_def_id` at `generic_args`, and the `FnOnce::Output` projection it
-    /// states.
+    /// The bound is read from the function's parameter environment, where rustc has collected its
+    /// own `where` clauses, those of the enclosing impl and the supertraits of each, and has
+    /// normalized them. When several bound the parameter, the most specific trait is the one its
+    /// calls go through.
     pub fn closure_param_bound(
         &self,
         param_ty: mir_ty::ParamTy,
-        local_def_id: rustc_hir::def_id::LocalDefId,
-        generic_args: mir_ty::GenericArgsRef<'tcx>,
     ) -> Option<(
         mir_ty::PolyTraitPredicate<'tcx>,
         mir_ty::PolyProjectionPredicate<'tcx>,
     )> {
-        // `predicates_of(..).predicates` holds only the predicates written on the
-        // function itself; a bound such as `F: FnMut(..)` on the enclosing impl or
-        // trait lives in the parent's predicates. `instantiate` and
-        // `instantiate_identity` walk the parent chain, so go through them.
-        let generic_predicates = self.tcx.predicates_of(local_def_id.to_def_id());
-        let predicates = if !generic_args.is_empty() {
-            generic_predicates.instantiate(self.tcx, generic_args)
-        } else {
-            generic_predicates.instantiate_identity(self.tcx)
-        };
+        let param_env = self.tcx.param_env(self.owner_fn_id);
+        let (_, call) = analyze::closure_param_bound(self.tcx, param_env, param_ty)?;
         let param = param_ty.to_ty(self.tcx);
-        let call = predicates
-            .predicates
-            .iter()
-            .filter_map(|clause| clause.as_trait_clause())
-            .find(|pred| {
-                let trait_ref = pred.skip_binder().trait_ref;
-                trait_ref.self_ty() == param
-                    && self
-                        .tcx
-                        .fn_trait_kind_from_def_id(trait_ref.def_id)
-                        .is_some()
-            })?;
-        let output = predicates
-            .predicates
+        let output = param_env
+            .caller_bounds()
             .iter()
             .filter_map(|clause| clause.as_projection_clause())
             .find(|pred| {
@@ -1707,7 +1613,7 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// `creusot/src/backend/resolve.rs`), an opaque predicate. A generic body assumes it where it
     /// drops such a value, and `post!` of a state held as a value states it of the call's final
     /// state; at a concrete closure both are the closure's own resolution. One symbol per
-    /// parameter, as its contract is.
+    /// parameter: unlike its contract, it does not depend on the bounds of the function.
     pub fn closure_resolve_pred(&self, param_ty: mir_ty::ParamTy) -> chc::ForallPred {
         let param = param_ty.to_ty(self.tcx);
         let sort = self.build(param).to_sort();
@@ -1722,18 +1628,16 @@ impl<'tcx> TypeBuilder<'tcx> {
         pred
     }
 
-    /// Builds the contract of a closure-typed parameter from its `Fn` bound.
+    /// The contract of the closure type parameter `param_ty` of the function this analysis runs
+    /// for, built from its `Fn`, `FnMut` or `FnOnce` bound there ([`Self::closure_param_bound`]);
+    /// `None` when it has none. Its pre- and postcondition are registered with the
+    /// [`chc::System`].
     ///
-    /// `param_ty` must already be resolved for the current analysis
-    /// ([`Self::resolve_param_ty`]); `generic_args` instantiates `local_def_id`'s
-    /// predicates so the bound is found at those same arguments.
-    pub fn build_closure_type_for_param(
-        &self,
-        param_ty: mir_ty::ParamTy,
-        local_def_id: rustc_hir::def_id::LocalDefId,
-        generic_args: mir_ty::GenericArgsRef<'tcx>,
-    ) -> Option<rty::FunctionType> {
-        let (call, output) = self.closure_param_bound(param_ty, local_def_id, generic_args)?;
+    /// Each function has a contract of its own: two functions of one impl may read the types of
+    /// the bound differently, under their own `where` clauses, or bound the impl's parameter by
+    /// different closure traits.
+    pub fn closure_param_contract(&self, param_ty: mir_ty::ParamTy) -> Option<rty::FunctionType> {
+        let (call, output) = self.closure_param_bound(param_ty)?;
         let ClosureTraitCall {
             mut params,
             kind: closure_kind,
@@ -1758,14 +1662,14 @@ impl<'tcx> TypeBuilder<'tcx> {
         let mut pre_params_sort = params_sort.clone();
         pre_params_sort[0] = pre_upvars_sort(pre_params_sort[0].clone(), closure_kind);
 
-        // The contract stands for the closure `param_ty` is instantiated with, so it
-        // is one symbol per type parameter: named after the parameter's own def id,
-        // which every method of an impl that declares `F` shares. Naming it after the
-        // method would give each method its own copy, and nothing would relate them.
-        let contract_owner = self.param_def_id(&param_ty);
+        // The contract stands for the closure `param_ty` is instantiated with, so it is one
+        // symbol per type parameter in each function. A callee's contract is translated
+        // again in its caller, so it names the caller's symbols.
+        let param_def_id = self.param_def_id(&param_ty);
         let pre_pred = refine::closure_pre_forall_pred(
             self.tcx,
-            contract_owner,
+            param_def_id,
+            self.owner_fn_id,
             type_args.clone(),
             type_params.clone(),
             pre_params_sort,
@@ -1776,7 +1680,8 @@ impl<'tcx> TypeBuilder<'tcx> {
         params_sort.push(ret_sort);
         let post_pred = refine::closure_post_forall_pred(
             self.tcx,
-            contract_owner,
+            param_def_id,
+            self.owner_fn_id,
             type_args,
             type_params,
             params_sort,
