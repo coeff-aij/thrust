@@ -2780,12 +2780,17 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if ghosts.is_empty() {
             return;
         }
-        let first = self.body.arg_count - ghosts.len();
-        for (idx, local) in self.body.args_iter().take(first).enumerate() {
+        // The declared types name `N` also where the body is analyzed at an instance.
+        let sig = self.tcx.fn_sig(self.local_def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, self.local_def_id);
+        let param_tys = analyze::normalize(self.tcx, typing_env, sig.inputs().to_vec());
+        let first = param_tys.len();
+        for (idx, ty) in param_tys.into_iter().enumerate() {
             let param = rty::FunctionParamIdx::from_usize(idx);
             let value = chc::Term::var(rty::RefinedTypeVar::Free(param));
             let mut arrays = Vec::new();
-            arrays_in(self.body.local_decls[local].ty, value, &mut arrays);
+            arrays_in(ty, value, &mut arrays);
             for (len, array) in arrays {
                 let Some(position) = analyze::ghost_const::position_of(&ghosts, len) else {
                     continue;
