@@ -8,7 +8,9 @@
 //! module and remove this one.
 
 mod template;
-pub use template::{array_model_type, InnerArrays, TemplateRegistry, TemplateScope, TypeBuilder};
+pub use template::{
+    array_model_type, ArrayLengthTypes, TemplateRegistry, TemplateScope, TypeBuilder,
+};
 
 mod basic_block;
 pub use basic_block::{BasicBlockType, BasicBlockTypeParamKind};
@@ -35,29 +37,6 @@ pub fn stable_def_id_symbol(tcx: mir_ty::TyCtxt<'_>, did: DefId, prefix: &str) -
     } else {
         hash.0.to_hex()
     }
-}
-
-/// `ty` with `X` for each model `<X as Model>::Ty` where `X` names a type parameter, `model` being
-/// that associated type.
-pub fn models_as_types<'tcx>(
-    tcx: mir_ty::TyCtxt<'tcx>,
-    model: DefId,
-    ty: mir_ty::Ty<'tcx>,
-) -> mir_ty::Ty<'tcx> {
-    use mir_ty::{TypeFoldable as _, TypeVisitableExt as _};
-    ty.fold_with(&mut mir_ty::BottomUpFolder {
-        tcx,
-        ty_op: |ty| match ty.kind() {
-            mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias)
-                if alias.def_id == model && alias.self_ty().has_non_region_param() =>
-            {
-                alias.self_ty()
-            }
-            _ => ty,
-        },
-        lt_op: |lt| lt,
-        ct_op: |ct| ct,
-    })
 }
 
 pub fn datatype_symbol(tcx: mir_ty::TyCtxt<'_>, did: DefId) -> DatatypeSymbol {

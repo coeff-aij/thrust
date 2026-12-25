@@ -56,6 +56,9 @@ pub use subtyping::{
     relate_refining_function_type, relate_sub_param_types, ClauseScope, ScopedBuilder, Subtyping,
 };
 
+mod array_lengths;
+pub use array_lengths::{ArrayLen, EnumPayloads, EnumsAtInstance};
+
 mod params;
 pub use params::{RefinedTypeArgs, TypeParamIdx, TypeParamSubst};
 
@@ -945,6 +948,16 @@ pub trait EnumDefProvider {
 
     /// Whether the definition of the enum `name` is registered, so that [`Self::enum_def`] has it.
     fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool;
+
+    /// The variants of the enum type `ty`, with the types of their fields at its arguments.
+    fn variants(&self, ty: &EnumType<Closed>) -> Vec<EnumVariant> {
+        ty.variants_of(self.enum_def(&ty.symbol))
+    }
+
+    /// Whether [`Self::variants`] has the types of the fields of `ty` with the facts of each.
+    fn knows_payloads(&self, _ty: &EnumType<Closed>) -> bool {
+        true
+    }
 }
 
 impl<T: EnumDefProvider> EnumDefProvider for &T {
@@ -954,6 +967,14 @@ impl<T: EnumDefProvider> EnumDefProvider for &T {
 
     fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool {
         <T as EnumDefProvider>::has_enum_def(self, name)
+    }
+
+    fn variants(&self, ty: &EnumType<Closed>) -> Vec<EnumVariant> {
+        <T as EnumDefProvider>::variants(self, ty)
+    }
+
+    fn knows_payloads(&self, ty: &EnumType<Closed>) -> bool {
+        <T as EnumDefProvider>::knows_payloads(self, ty)
     }
 }
 
@@ -968,8 +989,12 @@ pub struct EnumVariant {
 
 impl EnumType<Closed> {
     pub fn variants(&self, defs: &dyn EnumDefProvider) -> Vec<EnumVariant> {
-        defs.enum_def(&self.symbol)
-            .variants
+        defs.variants(self)
+    }
+
+    /// The variants of this type, whose definition is `def`.
+    fn variants_of(&self, def: EnumDatatypeDef) -> Vec<EnumVariant> {
+        def.variants
             .into_iter()
             .map(|variant| EnumVariant {
                 ctor: variant.name,
@@ -995,6 +1020,10 @@ impl EnumType<Closed> {
 pub struct EnumType<T> {
     pub symbol: chc::DatatypeSymbol,
     pub args: IndexVec<TypeParamIdx, RefinedType<T>>,
+    /// The names of the const arguments, which the sort does not have. Only a type that keeps the
+    /// lengths of its arrays has them ([`crate::refine::ArrayLengthTypes`]): elsewhere nothing
+    /// depends on them.
+    const_args: Vec<String>,
 }
 
 impl<'a, D, V> Pretty<'a, D, termcolor::ColorSpec> for &EnumType<V>
@@ -1021,7 +1050,15 @@ where
 
 impl<T> EnumType<T> {
     pub fn new(symbol: chc::DatatypeSymbol, args: RefinedTypeArgs<T>) -> Self {
-        EnumType { symbol, args }
+        EnumType {
+            symbol,
+            args,
+            const_args: Vec::new(),
+        }
+    }
+
+    pub fn with_const_args(self, const_args: Vec<String>) -> Self {
+        EnumType { const_args, ..self }
     }
 
     pub fn symbol(&self) -> &chc::DatatypeSymbol {
@@ -1623,14 +1660,18 @@ pub fn facts_beyond_binding<FV: chc::Var>(
     generic: Option<Type<Closed>>,
     defs: &dyn EnumDefProvider,
 ) -> Refinement<FV> {
-    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.stated = if ty == binding {
-        StatedFacts::BeyondBinding
-    } else {
-        StatedFacts::All
+    let facts_of = |ty: &Type<Closed>, stated| {
+        let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+        cx.stated = stated;
+        cx.generic = generic.clone();
+        RefinedType::unrefined(ty.clone()).facts(&mut cx)
     };
-    cx.generic = generic;
-    let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+    let all = facts_of(ty, StatedFacts::All);
+    let facts = if all == facts_of(binding, StatedFacts::All) {
+        facts_of(ty, StatedFacts::BeyondBinding)
+    } else {
+        all
+    };
     facts.map_free_var(|v| match v {})
 }
 
@@ -1697,8 +1738,8 @@ fn seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
 }
 
 /// `len(seq) == len`, the length an array type fixes.
-pub fn seq_len_atom<V>(len: u64, seq: chc::Term<V>) -> chc::Atom<V> {
-    seq.seq_len().equal_to(chc::Term::int(len))
+pub fn seq_len_atom<V>(len: ArrayLen, seq: chc::Term<V>) -> chc::Atom<V> {
+    seq.seq_len().equal_to(len.to_term())
 }
 
 /// `forall i. 0 <= i < len(v) => facts(v[i])` of a sequence `v`, the value, whose elements have
@@ -1766,7 +1807,7 @@ enum SeqElems {
 
 /// An enum type nested in this many others, through their payloads, or more is not followed: the
 /// bound of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
-const ENUM_NESTING_LIMIT: usize = 8;
+pub const ENUM_NESTING_LIMIT: usize = 8;
 
 /// Whether what is stated of the parts of a value stops at the enum type `ty`, met in the payloads
 /// of the enum types `enclosing`: at a type met again, which no finite formula follows, and at one
@@ -1792,16 +1833,16 @@ struct FactsCx<'a> {
     generic: Option<Type<Closed>>,
     /// Which facts are stated, of the elements of sequences and of the rest.
     seq_elems: SeqElems,
-    /// The enum types met again in their own payloads with [`Self::generic`] set: what the payloads
-    /// there state decides whether the facts of the occurrence inside are missing.
+    /// The enum types met again in their own payloads: whether the facts of the occurrence inside
+    /// are missing is known when those of the payloads are stated.
     recurring: Vec<EnumPosition>,
     /// An enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
 }
 
 /// Which facts of a type a traversal states. A binding of a run is assumed to have all but those of
-/// the integers in an enum's payload when [`check_overflow_mode`] is off, the length of an array
-/// inside an element of a sequence, and those of the elements of a model `Array`.
+/// the integers and arrays in an enum's payload when [`check_overflow_mode`] is off, the length of an
+/// array inside an element of a sequence, and those of the elements of a model `Array`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatedFacts {
     OfBinding,
@@ -1850,11 +1891,30 @@ impl<'a> FactsCx<'a> {
         }
     }
 
+    /// Whether a binding has the facts of an integer at the position: outside enum payloads, and
+    /// with [`check_overflow_mode`] in them.
+    fn binding_has_int_facts(&self) -> bool {
+        check_overflow_mode() != IntRange::Off || self.enclosing.is_empty()
+    }
+
     /// Whether the facts of the integers at the position are stated, unless only those of `char`s
-    /// are. A binding has them outside enum payloads, and with [`check_overflow_mode`] in them.
+    /// are.
     fn states_int_facts(&self) -> bool {
-        let of_binding = check_overflow_mode() != IntRange::Off || self.enclosing.is_empty();
-        !self.chars_only && self.states(of_binding)
+        !self.chars_only && self.states(self.binding_has_int_facts())
+    }
+
+    /// Whether the length of an array at the position is stated. A binding has it outside the
+    /// elements of sequences; in an enum's payload it is sure to have it only where it has the facts
+    /// of integers.
+    fn states_array_length(&self) -> bool {
+        if self.chars_only || self.skips_outside_elems() || self.generic.is_some() {
+            return false;
+        }
+        match self.stated {
+            StatedFacts::OfBinding => self.seq_depth == 0,
+            StatedFacts::All => true,
+            StatedFacts::BeyondBinding => self.seq_depth > 0 || !self.binding_has_int_facts(),
+        }
     }
 
     /// `states` with `generic` as [`Self::generic`].
@@ -1909,95 +1969,6 @@ pub fn chosen_value_checks(
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
     cx.stated = StatedFacts::All;
     fact_checks(ty, cx)
-}
-
-/// What makes the value of `term`, of type `ty`, have all the facts of its type
-/// ([`StatedFacts::All`]) where no finite formula states them, because of a recursive enum: the facts
-/// of the parts of `term` that it computes. A part that `term` takes whole from a variable has its
-/// facts, as each variable of a run and each ghost value has, and so has a value made of parts that
-/// have them. `None` when `term` has a part it neither takes nor makes so, such as the value of a
-/// logic function or an element at an index, whose facts nothing states.
-pub fn term_fact_checks<V: chc::Var>(
-    term: &chc::Term<V>,
-    ty: &Type<Closed>,
-    defs: &dyn EnumDefProvider,
-) -> Option<chc::Formula<V>> {
-    use chc::{Function, Term};
-    if let Ok(checks) = chosen_value_checks(ty, defs) {
-        let facts = checks.body.subst_var(|v| match v {
-            RefinedTypeVar::Value => term.clone(),
-            RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
-            RefinedTypeVar::Free(v) => match v {},
-        });
-        return Some(facts.into_formula());
-    }
-    if is_part_of_var(term) {
-        return Some(chc::Formula::top());
-    }
-    let all = |parts: Vec<(&Term<V>, &Type<Closed>)>| {
-        let mut parts = parts.into_iter();
-        parts.try_fold(chc::Formula::top(), |checks, (part, ty)| {
-            Some(checks.and(term_fact_checks(part, ty, defs)?))
-        })
-    };
-    match (term, ty) {
-        (Term::App(Function::ITE, args), _) => {
-            let is = |value| chc::Formula::Atom(args[0].clone().equal_to(Term::bool(value)));
-            let then_ = term_fact_checks(&args[1], ty, defs)?;
-            let else_ = term_fact_checks(&args[2], ty, defs)?;
-            Some(is(true).implies(then_).and(is(false).implies(else_)))
-        }
-        (Term::Tuple(parts), Type::Tuple(ty)) => all(parts
-            .iter()
-            .zip(ty.elems.iter().map(|elem| &elem.ty))
-            .collect()),
-        (Term::Box(part), Type::Pointer(ty)) => all(vec![(&**part, &ty.elem.ty)]),
-        (Term::Mut(current, final_), Type::Pointer(ty)) => {
-            all(vec![(&**current, &ty.elem.ty), (&**final_, &ty.elem.ty)])
-        }
-        (Term::DatatypeCtor(_, ctor, parts), Type::Enum(ty)) => {
-            let variants = ty.variants(defs);
-            let variant = variants.iter().find(|variant| variant.ctor == *ctor)?;
-            all(parts.iter().zip(&variant.field_tys).collect())
-        }
-        (_, Type::Seq { elem, fixed_len }) => {
-            let seq = Type::Seq {
-                elem: elem.clone(),
-                fixed_len: None,
-            };
-            let elems = match term {
-                Term::SeqEmpty(_) => chc::Formula::top(),
-                Term::App(Function::SEQ_UNIT, args) => all(vec![(&args[0], &elem.ty)])?,
-                Term::App(Function::SEQ_CONCAT, args) => {
-                    all(args.iter().map(|arg| (arg, &seq)).collect())?
-                }
-                Term::App(Function::SEQ_EXTRACT, args) => all(vec![(&args[0], &seq)])?,
-                Term::App(Function::SEQ_STORE, args) => {
-                    all(vec![(&args[0], &seq), (&args[2], &elem.ty)])?
-                }
-                _ => return None,
-            };
-            Some(match fixed_len {
-                Some(len) => elems.and(chc::Formula::Atom(seq_len_atom(*len, term.clone()))),
-                None => elems,
-            })
-        }
-        _ => None,
-    }
-}
-
-/// Whether `term` is a variable or a part of one that its type gives: a field, what a pointer points
-/// to, or the payload of an enum, which a formula reads under the test of its variant.
-fn is_part_of_var<V>(term: &chc::Term<V>) -> bool {
-    match term {
-        chc::Term::Var(_) => true,
-        chc::Term::BoxCurrent(whole)
-        | chc::Term::MutCurrent(whole)
-        | chc::Term::MutFinal(whole)
-        | chc::Term::TupleProj(whole, _)
-        | chc::Term::DatatypeSelector(_, whole) => is_part_of_var(whole),
-        _ => false,
-    }
 }
 
 /// The facts of a value of `ty` that `cx` states, or the enum whose facts no finite formula states.
@@ -2141,7 +2112,7 @@ where
         Type::Seq {
             fixed_len: Some(len),
             ..
-        } => Some(value.seq_len().eq(chc::Term::int(*len))),
+        } => Some(value.seq_len().eq(len.to_term())),
         _ => None,
     }
 }
@@ -2232,7 +2203,7 @@ fn fact_witness_within<V: Clone>(
         }
         Type::Seq {
             elem,
-            fixed_len: Some(len),
+            fixed_len: Some(ArrayLen::Known(len)),
         } => {
             let elem_value = fact_witness_within::<V>(&elem.ty, None, defs, enclosing)?;
             let empty = chc::Term::seq_empty(elem.ty.to_sort());
@@ -2308,7 +2279,8 @@ fn enum_value<V: Clone>(
 /// An enum type inside its own payload (the same type, as a recursive definition makes it) gets no
 /// facts, since a finite formula cannot follow it; nor does one nested past
 /// [`ENUM_NESTING_LIMIT`]. When it has some, its check and a premise are errors
-/// ([`type_fact_checks`], [`premise_formula`]), so no fact is assumed that is not checked.
+/// ([`type_fact_checks`], [`premise_formula`]), so no fact is assumed that is not checked. So are
+/// those of an enum whose payloads at the instance are not known ([`EnumDefProvider::knows_payloads`]).
 fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Closed> {
     let Some(defs) = cx.defs else {
         return Refinement::top();
@@ -2318,11 +2290,15 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         return Refinement::top();
     }
     let position = (ty.clone(), cx.generic.clone());
-    if cx.generic.is_some() && cx.enclosing.contains(&position) {
+    if cx.enclosing.contains(&position) {
         cx.recurring.push(position);
         return Refinement::top();
     }
-    if stops_at_enum(&cx.enclosing, &position) {
+    if cx.stated != StatedFacts::OfBinding && !defs.knows_payloads(ty) {
+        cx.unsupported.get_or_insert(enum_ty);
+        return Refinement::top();
+    }
+    if cx.enclosing.len() >= ENUM_NESTING_LIMIT {
         if cx.states_facts_of_payloads(&enum_ty, defs) {
             cx.unsupported.get_or_insert(enum_ty);
         }
@@ -2484,6 +2460,9 @@ fn has_facts_within(
             .iter()
             .any(|elem| has_facts_within(&elem.ty, defs, visited, all_facts, in_elem)),
         Type::Pointer(ty) => has_facts_within(&ty.elem.ty, defs, visited, all_facts, in_elem),
+        Type::Array(ty) => {
+            all_facts && has_facts_within(&ty.elem.ty, defs, visited, all_facts, true)
+        }
         Type::Enum(ty) if visited.contains(&ty.symbol) => ty
             .args
             .iter()
@@ -2556,7 +2535,7 @@ pub enum Type<T> {
         elem: Box<RefinedType<T>>,
         /// The length every value of the type has: `N` of an array `[T; N]`, `None` of a slice, a
         /// `Vec` or a model sequence.
-        fixed_len: Option<u64>,
+        fixed_len: Option<ArrayLen>,
     },
     Enum(EnumType<T>),
 }
@@ -3045,6 +3024,7 @@ impl<T> Type<T> {
             Type::Enum(ty) => Type::Enum(EnumType {
                 symbol: ty.symbol,
                 args: ty.args.into_iter().map(f).collect(),
+                const_args: ty.const_args,
             }),
         }
     }
@@ -3653,13 +3633,7 @@ impl<FV> RefinedType<FV> {
                 );
             }
             Type::Seq { elem, fixed_len } => {
-                // A binding's facts leave out the length of an array inside an element, which only
-                // weakens what is assumed.
-                let states_len = !cx.chars_only
-                    && !cx.skips_outside_elems()
-                    && cx.generic.is_none()
-                    && cx.states(cx.seq_depth == 0);
-                if let Some(len) = fixed_len.filter(|_| states_len) {
+                if let Some(len) = fixed_len.filter(|_| cx.states_array_length()) {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
                 }

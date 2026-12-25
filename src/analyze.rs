@@ -21,7 +21,7 @@ use rustc_span::Symbol;
 use crate::analyze;
 use crate::chc::{self, ForallSortIdx};
 use crate::pretty::PrettyDisplayExt as _;
-use crate::refine::{self, BasicBlockType, InnerArrays, TypeBuilder};
+use crate::refine::{self, ArrayLengthTypes, BasicBlockType, TypeBuilder};
 use crate::rty;
 
 pub(crate) mod annot;
@@ -43,6 +43,7 @@ mod local_def;
 mod mem_drop;
 mod model_eq;
 mod pred_inst;
+pub(crate) use pred_inst::assoc_ty_in_impl;
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
@@ -439,7 +440,30 @@ pub fn held_tys<'tcx>(
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
-        _ => Vec::new(),
+        mir_ty::TyKind::Pat(base, _) => vec![*base],
+        mir_ty::TyKind::Bool
+        | mir_ty::TyKind::Char
+        | mir_ty::TyKind::Int(_)
+        | mir_ty::TyKind::Uint(_)
+        | mir_ty::TyKind::Float(_)
+        | mir_ty::TyKind::Str
+        | mir_ty::TyKind::Never
+        | mir_ty::TyKind::FnDef(..)
+        | mir_ty::TyKind::FnPtr(..) => Vec::new(),
+        // What these stand for is not known here; a caller that must not miss it asks for them.
+        mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..) => {
+            Vec::new()
+        }
+        // The logic has no value of these (`TypeBuilder::build`).
+        mir_ty::TyKind::Foreign(_)
+        | mir_ty::TyKind::UnsafeBinder(_)
+        | mir_ty::TyKind::CoroutineClosure(..)
+        | mir_ty::TyKind::Coroutine(..)
+        | mir_ty::TyKind::CoroutineWitness(..)
+        | mir_ty::TyKind::Bound(..)
+        | mir_ty::TyKind::Placeholder(_)
+        | mir_ty::TyKind::Infer(_)
+        | mir_ty::TyKind::Error(_) => Vec::new(),
     }
 }
 
@@ -638,6 +662,15 @@ pub fn const_param_typing_env<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId) -> mir_ty::
         param_env: mir_ty::ParamEnv::new(tcx.mk_clauses_from_iter(const_types)),
         ..mir_ty::TypingEnv::fully_monomorphized()
     }
+}
+
+/// The error of a variable or a value of type `ty` whose arrays have lengths that are not known
+/// ([`Analyzer::facts_ty`]).
+pub fn array_lengths_error(ty: mir_ty::Ty<'_>) -> String {
+    format!(
+        "the lengths of the arrays in a value of type `{ty}` cannot be stated: its model has another \
+         sort at an array than the array's model"
+    )
 }
 
 /// The arguments of the law `law_def_id` at the arguments `trait_args` of its trait. The parameters a
@@ -1451,105 +1484,64 @@ impl<'tcx> Analyzer<'tcx> {
         }
     }
 
+    /// Builds the types whose facts the values of a type parameter have at an instance, for
+    /// `owner_fn_id` ([`Self::facts_ty`]).
+    pub fn array_length_types(&self, owner_fn_id: DefId) -> ArrayLengthTypes<'tcx> {
+        ArrayLengthTypes::new(&self.type_builder(self.def_ids(), owner_fn_id))
+    }
+
     /// The type whose facts the values written at the type `written` have where its type parameters
     /// stand for `args`, given `model_ty`, the type that `written` is there: `model_ty` with the
     /// type that stands for `T` in place of its model, for a `T::Ty` and a `Ghost<T>`. A proof over
     /// `T` takes a value of `T::Ty` for a value of `T`, and the model of a type may have fewer facts
-    /// than the type: that of `[X; N]` is a sequence of any length, also inside another type
-    /// ([`TypeBuilder::keeping_inner_arrays`]). Every variable that ranges over
-    /// the values of a type parameter takes its facts from here: a binder of a formula, a law's
-    /// variable and one of `use_lemma!(forall(..))`; and an argument passed at such a type is
-    /// required to have them. A type of another sort than its model (`dyn Trait`) states nothing of a
-    /// value of the model, so `model_ty` is kept.
-    fn facts_ty(
+    /// than the type: that of `[X; N]` is a sequence of any length, also inside another type. Every
+    /// variable that ranges over the values of a type parameter takes its facts from here, built by
+    /// `types`: a binder of a formula, a law's variable and one of `use_lemma!(forall(..))`; and an
+    /// argument passed at such a type is required to have them. `None` when `types` cannot give the
+    /// lengths of its arrays.
+    pub fn facts_ty(
         &self,
+        types: &ArrayLengthTypes<'tcx>,
         written: mir_ty::Ty<'tcx>,
         args: mir_ty::GenericArgsRef<'tcx>,
-        owner_fn_id: DefId,
         model_ty: rty::Type<rty::Closed>,
-    ) -> rty::Type<rty::Closed> {
-        self.type_of_facts(written, args, owner_fn_id, model_ty, InnerArrays::Any)
-    }
-
-    /// The type whose facts a value of a run has at the type `written`, as [`Self::facts_ty`], given
-    /// `model_ty`, the type of its binding. A value at a `T::Ty` or a `Ghost<T>` need not be one of a
-    /// run: there it is `model_ty`.
-    pub fn run_facts_ty(
-        &self,
-        written: mir_ty::Ty<'tcx>,
-        args: mir_ty::GenericArgsRef<'tcx>,
-        owner_fn_id: DefId,
-        model_ty: rty::Type<rty::Closed>,
-    ) -> rty::Type<rty::Closed> {
-        if self.names_model_of_param(written) {
-            return model_ty;
+    ) -> Option<rty::Type<rty::Closed>> {
+        let ty = types.build_at(written, args)?;
+        if ty.to_sort() != model_ty.to_sort() {
+            return Some(model_ty);
         }
-        self.type_of_facts(written, args, owner_fn_id, model_ty, InnerArrays::Held)
-    }
-
-    fn type_of_facts(
-        &self,
-        written: mir_ty::Ty<'tcx>,
-        args: mir_ty::GenericArgsRef<'tcx>,
-        owner_fn_id: DefId,
-        model_ty: rty::Type<rty::Closed>,
-        inner_arrays: InnerArrays,
-    ) -> rty::Type<rty::Closed> {
-        let own = self.params_as_types(written);
-        let own = mir_ty::EarlyBinder::bind(own).instantiate(self.tcx, args);
-        let typing_env = const_param_typing_env(self.tcx, owner_fn_id);
-        let own = self
-            .tcx
-            .try_normalize_erasing_regions(typing_env, own)
-            .unwrap_or(own);
-        let own = self
-            .type_builder(self.def_ids(), owner_fn_id)
-            .keeping_inner_arrays(inner_arrays)
-            .build(own);
-        if own.to_sort() != model_ty.to_sort() {
-            return model_ty;
-        }
-        own.ty.strip_refinement()
-    }
-
-    /// `written` with the type itself where it names the model of a type over a type parameter: `T`
-    /// for a `T::Ty` and a `Ghost<T>`.
-    fn params_as_types(&self, written: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
-        use mir_ty::{TypeFoldable as _, TypeVisitableExt as _};
-        let ghost = self.def_ids().ghost_model();
-        let written = match self.def_ids().model_ty() {
-            Some(model) => refine::models_as_types(self.tcx, model, written),
-            None => written,
-        };
-        written.fold_with(&mut mir_ty::BottomUpFolder {
-            tcx: self.tcx,
-            ty_op: |ty| match ty.kind() {
-                mir_ty::TyKind::Adt(adt, args)
-                    if Some(adt.did()) == ghost && args.has_non_region_param() =>
-                {
-                    args.type_at(0)
-                }
-                _ => ty,
-            },
-            lt_op: |lt| lt,
-            ct_op: |ct| ct,
-        })
+        Some(ty.strip_refinement())
     }
 
     /// Whether the type `written` names the model of a type over a type parameter `T`, a `T::Ty` or a
     /// `Ghost<T>`: a value there need not be one of a run.
     pub fn names_model_of_param(&self, written: mir_ty::Ty<'tcx>) -> bool {
-        self.params_as_types(written) != written
+        use mir_ty::TypeVisitableExt as _;
+        let def_ids = self.def_ids();
+        written
+            .walk()
+            .filter_map(|arg| arg.as_type())
+            .any(|ty| match ty.kind() {
+                mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) => {
+                    Some(alias.def_id) == def_ids.model_ty()
+                        && alias.self_ty().has_non_region_param()
+                }
+                mir_ty::TyKind::Adt(adt, args) => {
+                    Some(adt.did()) == def_ids.ghost_model() && args.has_non_region_param()
+                }
+                _ => false,
+            })
     }
 
-    /// [`Self::facts_ty`] of each parameter of `def_id`, whose types at `args` are those of `params`.
+    /// [`Self::facts_ty`] of each parameter of `def_id`, whose types at `args` are those of `params`;
+    /// the parameter of which there is none, by its written type.
     pub fn facts_tys_of_params<T>(
         &self,
+        types: &ArrayLengthTypes<'tcx>,
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
-        owner_fn_id: DefId,
         params: &IndexVec<rty::FunctionParamIdx, rty::RefinedType<T>>,
-    ) -> IndexVec<rty::FunctionParamIdx, rty::Type<rty::Closed>>
+    ) -> Result<IndexVec<rty::FunctionParamIdx, rty::Type<rty::Closed>>, mir_ty::Ty<'tcx>>
     where
         T: chc::Var,
     {
@@ -1558,23 +1550,13 @@ impl<'tcx> Analyzer<'tcx> {
         let tys = params.iter().enumerate().map(|(idx, param)| {
             let model_ty = param.ty.clone().strip_refinement();
             match sig.inputs().get(idx) {
-                Some(written) => self.facts_ty(*written, args, owner_fn_id, model_ty),
-                None => model_ty,
+                Some(written) => self
+                    .facts_ty(types, *written, args, model_ty)
+                    .ok_or(*written),
+                None => Ok(model_ty),
             }
         });
         tys.collect()
-    }
-
-    /// [`Self::register_enum_defs`] of the parameter types of `def_id`, a lemma or a law, at
-    /// `generic_args`, whose facts [`rty::premise_formula`] reads.
-    pub fn register_enums_of_params(
-        &self,
-        def_id: DefId,
-        generic_args: mir_ty::GenericArgsRef<'tcx>,
-        builder: TypeBuilder<'tcx>,
-    ) {
-        let sig = self.tcx.fn_sig(def_id).instantiate(self.tcx, generic_args);
-        self.register_enum_defs(sig.skip_binder().inputs().iter().copied(), builder);
     }
 
     pub fn register_def(&mut self, def_id: DefId, rty: rty::RefinedType, spec: Option<LocalDefId>) {
@@ -4322,7 +4304,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// Stops where `caller_def_id` uses the contract of `def_id`, written on `spec`, at `args`, and a
     /// contract over type parameters does not show it there ([`annot_fn::Unrestricted`]). That a
     /// function is trusted changes who answers for its contract, not what the contract says. The
-    /// extern spec of another crate's function holds as it is written.
+    /// extern spec of another crate's function holds as it is written. A function that proves such a
+    /// contract, its own or its trait's, over its own parameters is `caller_def_id` too.
     fn refuse_unrestricted_contract(
         &self,
         def_id: DefId,

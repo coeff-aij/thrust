@@ -35,7 +35,7 @@ fn seq_model_type<V>(elem_ty: rty::Type<V>) -> rty::Type<V> {
 /// The model of an array `[T; len]` of `elem_ty`: the sequence of [`seq_model_type`] whose values
 /// all have the length `len`, as Creusot's type invariant of `[T; N]` states; `len` is `None` for
 /// a length that is a generic parameter.
-pub fn array_model_type<V>(elem_ty: rty::Type<V>, len: Option<u64>) -> rty::Type<V> {
+pub fn array_model_type<V>(elem_ty: rty::Type<V>, len: Option<rty::ArrayLen>) -> rty::Type<V> {
     rty::Type::Seq {
         elem: Box::new(rty::RefinedType::unrefined(elem_ty)),
         fixed_len: len,
@@ -166,9 +166,124 @@ pub struct TypeBuilder<'tcx> {
     /// Whether a type parameter and a projection of one are built as `!`
     /// ([`Self::erasing_params`]).
     erases_params: bool,
-    /// Which arrays inside a type keep their length ([`Self::keeping_inner_arrays`]); none of them
-    /// where it is not set.
-    inner_arrays: Option<InnerArrays>,
+    /// Set in the builder of [`ArrayLengthTypes`].
+    kept_lengths: Option<Rc<RefCell<KeptLengths<'tcx>>>>,
+}
+
+/// What the building of types with the lengths of all their arrays collects.
+#[derive(Default)]
+struct KeptLengths<'tcx> {
+    /// Whether only the lengths that a value of a run is known to have are kept
+    /// ([`ArrayLengthTypes::of_run_values`]).
+    of_run_values: bool,
+    /// Whether an array was met in the type built last.
+    met_array: bool,
+    /// The variable that stands for each length without a value here.
+    unknown: Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)>,
+    payloads: rty::EnumPayloads,
+    /// The enums whose payloads were built or are being built.
+    enums: HashSet<mir_ty::Ty<'tcx>>,
+    /// Those that enclose this position, by the size of their type, outermost first.
+    enclosing_sizes: Vec<usize>,
+}
+
+/// Builds types that keep the length of every array in them ([`rty::Type::Seq`]).
+///
+/// [`TypeBuilder::build`] keeps it only of an array, one in its elements, and one a reference or a
+/// box points to: any other type is replaced by its model, normalized, where an array is a
+/// sequence already. Here a type at this instance is one of
+///
+/// - an array, whose length is kept;
+/// - a projection: `<X as Model>::Ty` is built as `X`, and any other is normalized. One that does
+///   not normalize belongs to a type parameter, of which nothing more is known here;
+/// - any other type: the model that its impl of `Model` writes, at the impl's arguments, or its
+///   fields where the model is the type itself.
+///
+/// The parts of the last are such types again, so every array that the model of a type can contain
+/// at this instance is met.
+pub struct ArrayLengthTypes<'tcx> {
+    model: TypeBuilder<'tcx>,
+    with_lengths: TypeBuilder<'tcx>,
+    kept: Rc<RefCell<KeptLengths<'tcx>>>,
+}
+
+impl<'tcx> ArrayLengthTypes<'tcx> {
+    pub fn new(builder: &TypeBuilder<'tcx>) -> Self {
+        Self::keeping(builder, KeptLengths::default())
+    }
+
+    /// As [`Self::new`], for the lengths that a value of a run is known to have. A ghost made where
+    /// `X` is a type parameter is not checked to have those of an array that stands for it, and
+    /// nothing relates the values of a type to the length of an array that its impl of `Model`
+    /// names (`type Ty = <[X; N] as Model>::Ty`): a `Ghost<X>` is built as the model of `X` here,
+    /// and such an array as its model.
+    pub fn of_run_values(builder: &TypeBuilder<'tcx>) -> Self {
+        let kept = KeptLengths {
+            of_run_values: true,
+            ..Default::default()
+        };
+        Self::keeping(builder, kept)
+    }
+
+    fn keeping(builder: &TypeBuilder<'tcx>, kept: KeptLengths<'tcx>) -> Self {
+        let kept = Rc::new(RefCell::new(kept));
+        let mut with_lengths = builder.clone();
+        with_lengths.kept_lengths = Some(Rc::clone(&kept));
+        ArrayLengthTypes {
+            model: builder.clone(),
+            with_lengths,
+            kept,
+        }
+    }
+
+    /// The type of the values of `ty`. `None` when a model on the way has another sort at an array
+    /// than at the array's model.
+    pub fn build(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
+        // A `<X as Model>::Ty` written in `ty` is the type it normalizes to.
+        self.build_unnormalized(analyze::normalize(
+            self.model.tcx,
+            self.model.typing_env,
+            ty,
+        ))
+    }
+
+    /// [`Self::build`] of `written`, a type over type parameters, where they stand for `args`. A
+    /// `<T as Model>::Ty` written there is built as the type that stands for `T`: a proof over `T`
+    /// takes a value of it for the model of a value of `T`, which has the lengths of that type.
+    pub fn build_at(
+        &self,
+        written: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Option<rty::Type<rty::Closed>> {
+        let tcx = self.model.tcx;
+        let ty = mir_ty::EarlyBinder::bind(written).instantiate(tcx, args);
+        self.build_unnormalized(tcx.erase_regions(ty))
+    }
+
+    fn build_unnormalized(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
+        self.kept.borrow_mut().met_array = false;
+        let sort = self.model.build_ty(ty).to_sort();
+        let of_sort = |ty| Some(self.with_lengths.build_ty(ty)).filter(|ty| ty.to_sort() == sort);
+        of_sort(ty).or_else(|| {
+            // A type whose model has another sort than the type, as a trait object: the facts are
+            // those of the model.
+            if self.kept.borrow().met_array {
+                return None;
+            }
+            of_sort(self.model.resolve_model_ty(ty))
+        })
+    }
+
+    /// The lengths without a value here in the types built so far, each with the variable that stands
+    /// for it.
+    pub fn unknown_lengths(&self) -> Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)> {
+        self.kept.borrow().unknown.clone()
+    }
+
+    /// The payloads of the enums in the types built so far.
+    pub fn enum_payloads(&self) -> rty::EnumPayloads {
+        self.kept.borrow().payloads.clone()
+    }
 }
 
 // TODO: Fold `TypeBuilder::closure_trait_ret` into `closure_trait_call` so that one function
@@ -220,13 +335,17 @@ trait TyMode<'tcx> {
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> Option<rty::Type<Self::Var>>;
-    /// The type of a type argument `ty` of an enum.
+    /// The type of a type argument `ty` of an enum. Its refinement names no final value of the
+    /// argument ([`TypeBuilder::parts_without_finals`]).
     fn enum_arg(
         &mut self,
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<Self::Var>;
 }
+
+/// A term over a value, with its sort.
+type ValuePart<V> = (chc::Term<V>, chc::Sort);
 
 struct Unrefined;
 
@@ -315,23 +434,6 @@ impl<'tcx> TyMode<'tcx> for OpaqueFnPtrs {
     }
 }
 
-/// The arrays inside a type whose length a type of its values' facts keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InnerArrays {
-    /// Those that every value of the type holds: what may be assumed of a value.
-    Held,
-    /// Also the one an impl of `Model` names the model by (`type Ty = <[X; N] as Model>::Ty`). A
-    /// proof that reads the array from a field knows its length, so a premise states it; of a value
-    /// that a trusted function makes it need not hold.
-    Any,
-}
-
-/// Whether `ty` names an array type.
-fn holds_array(ty: mir_ty::Ty<'_>) -> bool {
-    ty.walk()
-        .any(|arg| arg.as_type().is_some_and(|ty| ty.is_array()))
-}
-
 impl<'tcx> TypeBuilder<'tcx> {
     pub fn new(
         tcx: mir_ty::TyCtxt<'tcx>,
@@ -367,7 +469,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             enum_defs,
             structs_in_progress: Default::default(),
             erases_params: false,
-            inner_arrays: None,
+            kept_lengths: None,
         }
     }
 
@@ -376,96 +478,6 @@ impl<'tcx> TypeBuilder<'tcx> {
     pub fn erasing_params(mut self) -> Self {
         self.erases_params = true;
         self
-    }
-
-    /// This builder with the length of an array wherever it is in a type. The model of a type is made
-    /// of the models of the types in it, and that of an array is a sequence of any length: the model
-    /// of `([X; N], Y)` or `Vec<[X; N]>` says nothing of `N`.
-    pub fn keeping_inner_arrays(mut self, arrays: InnerArrays) -> Self {
-        self.inner_arrays = Some(arrays);
-        self
-    }
-
-    /// The model of `ty` with the type `X` where its impl of `Model` names the model `X::Ty`:
-    /// `Seq<[X; N]>` of `Vec<[X; N]>`, and an array itself. `None` where no impl gives the model, and
-    /// of a `Ghost<X>`, whose value need not be one of `X`.
-    fn model_over_types(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
-        if ty.is_array() {
-            return Some(ty);
-        }
-        let is_ghost = |adt: mir_ty::AdtDef<'tcx>| Some(adt.did()) == self.def_ids.ghost_model();
-        if ty.ty_adt_def().is_some_and(is_ghost) {
-            return None;
-        }
-        let model = self.def_ids.model_ty()?;
-        let (impl_def_id, impl_args) = self.model_impl(model, ty)?;
-        let declared = *self
-            .tcx
-            .impl_item_implementor_ids(impl_def_id)
-            .get(&model)?;
-        let declared = self.tcx.type_of(declared).instantiate_identity();
-        let at_impl = |ty: mir_ty::Ty<'tcx>| {
-            let ty = mir_ty::EarlyBinder::bind(ty).instantiate(self.tcx, impl_args);
-            self.tcx
-                .try_normalize_erasing_regions(self.typing_env, ty)
-                .ok()
-        };
-        // A model that is the model of another type, as that of `Rev<I>` is that of `I`.
-        if let mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) = declared.kind() {
-            if alias.def_id == model {
-                use mir_ty::TypeVisitableExt as _;
-                let of = alias.self_ty();
-                if !of.has_non_region_param() && self.inner_arrays != Some(InnerArrays::Any) {
-                    return None;
-                }
-                let of = at_impl(of)?;
-                return self.model_over_types(of).or(Some(of));
-            }
-        }
-        at_impl(refine::models_as_types(self.tcx, model, declared))
-    }
-
-    /// The impl of `Model`, whose associated type is `model`, for `ty`, and its arguments. Rust's own
-    /// unification finds it, and the bounds of the impl are not solved: in an impl of an adapter a
-    /// solver may meet the bound that it is about to show, which is a fatal error.
-    fn model_impl(
-        &self,
-        model: DefId,
-        ty: mir_ty::Ty<'tcx>,
-    ) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
-        use mir_ty::TypeVisitableExt as _;
-        use rustc_infer::infer::TyCtxtInferExt as _;
-
-        let is_named = !matches!(
-            ty.kind(),
-            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..)
-        );
-        // The parameters of a function pointer's type name its own lifetimes.
-        if !is_named || ty.has_escaping_bound_vars() {
-            return None;
-        }
-        let ty = self.tcx.erase_regions(ty);
-        let cause = rustc_infer::traits::ObligationCause::dummy();
-        let mut found = None;
-        self.tcx
-            .for_each_relevant_impl(self.tcx.parent(model), ty, |impl_def_id| {
-                let infcx = self
-                    .tcx
-                    .infer_ctxt()
-                    .build(mir_ty::TypingMode::non_body_analysis());
-                let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_def_id);
-                let of = self.tcx.type_of(impl_def_id).instantiate(self.tcx, args);
-                let at = infcx.at(&cause, mir_ty::ParamEnv::empty());
-                let of = self.tcx.erase_regions(of);
-                if at
-                    .eq(rustc_infer::infer::DefineOpaqueTypes::No, of, ty)
-                    .is_ok()
-                {
-                    let args = self.tcx.erase_regions(infcx.resolve_vars_if_possible(args));
-                    found = Some((impl_def_id, args));
-                }
-            });
-        found.filter(|(_, args)| !args.has_infer())
     }
 
     pub fn owner_fn_id(&self) -> DefId {
@@ -911,6 +923,126 @@ impl<'tcx> TypeBuilder<'tcx> {
         ghosts
     }
 
+    /// Adds to `parts` the parts of `value`, of type `ty`, that a refinement nested in a type may
+    /// name, and gives `value` rebuilt from them: `Some` of a part's index, `None` where a final
+    /// value of a `&mut` is or may be. The refinement is of a value of type `payload`, of which
+    /// `value` is a part or the whole.
+    ///
+    /// A nested refinement holds of a place for as long as the place has the type, and so of the
+    /// final value of a borrow into it: that is assumed as soon as the borrow is made, and each
+    /// write through the borrow is checked under it. Where the borrow goes through a `&mut` in the
+    /// value, the final value of that `&mut` is the borrow's. A refinement that named it would
+    /// therefore be assumed of what a write stores before the write is checked.
+    ///
+    /// Of an enum or a sequence that may hold a final value nothing is left, nor of such a value
+    /// that the logic does not have as Rust does.
+    fn parts_without_finals<V: chc::Var>(
+        &self,
+        payload: mir_ty::Ty<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+        value: chc::Term<V>,
+        parts: &mut Vec<ValuePart<V>>,
+    ) -> chc::Term<Option<usize>> {
+        if !self.may_hold_final_value_of(ty, payload) {
+            parts.push((value, self.build(ty).to_sort()));
+            return chc::Term::var(Some(parts.len() - 1));
+        }
+        let mut without_finals = |ty, value| self.parts_without_finals(payload, ty, value, parts);
+        if let Some(content) = self.ghost_content(ty) {
+            return without_finals(content, value);
+        }
+        if let Some(borrowed) = self.mutably_borrowed_ty(ty) {
+            let current = without_finals(borrowed, value.mut_current());
+            return chc::Term::mut_(current, chc::Term::var(None));
+        }
+        let shared = match ty.kind() {
+            mir_ty::TyKind::Ref(_, content, mir_ty::Mutability::Not) => Some(*content),
+            _ => ty.boxed_ty(),
+        };
+        if let Some(content) = shared {
+            return without_finals(content, value.box_current()).boxed();
+        }
+        if ty.is_enum() {
+            return chc::Term::var(None);
+        }
+        let Some(part_tys) = self.resolved_part_tys(ty) else {
+            return chc::Term::var(None);
+        };
+        let rebuilt = part_tys.into_iter().enumerate().map(|(idx, part_ty)| {
+            // elaboration: all fields are boxed
+            let part = value.clone().tuple_proj(idx).box_current();
+            without_finals(part_ty, part).boxed()
+        });
+        chc::Term::tuple(rebuilt.collect())
+    }
+
+    /// Stops where `refinement`, written at `steps` into the type `ty` of a parameter or a result of
+    /// a function with parameters of `param_tys`, is nested in a type and names a final value
+    /// ([`Self::parts_without_finals`]): one in the value it refines, or one in a parameter, which
+    /// may be a ghost of the same borrow.
+    fn reject_nested_final(
+        &self,
+        param_tys: &[mir_ty::Ty<'tcx>],
+        mut ty: mir_ty::Ty<'tcx>,
+        steps: &[rty::TypePositionStep],
+        refinement: &rty::Refinement<rty::FunctionParamIdx>,
+    ) {
+        // A refinement in a `fn` pointer type names the parameters of that type.
+        let mut param_tys = param_tys;
+        let mut whole_ty = ty;
+        let mut nested = false;
+        for step in steps {
+            (ty, nested) = match (step, ty.kind()) {
+                (rty::TypePositionStep::TypeArg(idx), mir_ty::TyKind::Adt(_, args)) => {
+                    (args.types().nth(*idx).expect("a type argument"), true)
+                }
+                (rty::TypePositionStep::TypeArg(_), mir_ty::TyKind::Ref(_, content, _)) => {
+                    (*content, true)
+                }
+                (rty::TypePositionStep::Param(idx), mir_ty::TyKind::FnPtr(sig, _)) => {
+                    param_tys = sig.skip_binder().inputs();
+                    whole_ty = param_tys[idx.index()];
+                    (whole_ty, false)
+                }
+                (rty::TypePositionStep::Return, mir_ty::TyKind::FnPtr(sig, _)) => {
+                    param_tys = sig.skip_binder().inputs();
+                    whole_ty = sig.skip_binder().output();
+                    (whole_ty, false)
+                }
+                // `install_refinement_at` stops at any other type.
+                _ => return,
+            };
+        }
+        // A value without a borrow in it brings the refinement only to places that are borrowed after
+        // the values it names were made: what an older `&mut` borrows keeps its own refinement when
+        // the value is stored there.
+        if !nested || !self.may_hold_final_value_of(whole_ty, self.tcx.types.unit) {
+            return;
+        }
+        let without_finals = |named_ty, idx| {
+            let named = chc::Term::<rty::FunctionParamIdx>::var(idx);
+            self.parts_without_finals(ty, named_ty, named, &mut Vec::new())
+        };
+        let of_parts = refinement.body.clone().subst_var(|var| match var {
+            rty::RefinedTypeVar::Value => without_finals(ty, rty::FunctionParamIdx::from(0_usize)),
+            rty::RefinedTypeVar::Free(idx) => without_finals(param_tys[idx.index()], idx),
+            rty::RefinedTypeVar::Existential(_) => chc::Term::var(Some(0)),
+        });
+        if of_parts.relevant_vars().contains(&None) {
+            self.tcx
+                .dcx()
+                .struct_span_fatal(
+                    self.tcx.def_span(self.owner_fn_id),
+                    "thrust: a refinement nested in a type names the final value of a `&mut`",
+                )
+                .with_help(
+                    "state it of the whole parameter or result, as in \
+                     `requires(exists(|p: Mut<Int>| x == Some(p) && !p == 1))`",
+                )
+                .emit();
+        }
+    }
+
     /// The type a ghost of type `ty` is a snapshot of; `None` where `ty` is no ghost.
     fn ghost_content(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
         match ty.kind() {
@@ -1034,12 +1166,67 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// Whether a type in `ty` may hold itself through a `&mut`, as `enum L { Nil, Cons(&mut L) }`.
     pub fn may_hold_own_borrow(&self, ty: mir_ty::Ty<'tcx>) -> bool {
         self.any_part(ty, |part| {
-            let borrowed = match part.kind() {
-                mir_ty::TyKind::Ref(_, borrowed, mir_ty::Mutability::Mut) => *borrowed,
-                mir_ty::TyKind::Adt(_, args) if self.has_final_value(part) => args.type_at(0),
-                _ => return false,
-            };
-            self.any_part(borrowed, |inner| inner == part)
+            self.final_value_ty(part)
+                .is_some_and(|borrowed| self.any_part(borrowed, |inner| inner == part))
+        })
+    }
+
+    /// The type a `&mut` or its model borrows.
+    fn mutably_borrowed_ty(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+        match ty.kind() {
+            mir_ty::TyKind::Ref(_, borrowed, mir_ty::Mutability::Mut) => Some(*borrowed),
+            mir_ty::TyKind::Adt(adt, args) if Some(adt.did()) == self.def_ids.mut_model() => {
+                Some(args.type_at(0))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of the final value that `!` reads of a value of `ty` ([`Self::has_final_value`]).
+    fn final_value_ty(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+        match ty.kind() {
+            mir_ty::TyKind::Adt(adt, args) if Some(adt.did()) == self.def_ids.final_model() => {
+                Some(args.type_at(0))
+            }
+            _ => self.mutably_borrowed_ty(ty),
+        }
+    }
+
+    /// The type that `ty` is the model of, where it is written so (`<T as Model>::Ty`), or `ty`.
+    fn modelled_ty(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        match ty.kind() {
+            mir_ty::TyKind::Alias(_, alias) if Some(alias.def_id) == self.def_ids.model_ty() => {
+                self.modelled_ty(alias.args.type_at(0))
+            }
+            _ => ty,
+        }
+    }
+
+    /// Whether a value of `ty` may hold, as a `&mut` or in a ghost, the final value of a borrow
+    /// that a refinement of a value of `payload` is assumed of. A type parameter may stand for a
+    /// type that does, unless `payload`, and each place that a `&mut` in it borrows, itself holds a
+    /// value of the parameter: no ghost keeps a value whose type holds itself through a `&mut`
+    /// ([`Self::may_hold_own_borrow`]).
+    ///
+    /// That leaves the borrow of a part beside the parameter, as the `i64` of `(T, i64)`, whose
+    /// ghost a `T` may keep. The call of `ghost!` ends the basic block while the borrow is open. A
+    /// `&mut` enters the next block without a refinement on what it borrows, which requires the
+    /// refinement to hold of every value there, so it says nothing of the borrow's final value.
+    pub fn may_hold_final_value_of(&self, ty: mir_ty::Ty<'tcx>, payload: mir_ty::Ty<'tcx>) -> bool {
+        let holds = |place, held| {
+            let held = self.modelled_ty(held);
+            self.any_part(place, |part| self.modelled_ty(part) == held)
+        };
+        self.any_part(ty, |part| match part.kind() {
+            mir_ty::TyKind::Dynamic(..) => true,
+            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) => {
+                let borrowed_without = |inner| {
+                    self.final_value_ty(inner)
+                        .is_some_and(|borrowed| !holds(borrowed, part))
+                };
+                !holds(payload, part) || self.any_part(payload, borrowed_without)
+            }
+            _ => self.has_final_value(part),
         })
     }
 
@@ -1354,8 +1541,158 @@ impl<'tcx> TypeBuilder<'tcx> {
         rty::RefinedType::unrefined(self.build_ty_in(m, ty))
     }
 
+    /// The length `len` of an array type.
+    fn array_len(&self, len: mir_ty::Const<'tcx>) -> Option<rty::ArrayLen> {
+        let Some(kept) = &self.kept_lengths else {
+            return len.try_to_target_usize(self.tcx).map(rty::ArrayLen::Known);
+        };
+        kept.borrow_mut().met_array = true;
+        let len = analyze::normalize(self.tcx, self.typing_env, len);
+        if let Some(len) = len.try_to_target_usize(self.tcx) {
+            return Some(rty::ArrayLen::Known(len));
+        }
+        let unknown = &mut kept.borrow_mut().unknown;
+        let var = match unknown.iter().find(|(known, _)| *known == len) {
+            Some((_, var)) => *var,
+            None => {
+                let var = self.system.borrow_mut().new_user_quantified_var();
+                unknown.push((len, var));
+                var
+            }
+        };
+        Some(rty::ArrayLen::Unknown(var))
+    }
+
+    /// The const arguments in `args`, by name.
+    fn const_arg_names(&self, args: mir_ty::GenericArgsRef<'tcx>) -> Vec<String> {
+        args.consts()
+            .map(|ct| self.const_symbol(analyze::normalize(self.tcx, self.typing_env, ct)))
+            .collect()
+    }
+
+    /// Records the payloads of the enum type `ty`, `def` at `args`, for [`ArrayLengthTypes`].
+    fn keep_enum_payloads(
+        &self,
+        kept: &RefCell<KeptLengths<'tcx>>,
+        ty: mir_ty::Ty<'tcx>,
+        def: mir_ty::AdtDef<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) {
+        {
+            let mut kept = kept.borrow_mut();
+            if kept.enums.contains(&ty) {
+                return;
+            }
+            kept.enclosing_sizes.push(ty.walk().count());
+            // A type that recurs at ever larger arguments has no last instance.
+            let growing = kept.enclosing_sizes.windows(2).filter(|w| w[0] <= w[1]);
+            if growing.count() > rty::ENUM_NESTING_LIMIT {
+                kept.enclosing_sizes.pop();
+                kept.payloads.set_incomplete();
+                return;
+            }
+            kept.enums.insert(ty);
+        }
+        let field_tys = def
+            .variants()
+            .iter()
+            .map(|variant| {
+                let fields = variant.fields.iter();
+                fields
+                    .map(|field| self.build_ty(field.ty(self.tcx, args)))
+                    .collect()
+            })
+            .collect();
+        let arg_tys = args.types().map(|ty| self.build(ty)).collect();
+        let symbol = refine::datatype_symbol(self.tcx, def.did());
+        let mut kept = kept.borrow_mut();
+        kept.enclosing_sizes.pop();
+        let enum_ty =
+            rty::EnumType::new(symbol, arg_tys).with_const_args(self.const_arg_names(args));
+        kept.payloads.insert(enum_ty, field_tys);
+    }
+
+    /// `X` when `ty` is `<X as Model>::Ty`.
+    fn type_modelled_by(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+        let mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) = ty.kind() else {
+            return None;
+        };
+        (Some(alias.def_id) == self.def_ids.model_ty()).then(|| alias.self_ty())
+    }
+
+    /// `ty` with `X` in place of each `<X as Model>::Ty` in it.
+    fn over_modelled_types(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        use mir_ty::TypeFoldable as _;
+        ty.fold_with(&mut mir_ty::BottomUpFolder {
+            tcx: self.tcx,
+            ty_op: |ty| self.type_modelled_by(ty).unwrap_or(ty),
+            lt_op: |lt| lt,
+            ct_op: |ct| ct,
+        })
+    }
+
+    /// The model of `ty` as its impl of `Model` writes it, not normalized: `<X as Model>::Ty` of a
+    /// part `X` still says which arrays are in `X`. The normalized model when no impl is found, and
+    /// where the lengths of `ty` are not known of a value of a run
+    /// ([`ArrayLengthTypes::of_run_values`]).
+    fn written_model(
+        &self,
+        kept: &RefCell<KeptLengths<'tcx>>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> mir_ty::Ty<'tcx> {
+        let Some(model_ty) = self.def_ids.model_ty() else {
+            return self.resolve_model_ty(ty);
+        };
+        let of_run_values = kept.borrow().of_run_values;
+        if of_run_values && self.ghost_content(ty).is_some() {
+            return self.resolve_model_ty(ty);
+        }
+        let args = self.tcx.mk_args(&[ty.into()]);
+        [self.typing_env, self.params_are_models(model_ty, ty)]
+            .into_iter()
+            .find_map(|typing_env| {
+                let owner = self.owner_fn_id;
+                analyze::assoc_ty_in_impl(self.tcx, typing_env, model_ty, args, owner)
+            })
+            .map(|(written, args)| {
+                let written = if of_run_values {
+                    written.map_bound(|written| self.named_models_resolved(written))
+                } else {
+                    written
+                };
+                self.replace_closure_model(written.instantiate(self.tcx, args))
+            })
+            .unwrap_or_else(|| self.resolve_model_ty(ty))
+    }
+
+    /// `written`, the model that an impl writes, with the model of `X` in place of each
+    /// `<X as Model>::Ty` whose `X` names no parameter of the impl.
+    fn named_models_resolved(&self, written: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        use mir_ty::{TypeFoldable as _, TypeVisitableExt as _};
+        written.fold_with(&mut mir_ty::BottomUpFolder {
+            tcx: self.tcx,
+            ty_op: |ty| match self.type_modelled_by(ty) {
+                Some(named) if !named.has_non_region_param() => self.resolve_model_ty(named),
+                _ => ty,
+            },
+            lt_op: |lt| lt,
+            ct_op: |ct| ct,
+        })
+    }
+
     /// Builds `ty`, taking from `m` the parts where an unrefined type and a template differ.
     fn build_ty_in<M: TyMode<'tcx>>(&self, m: &mut M, ty: mir_ty::Ty<'tcx>) -> rty::Type<M::Var> {
+        if self.kept_lengths.is_some() {
+            if let Some(ty) = self.type_modelled_by(ty) {
+                return self.build_ty_in(m, ty);
+            }
+            if let mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, _) = ty.kind() {
+                let normalized = analyze::normalize(self.tcx, self.typing_env, ty);
+                if normalized != ty {
+                    return self.build_ty_in(m, normalized);
+                }
+            }
+        }
         // An integer keeps its width, which its model `Int` or `UInt` does not have. A `char` is
         // its code point.
         if ty.is_char() {
@@ -1363,10 +1700,14 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
         if ty.is_integral() {
             let width = ty.primitive_size(self.tcx).bits() as u32;
+            // For [`ArrayLengthTypes`] only one that says something: it has a type and the model of
+            // that type alike where they have the same facts.
+            let says_nothing = rty::check_overflow_mode() == rty::IntRange::Off;
+            let width = (!(self.kept_lengths.is_some() && says_nothing)).then_some(width);
             return if ty.is_signed() {
-                rty::Type::int_of_width(width)
+                rty::Type::Int(width)
             } else {
-                rty::Type::uint_of_width(width)
+                rty::Type::UInt(width)
             };
         }
         // A trait object is opaque whatever `Model` impl it has: its value is never read.
@@ -1384,7 +1725,7 @@ impl<'tcx> TypeBuilder<'tcx> {
         // An array keeps its length, which its model `Seq` does not have.
         if let mir_ty::TyKind::Array(elem_ty, len) = ty.kind() {
             let elem_ty = self.build_ty_in(m, *elem_ty);
-            return array_model_type(elem_ty, len.try_to_target_usize(self.tcx));
+            return array_model_type(elem_ty, self.array_len(*len));
         }
         // So does an array behind a reference or in a box, whose model would replace the array by
         // the array's.
@@ -1392,15 +1733,18 @@ impl<'tcx> TypeBuilder<'tcx> {
             mir_ty::TyKind::Ref(_, elem, _) => elem.is_array(),
             _ => ty.is_box() && ty.boxed_ty().is_some_and(|elem| elem.is_array()),
         };
-        let over_types = Some(ty)
-            .filter(|_| self.inner_arrays.is_some())
-            .and_then(|ty| self.model_over_types(ty))
-            .filter(|ty| holds_array(*ty));
-        let ty = match over_types {
-            _ if refers_to_array => ty,
-            Some(array) if array.is_array() => return self.build_ty_in(m, array),
-            Some(over_types) => over_types,
-            None => self.resolve_model_ty(ty),
+        let ty = if refers_to_array {
+            ty
+        } else if let Some(kept) = &self.kept_lengths {
+            let model = self.written_model(kept, ty);
+            if let mir_ty::TyKind::Alias(..) = model.kind() {
+                if model != ty {
+                    return self.build_ty_in(m, model);
+                }
+            }
+            self.over_modelled_types(model)
+        } else {
+            self.resolve_model_ty(ty)
         };
         match ty.kind() {
             mir_ty::TyKind::Bool => rty::Type::bool(),
@@ -1455,12 +1799,22 @@ impl<'tcx> TypeBuilder<'tcx> {
                 }
                 if def.is_enum() {
                     let sym = refine::datatype_symbol(self.tcx, def.did());
-                    if rty::check_overflow_mode() != rty::IntRange::Off {
+                    if rty::check_overflow_mode() != rty::IntRange::Off
+                        || self.kept_lengths.is_some()
+                    {
                         self.register_enum_def(def.did());
+                    }
+                    if let Some(kept) = &self.kept_lengths {
+                        self.keep_enum_payloads(kept, ty, *def, params);
                     }
                     let args: IndexVec<_, _> =
                         params.types().map(|ty| m.enum_arg(self, ty)).collect();
-                    rty::EnumType::new(sym, args).into()
+                    let enum_ty = rty::EnumType::new(sym, args);
+                    if self.kept_lengths.is_some() {
+                        let const_args = self.const_arg_names(params);
+                        return enum_ty.with_const_args(const_args).into();
+                    }
+                    enum_ty.into()
                 } else if def.is_struct() {
                     // A struct is the tuple of its fields, which has no finite form when the
                     // struct reaches itself through them. An enum is a datatype and may.
@@ -1902,7 +2256,12 @@ where
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<S::Var> {
-        self.refined(b, ty)
+        let mut parts = Vec::new();
+        let value = chc::Term::var(rty::RefinedTypeVar::Value);
+        b.parts_without_finals(ty, ty, value, &mut parts);
+        let ty = self.unscoped_ty(b, ty);
+        let tmpl = self.scope.build_template().build_of_parts(ty, parts);
+        self.registry.register_template(tmpl)
     }
 }
 
@@ -1913,14 +2272,18 @@ where
 {
     /// A refinement type of `ty` whose refinement is an unknown predicate.
     fn refined(&mut self, b: &TypeBuilder<'tcx>, ty: mir_ty::Ty<'tcx>) -> rty::RefinedType<S::Var> {
+        let ty = self.unscoped_ty(b, ty);
+        let tmpl = self.scope.build_template().build(ty);
+        self.registry.register_template(tmpl)
+    }
+
+    fn unscoped_ty(&mut self, b: &TypeBuilder<'tcx>, ty: mir_ty::Ty<'tcx>) -> rty::Type<S::Var> {
         // TODO: consider building ty with scope
         let mut unscoped = Templated {
             registry: &mut *self.registry,
             scope: &EmptyTemplateScope,
         };
-        let ty = b.build_ty_in(&mut unscoped, ty).vacuous();
-        let tmpl = self.scope.build_template().build(ty);
-        self.registry.register_template(tmpl)
+        b.build_ty_in(&mut unscoped, ty).vacuous()
     }
 }
 
@@ -1972,6 +2335,17 @@ where
             scope: &self.scope,
         };
         mode.refined(&self.inner, ty)
+    }
+
+    /// Builds the type of a type argument `ty` of an enum, whose refinement is an unknown
+    /// predicate. The scope must hold no final value of a borrow of the argument
+    /// ([`TypeBuilder::may_hold_final_value_of`]).
+    pub fn build_enum_arg(&mut self, ty: mir_ty::Ty<'tcx>) -> rty::RefinedType<S::Var> {
+        let mut mode = Templated {
+            registry: &mut *self.registry,
+            scope: &self.scope,
+        };
+        mode.enum_arg(&self.inner, ty)
     }
 
     fn build_basic_block_with_precondition(
@@ -2079,6 +2453,17 @@ impl<'tcx, 'a, R> FunctionTemplateTypeBuilder<'tcx, 'a, R> {
         self
     }
 
+    fn reject_nested_final(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        steps: &[rty::TypePositionStep],
+        refinement: &rty::Refinement<rty::FunctionParamIdx>,
+    ) {
+        let param_tys: Vec<_> = self.param_tys.iter().map(|param| param.ty).collect();
+        self.inner
+            .reject_nested_final(&param_tys, ty, steps, refinement);
+    }
+
     /// Records a refinement to install at a [`rty::TypePosition`].
     ///
     /// The first step must be [`rty::TypePositionStep::Param`] or
@@ -2095,8 +2480,10 @@ impl<'tcx, 'a, R> FunctionTemplateTypeBuilder<'tcx, 'a, R> {
         };
         match first {
             rty::TypePositionStep::Param(idx) => {
+                let param_ty = self.param_tys[idx.index()].ty;
+                self.reject_nested_final(param_ty, rest, &refinement);
                 if !self.param_rtys.contains_key(idx) {
-                    let rty = self.inner.build(self.param_tys[idx.index()].ty).vacuous();
+                    let rty = self.inner.build(param_ty).vacuous();
                     self.param_rtys.insert(*idx, rty);
                 }
                 self.param_rtys
@@ -2105,6 +2492,7 @@ impl<'tcx, 'a, R> FunctionTemplateTypeBuilder<'tcx, 'a, R> {
                     .install_refinement_at(rest, refinement);
             }
             rty::TypePositionStep::Return => {
+                self.reject_nested_final(self.ret_ty, rest, &refinement);
                 if self.ret_rty.is_none() {
                     self.ret_rty = Some(self.inner.build(self.ret_ty).vacuous());
                 }

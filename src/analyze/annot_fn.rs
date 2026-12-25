@@ -227,6 +227,10 @@ pub struct Unrestricted {
     pub reason: String,
 }
 
+/// The terms that a formula has for the lengths of arrays that are const parameters
+/// ([`rty::ArrayLen::Unknown`]).
+type LengthTerms = HashMap<chc::UserQuantifiedVarId, chc::Term<rty::FunctionParamIdx>>;
+
 /// `formula` as a refinement of its parameter `0`, with the parameters after it as its free
 /// variables.
 fn value_refinement(
@@ -1130,6 +1134,37 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         self.normalize(instantiated)
     }
 
+    /// The type whose facts a variable ranges over that is written at the type `written`, `model_ty`
+    /// here ([`analyze::Analyzer::facts_ty`]), and the terms for the lengths in it that are const
+    /// parameters. The error says why the lengths cannot be stated.
+    fn binder_facts_ty(
+        &self,
+        types: &refine::ArrayLengthTypes<'tcx>,
+        written: mir_ty::Ty<'tcx>,
+        model_ty: rty::Type<rty::Closed>,
+    ) -> Result<(rty::Type<rty::Closed>, LengthTerms), String> {
+        if self.as_written {
+            return Ok((model_ty, LengthTerms::new()));
+        }
+        let facts_ty = self
+            .analyzer
+            .facts_ty(types, written, self.generic_args, model_ty)
+            .ok_or_else(|| analyze::array_lengths_error(written))?;
+        let mut lengths = LengthTerms::new();
+        for (len, var) in types.unknown_lengths() {
+            let term = self
+                .const_arg_term(self.tcx.types.usize, len)
+                .ok_or_else(|| {
+                    format!(
+                        "the length `{len}` of an array in a variable of type `{written}` is not \
+                         known in it"
+                    )
+                })?;
+            lengths.insert(var, term);
+        }
+        Ok((facts_ty, lengths))
+    }
+
     /// The type `ty` before the formula's type parameters are instantiated, with `!` for them.
     fn uninstantiated_ty(&self, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
         let root = self.tcx.typeck_root_def_id(self.local_def_id.to_def_id());
@@ -1527,9 +1562,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         Some(body.subst_var(|idx| arg_terms[idx.as_usize()].clone()))
     }
 
-    /// Stops at a call, in the body of an inline predicate, of a function whose formula expands
-    /// it: the definition of that function would call itself, past the checks a call of itself
-    /// written in its own body gets.
     /// Whether a call of the predicate `local` at `args` stands for the predicate's body: that of an
     /// inline predicate (`#[thrust::inline]`), and in a formula that is read as it is written that of
     /// a predicate which restricts a variable, as the query's one definition of it does.
@@ -1572,6 +1604,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
+    /// Stops at a call, in the body of an inline predicate, of a function whose formula expands
+    /// it: the definition of that function would call itself, past the checks a call of itself
+    /// written in its own body gets.
     fn reject_call_through_inline_predicate(
         &self,
         instance: mir_ty::Instance<'tcx>,
@@ -2801,23 +2836,30 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
             let generic_ty = self.typeck.pat_ty(param.pat);
-            let closed_ty = self.analyzer.facts_ty(
-                generic_ty,
-                self.generic_args,
-                self.type_builder.owner_fn_id(),
-                param_rty.ty.clone().strip_refinement(),
-            );
+            let over_params = generic_ty.has_non_region_param() && !self.as_written;
+            let model_ty = param_rty.ty.clone().strip_refinement();
+            let types = self
+                .analyzer
+                .array_length_types(self.type_builder.owner_fn_id());
+            let (closed_ty, lengths) = self
+                .binder_facts_ty(&types, generic_ty, model_ty.clone())
+                .unwrap_or_else(|reason| {
+                    if over_params {
+                        self.record_unrestricted(Unrestricted {
+                            span: param.pat.span,
+                            reason,
+                        });
+                    }
+                    (model_ty, HashMap::new())
+                });
+            let payloads = types.enum_payloads();
+            let enums = rty::EnumsAtInstance::new(&self.analyzer.enum_defs, &payloads);
             let fresh = || {
                 self.analyzer
                     .generate_user_quantified_var(format!("a payload of {ident}"))
             };
-            let mut binder_facts = vec![rty::binder_facts_formula(
-                &closed_ty,
-                term.clone(),
-                fresh,
-                &self.analyzer.enum_defs,
-            )
-            .unwrap_or_else(|enum_ty| {
+            let char_facts = rty::binder_facts_formula(&closed_ty, term.clone(), fresh, &enums);
+            let char_facts = char_facts.unwrap_or_else(|enum_ty| {
                 self.tcx.dcx().span_fatal(
                     param.pat.span,
                     format!(
@@ -2827,17 +2869,17 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                         enum_ty.display()
                     ),
                 )
-            })];
+            });
+            let mut binder_facts = vec![char_facts];
             // A formula over a type parameter is proved for a type of any values and holds at an
             // instance of the values of the type there, whose facts are then all stated. What the
             // variable ranges over depends only on the type written for it and on the instance, not
             // on the formula it is in. With another range in the contracts that nothing proves, a
             // trusted contract that states a formula and the predicate defined as the same formula
             // would equate the two ranges, a false fact.
-            if generic_ty.has_non_region_param() && !self.as_written {
+            if over_params {
                 let generic_ty = Some(self.uninstantiated_ty(generic_ty));
-                let defs = &self.analyzer.enum_defs;
-                match rty::premise_formula(&closed_ty, generic_ty, term, fresh, defs) {
+                match rty::premise_formula(&closed_ty, generic_ty, term, fresh, &enums) {
                     Ok(None) => {}
                     Ok(premise) => {
                         self.restricts_binders.set(true);
@@ -2851,6 +2893,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             }
             for (payloads, fact) in binder_facts.into_iter().flatten() {
                 fact_vars.extend(payloads);
+                let fact = fact.subst_quantified(&lengths);
                 facts = Some(match facts {
                     Some(facts) => facts.and(fact),
                     None => fact,
