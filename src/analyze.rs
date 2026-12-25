@@ -39,6 +39,7 @@ mod ghost_const;
 mod invariant_args;
 mod lemma;
 mod local_def;
+mod mem_drop;
 mod model_eq;
 mod pred_inst;
 mod reconstruct_box_new;
