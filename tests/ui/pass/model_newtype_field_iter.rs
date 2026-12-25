@@ -4,7 +4,7 @@
 
 // Iterating a transparently modelled newtype's sequence field mutably, and stating the result
 // about the whole value rather than about the field: `v.raw` is the very sequence `v` is, so
-// `it.0` and `it.1` -- the entry and final sequences `slice::IterMut` was made from -- are
+// `it.0` and `!it.1` -- the entry and final sequences `slice::IterMut` was made from -- are
 // `v`'s own entry and final values, and what the loop writes through the iterator is what `!v`
 // ends up holding.
 use core::slice::IterMut;
@@ -39,10 +39,10 @@ fn clear(v: &mut IndexVec<Idx, i64>) {
     while let Some(x) = it.next() {
         thrust_macros::invariant!(|it: IterMut<'_, i64>, v: FnParam<&mut IndexVec<Idx, i64>>|
             it.0 == *v.at_entry()
-            && it.1 == !v.at_entry()
-            && it.1.len() == it.0.len()
+            && !it.1 == !v.at_entry()
+            && (!it.1).len() == it.0.len()
             && it.2 <= it.0.len()
-            && forall(|j: Int| (0 <= j && j < it.2) ==> (it.1[j] == 0)));
+            && forall(|j: Int| (0 <= j && j < it.2) ==> ((!it.1)[j] == 0)));
         *x = 0;
     }
 }
