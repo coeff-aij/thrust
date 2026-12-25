@@ -144,6 +144,12 @@ fn const_param_index(ct: mir_ty::Const<'_>) -> Option<u32> {
     }
 }
 
+/// The position in `ghosts` of the argument for the const parameter `ct` is, if it is one of them.
+pub fn position_of(ghosts: &[GhostConst<'_>], ct: mir_ty::Const<'_>) -> Option<usize> {
+    let index = const_param_index(ct)?;
+    ghosts.iter().position(|g| g.param_index == Some(index))
+}
+
 /// The index of the parameter that `args` passes the const parameter `param_index` of the caller
 /// as, if it passes it.
 pub fn param_passed(args: mir_ty::GenericArgsRef<'_>, param_index: u32) -> Option<u32> {
@@ -162,18 +168,37 @@ fn operand_const_param(operand: &Operand<'_>) -> Option<u32> {
     }
 }
 
-/// The local that holds the ghost argument for the const parameter `param_index` of `def_id` in
-/// its body, if it takes one.
+/// The local that holds the ghost argument for the const parameter `ct`, as the body analyzed at
+/// `key` names it, if the body takes one. The body is instantiated at the analysis's arguments, so
+/// `ct` is a parameter of the caller where they are a call's, and the ghost argument is that of
+/// the parameter it is the argument for.
 pub fn ghost_local<'tcx>(
     ctx: &analyze::Analyzer<'tcx>,
-    def_id: DefId,
-    param_index: u32,
+    key: analyze::AnalysisKey<'tcx>,
+    ct: mir_ty::Const<'tcx>,
 ) -> Option<Local> {
-    let ghosts = ghost_consts(ctx, def_id);
-    let position = ghosts
-        .iter()
-        .position(|g| g.param_index == Some(param_index))?;
+    const_param_index(ct)?;
+    let def_id = key.local_def_id.to_def_id();
+    let position = ghost_consts(ctx, def_id).iter().position(|ghost| {
+        ghost
+            .param_index
+            .is_some_and(|index| key.generic_args[index as usize].as_const() == Some(ct))
+    })?;
     Some(ghost_local_at(ctx.tcx(), def_id, position))
+}
+
+/// The locals of the ghost arguments of the body analyzed at `key` that a call of `callee` at
+/// `args` in it passes on.
+pub fn ghost_locals_passed<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    key: analyze::AnalysisKey<'tcx>,
+    callee: DefId,
+    args: mir_ty::GenericArgsRef<'tcx>,
+) -> Vec<Local> {
+    ghost_consts(ctx, callee)
+        .iter()
+        .filter_map(|ghost| ghost_local(ctx, key, args[ghost.param_index? as usize].expect_const()))
+        .collect()
 }
 
 /// The local of the `position`th ghost argument of `def_id`: after the arguments the source
