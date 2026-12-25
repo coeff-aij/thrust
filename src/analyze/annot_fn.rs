@@ -409,9 +409,9 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     env: HashMap<HirId, chc::Term<rty::FunctionParamIdx>>,
     /// [`FormulaFn::pre_receivers`], shared with the translators of quantifier bodies.
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
-    /// The generic parameter indices of the const parameters taken as ghost arguments by the
-    /// function this formula is the `requires` or `ensures` of: the formula's parameters are
-    /// followed by them, in this order.
+    /// The formula function's own generic parameter indices of the const parameters taken as ghost
+    /// arguments by the function this formula is the `requires` or `ensures` of: the formula's
+    /// parameters are followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
     /// The functions, at their generic arguments, whose formulas expand the inline predicate this
     /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
@@ -484,11 +484,16 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// Makes this the translation of the `requires` or `ensures` of `contract_of`, whose formula
-    /// parameters its ghost const arguments follow.
-    pub fn for_contract(mut self, contract_of: DefId) -> Self {
+    /// parameters its ghost const arguments follow; `path_args` are the generic arguments
+    /// `contract_of` names this formula function with.
+    pub fn for_contract(
+        mut self,
+        contract_of: DefId,
+        path_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Self {
         self.ghost_consts = analyze::ghost_const::ghost_consts(self.analyzer, contract_of)
             .iter()
-            .map(|ghost| ghost.param_index)
+            .map(|ghost| analyze::ghost_const::param_passed(path_args, ghost.param_index?))
             .collect();
         self
     }
@@ -500,9 +505,29 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .generics_of(self.local_def_id)
             .param_def_id_to_index(self.tcx, param_did)?;
         let position = self.ghost_consts.iter().position(|&i| i == Some(index))?;
-        Some(chc::Term::var(rty::FunctionParamIdx::from(
+        Some(self.ghost_const_term_at(position))
+    }
+
+    fn ghost_const_term_at(&self, position: usize) -> chc::Term<rty::FunctionParamIdx> {
+        chc::Term::var(rty::FunctionParamIdx::from(
             self.body.params.len() + position,
-        )))
+        ))
+    }
+
+    /// The const argument `ct` of type `ty` of a function the formula names: a value, or the ghost
+    /// argument for a const parameter of the function this formula is the contract of.
+    fn const_arg_term(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        ct: mir_ty::Const<'tcx>,
+    ) -> Option<chc::Term<rty::FunctionParamIdx>> {
+        if let Some(value) = analyze::ghost_const::const_value_term(self.tcx, ty, ct) {
+            return Some(value);
+        }
+        let position = self.ghost_consts.iter().position(|index| {
+            index.is_some_and(|index| self.generic_args[index as usize].as_const() == Some(ct))
+        })?;
+        Some(self.ghost_const_term_at(position))
     }
 
     pub fn with_def_id_cache(mut self, def_ids: DefIdCache<'tcx>) -> Self {
@@ -1898,15 +1923,35 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         exprs.into_iter().map(|e| self.to_term(e)).collect()
     }
 
-    /// [`Self::spec_args`] for a function, whose type has a unit parameter when it takes none. A
-    /// closure's type has its captures as a parameter, and none for the arguments it does not take.
+    /// [`Self::spec_args`] for the function item `def_id` at `generic_args`, whose type has its
+    /// ghost const arguments ([`analyze::ghost_const`]) as parameters after its own, and a unit
+    /// parameter when it takes neither. A closure's type has its captures as a parameter, and none
+    /// for the arguments it does not take.
     fn fn_spec_args(
         &self,
         spec: &str,
         args: &'tcx rustc_hir::Expr<'tcx>,
-        sig: &CalleeSig<'tcx>,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
     ) -> Vec<chc::Term<rty::FunctionParamIdx>> {
-        let args = self.spec_args(spec, args, sig);
+        let span = args.span;
+        let mut args = self.spec_args(spec, args, &self.fn_def_sig(def_id, generic_args));
+        for ghost in analyze::ghost_const::ghost_consts(self.analyzer, def_id) {
+            let index = ghost
+                .param_index
+                .expect("a callee's ghost argument is a parameter");
+            let ct = generic_args[index as usize].expect_const();
+            args.push(self.const_arg_term(ghost.ty, ct).unwrap_or_else(|| {
+                self.tcx.dcx().span_fatal(
+                    span,
+                    format!(
+                        "`{spec}` of `{}` passes the const argument `{ct}`, which is neither a \
+                         value nor a const parameter this formula can name",
+                        self.tcx.def_path_str(def_id)
+                    ),
+                )
+            }));
+        }
         if args.is_empty() {
             return vec![chc::Term::tuple(vec![])];
         }
@@ -2039,12 +2084,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
-    /// The Rust signature of the function a receiver names by its path.
-    fn receiver_fn_def_sig(&self, receiver: &'tcx rustc_hir::Expr<'tcx>) -> CalleeSig<'tcx> {
+    /// The function a receiver names by its path, with its generic arguments.
+    fn receiver_fn_def(
+        &self,
+        receiver: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> (DefId, mir_ty::GenericArgsRef<'tcx>) {
         let mir_ty::TyKind::FnDef(def_id, generic_args) = *self.expr_ty(receiver).kind() else {
             panic!("a receiver named by its path is a function item");
         };
-        self.fn_def_sig(def_id, generic_args)
+        (def_id, generic_args)
     }
 
     /// The Rust signature of the function item `def_id` at `generic_args`, which are stated in the
@@ -2196,7 +2244,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, true) {
             self.record_pre_receiver(self.expr_ty(receiver));
-            let args = self.fn_spec_args("pre!", args, &self.receiver_fn_def_sig(receiver));
+            let (def_id, generic_args) = self.receiver_fn_def(receiver);
+            let args = self.fn_spec_args("pre!", args, def_id, generic_args);
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
         }
         let receiver_ty = self.expr_ty(receiver);
@@ -2205,7 +2254,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             // the `pre!` names.
             self.record_pre_receiver(fn_item_ty);
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, true);
-            let args = self.fn_spec_args("pre!", args, &self.fn_def_sig(def_id, generic_args));
+            let args = self.fn_spec_args("pre!", args, def_id, generic_args);
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
         }
         let fn_ty = self
@@ -2243,8 +2292,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         result: &'tcx rustc_hir::Expr<'tcx>,
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, false) {
-            let sig = self.receiver_fn_def_sig(receiver);
-            let args = self.fn_spec_args("post!", args, &sig);
+            let (def_id, generic_args) = self.receiver_fn_def(receiver);
+            let sig = self.fn_def_sig(def_id, generic_args);
+            let args = self.fn_spec_args("post!", args, def_id, generic_args);
             let result = self.post_result(result, &sig);
             return FormulaOrTerm::Formula(fn_ty.postcondition_formula(&args, result));
         }
@@ -2252,7 +2302,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         if let Some((_, def_id, generic_args)) = self.receiver_fn_item(receiver_ty) {
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, false);
             let sig = self.fn_def_sig(def_id, generic_args);
-            let args = self.fn_spec_args("post!", args, &sig);
+            let args = self.fn_spec_args("post!", args, def_id, generic_args);
             let result = self.post_result(result, &sig);
             return FormulaOrTerm::Formula(fn_ty.postcondition_formula(&args, result));
         }
@@ -2993,6 +3043,27 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         rustc_data_structures::stack::ensure_sufficient_stack(|| self.to_formula_or_term_inner(hir))
     }
 
+    /// A formula is a term of the logic, so it runs nothing before its value: a lemma use is a
+    /// step of the program, which checks the lemma's `requires` where it is written.
+    fn reject_statement(&self, stmt: &'tcx rustc_hir::Stmt<'tcx>) -> ! {
+        let help = match stmt.kind {
+            rustc_hir::StmtKind::Let(_) => {
+                "write the value where the variable is used, or bind it with \
+                 `match value { name => .. }`"
+            }
+            _ if !stmt.span.from_expansion() => "a formula is a single expression",
+            _ => {
+                "write `use_lemma!(..);` as a statement of the program, before the \
+                 `proof_assert!` or the call that needs the lemma"
+            }
+        };
+        self.tcx
+            .dcx()
+            .struct_span_fatal(stmt.span.source_callsite(), "a formula has no statements")
+            .with_help(help)
+            .emit()
+    }
+
     fn to_formula_or_term_inner(
         &self,
         hir: &'tcx rustc_hir::Expr<'tcx>,
@@ -3013,11 +3084,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 }
             }
             ExprKind::Block(block, _) => {
-                if block.stmts.is_empty() {
-                    self.to_formula_or_term(block.expr.expect("expected an expression in block"))
-                } else {
-                    unimplemented!("unsupported block in formula: {:?}", block);
+                if let Some(stmt) = block.stmts.first() {
+                    self.reject_statement(stmt);
                 }
+                self.to_formula_or_term(block.expr.expect("expected an expression in block"))
             }
             ExprKind::Call(func_expr, args) => self.translate_call(hir, func_expr, args),
             ExprKind::MethodCall(method, receiver, args, _) => {
