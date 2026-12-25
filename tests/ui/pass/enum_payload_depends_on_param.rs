@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The payload is related to a parameter of the caller, as the refinement of `wrap` asks.
 
@@ -14,8 +15,8 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = Wrap<<T as Model>::Ty>;
 }
 
-#[sig(fn(n: T, wrap: Wrap<{ v: T | v == n }>) -> { r: T | r == n })]
-fn unwrap<T: Copy + Model>(n: T, wrap: Wrap<T>) -> T {
+#[sig(fn(_n: T, wrap: Wrap<{ v: T | v == _n }>) -> { r: T | r == _n })]
+fn unwrap<T: Copy + Model>(_n: T, wrap: Wrap<T>) -> T {
     let Wrap::Of(v) = wrap;
     v
 }

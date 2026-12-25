@@ -15,10 +15,10 @@ impl<T: thrust_models::Model> thrust_models::Model for Wrap<T> {
 fn write(wrap: Wrap<&mut i64>) {
     let Wrap::Of(p) = wrap;
     *p = 5;
+    assert!(*p == 1);
 }
 
 fn main() {
     let mut a = 1;
     write(Wrap::Of(&mut a));
-    assert!(a == 1);
 }

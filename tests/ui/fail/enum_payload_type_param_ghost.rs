@@ -1,10 +1,11 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `T` stands for a `&mut`, whose final value its contract reads: the refinement of a payload that
 // holds the same `&mut` may not name `kept`.
 
-use thrust_macros::{context, ensures, ghost, logic, requires};
+use thrust_macros::{context, ensures, logic, requires};
 use thrust_models::model::Int;
 use thrust_models::{Ghost, Model};
 
