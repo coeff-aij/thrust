@@ -15,17 +15,19 @@
 //! Creusot allows neither `^` nor a `#[logic(prophetic)]` function in `snapshot!`, and Verus no
 //! prophetic value in `Ghost(..)`. Unlike theirs, a predicate or logic function that reads a final
 //! value is not declared so: its body is read here, at the type arguments of the call. A trait's
-//! item at a type parameter stands for the items of all the impls in the crate, as in
-//! [`super::derived_pred`].
+//! item at a type parameter stands for the items of all the impls that the parameter's bounds
+//! leave possible in the crate, as in [`super::derived_pred`].
 
 use std::collections::HashSet;
 
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{BinOpKind, Expr, ExprKind, UnOp};
+use rustc_infer::infer::TyCtxtInferExt as _;
 use rustc_middle::hir::nested_filter;
-use rustc_middle::ty::{self as mir_ty, TyCtxt};
+use rustc_middle::ty::{self as mir_ty, TyCtxt, TypeVisitableExt as _};
 use rustc_span::def_id::{DefId, LocalDefId};
-use rustc_span::Span;
+use rustc_span::{Span, DUMMY_SP};
+use rustc_trait_selection::traits::{Obligation, ObligationCause, ObligationCtxt};
 
 use crate::analyze;
 use crate::analyze::annot_fn::peel_wrappers;
@@ -36,13 +38,14 @@ use crate::refine::TypeBuilder;
 /// and refuses it: the instances of a polymorphically recursive one never end.
 const MAX_FOLLOWED: usize = 1024;
 
-/// A formula function at `generic_args`, which are written in the type parameters of `owner`.
+/// A formula function, or a function whose contract a formula names, at `generic_args`, which are
+/// written in the type parameters of `owner`.
 struct SpecFnInstance<'tcx> {
     def_id: DefId,
     generic_args: mir_ty::GenericArgsRef<'tcx>,
     owner: DefId,
     /// The expression that gives its value; `None` for a function without a body in the
-    /// specification language (raw SMT-LIB2, a derived predicate, an item of another crate).
+    /// specification language (raw SMT-LIB2, a derived predicate, a function of the program).
     body: Option<&'tcx Expr<'tcx>>,
     /// The calls it is reached through from the `ghost!`, the outermost first.
     calls: Vec<Span>,
@@ -120,7 +123,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         {
             let span = ty
                 .ty_adt_def()
-                .map_or(rustc_span::DUMMY_SP, |adt| self.tcx.def_span(adt.did()));
+                .map_or(DUMMY_SP, |adt| self.tcx.def_span(adt.did()));
             self.tcx.dcx().span_fatal(
                 span,
                 format!(
@@ -157,7 +160,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         None
     }
 
-    /// `instance` may read the final value of any `&mut` its arguments hold.
+    /// What `instance` says may depend on the final value of any `&mut` in its signature.
     fn read_by_unknown_body(&self, instance: &SpecFnInstance<'tcx>) -> Option<FinalValueRead> {
         let tcx = self.tcx;
         let sig = tcx
@@ -166,13 +169,14 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         let sig = tcx.instantiate_bound_regions_with_erased(sig);
         let type_builder = self.type_builder(self.def_ids(), instance.owner);
         let ty = sig
-            .inputs()
+            .inputs_and_output
             .iter()
-            .find(|ty| type_builder.may_hold_final_value(**ty))?;
+            .find(|ty| type_builder.may_hold_final_value(*ty))?;
         Some(FinalValueRead {
             span: tcx.def_span(instance.def_id),
             how: format!(
-                "this has no body to look into, and its argument of type `{ty}` may hold a `&mut`"
+                "what this says of a value of type `{ty}`, which may hold a `&mut`, may depend on \
+                 its final value"
             ),
         })
     }
@@ -209,10 +213,20 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         let trait_def_id = tcx
             .trait_of_assoc(def_id)
             .expect("only a trait's item stands for several definitions");
-        let in_impls = tcx.all_impls(trait_def_id).filter_map(|impl_def_id| {
+        let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, generic_args);
+        let reached = self.impls_reached(trait_ref, caller.owner);
+        let in_impls = reached.into_iter().filter_map(|(impl_def_id, impl_args)| {
             let item = *tcx.impl_item_implementor_ids(impl_def_id).get(&def_id)?;
-            let identity = mir_ty::GenericArgs::identity_for_item(tcx, item);
-            Some(instance(item, identity, item))
+            // An operation on models, such as `Ghost`'s `deref`, has no contract to name.
+            if analyze::annot::has_thrust_attr(tcx, item, &analyze::annot::model_operation_path()) {
+                return None;
+            }
+            let args = mir_ty::GenericArgs::identity_for_item(tcx, item);
+            Some(instance(
+                item,
+                args.rebase_onto(tcx, impl_def_id, impl_args),
+                item,
+            ))
         });
         // An impl may leave the item out where the trait gives it, as a default body or derived
         // from the impl, and a derived `PartialOrd` has a `compares` with no impl of its trait.
@@ -221,6 +235,54 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             || Some(trait_def_id) == self.def_ids().partial_ord_spec();
         in_impls
             .chain(given_by_trait.then(|| instance(def_id, generic_args, caller.owner)))
+            .collect()
+    }
+
+    /// The impls that `trait_ref`, written in the type parameters of `owner`, may stand for at an
+    /// instance of `owner`: those the bounds written on `owner`, which rustc checks at every call of
+    /// it, admit. Each comes with its arguments there; one that the bounds leave open is the
+    /// impl's own parameter.
+    fn impls_reached(
+        &self,
+        trait_ref: mir_ty::TraitRef<'tcx>,
+        owner: DefId,
+    ) -> Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+        let tcx = self.tcx;
+        let bounds = tcx.param_env(owner).caller_bounds();
+        let args_reached = |impl_def_id: DefId| {
+            let infcx = tcx
+                .infer_ctxt()
+                .build(mir_ty::TypingMode::non_body_analysis());
+            let ocx = ObligationCtxt::new(&infcx);
+            let (cause, no_env) = (ObligationCause::dummy(), mir_ty::ParamEnv::empty());
+            let owner_args = infcx.fresh_args_for_item(DUMMY_SP, owner);
+            let impl_args = infcx.fresh_args_for_item(DUMMY_SP, impl_def_id);
+            let wanted = mir_ty::EarlyBinder::bind(trait_ref).instantiate(tcx, owner_args);
+            let given = tcx.impl_trait_ref(impl_def_id)?.instantiate(tcx, impl_args);
+            let given = ocx.normalize(&cause, no_env, given);
+            ocx.eq(&cause, no_env, wanted, given).ok()?;
+            let bounds = mir_ty::EarlyBinder::bind(bounds).instantiate(tcx, owner_args);
+            ocx.register_obligations(
+                bounds
+                    .iter()
+                    .map(|bound| Obligation::new(tcx, cause.clone(), no_env, bound)),
+            );
+            if !ocx.select_where_possible().is_empty() {
+                return None;
+            }
+            let impl_args = infcx.resolve_vars_if_possible(impl_args);
+            let args = mir_ty::GenericArgs::for_item(tcx, impl_def_id, |param, _| {
+                let arg = impl_args[param.index as usize];
+                if arg.has_non_region_infer() {
+                    tcx.mk_param_from_def(param)
+                } else {
+                    tcx.erase_regions(arg)
+                }
+            });
+            Some((impl_def_id, args))
+        };
+        tcx.all_impls(trait_ref.def_id)
+            .filter_map(args_reached)
             .collect()
     }
 }
@@ -321,7 +383,7 @@ impl<'a, 'tcx> BodySearch<'a, 'tcx> {
                     def_ids.closure_postcondition(),
                     def_ids.closure_hist_inv(),
                 ];
-                if !of_closure.contains(&Some(callee)) {
+                if !of_closure.contains(&Some(callee)) || self.contract_named(expr).is_some() {
                     return None;
                 }
                 let ty = holding_a_borrow(operands)?;
@@ -341,25 +403,51 @@ impl<'a, 'tcx> BodySearch<'a, 'tcx> {
         self.typeck.qpath_res(qpath, func.hir_id).opt_def_id()
     }
 
-    fn called_by(&self, expr: &'tcx Expr<'tcx>) -> Vec<SpecFnInstance<'tcx>> {
+    /// The function whose contract `expr` names, when it is a `pre!` or `post!` of one.
+    fn contract_named(&self, expr: &Expr<'tcx>) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+        let ExprKind::Call(func, [receiver, ..]) = expr.kind else {
+            return None;
+        };
+        let def_ids = self.analyzer.def_ids();
+        let of_fn = [
+            def_ids.closure_precondition(),
+            def_ids.closure_postcondition(),
+        ];
+        match *self.expr_ty(receiver).kind() {
+            mir_ty::TyKind::FnDef(def_id, args) if of_fn.contains(&self.callee(func)) => {
+                Some((def_id, args))
+            }
+            _ => None,
+        }
+    }
+
+    /// The predicate or logic function `expr` calls.
+    fn spec_fn_called(&self, expr: &Expr<'tcx>) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let ExprKind::Call(func, _) = expr.kind else {
-            return Vec::new();
+            return None;
         };
-        let is_spec_fn = |def_id: &DefId| {
-            let paths = [
-                analyze::annot::predicate_path(),
-                analyze::annot::logic_path(),
-            ];
-            paths
-                .iter()
-                .any(|path| analyze::annot::has_thrust_attr(self.analyzer.tcx, *def_id, path))
-        };
-        let Some(callee) = self.callee(func).filter(is_spec_fn) else {
-            return Vec::new();
-        };
-        let generic_args = self.instantiated(self.typeck.node_args(func.hir_id));
-        self.analyzer
-            .called_spec_fns(self.instance, callee, generic_args, expr.span)
+        let callee = self.callee(func)?;
+        let spec_fn_paths = [
+            analyze::annot::predicate_path(),
+            analyze::annot::logic_path(),
+        ];
+        spec_fn_paths
+            .iter()
+            .any(|path| analyze::annot::has_thrust_attr(self.analyzer.tcx, callee, path))
+            .then(|| {
+                let generic_args = self.instantiated(self.typeck.node_args(func.hir_id));
+                (callee, generic_args)
+            })
+    }
+
+    fn called_by(&self, expr: &Expr<'tcx>) -> Vec<SpecFnInstance<'tcx>> {
+        let called = self
+            .spec_fn_called(expr)
+            .or_else(|| self.contract_named(expr));
+        called.map_or(Vec::new(), |(def_id, generic_args)| {
+            self.analyzer
+                .called_spec_fns(self.instance, def_id, generic_args, expr.span)
+        })
     }
 }
 
