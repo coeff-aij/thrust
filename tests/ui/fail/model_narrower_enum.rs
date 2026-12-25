@@ -1,4 +1,3 @@
-//@error-in-other-file: the field `0` of `Held` is used
 //@compile-flags: -C debug-assertions=off
 use thrust_models::Model;
 // As `model_narrower_than_field.rs`, with the field the payload of an enum: the model of a slot of
@@ -13,7 +12,7 @@ impl Model for Slot<i64> {
 
 fn inner(slot: &mut Slot<i64>) -> &mut i64 {
     match slot {
-        Slot::Held(n) => n,
+        Slot::Held(n) => n, //~ ERROR: does not have every value of `i64`
     }
 }
 

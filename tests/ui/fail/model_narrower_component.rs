@@ -1,4 +1,3 @@
-//@error-in-other-file: does not have every value of `&mut i64`
 //@compile-flags: -C debug-assertions=off
 use thrust_macros::{ensures, requires};
 use thrust_models::{model, Model};
@@ -20,7 +19,7 @@ fn nonnegative(s: &S) {}
 #[requires(true)]
 #[ensures(*result == *s.0 && !result == !s.0)]
 fn into_inner<'a>(s: S<'a>) -> &'a mut i64 {
-    s.n
+    s.n //~ ERROR: does not have every value of `&mut i64`
 }
 
 fn main() {

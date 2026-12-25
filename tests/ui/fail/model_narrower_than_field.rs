@@ -1,4 +1,3 @@
-//@error-in-other-file: does not have every value of `i64`
 //@compile-flags: -C debug-assertions=off
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;
@@ -17,7 +16,7 @@ fn nonnegative(s: &S) {}
 #[requires(true)]
 #[ensures(*result == *s && !result == !s)]
 fn inner(s: &mut S) -> &mut i64 {
-    &mut s.0
+    &mut s.0 //~ ERROR: does not have every value of `i64`
 }
 
 #[requires(true)]
