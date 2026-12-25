@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pretty::{termcolor, Pretty};
@@ -328,11 +328,24 @@ impl<T: Clone> FormulaOrTerm<T> {
     }
 }
 
+/// A variable a pattern binds.
+struct Binding {
+    hir_id: HirId,
+    /// The part of the matched value it names.
+    term: chc::Term<rty::FunctionParamIdx>,
+    /// The testers of the variants whose fields `term` reads.
+    testers: Vec<PatCond<rty::FunctionParamIdx>>,
+}
+
 /// What a pattern requires of the value it matches: the testers of the variants it names,
 /// combined as its nesting (`All`) and its or-patterns (`Any`) combine them.
+#[derive(Clone)]
 enum PatCond<T> {
     Variant {
         datatype: chc::DatatypeSymbol,
+        idx: rustc_abi::VariantIdx,
+        /// How many variants the datatype has.
+        variants: usize,
         ctor: chc::DatatypeSymbol,
         discr: num_bigint::BigInt,
         term: Box<chc::Term<T>>,
@@ -357,6 +370,71 @@ impl<T> PatCond<T> {
         };
         formula.simplify();
         formula
+    }
+
+    /// Whether each value of the logic meets one of `conds`, by cases on the variants they test.
+    /// Unlike rustc's check it also counts the variants without values.
+    fn cover(conds: &[Self]) -> bool
+    where
+        T: Clone + PartialEq,
+    {
+        let Some((term, variants)) = conds.iter().find_map(Self::first_tested) else {
+            return conds.iter().any(Self::holds);
+        };
+        (0..variants).all(|idx| {
+            let case: Vec<_> = conds
+                .iter()
+                .map(|cond| cond.at_variant(term, idx.into()))
+                .collect();
+            case.iter().any(Self::holds) || Self::cover(&case)
+        })
+    }
+
+    /// Whether the condition, which may still test variants, holds without them.
+    fn holds(&self) -> bool {
+        match self {
+            PatCond::Variant { .. } => false,
+            PatCond::All(conds) => conds.iter().all(Self::holds),
+            PatCond::Any(conds) => conds.iter().any(Self::holds),
+        }
+    }
+
+    /// The first value the condition tests, and how many variants its type has.
+    fn first_tested(&self) -> Option<(&chc::Term<T>, usize)> {
+        match self {
+            PatCond::Variant { term, variants, .. } => Some((term, *variants)),
+            PatCond::All(conds) | PatCond::Any(conds) => conds.iter().find_map(Self::first_tested),
+        }
+    }
+
+    /// The condition where `value` is of the variant `at`, without its tests of `value`.
+    fn at_variant(&self, value: &chc::Term<T>, at: rustc_abi::VariantIdx) -> Self
+    where
+        T: Clone + PartialEq,
+    {
+        let each = |conds: &[Self]| conds.iter().map(|c| c.at_variant(value, at)).collect();
+        match self {
+            PatCond::Variant { term, idx, .. } if **term == *value => {
+                if *idx == at {
+                    PatCond::All(Vec::new())
+                } else {
+                    PatCond::Any(Vec::new())
+                }
+            }
+            PatCond::Variant { .. } => self.clone(),
+            PatCond::All(conds) => {
+                let conds: Vec<_> = each(conds);
+                // one that fails leaves the others untested
+                if conds
+                    .iter()
+                    .any(|c| matches!(c, PatCond::Any(cs) if cs.is_empty()))
+                {
+                    return PatCond::Any(Vec::new());
+                }
+                PatCond::All(conds)
+            }
+            PatCond::Any(conds) => PatCond::Any(each(conds)),
+        }
     }
 
     /// The condition as a Boolean term, the condition of an `ite`, with a variant tested by
@@ -407,6 +485,8 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     def_ids: DefIdCache<'tcx>,
     type_builder: TypeBuilder<'tcx>,
     env: HashMap<HirId, chc::Term<rty::FunctionParamIdx>>,
+    /// The variables of `env` that no formula may use ([`Self::bind_untested`]).
+    unspecified: HashSet<HirId>,
     /// [`FormulaFn::pre_receivers`], shared with the translators of quantifier bodies.
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
     /// The formula function's own generic parameter indices of the const parameters taken as ghost
@@ -454,6 +534,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             def_ids,
             type_builder,
             env: HashMap::default(),
+            unspecified: HashSet::default(),
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
             inlined_into: Vec::new(),
@@ -554,7 +635,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             } else {
                 chc::Term::var(param_idx)
             };
-            self.build_env_from_pat(term, param.pat);
+            self.bind_untested(term, param.pat, &[]);
         }
     }
 
@@ -880,18 +961,53 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
-    /// Binds the variables of `pat`, a parameter's pattern, to the parts of `param` they name.
-    /// A parameter's pattern is irrefutable, so the condition [`Self::pat_cond`] also gives
-    /// holds of every value of its type and is dropped ([`Self::check_untested_pattern`]).
-    fn build_env_from_pat(
+    /// Binds the variables of `pat` to the parts of `term` they name, where `pat` is taken without
+    /// a test: rustc has checked that it matches every Rust value that no pattern of `earlier`
+    /// does. A parameter's pattern has none earlier.
+    ///
+    /// The logic also has values of a variant whose payload has no values, which rustc lets the
+    /// patterns omit. A variable read from another variant is there an unspecified value of its
+    /// sort. A proof at a type parameter takes it for one of the parameter's values, which it need
+    /// not be at an instance, so [`Self::bound_var`] refuses it if its type names a parameter.
+    fn bind_untested(
         &mut self,
-        param: chc::Term<rty::FunctionParamIdx>,
+        term: chc::Term<rty::FunctionParamIdx>,
         pat: &'tcx rustc_hir::Pat<'tcx>,
+        earlier: &[PatCond<rty::FunctionParamIdx>],
     ) {
+        use mir_ty::TypeVisitableExt as _;
+
         let mut bindings = Vec::new();
-        let cond = self.pat_cond(param, pat, &mut bindings);
-        self.check_untested_pattern(pat, cond);
-        self.env.extend(bindings);
+        self.pat_cond(term, pat, &mut bindings);
+        for binding in bindings {
+            let mut conds = earlier.to_vec();
+            conds.push(PatCond::All(binding.testers));
+            if self.typeck.node_type(binding.hir_id).has_param() && !PatCond::cover(&conds) {
+                self.unspecified.insert(binding.hir_id);
+            }
+            self.env.insert(binding.hir_id, binding.term);
+        }
+    }
+
+    /// The term that the variable `hir_id`, used at `span`, stands for.
+    fn bound_var(&self, hir_id: HirId, span: rustc_span::Span) -> chc::Term<rty::FunctionParamIdx> {
+        if self.unspecified.contains(&hir_id) {
+            let ty = self.typeck.node_type(hir_id);
+            self.tcx.dcx().span_fatal(
+                span,
+                format!(
+                    "thrust: the pattern that binds this variable of type `{ty}` may omit a variant \
+                     without values, of which the logic has values, and the variable has no value \
+                     there; use it in an arm of a Boolean `match`, \
+                     `match e {{ E::A(x) => p(x) }}` instead of `p(match e {{ E::A(x) => x }})` or \
+                     of a parameter `E::A(x)`; the `match` is false at the omitted variant"
+                ),
+            );
+        }
+        self.env
+            .get(&hir_id)
+            .expect("unbound variable in formula")
+            .clone()
     }
 
     fn instantiate_generics<T>(
@@ -2652,7 +2768,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     param.pat
                 );
             };
-            self.check_binder_has_rust_values(param.pat);
             let param_ty = self.pat_ty(param.pat);
             // The enums in the variable's type may occur nowhere else in the function or
             // predicate, yet the query declares their datatypes.
@@ -2703,41 +2818,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
-    /// Stops at a variable that a quantifier or `Array::from_fn` binds if its type, as written, has
-    /// no values or names a type without values: the logic has a value of every type, so a `forall`
-    /// that is true in Rust, since there is nothing to check it for, could be false in the query,
-    /// and an `exists` that is false in Rust true. A type parameter counts as having values, so
-    /// that a formula says at an instance what was proved of it at the parameter.
-    fn check_binder_has_rust_values(&self, pat: &'tcx rustc_hir::Pat<'tcx>) {
-        let ty = self.typeck.pat_ty(pat);
-        if self.may_hold_type_without_values(ty) {
-            self.tcx.dcx().span_fatal(
-                pat.span,
-                format!(
-                    "thrust: a formula cannot bind a variable of type `{ty}`, which has no values \
-                     or names a type without values: the logic has a value of every type, so the \
-                     variable could range over values that no program has; bind one of a type that \
-                     has values, `i64` for `Result<i64, Infallible>`"
-                ),
-            );
-        }
-    }
-
-    /// Whether `ty`, a type of the formula function's typeck results, has no values or holds a
-    /// type without values, over the function's own type parameters. The answer is yes as well for
-    /// a type with too many parts to look at ([`analyze::reaches`]).
-    fn may_hold_type_without_values(&self, ty: mir_ty::Ty<'tcx>) -> bool {
-        use analyze::Reach;
-
-        let typing_env =
-            mir_ty::TypingEnv::non_body_analysis(self.tcx, self.local_def_id.to_def_id());
-        analyze::reaches(self.tcx, typing_env, ty, |ty| match ty.kind() {
-            _ if ty.is_privately_uninhabited(self.tcx, typing_env) => Reach::Found,
-            mir_ty::TyKind::RawPtr(..) => Reach::Stop,
-            _ => Reach::Parts,
-        })
-    }
-
     /// The body of a one-parameter closure as a term, with the parameter bound to a fresh
     /// quantified variable (the bound variable of `Array::from_fn`'s `lambda`).
     fn to_term_with_quantified_var(
@@ -2757,7 +2837,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 param.pat
             );
         };
-        self.check_binder_has_rust_values(param.pat);
         let param_ty = self.pat_ty(param.pat);
         let sort = self.type_builder.build(param_ty).to_sort();
         let var = self
@@ -2808,8 +2887,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// checked that the arms are exhaustive, so its pattern holds of every Rust value there and
     /// its selectors are read under their testers. A value of the datatype that no Rust value
     /// is (a variant whose payload is uninhabited, which rustc lets a `match` omit) also takes
-    /// the last arm, with its fields at unspecified values of their sorts, unless a field's type
-    /// names a type parameter ([`Self::check_untested_pattern`]). A guard on the last
+    /// the last arm, with its fields at unspecified values of their sorts, which a body cannot use
+    /// where their type names a type parameter ([`Self::bind_untested`]). A guard on the last
     /// arm is rejected, as Verus rejects one: the arm would then be the fallback of values its
     /// guard does not hold of.
     fn match_term(
@@ -2828,11 +2907,19 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                  formulas; add an arm after it",
             );
         }
-        let (cond, last_translator) = self.arm_pattern(scrutinee.clone(), last.pat);
-        self.check_untested_pattern(last.pat, cond);
+        let earlier: Vec<_> = earlier
+            .iter()
+            .map(|arm| (arm, self.arm_pattern(scrutinee.clone(), arm.pat)))
+            .collect();
+        let unguarded: Vec<_> = earlier
+            .iter()
+            .filter(|(arm, _)| arm.guard.is_none())
+            .map(|(_, (cond, _))| cond.clone())
+            .collect();
+        let mut last_translator = self.clone();
+        last_translator.bind_untested(scrutinee, last.pat, &unguarded);
         let mut term = last_translator.to_term(last.body);
-        for arm in earlier.iter().rev() {
-            let (cond, arm_translator) = self.arm_pattern(scrutinee.clone(), arm.pat);
+        for (arm, (cond, arm_translator)) in earlier.into_iter().rev() {
             let mut hit = cond.into_term();
             if let Some(guard) = arm.guard {
                 hit = hit.and(arm_translator.to_term(guard));
@@ -2852,46 +2939,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let mut bindings = Vec::new();
         let cond = self.pat_cond(scrutinee, pat, &mut bindings);
         let mut arm_translator = self.clone();
-        arm_translator.env.extend(bindings);
+        arm_translator
+            .env
+            .extend(bindings.into_iter().map(|b| (b.hir_id, b.term)));
         (cond, arm_translator)
-    }
-
-    /// Stops at a pattern that is taken without testing its condition `cond`, since rustc has
-    /// checked that it matches every Rust value, if the logic may have values that it does not
-    /// match, of a variant without values, and it binds a variable whose type names a generic
-    /// parameter. There the variable is an unspecified value of its sort. A proof at the parameter
-    /// takes it for one of the parameter's values, which it need not be at an instance.
-    fn check_untested_pattern(
-        &self,
-        pat: &'tcx rustc_hir::Pat<'tcx>,
-        cond: PatCond<rty::FunctionParamIdx>,
-    ) {
-        use mir_ty::TypeVisitableExt as _;
-
-        let mut generic_ty = None;
-        pat.each_binding(|_, hir_id, _, _| {
-            generic_ty =
-                generic_ty.or(Some(self.typeck.node_type(hir_id)).filter(|ty| ty.has_param()));
-        });
-        let Some(ty) = generic_ty else {
-            return;
-        };
-        if matches!(cond.into_term(), chc::Term::Bool(true))
-            || !self.may_hold_type_without_values(self.typeck.pat_ty(pat))
-        {
-            return;
-        }
-        self.tcx.dcx().span_fatal(
-            pat.span,
-            format!(
-                "thrust: this pattern may omit a variant without values, of which the logic has \
-                 values, and it binds a variable of type `{ty}`, for which there is no value to \
-                 take there; write a Boolean `match` around the formula that uses the variable, \
-                 `match e {{ E::A(x) => p(x) }}` instead of `p(match e {{ E::A(x) => x }})`, which \
-                 is false at the omitted variant (a `requires` can exclude it by \
-                 `matches!(e, E::A(_))`)"
-            ),
-        );
     }
 
     /// The condition under which `term` matches `pat`, with the term each binding of `pat`
@@ -2905,7 +2956,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         &self,
         term: chc::Term<rty::FunctionParamIdx>,
         pat: &'tcx rustc_hir::Pat<'tcx>,
-        bindings: &mut Vec<(HirId, chc::Term<rty::FunctionParamIdx>)>,
+        bindings: &mut Vec<Binding>,
     ) -> PatCond<rty::FunctionParamIdx> {
         use rustc_hir::PatKind;
 
@@ -2913,7 +2964,11 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         match pat.kind {
             PatKind::Wild => PatCond::All(Vec::new()),
             PatKind::Binding(_, hir_id, _, subpat) => {
-                bindings.push((hir_id, self.bound_term(hir_id, pat.span, term.clone())));
+                bindings.push(Binding {
+                    hir_id,
+                    term: self.bound_term(hir_id, pat.span, term.clone()),
+                    testers: Vec::new(),
+                });
                 match subpat {
                     Some(subpat) => self.pat_cond(term, subpat, bindings),
                     None => PatCond::All(Vec::new()),
@@ -3013,7 +3068,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         pat: &'tcx rustc_hir::Pat<'tcx>,
         res: rustc_hir::def::Res,
         fields: Vec<(usize, &'tcx rustc_hir::Pat<'tcx>)>,
-        bindings: &mut Vec<(HirId, chc::Term<rty::FunctionParamIdx>)>,
+        bindings: &mut Vec<Binding>,
     ) -> PatCond<rty::FunctionParamIdx> {
         let adt = self.pat_adt(pat);
         if !adt.is_enum() {
@@ -3060,17 +3115,24 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .collect();
         let tester = PatCond::Variant {
             datatype: enum_def.name.clone(),
+            idx: variant_idx,
+            variants: enum_def.variants.len(),
             ctor: variant_def.name.clone(),
             discr: variant_def.discr.clone(),
             term: Box::new(term),
         };
-        PatCond::All(vec![tester, self.fields_cond(fields, bindings)])
+        let outer = bindings.len();
+        let fields = self.fields_cond(fields, bindings);
+        for binding in &mut bindings[outer..] {
+            binding.testers.push(tester.clone());
+        }
+        PatCond::All(vec![tester, fields])
     }
 
     fn fields_cond(
         &self,
         fields: Vec<(chc::Term<rty::FunctionParamIdx>, &'tcx rustc_hir::Pat<'tcx>)>,
-        bindings: &mut Vec<(HirId, chc::Term<rty::FunctionParamIdx>)>,
+        bindings: &mut Vec<Binding>,
     ) -> PatCond<rty::FunctionParamIdx> {
         PatCond::All(
             fields
@@ -3394,11 +3456,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         use rustc_hir::def::{CtorOf, DefKind, Res};
 
         match self.typeck.qpath_res(qpath, hir.hir_id) {
-            Res::Local(hir_id) => self
-                .env
-                .get(&hir_id)
-                .expect("unbound variable in formula")
-                .clone(),
+            Res::Local(hir_id) => self.bound_var(hir_id, hir.span),
             Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor_did) => {
                 self.variant_ctor_term(self.tcx.parent(ctor_did), self.expr_ty(hir), vec![])
             }
