@@ -487,6 +487,28 @@ pub fn bindings_in_scope<'a, 'tcx>(
     Vec::new()
 }
 
+/// The live variables that `formula_fn`, called in `scope` of `body`, names by its parameters from
+/// `first_named_param` on ([`FormulaMarker::first_named_param`]), each with its place.
+pub fn places_named<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    formula_fn: DefId,
+    first_named_param: usize,
+    scope: mir::SourceScope,
+) -> Vec<(rustc_span::symbol::Ident, mir::Place<'tcx>)> {
+    let idents = tcx.fn_arg_idents(formula_fn).iter().skip(first_named_param);
+    let mut named = Vec::new();
+    for ident in idents.flatten() {
+        let name = analyze::annot_fn::lifted_param_source_name(*ident);
+        for binding in bindings_in_scope(tcx, body, name, scope) {
+            if let mir::VarDebugInfoContents::Place(place) = binding.value {
+                named.push((name, place));
+            }
+        }
+    }
+    named
+}
+
 /// The identifiers the patterns of `body`'s typeck root bind, its closures' included, keyed by
 /// the span of the pattern and by their own span, with their name: a debug entry carries the
 /// pattern's span (`mut $x` in a macro has the macro's context) or, for a capture, the
@@ -4247,6 +4269,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         self.type_builder.owner_fn_id(),
                     )
                     .expect("choose! formula function is not registered");
+                self.ctx.reject_final_value_read(
+                    FormulaMarker::Choose,
+                    formula_def_id,
+                    generic_args,
+                    self.type_builder.owner_fn_id(),
+                );
                 let rty = self.type_chosen_value(
                     formula_def_id.to_def_id(),
                     generic_args,
@@ -4310,6 +4338,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         self.type_builder.owner_fn_id(),
                     )
                     .expect("ghost formula function is not registered");
+                self.ctx.reject_final_value_read(
+                    FormulaMarker::Ghost,
+                    formula_def_id,
+                    generic_args,
+                    self.type_builder.owner_fn_id(),
+                );
                 self.type_ghost_value(
                     formula_def_id.to_def_id(),
                     generic_args,

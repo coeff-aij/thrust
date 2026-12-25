@@ -170,6 +170,6 @@ impl<'a, I: Idx + Model, T: Model + 'a> IntoIteratorSpec for &'a mut IndexVec<I,
 {
     #[predicate]
     fn into_iter_is(self, it: IterMut<'a, T>) -> bool {
-        it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
+        it.0 == *self && !it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
     }
 }

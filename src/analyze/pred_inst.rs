@@ -447,6 +447,39 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         out
     }
 
+    /// The function that a call of the predicate or logic function `def_id` at `args` in
+    /// `owner_fn_id` stands for, or `None` where any impl's may be meant, as at a type parameter.
+    ///
+    /// rustc leaves a call open at a blanket impl that covers unsized types, since a `dyn Tr` has an
+    /// implementation of `Tr` of its own (`resolve_associated_item` in `rustc_ty_utils`). There is
+    /// no `dyn Tr` of a trait with such a function (`check_dyn_trait` in `basic_block`), so the impl
+    /// is the one meant, as in Creusot (`TraitResolved::resolve_item`). Taken as open, the
+    /// function would have the trait's laws, also in the check of the impl's own.
+    pub fn resolve_formula_fn(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> Option<mir_ty::Instance<'tcx>> {
+        let tcx = self.tcx();
+        let model_ty = self.def_ids().model_ty();
+        let typing_env = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
+        if let Some(instance) = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()? {
+            return Some(instance);
+        }
+        let trait_def_id = tcx.trait_of_assoc(def_id)?;
+        let args = tcx.erase_regions(args);
+        let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, args);
+        let SelectedImpl::Impl(impl_def_id, impl_args) =
+            selected_impl(tcx, typing_env, trait_ref, owner_fn_id)
+        else {
+            return None;
+        };
+        let (leaf, args) = item_at_impl(tcx, typing_env, def_id, args, (impl_def_id, impl_args))?;
+        leaf.is_final()
+            .then(|| mir_ty::Instance::new_raw(leaf.item.def_id, args))
+    }
+
     fn resolve_forall_pred(
         &mut self,
         pred: &chc::ForallPred,
@@ -463,13 +496,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             return self.define_closure_contract(pred, sort_subst, generic_args, owner_fn_id);
         };
         let pred_args = mir_ty::EarlyBinder::bind(pred_args).instantiate(self.tcx(), generic_args);
-        let instance = mir_ty::Instance::try_resolve(
-            self.tcx(),
-            analyze::predicate_typing_env(self.tcx(), owner_fn_id, self.def_ids().model_ty()),
-            def_id,
-            pred_args,
-        )
-        .ok()??;
+        let instance = self.resolve_formula_fn(def_id, pred_args, owner_fn_id)?;
         Some(
             self.predicate_with_args(instance.def_id(), instance.args, owner_fn_id)
                 .to_string(),
@@ -638,6 +665,83 @@ fn final_state_sort(declared: &chc::Sort, fn_ty: &rty::FunctionType) -> Option<c
     (contract_sort == chc::Sort::mut_(declared.clone())).then(|| declared.clone())
 }
 
+/// The definition of the trait item `item` that the impl `impl_did` has at `impl_args`, its own, that
+/// of an impl it specializes or the trait's default, at the arguments that stand for `args`, those
+/// of the trait item.
+fn item_at_impl<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    item: DefId,
+    args: mir_ty::GenericArgsRef<'tcx>,
+    (impl_did, impl_args): (DefId, mir_ty::GenericArgsRef<'tcx>),
+) -> Option<(
+    rustc_middle::traits::specialization_graph::LeafDef,
+    mir_ty::GenericArgsRef<'tcx>,
+)> {
+    use rustc_infer::infer::TyCtxtInferExt as _;
+
+    let trait_did = tcx.trait_of_assoc(item)?;
+    let ancestors = tcx.trait_def(trait_did).ancestors(tcx, impl_did).ok()?;
+    let leaf = ancestors.leaf_def(tcx, item)?;
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let args = rustc_trait_selection::traits::translate_args(
+        &infcx,
+        param_env,
+        impl_did,
+        args.rebase_onto(tcx, trait_did, impl_args),
+        leaf.defining_node,
+    );
+    Some((leaf, tcx.erase_regions(args)))
+}
+
+/// What gives the items of a trait at a trait reference.
+enum SelectedImpl<'tcx> {
+    /// This impl, at these arguments.
+    Impl(DefId, mir_ty::GenericArgsRef<'tcx>),
+    /// A where-clause: whichever impl the caller's type has.
+    WhereClause,
+    /// Neither, as at an ambiguity.
+    Unknown,
+}
+
+/// What gives the items of `trait_ref` in `owner_fn_id`, whose environment is `typing_env`.
+///
+/// In a function of an impl, or an impl a law is checked at, the impl's own trait reference is given
+/// by that impl. rustc prefers a where-clause, and a bound of the impl can imply the reference
+/// (`impl<T: M> L for T` where `M: L`): the items would have the laws that are being proved.
+fn selected_impl<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    trait_ref: mir_ty::TraitRef<'tcx>,
+    owner_fn_id: DefId,
+) -> SelectedImpl<'tcx> {
+    use rustc_middle::traits::ImplSource;
+
+    let normalize = |trait_ref| {
+        let trait_ref = tcx.erase_regions(trait_ref);
+        tcx.try_normalize_erasing_regions(typing_env, trait_ref)
+            .unwrap_or(trait_ref)
+    };
+    let trait_ref = normalize(trait_ref);
+    let owner = tcx.typeck_root_def_id(owner_fn_id);
+    let own_impl = match tcx.def_kind(owner) {
+        rustc_hir::def::DefKind::Impl { .. } => Some(owner),
+        _ => tcx.impl_of_assoc(owner),
+    };
+    if let Some(own_impl) = own_impl {
+        let own = tcx.impl_trait_ref(own_impl);
+        if own.is_some_and(|own| normalize(own.instantiate_identity()) == trait_ref) {
+            let args = mir_ty::GenericArgs::identity_for_item(tcx, own_impl);
+            return SelectedImpl::Impl(own_impl, tcx.erase_regions(args));
+        }
+    }
+    match tcx.codegen_select_candidate(typing_env.as_query_input(trait_ref)) {
+        Ok(ImplSource::UserDefined(data)) => SelectedImpl::Impl(data.impl_def_id, data.args),
+        Ok(ImplSource::Param(_)) => SelectedImpl::WhereClause,
+        _ => SelectedImpl::Unknown,
+    }
+}
+
 /// Whether the trait item `def_id` stands for no body at `generic_args`, in the parameters of
 /// `owner_fn_id`, only because an impl marks it `default` (`specialization`): an impl, not a
 /// where-clause, is selected there, and the item it takes is marked `default` in an impl. Such
@@ -661,14 +765,14 @@ fn opaque_by_specialization<'tcx>(
         return false;
     }
     let trait_args = generic_args.truncate_to(tcx, tcx.generics_of(trait_def_id));
-    let trait_ref = mir_ty::TraitRef::new(tcx, trait_def_id, tcx.erase_regions(trait_args));
+    let trait_ref = mir_ty::TraitRef::new(tcx, trait_def_id, trait_args);
     let typing_env = mir_ty::TypingEnv::post_analysis(tcx, owner_fn_id);
-    let data = match tcx.codegen_select_candidate(typing_env.as_query_input(trait_ref)) {
-        Ok(rustc_middle::traits::ImplSource::UserDefined(data)) => data,
-        Ok(rustc_middle::traits::ImplSource::Param(_)) => return false,
-        _ => return true,
+    let impl_def_id = match selected_impl(tcx, typing_env, trait_ref, owner_fn_id) {
+        SelectedImpl::Impl(impl_def_id, _) => impl_def_id,
+        SelectedImpl::WhereClause => return false,
+        SelectedImpl::Unknown => return true,
     };
-    let Ok(ancestors) = tcx.trait_def(trait_def_id).ancestors(tcx, data.impl_def_id) else {
+    let Ok(ancestors) = tcx.trait_def(trait_def_id).ancestors(tcx, impl_def_id) else {
         return true;
     };
     ancestors
