@@ -1,30 +1,27 @@
 //@no-rustfix
 //@compile-flags: -C debug-assertions=off
-// The bounds of `X` admit no impl of the trait in the crate, so there is none to read: the function
-// may read the final value of a `&mut` that `X` holds.
-use thrust_macros::{context, ensures, ghost, logic, requires};
-use thrust_models::model::Int;
-use thrust_models::{Ghost, Model};
+// The trait has no impl to read, but the signature of its item names a `&mut`.
+use thrust_macros::{context, ensures, ghost, law, logic, requires};
+use thrust_models::model::{Int, Mut};
+use thrust_models::Ghost;
 
-trait Rank: Model {
+trait Next {
     #[logic]
-    fn rank(self) -> Int;
-}
+    fn next(r: Mut<Int>) -> Int;
 
-impl Rank for i64 {
-    #[logic]
-    fn rank(self) -> Int {
-        self
-    }
+    #[law]
+    #[ensures(Self::next(*r) == !(*r) + 1)]
+    fn next_of_final(r: &Mut<Int>);
 }
-
-trait Marked {}
 
 #[context]
 #[requires(true)]
-#[ensures(result == X::rank(*x) + 1)]
-fn next_rank<X: Rank + Marked>(x: &X) -> Ghost<Int> {
-    ghost!(|x: &X| -> Int { X::rank(*x) + 1 }) //~ ERROR: this `ghost!` reads the final value of a `&mut`
+#[ensures(true)]
+fn tie<T: Next>() {
+    let mut g: Ghost<Int> = ghost!(0);
+    let r = &mut g;
+    *r = ghost!(|r: &mut Ghost<Int>| -> Int { T::next(r) }); //~ ERROR: this `ghost!` reads the final value of a `&mut`
+    assert!(false);
 }
 
 fn main() {}

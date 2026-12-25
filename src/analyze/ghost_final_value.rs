@@ -172,7 +172,17 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             .expect("only a trait's item stands for several definitions");
         let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, generic_args);
         let reached = self.impls_reached(trait_ref, caller.owner);
-        let none_admitted = reached.is_empty() && tcx.all_impls(trait_def_id).next().is_some();
+        let from_trait = instance(def_id, generic_args, caller.owner);
+        // Where the bounds admit none of the trait's impls, nothing is known of the item but its
+        // signature. Where the trait has no impl at all, the crate cannot call the item, and only
+        // a `&mut` that the signature itself names counts.
+        let type_builder = self.type_builder(self.def_ids(), caller.owner);
+        let is_unknown = reached.is_empty()
+            && (tcx.all_impls(trait_def_id).next().is_some()
+                || self
+                    .signature_tys(&from_trait)
+                    .iter()
+                    .any(|ty| type_builder.shows_final_value(ty)));
         let in_impls = reached.into_iter().filter_map(|(impl_def_id, impl_args)| {
             let item = *tcx.impl_item_implementor_ids(impl_def_id).get(&def_id)?;
             // An operation on models, such as `Ghost`'s `deref`, has no contract to name.
@@ -189,12 +199,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         let given_by_trait = tcx.defaultness(def_id).has_value()
             || self.is_derived_predicate(def_id)
             || Some(trait_def_id) == self.def_ids().partial_ord_spec();
-        // Where the bounds admit none of the trait's impls, nothing is known of the item but its
-        // signature. A trait with no impl at all has no item that this crate can call.
-        let from_trait = (given_by_trait || none_admitted).then(|| {
-            let item = instance(def_id, generic_args, caller.owner);
-            let body = item.body.filter(|_| given_by_trait);
-            SpecFnInstance { body, ..item }
+        let from_trait = (given_by_trait || is_unknown).then_some(SpecFnInstance {
+            body: from_trait.body.filter(|_| given_by_trait),
+            ..from_trait
         });
         in_impls.chain(from_trait).collect()
     }
