@@ -3543,7 +3543,7 @@ pub fn layout<
     VariantIdx: Idx + Model,
     FieldIdx: Idx + Model<Ty: PartialEq>,
     LocalIdx: Idx + Model,
-    // Rewrite (rewrites.md S10): named, for the `requires` to call `C::dl` on.
+    // Rewrite (rewrites.md S12): named, for the `requires` to call `C::dl` on.
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,

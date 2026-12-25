@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=120
 use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::FnParam;
 use thrust_models::{exists, forall};
 use thrust_models::model::Mut;
 use thrust_models::model::{Int, Seq};
@@ -134,8 +133,7 @@ where
         I::produces_refl(&it);
         let mut v: Vec<T> = Vec::new();
         while let Some(x) = it.next() {
-            thrust_macros::invariant!(|iter: FnParam<I>|
-                I::invariant(it) && I::produces(iter.at_entry(), v, it));
+            thrust_macros::invariant!(I::invariant(it) && I::produces(old!(iter), v, it));
             v.push(x);
         }
         v

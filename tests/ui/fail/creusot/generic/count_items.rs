@@ -14,7 +14,7 @@
 // Fail twin: `sum_range` claims `result == n + 1`.
 use thrust_macros::{context, ensures, requires};
 use thrust_models::model::{Mut, Seq};
-use thrust_models::{exists, FnParam, Model};
+use thrust_models::{exists, Model};
 
 #[requires(I::inv(it))]
 #[ensures(exists(|prod: Seq<<I::Item as Model>::Ty>, done: <I as Model>::Ty, fin: <I as Model>::Ty|
@@ -25,8 +25,7 @@ where
 {
     let mut i = 0;
     for _ in it {
-        thrust_macros::invariant!(|iter: I, i: usize, it: FnParam<I>|
-            iter_old == it.at_entry() && i == produced.len());
+        thrust_macros::invariant!(|iter: I, i: usize| iter_old == old!(it) && i == produced.len());
         i += 1;
     }
     i

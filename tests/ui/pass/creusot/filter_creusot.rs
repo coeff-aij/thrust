@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{closure, context, ensures, lemma, predicate, proof_assert, requires};
 use thrust_models::implies;
-use thrust_models::FnParam;
 // slow: Creusot's Filter form; the pass side gets no answer within 120 s and answers within 300 s
 // Creusot's `examples/iterators/17_filter.rs` (3620de437): `Filter` and its `Iterator` impl, with
 // Creusot's code and Thrust's annotations, in Creusot's own form: `produces` relates the visited
@@ -176,15 +175,16 @@ where
         let s = self;
         I::produces_refl(&s.iter);
         loop {
-            thrust_macros::invariant!(|self: FnParam<&mut Self>|
-                !s == !self.at_entry()
+            thrust_macros::invariant!(
+                !s == !old!(self)
                 && Self::invariant(*s)
-                && (*s).1 == (*self.at_entry()).1
+                && (*s).1 == (*old!(self)).1
                 && exists(|t: Seq<<<I as Iterator>::Item as Model>::Ty>|
                     forall(|i: Int|
                         0 <= i && i < t.len()
                         ==> thrust_macros::post!(Mut::new((*s).1, (*s).1)(t[i]), false))
-                    && I::produces((*self.at_entry()).0, t, (*s).0)));
+                    && I::produces((*old!(self)).0, t, (*s).0))
+            );
             match s.iter.next() {
                 None => return None,
                 Some(n) => {

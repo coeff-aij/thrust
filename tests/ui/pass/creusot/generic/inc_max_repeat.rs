@@ -12,7 +12,7 @@
 // freedom is not proved here.
 use thrust_macros::{context, ensures, requires};
 use thrust_models::model::{Mut, Seq};
-use thrust_models::{exists, FnParam, Model};
+use thrust_models::{exists, Model};
 
 #[context]
 #[requires(true)]
@@ -31,8 +31,8 @@ where
     I::Item: Model,
 {
     for _ in it {
-        thrust_macros::invariant!(|iter: I, it: FnParam<I>|
-            iter_old == it.at_entry() && (a >= b + produced.len() || b >= a + produced.len()));
+        thrust_macros::invariant!(|iter: I|
+            iter_old == old!(it) && (a >= b + produced.len() || b >= a + produced.len()));
         let mc = take_max(&mut a, &mut b);
         *mc += 1;
     }
