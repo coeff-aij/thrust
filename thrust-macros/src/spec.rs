@@ -763,9 +763,8 @@ struct ExpandedTokens {
     def_generics: TokenStream2,
     /// Turbofish instantiating a companion, over `sig`'s generics.
     turbofish: TokenStream2,
-    /// Turbofish for the call to the annotated function itself: empty when it takes an
-    /// argument-position `impl Trait`, since rustc rejects explicit generic arguments
-    /// for such a function and infers them from the call's arguments instead.
+    /// Turbofish for the call to the annotated function itself: without the parameters of its
+    /// argument-position `impl Trait`s, which rustc infers and does not let a call give.
     target_turbofish: TokenStream2,
 
     outer_context: Option<FnOuterItem>,
@@ -795,11 +794,7 @@ impl ExpandedTokens {
         let sig = apit::desugar_signature(func.sig(), &impl_trait_names);
         let def_generics = generic_params_tokens(&sig.generics);
         let turbofish = generic_turbofish(&sig.generics);
-        let target_turbofish = if apit::count_arg_position_impl_traits(func.sig()) > 0 {
-            quote!()
-        } else {
-            turbofish.clone()
-        };
+        let target_turbofish = generic_turbofish(&func.sig().generics);
 
         if func.sig().receiver().is_some() {
             rewrite_self_in_expr(&mut req_expr);
