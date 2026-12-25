@@ -105,11 +105,7 @@ impl<'a, I: Idx + Model, T: Model> IterEnumerated<'a, I, T> {
 }
 
 impl<I: Idx, T> IndexSlice<I, T> {
-    // Trusted: the body is an unsafe cast through a raw pointer, which Thrust does not model.
-    // `IndexSlice` is `repr(transparent)` over `[T]`, so the cast is the identity on the
-    // sequence, which is what the contract says.
     #[inline]
-    #[thrust::trusted]
     #[requires(true)]
     #[ensures(*result == *raw)]
     pub const fn from_raw(raw: &[T]) -> &Self {
@@ -118,10 +114,7 @@ impl<I: Idx, T> IndexSlice<I, T> {
         unsafe { &*(ptr as *const Self) }
     }
 
-    // Trusted, as `from_raw`: an unsafe cast of the `&mut` through a raw pointer, the identity
-    // on the sequence before and after the borrow.
     #[inline]
-    #[thrust::trusted]
     #[requires(true)]
     #[ensures(*result == *raw && !result == !raw)]
     pub fn from_raw_mut(raw: &mut [T]) -> &mut Self {

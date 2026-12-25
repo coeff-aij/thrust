@@ -3046,6 +3046,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .record(self.local_def_id, analyze::BodyCheck::Checked);
         self.ctx.enter_body(self.local_def_id);
         self.unelaborate_derefs();
+        analyze::reference_cast::resolve(
+            self.tcx,
+            &self.type_builder,
+            self.local_def_id.to_def_id(),
+            self.generic_args,
+            &mut self.body,
+        );
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
         self.window_reads =
