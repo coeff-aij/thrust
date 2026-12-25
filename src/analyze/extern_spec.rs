@@ -533,11 +533,11 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
-    /// Whether a spec of the trait method `def_id` may cover an instance of `generic_args`, which
-    /// name type parameters of `owner`: the spec's own call unifies with them, those parameters
-    /// free, and no bound of the spec is ruled out there (`It<A>: IteratorSpec` where only `It<i64>`
-    /// implements it). `ModelEq`, which no impl states, counts as one that may hold.
-    pub(super) fn may_cover_an_instance(
+    /// Whether no extern spec of `def_id` covers `generic_args`, which name type parameters of
+    /// `owner`, and one may cover an instance of them: the spec's own call unifies with them, those
+    /// parameters free, and no bound of the spec is ruled out there (`It<A>: IteratorSpec` where
+    /// only `It<i64>` implements it). `ModelEq`, which no impl states, counts as one that may hold.
+    pub(super) fn covers_only_some_instances(
         &self,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
@@ -554,7 +554,7 @@ impl<'tcx> Analyzer<'tcx> {
         else {
             return false;
         };
-        if !generic_args.has_param() {
+        if !generic_args.has_param() || self.covering_spec(def_id, generic_args, owner).is_some() {
             return false;
         }
         specs.iter().any(|spec| {

@@ -2180,65 +2180,72 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             };
         };
         if names_trait_contract {
-            self.check_named_contract_is_stable(span, def_id, generic_args, instance);
+            self.check_names_no_unchecked_impl(span, def_id, generic_args, instance);
         }
-        let fn_ty = self
-            .analyzer
-            .named_contract_sources(def_id, generic_args, instance, names_trait_contract)
-            .into_iter()
-            .find_map(|(source, args)| {
-                self.analyzer
-                    .known_function_ty_with_args(source, args, owner_fn_id)
-            });
-        fn_ty.unwrap_or_else(|| {
-            self.tcx.dcx().span_fatal(
-                span,
-                format!("`pre!`/`post!` names `{instance}`, which has no contract here"),
-            )
-        })
+        for (source, args) in self.analyzer.named_contract_sources(
+            def_id,
+            generic_args,
+            instance,
+            names_trait_contract,
+        ) {
+            let fn_ty = self
+                .analyzer
+                .known_function_ty_with_args(source, args, owner_fn_id);
+            if let Some(fn_ty) = fn_ty {
+                return fn_ty;
+            }
+            // A formula proved over the type parameters would mean something else at the instance.
+            if self
+                .analyzer
+                .covers_only_some_instances(source, args, owner_fn_id)
+            {
+                self.tcx.dcx().span_fatal(
+                    span,
+                    format!(
+                        "`pre!`/`post!` names `{instance}`, which a contract of `{}` covers only \
+                         at some type arguments, where the formula would read it instead of the \
+                         one it reads here: bound the type parameters, or write that contract, so \
+                         that it covers every instance",
+                        self.tcx.def_path_str(source),
+                    ),
+                );
+            }
+        }
+        self.tcx.dcx().span_fatal(
+            span,
+            format!("`pre!`/`post!` names `{instance}`, which has no contract here"),
+        )
     }
 
     /// Stops where a `pre!`/`post!` that reads the trait's contract of the method `def_id` at a
-    /// type parameter reads another one at `instance`, the impl's: a formula proved over the type
-    /// parameter would mean something else where it is instantiated. The trait's contract does not
-    /// describe an impl of another crate, which nothing checks against it; and an impl's contract
-    /// read at type parameters gives way to the trait's at an instance that its spec covers.
-    fn check_named_contract_is_stable(
+    /// type parameter names an impl of another crate that this contract covers, now or at an
+    /// instance: nothing checks that impl against it.
+    fn check_names_no_unchecked_impl(
         &self,
         span: rustc_span::Span,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         instance: mir_ty::Instance<'tcx>,
     ) {
+        if !analyze::is_unchecked_foreign_impl(self.tcx, def_id, instance.def_id()) {
+            return;
+        }
         let owner_fn_id = self.type_builder.owner_fn_id();
-        let covered = self
-            .analyzer
+        let analyzer = self.analyzer;
+        let covers = analyzer
             .covering_spec(def_id, generic_args, owner_fn_id)
             .is_some();
-        let trait_method = self.tcx.def_path_str(def_id);
-        let message = if covered {
-            if !analyze::is_unchecked_foreign_impl(self.tcx, def_id, instance.def_id()) {
-                return;
-            }
-            format!(
-                "`pre!`/`post!` names `{instance}`, a method of another crate that nothing checks \
-                 against the contract of `{trait_method}`, which the formula reads at a type \
-                 parameter: state what the formula needs of it directly"
-            )
-        } else {
-            if !self
-                .analyzer
-                .may_cover_an_instance(def_id, generic_args, owner_fn_id)
-            {
-                return;
-            }
-            format!(
-                "`pre!`/`post!` names `{instance}`, which the contract of `{trait_method}` covers \
-                 only at some type arguments, where the formula would read it instead of the \
-                 impl's: bound the type parameters so that it covers every instance"
-            )
-        };
-        self.tcx.dcx().span_fatal(span, message)
+        if covers || analyzer.covers_only_some_instances(def_id, generic_args, owner_fn_id) {
+            self.tcx.dcx().span_fatal(
+                span,
+                format!(
+                    "`pre!`/`post!` names `{instance}`, a method of another crate that nothing \
+                     checks against the contract of `{}`, which the formula reads at a type \
+                     parameter: state what the formula needs of it directly",
+                    self.tcx.def_path_str(def_id),
+                ),
+            );
+        }
     }
 
     /// Records that the formula reads the precondition of `ty` ([`FormulaFn::pre_receivers`]).
