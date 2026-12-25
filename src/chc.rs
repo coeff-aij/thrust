@@ -2819,6 +2819,34 @@ impl<V> Formula<V> {
             .fold(Formula::top(), Formula::and)
     }
 
+    /// The formula weakened, where it is `assumed`, or strengthened, where it is a goal, by what
+    /// it says of the quantifiers that bind one of `vars`: a `forall` it is assumed with is true
+    /// and an `exists` it has to prove false. The others are as they are, since each gives the
+    /// weaker assumption or the stronger goal already.
+    pub fn without_reliance_on(
+        self,
+        vars: &std::collections::HashSet<UserQuantifiedVarId>,
+        assumed: bool,
+    ) -> Self {
+        let binds =
+            |bound: &[(UserQuantifiedVarId, Sort)]| bound.iter().any(|(var, _)| vars.contains(var));
+        let same = |f: Self| f.without_reliance_on(vars, assumed);
+        match self {
+            Formula::Atom(atom) => Formula::Atom(atom),
+            Formula::Not(f) => Formula::Not(Box::new(f.without_reliance_on(vars, !assumed))),
+            Formula::And(fs) => Formula::And(fs.into_iter().map(same).collect()),
+            Formula::Or(fs) => Formula::Or(fs.into_iter().map(same).collect()),
+            Formula::Implies(lhs, rhs) => Formula::Implies(
+                Box::new(lhs.without_reliance_on(vars, !assumed)),
+                Box::new(same(*rhs)),
+            ),
+            Formula::Exists(bound, _) if !assumed && binds(&bound) => Formula::bottom(),
+            Formula::Exists(bound, body) => Formula::Exists(bound, Box::new(same(*body))),
+            Formula::Forall(bound, _) if assumed && binds(&bound) => Formula::top(),
+            Formula::Forall(bound, body) => Formula::Forall(bound, Box::new(same(*body))),
+        }
+    }
+
     pub fn forall(vars: Vec<(UserQuantifiedVarId, Sort)>, body: Self) -> Self {
         Formula::Forall(vars, Box::new(body))
     }

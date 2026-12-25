@@ -840,6 +840,13 @@ impl<'tcx> TypeBuilder<'tcx> {
         })
     }
 
+    /// Whether `ty` has no values, or a value of it may hold one of a type without values.
+    pub fn may_hold_type_without_values(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |ty| {
+            ty.is_privately_uninhabited(self.tcx, self.typing_env)
+        })
+    }
+
     /// Whether `!` reads a final value of `ty`: a `&mut`, its model, or a final value a model
     /// keeps apart (`Final`).
     pub fn has_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
