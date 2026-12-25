@@ -714,7 +714,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// contract must refine the spec the call took.
     fn check_override_at_instance(
         &mut self,
-        (method, method_args): MethodCall<'tcx>,
+        method: MethodCall<'tcx>,
         (override_def_id, override_args): MethodCall<'tcx>,
         caller_def_id: DefId,
     ) {
@@ -727,21 +727,68 @@ impl<'tcx> Analyzer<'tcx> {
                 self.tcx
                     .def_path_str_with_args(override_def_id, override_args),
                 self.tcx.def_path_str(caller_def_id),
-                self.tcx.def_path_str(method),
+                self.tcx.def_path_str(method.0),
             ));
         };
+        self.check_refines_dispatched_spec(override_ty, method, caller_def_id);
+    }
+
+    /// Checks `impl_method`, of an impl in a crate Thrust does not analyze, which the body of the
+    /// generic def `taken_in`, used by `caller_def_id`, reached by calling the trait method `method`
+    /// at a type parameter with the trait's contract. Nothing checks the impl's body against that
+    /// contract, so an extern spec of the impl's method must say what it does, and refine it.
+    fn check_foreign_impl_at_instance(
+        &mut self,
+        method: MethodCall<'tcx>,
+        impl_method: MethodCall<'tcx>,
+        (taken_in, caller_def_id): (DefId, DefId),
+    ) {
+        let (impl_def_id, impl_args) = impl_method;
+        let Some(impl_ty) = self.def_ty_with_args(impl_def_id, impl_args, caller_def_id) else {
+            let tcx = self.tcx;
+            let trait_method = tcx.def_path_str(method.0);
+            let impl_method = tcx.def_path_str_with_args(impl_def_id, impl_args);
+            let caller = tcx.def_path_str(caller_def_id);
+            let through = if taken_in == caller_def_id {
+                String::new()
+            } else {
+                format!("uses `{}`, which ", tcx.def_path_str(taken_in))
+            };
+            let message = format!(
+                "`{caller}` {through}reaches a call of `{trait_method}` with the trait's \
+                 contract, at `{impl_method}` of another crate, which nothing checks against it",
+            );
+            tcx.dcx()
+                .struct_span_fatal(tcx.def_span(caller_def_id), message)
+                .with_help(format!(
+                    "write an extern spec of `{impl_method}` (`#[thrust::extern_spec_fn]`), which \
+                     then is assumed of it and must refine the contract of `{trait_method}`"
+                ))
+                .emit()
+        };
+        self.check_refines_dispatched_spec(impl_ty, method, caller_def_id);
+    }
+
+    /// Relates `impl_ty`, the type of the impl's method that a call of the trait method `method`
+    /// at a type parameter runs at an instance, to the trait's spec, which the call took.
+    fn check_refines_dispatched_spec(
+        &mut self,
+        impl_ty: rty::RefinedType,
+        (method, method_args): MethodCall<'tcx>,
+        caller_def_id: DefId,
+    ) {
         let spec_ty = self
             .def_ty_with_args(method, method_args, caller_def_id)
             .expect("the spec the dispatched call took");
         tracing::info!(
-            ?override_def_id,
-            ?override_args,
-            override_ty = %override_ty.display(),
+            ?method,
+            ?method_args,
+            impl_ty = %impl_ty.display(),
             spec_ty = %spec_ty.display(),
-            "override at a narrower spec's instance"
+            "impl method against the spec a dispatched call took"
         );
         let clauses = rty::relate_refining_function_type(
-            override_ty.ty.as_function().unwrap(),
+            impl_ty.ty.as_function().unwrap(),
             spec_ty.ty.as_function().unwrap(),
             Some(&self.enum_defs),
         );
@@ -1089,7 +1136,7 @@ impl<'tcx> Analyzer<'tcx> {
 
         for (call, owner) in self.closed_dispatched_calls() {
             if seen.insert((call, owner)) {
-                self.check_dispatched_call(call, owner);
+                self.check_dispatched_call(call, owner, owner);
             }
         }
         self.propagate_reused(
@@ -1097,11 +1144,11 @@ impl<'tcx> Analyzer<'tcx> {
             instantiate_method_call,
             |(_, args)| args.to_vec(),
             seen,
-            |this, call, (_, _, caller_def_id)| {
+            |this, call, (reused, _, caller_def_id)| {
                 if call.1.has_param() {
                     return this.record_dispatched_call(caller_def_id, call.0, call.1);
                 }
-                this.check_dispatched_call(call, caller_def_id)
+                this.check_dispatched_call(call, reused, caller_def_id)
             },
         );
     }
@@ -1121,17 +1168,20 @@ impl<'tcx> Analyzer<'tcx> {
         closed
     }
 
-    /// Checks the crate's method that runs for `(method, method_args)`, a trait method at concrete
+    /// Checks the method that runs for `(method, method_args)`, a trait method at concrete
     /// arguments whose contract a call or a formula took there: it must meet that contract. An impl
     /// whose own type parameters the contract covers met it in its analysis, over them, whose
     /// assumptions (`ModelEq` bounds, total methods) are checked at these arguments like those of
     /// any reused instance; one covered only at some arguments is checked here
     /// ([`Self::check_override_at_instance`]). One of std is described by its spec, which rests on
-    /// the crate's impls its bounds select ([`Self::check_bound_impls`]). Returns whether something
-    /// is left to check.
+    /// the crate's impls its bounds select ([`Self::check_bound_impls`]), and one of another crate
+    /// needs an extern spec ([`Self::check_foreign_impl_at_instance`]). `taken_in` is the function
+    /// that took the contract, used under `caller_def_id`. Returns whether something is left to
+    /// check.
     fn check_dispatched_call(
         &mut self,
         (method, method_args): MethodCall<'tcx>,
+        taken_in: DefId,
         caller_def_id: DefId,
     ) -> bool {
         let typing_env = mir_ty::TypingEnv::fully_monomorphized();
@@ -1149,6 +1199,14 @@ impl<'tcx> Analyzer<'tcx> {
                 self.tcx.def_path_str(method),
                 self.tcx.def_path_str_with_args(method, method_args),
             ));
+        }
+        if super::is_unchecked_foreign_impl(self.tcx, method, instance.def_id()) {
+            self.check_foreign_impl_at_instance(
+                (method, method_args),
+                (instance.def_id(), instance.args),
+                (taken_in, caller_def_id),
+            );
+            return true;
         }
         if !instance.def_id().is_local() {
             let bounds = trait_bounds(self.tcx, instance.def_id(), instance.args);
