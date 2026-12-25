@@ -1245,12 +1245,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if let mir::Rvalue::CopyForDeref(place) = &rvalue {
             return Some((lhs_local, *place));
         }
-        // Optimizations turn the `deref_copy` of a `Box` into a `copy` to a temporary.
-        if let mir::Rvalue::Use(mir::Operand::Copy(place)) = &rvalue {
-            if place.ty(&self.body.local_decls, self.tcx).ty.is_box() && !self.is_named(lhs_local) {
-                return Some((lhs_local, *place));
-            }
-        }
 
         let unique_did = self.ctx.def_ids.unique()?;
         let nonnull_did = self.ctx.def_ids.nonnull()?;
@@ -1296,16 +1290,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         Some((lhs_local, rest_place))
     }
 
-    /// Whether `local` holds a user variable, which optimized MIR records only in its debug info.
-    fn is_named(&self, local: Local) -> bool {
-        self.body.var_debug_info.iter().any(|info| {
-            matches!(info.value, mir::VarDebugInfoContents::Place(place) if place.local == local)
-        })
-    }
-
-    /// Replaces each temporary that copies a pointer for a deref (`CopyForDeref`, the `copy` of a
-    /// `Box` optimizations make of one, and the transmuted pointer of a `Box`) with the place it
-    /// copies, unless that place may change
+    /// Replaces each temporary that copies a pointer for a deref (`CopyForDeref`, and the
+    /// transmuted pointer of a `Box`) with the place it copies, unless that place may change
     /// between the copy and a use of the temporary. Optimizations make that possible: a
     /// reborrow `q = &mut *_k` becomes `q = copy _k` and `q` is merged into `_k`. A formula
     /// that names the variable a temporary holds (`let k: &T = c;` of a capture `c`) uses it
@@ -3046,6 +3032,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .record(self.local_def_id, analyze::BodyCheck::Checked);
         self.ctx.enter_body(self.local_def_id);
         self.unelaborate_derefs();
+        let typing_env = self.analysis_key().typing_env(self.tcx);
+        analyze::moves_only::check(self.tcx, typing_env, &self.body);
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
         self.window_reads =
@@ -3066,8 +3054,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 }
 
-/// A deref temporary that is not replaced: a copy of its place, which is reborrowed where it
-/// is a `&mut` (`ReborrowVisitor`), as the reborrow it stands for.
+/// A deref temporary that is not replaced: a copy of its place, at which [`analyze::moves_only`]
+/// stops where it is a `&mut`.
 fn kept_deref_temp<'tcx>(
     stmt: &mir::Statement<'tcx>,
     temp: Local,
