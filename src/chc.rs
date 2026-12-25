@@ -4086,7 +4086,7 @@ impl System {
     }
 
     /// The set of forall sorts whose default value is referenced (via
-    /// [`Term::ForallDefault`]) in some clause. Only these need a
+    /// [`Term::ForallDefault`]) in some clause or definition. Only these need a
     /// `declare-forall-fun default_` definition in the SMT-LIB2 output.
     pub fn used_forall_default_sorts(&self) -> HashSet<ForallSortIdx> {
         let mut used = HashSet::new();
@@ -4100,6 +4100,20 @@ impl System {
         for atom in clause_atoms.chain(law_atoms) {
             for arg in &atom.args {
                 collect_forall_defaults(arg, &mut used);
+            }
+        }
+        for def in &self.user_defined_pred_defs {
+            match &def.body {
+                UserDefinedPredBody::Formula(formula) => {
+                    for arg in formula.iter_atoms().flat_map(|atom| &atom.args) {
+                        collect_forall_defaults(arg, &mut used);
+                    }
+                }
+                UserDefinedPredBody::Term(_, term) => collect_forall_defaults(term, &mut used),
+                UserDefinedPredBody::Raw(_) | UserDefinedPredBody::Derived => {}
+            }
+            if let Some(variant) = &def.decreases {
+                collect_forall_defaults(variant, &mut used);
             }
         }
         used

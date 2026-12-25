@@ -1111,7 +1111,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// the logic gives any value of the sort. At an instance it is there a fixed value that has the
     /// facts of the type ([`rty::value_with_all_facts`]): what holds of every meaning of such a read
     /// holds of this one. Verus gives `s[i]` outside the length the same meaning, some value of the
-    /// element type (`vstd/seq.rs`). A contract that nothing proves holds as it is written.
+    /// element type (`vstd/seq.rs`).
+    ///
+    /// Every formula reads so, a contract that nothing proves and the predicates it calls alike: what
+    /// a read means depends on the type written for it and on the instance only. With another meaning
+    /// in some contracts, a contract that states a formula and the predicate defined as the same
+    /// formula would equate the two meanings, a false fact.
     fn seq_elem(
         &self,
         seq: chc::Term<rty::FunctionParamIdx>,
@@ -1121,7 +1126,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ) -> chc::Term<rty::FunctionParamIdx> {
         use mir_ty::TypeVisitableExt as _;
         let elem = seq.clone().seq_nth(index.clone());
-        if self.unproved || !elem_ty.has_non_region_param() {
+        if !elem_ty.has_non_region_param() {
             return elem;
         }
         let instance_ty = self.normalized_ty(elem_ty);
@@ -1138,14 +1143,25 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             return elem;
         }
         let Some(outside) = rty::value_with_all_facts(&ty, elem.clone(), defs) else {
-            self.tcx.dcx().span_fatal(
-                span,
-                format!(
-                    "thrust: an element of type `{}` outside the length of a sequence: no value \
-                     with the facts of the type can be built",
-                    ty.display()
-                ),
-            );
+            self.tcx
+                .dcx()
+                .struct_span_fatal(
+                    span,
+                    format!(
+                        "thrust: an element of type `{}` outside the length of a sequence: no value \
+                         with the facts of the type can be built",
+                        ty.display()
+                    ),
+                )
+                .with_span_note(
+                    self.tcx.def_span(self.type_builder.owner_fn_id()),
+                    "the formula is used here at this type",
+                )
+                .with_help(
+                    "each variant of an enum in the type holds the enum itself or a function: give \
+                     the enum a variant that does not",
+                )
+                .emit()
         };
         let below_len = index.clone().lt(seq.seq_len());
         let within = match index {
