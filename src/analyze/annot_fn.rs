@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pretty::{termcolor, Pretty};
@@ -38,6 +38,9 @@ pub struct FormulaFn<'tcx> {
     /// (`Formula::exists_over_payload`); a `witness` instantiates this form.
     exists: Option<ExistsParts>,
     pre_receivers: Vec<mir_ty::Ty<'tcx>>,
+    /// The quantified variables whose type at the formula's generic arguments has no values or
+    /// names a type without values.
+    vars_beyond_rust_values: HashSet<chc::UserQuantifiedVarId>,
 }
 
 /// The binders of an `exists` and its body.
@@ -107,6 +110,22 @@ where
 }
 
 impl<'tcx> FormulaFn<'tcx> {
+    /// Makes this formula, a contract's that nothing checks, rely on no quantifier over values that
+    /// only the logic has ([`chc::Formula::without_reliance_on`]): such a contract is stated of
+    /// Rust's values.
+    pub fn without_reliance_beyond_rust_values(mut self, assumed: bool) -> Self {
+        if self.vars_beyond_rust_values.is_empty() {
+            return self;
+        }
+        self.body = match self.body {
+            FormulaFnBody::Formula(formula) => FormulaFnBody::Formula(
+                formula.without_reliance_on(&self.vars_beyond_rust_values, assumed),
+            ),
+            FormulaFnBody::Term(term) => FormulaFnBody::Term(term),
+        };
+        self
+    }
+
     pub fn formula(&self) -> &chc::Formula<rty::FunctionParamIdx> {
         let FormulaFnBody::Formula(formula) = &self.body else {
             panic!("a logic function has a term body");
@@ -409,6 +428,8 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     env: HashMap<HirId, chc::Term<rty::FunctionParamIdx>>,
     /// [`FormulaFn::pre_receivers`], shared with the translators of quantifier bodies.
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
+    /// [`FormulaFn::vars_beyond_rust_values`], shared in the same way.
+    vars_beyond_rust_values: Rc<RefCell<HashSet<chc::UserQuantifiedVarId>>>,
     /// The formula function's own generic parameter indices of the const parameters taken as ghost
     /// arguments by the function this formula is the `requires` or `ensures` of: the formula's
     /// parameters are followed by them, in this order.
@@ -461,6 +482,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             type_builder,
             env: HashMap::default(),
             pre_receivers: Rc::default(),
+            vars_beyond_rust_values: Rc::default(),
             ghost_consts: Vec::new(),
             inlined_into: Vec::new(),
             inline_expansions: Rc::default(),
@@ -1123,6 +1145,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             witnessed,
             exists,
             pre_receivers: self.pre_receivers.borrow().clone(),
+            vars_beyond_rust_values: self.vars_beyond_rust_values.borrow().clone(),
         }
     }
 
@@ -2611,6 +2634,13 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             let var = self
                 .analyzer
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
+            let written_ty = self.unmodeled_ty(self.typeck.pat_ty(param.pat));
+            if self
+                .type_builder
+                .may_hold_type_without_values(self.normalized_ty(written_ty))
+            {
+                self.vars_beyond_rust_values.borrow_mut().insert(var);
+            }
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
             let closed_ty = param_rty.ty.clone().strip_refinement();
             let fresh = || {
@@ -2895,6 +2925,24 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 (hir_id, bound)
             })
             .collect()
+    }
+
+    /// `ty` with the model of a type parameter, or of an associated type of one, replaced by the
+    /// parameter or the associated type itself: the model of an instance without values has some.
+    fn unmodeled_ty(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        ty.fold_with(&mut mir_ty::BottomUpFolder {
+            tcx: self.tcx,
+            ty_op: |ty| match ty.kind() {
+                mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias)
+                    if Some(alias.def_id) == self.def_ids.model_ty() =>
+                {
+                    alias.args.type_at(0)
+                }
+                _ => ty,
+            },
+            lt_op: |lt| lt,
+            ct_op: |ct| ct,
+        })
     }
 
     /// The condition under which `term` matches `pat`, with the term each binding of `pat`

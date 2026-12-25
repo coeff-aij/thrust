@@ -2572,7 +2572,31 @@ impl<'tcx> Analyzer<'tcx> {
                 Some((contract_of.to_def_id(), path_args)),
             )
             .unwrap_or_else(|| panic!("the contract {formula_def_id:?} is not a formula function"));
-        Some((formula_def_id, formula_fn))
+        if !self.is_unchecked_contract(contract_of) {
+            return Some((formula_def_id, formula_fn));
+        }
+        let assumed = attr_path == analyze::annot::ensures_path_path();
+        Some((
+            formula_def_id,
+            formula_fn.without_reliance_beyond_rust_values(assumed),
+        ))
+    }
+
+    /// Whether no body is checked against the contract written on `contract_of`: that of a trusted
+    /// function, or an extern spec of one or of another crate's function. A trait method's may be
+    /// one that an impl is checked against.
+    fn is_unchecked_contract(&self, contract_of: LocalDefId) -> bool {
+        if self.tcx.is_closure_like(contract_of.to_def_id()) {
+            return false;
+        }
+        let target = if local_def::is_annotated_as_extern_spec_fn_impl(&self.tcx, &contract_of) {
+            let spec_body = self.tcx.optimized_mir(contract_of);
+            local_def::extern_spec_fn_target_def_id_impl(&self.tcx, &contract_of, spec_body).0
+        } else {
+            contract_of.to_def_id()
+        };
+        self.tcx.trait_of_assoc(target).is_none()
+            && (!target.is_local() || is_trusted(self.tcx, target))
     }
 
     /// The generic arguments of the function a marker path in the body of `local_def_id` names,
