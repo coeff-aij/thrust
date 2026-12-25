@@ -1,9 +1,9 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
-// A ghost may read a variable before it is borrowed and after the last use of the borrow, and the
-// current value through the borrow. The borrow of a method's receiver starts at the call, after
-// its arguments.
+// A ghost may read a variable before it is borrowed and after the last use of the borrow, the
+// current value through the borrow, and a part that is not borrowed through a `&`. The borrow of a
+// method's receiver starts at the call, after its arguments.
 use thrust_macros::{choose, context, ensures, ghost, proof_assert, requires};
 use thrust_models::model::Int;
 use thrust_models::{exists, Ghost, Model};
@@ -33,6 +33,13 @@ fn main() {
     *r = choose!(|r: &mut Ghost<Int>| -> Int { exists(|n: Int| n == *r + 1) });
     let last = ghost!(|g: Ghost<Int>| -> Int { g + 1 });
     proof_assert!(|old: Ghost<Int>, last: Ghost<Int>| old == 0 && last == 3);
+
+    let mut pair: (Vec<i64>, u8) = (Vec::new(), 3);
+    let values = &mut pair.0;
+    let second = &pair.1;
+    let copy = ghost!(|second: &u8| -> Int { *second });
+    values.push(1);
+    proof_assert!(|copy: Ghost<Int>| copy == 3);
 
     let mut counter = Counter { count: ghost!(0) };
     counter.set(ghost!(|counter: Counter| -> Int { *counter.count + 1 }));

@@ -105,6 +105,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             }
             self.ctx.collect_lemma_variant(*local_def_id);
             let analyzer = self.ctx.local_def_analyzer(*local_def_id);
+            if analyzer.is_annotated_as_trusted() && !analyzer.is_injected_std() {
+                analyzer.reject_ghost_of_own_borrow_in_signature();
+            }
             if analyzer.is_annotated_as_extern_spec_fn() {
                 let target_def_id = analyzer.extern_spec_fn_target_def_id();
                 if let Some(local_target_def_id) = target_def_id.as_local() {
@@ -1166,7 +1169,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .ctx
                 .type_builder(self.ctx.def_ids(), impl_did.to_def_id());
             let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, impl_did);
-            if analyze::may_hold_mut_ref(self.tcx, typing_env, self_ty)
+            // A `PhantomData<&mut T>` stands for a `&mut` only next to a pointer, as in
+            // `slice::IterMut`.
+            let has_pointer =
+                analyze::reaches(self.tcx, typing_env, self_ty, |ty| match ty.kind() {
+                    mir_ty::TyKind::RawPtr(..)
+                    | mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Mut) => analyze::Reach::Found,
+                    mir_ty::TyKind::Ref(..) => analyze::Reach::Stop,
+                    mir_ty::TyKind::Adt(adt, _) if adt.is_phantom_data() => analyze::Reach::Stop,
+                    _ => analyze::Reach::Parts,
+                });
+            if has_pointer
+                && analyze::may_hold_mut_ref(self.tcx, typing_env, self_ty)
                 && !type_builder.shows_final_value(ty)
             {
                 self.tcx.dcx().span_fatal(

@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
 // The model gives the final value the type that says so, and the ghost reads the current one.
+use std::marker::PhantomData;
 use thrust_macros::{ensures, ghost, proof_assert};
 use thrust_models::model::{Final, Int};
 use thrust_models::{Ghost, Model};
@@ -21,6 +22,13 @@ fn slot<'a>(r: &'a mut Ghost<Int>) -> Slot<'a> {
 #[ensures(*result == slot.0 && !result == !slot.1)]
 fn content<'a>(slot: Slot<'a>) -> &'a mut Ghost<Int> {
     slot.0
+}
+
+// A `PhantomData` with no pointer next to it holds no `&mut`, so the model has no final value.
+struct Token<'a>(u32, PhantomData<&'a mut ()>);
+
+impl<'a> Model for Token<'a> {
+    type Ty = Int;
 }
 
 fn main() {

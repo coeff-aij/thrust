@@ -107,7 +107,8 @@ fn check_body<'tcx>(tcx: TyCtxt<'tcx>, checked: &BodyWithBorrowckFacts<'tcx>) {
                 )
                 .with_help(format!(
                     "take the ghost before the borrow or after its last use; while a borrow `r` of \
-                     `{name}` lasts, `*r` is the current value"
+                     `{name}` lasts, `*r` is the current value. If only another part of `{name}` \
+                     is borrowed, take a `&` to the part to read, and read that in the ghost"
                 ))
                 .emit();
         }

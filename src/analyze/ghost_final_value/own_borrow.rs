@@ -6,6 +6,11 @@
 //! is an `L` in the logic, and a function generic over the content borrows a place that holds such
 //! a ghost without naming `L`. A ghost of a type parameter is checked where a body names the
 //! ghost's type at an instance, and where an impl gives the function that makes the value.
+//!
+//! One type escapes: in a function generic over `T`, a ghost of `enum N<T: Tr> { Nil,
+//! Cons(Mut<T::A>) }` where the caller has `T::A = N<T>`. Nothing is proved with it, as Thrust does
+//! not support an enum with a field of an associated type; the check has to follow the instances
+//! once it does (`tests/ui/fail/ghost_final_value/kept_at_caller.rs`).
 
 use std::collections::HashSet;
 
@@ -22,14 +27,16 @@ const MAY_KEEP_OWN_BORROW: &str =
      such a value instead, such as a `Seq` of its elements";
 
 impl<'tcx> analyze::Analyzer<'tcx> {
-    /// Stops if a ghost in a local variable of `body` may keep such a value.
-    pub fn reject_ghost_of_own_borrow(
+    /// Stops if a ghost in one of `locals` may keep such a value.
+    pub fn reject_ghost_of_own_borrow<'a>(
         &self,
-        body: &mir::Body<'tcx>,
+        locals: impl IntoIterator<Item = &'a mir::LocalDecl<'tcx>>,
         type_builder: &TypeBuilder<'tcx>,
-    ) {
+    ) where
+        'tcx: 'a,
+    {
         let mut checked = HashSet::new();
-        for decl in &body.local_decls {
+        for decl in locals {
             if checked.insert(decl.ty) && type_builder.may_hold_ghost_of_own_borrow(decl.ty) {
                 self.tcx.dcx().span_fatal(
                     decl.source_info.span,
