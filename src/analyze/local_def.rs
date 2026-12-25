@@ -494,17 +494,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let Some(formula_fn) = formula_fn.as_local() else {
                 continue;
             };
-            // A closure's contract is written at the enclosing function's parameters, in the
-            // order the formula function declares them (as `extract_require_annot` reads it).
-            let args = if self.tcx.is_closure_like(self.local_def_id.to_def_id()) {
-                self.ctx.closure_spec_args(
-                    path_args,
-                    self.local_def_id.to_def_id(),
-                    self.generic_args,
-                )
-            } else {
-                self.generic_args
-            };
+            let args = self
+                .ctx
+                .marker_path_args(self.local_def_id, path_args, self.generic_args);
             self.precompute_contracts_named_in(formula_fn, args, &mut walk);
         }
     }

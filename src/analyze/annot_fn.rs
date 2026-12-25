@@ -409,9 +409,9 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     env: HashMap<HirId, chc::Term<rty::FunctionParamIdx>>,
     /// [`FormulaFn::pre_receivers`], shared with the translators of quantifier bodies.
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
-    /// The generic parameter indices of the const parameters taken as ghost arguments by the
-    /// function this formula is the `requires` or `ensures` of: the formula's parameters are
-    /// followed by them, in this order.
+    /// The formula function's own generic parameter indices of the const parameters taken as ghost
+    /// arguments by the function this formula is the `requires` or `ensures` of: the formula's
+    /// parameters are followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
     /// The functions, at their generic arguments, whose formulas expand the inline predicate this
     /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
@@ -485,11 +485,16 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// Makes this the translation of the `requires` or `ensures` of `contract_of`, whose formula
-    /// parameters its ghost const arguments follow.
-    pub fn for_contract(mut self, contract_of: DefId) -> Self {
+    /// parameters its ghost const arguments follow; `path_args` are the generic arguments
+    /// `contract_of` names this formula function with.
+    pub fn for_contract(
+        mut self,
+        contract_of: DefId,
+        path_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Self {
         self.ghost_consts = analyze::ghost_const::ghost_consts(self.analyzer, contract_of)
             .iter()
-            .map(|ghost| ghost.param_index)
+            .map(|ghost| analyze::ghost_const::param_passed(path_args, ghost.param_index?))
             .collect();
         self
     }

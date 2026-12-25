@@ -144,6 +144,14 @@ fn const_param_index(ct: mir_ty::Const<'_>) -> Option<u32> {
     }
 }
 
+/// The index of the parameter that `args` passes the const parameter `param_index` of the caller
+/// as, if it passes it.
+pub fn param_passed(args: mir_ty::GenericArgsRef<'_>, param_index: u32) -> Option<u32> {
+    args.iter()
+        .position(|arg| arg.as_const().and_then(const_param_index) == Some(param_index))
+        .map(|index| index as u32)
+}
+
 fn operand_const_param(operand: &Operand<'_>) -> Option<u32> {
     let Operand::Constant(constant) = operand else {
         return None;
