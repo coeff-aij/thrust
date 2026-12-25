@@ -208,18 +208,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         })
     }
 
-    /// Whether nothing proves the contract that a call of `def_id` at `args` in `owner_fn_id` takes
-    /// ([`analyze::Analyzer::is_unproved_contract`]).
-    pub fn takes_unproved_contract(
-        &self,
-        def_id: DefId,
-        args: mir_ty::GenericArgsRef<'tcx>,
-        owner_fn_id: DefId,
-    ) -> bool {
-        self.contract_of(def_id, args)
-            .is_some_and(|(carrier, args)| self.is_unproved_contract(carrier, args, owner_fn_id))
-    }
-
     /// The contract a call of `def_id` at `args` from an analyzed body is checked against when
     /// the function that runs is not analyzed, with that contract's generic arguments: a
     /// trusted crate function's, or the extern spec of a std function. `None` when the function

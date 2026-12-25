@@ -1008,12 +1008,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         checks: rty::Refinement<rty::FunctionParamIdx>,
     ) -> Vec<chc::Clause> {
         let defs = &self.ctx.enum_defs;
-        let beyond_binding = rty::facts_beyond_binding::<rty::Closed>(value_ty, None, defs);
+        let beyond_binding =
+            rty::facts_beyond_binding::<rty::Closed>(value_ty, value_ty, None, defs);
         if !beyond_binding.is_top() {
             for arg in &mut args {
                 let arg_ty = arg.ty.clone().strip_refinement();
                 arg.refinement
-                    .push_conj(rty::facts_beyond_binding(&arg_ty, None, defs));
+                    .push_conj(rty::facts_beyond_binding(&arg_ty, &arg_ty, None, defs));
             }
         }
         let term = rty::RefinedType::new(value_ty.clone().vacuous(), term);
@@ -2963,8 +2964,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Requires of an argument that `def_id` takes at the model of a type parameter `T`, a `T::Ty` or
     /// a `Ghost<T>`, the facts of the type that stands for `T`, where they are more than those of its
-    /// model ([`analyze::Analyzer::facts_ty`]): the contract was proved for the model of a value of
-    /// `T`. Returns whether there is such an argument.
+    /// model ([`analyze::Analyzer::facts_ty`]): the contract, proved or trusted, speaks of the model
+    /// of a value of `T`. Returns whether there is such an argument.
     fn require_facts_of_models(
         &self,
         def_id: DefId,
@@ -2976,12 +2977,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let facts_tys =
             self.ctx
                 .facts_tys_of_params(def_id, generic_args, owner_fn_id, &func_ty.params);
+        let sig = self.tcx.fn_sig(def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
         let mut required = false;
-        for (param, facts_ty) in func_ty.params.iter_mut().zip(facts_tys) {
+        for ((idx, param), facts_ty) in func_ty.params.iter_enumerated_mut().zip(facts_tys) {
             if facts_ty == param.ty.clone().strip_refinement()
-                || self
-                    .ctx
-                    .takes_unproved_contract(def_id, generic_args, owner_fn_id)
+                || !self.ctx.names_model_of_param(sig.inputs()[idx.index()])
             {
                 continue;
             }
@@ -3007,16 +3008,24 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: &mut IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>>,
         required: bool,
     ) {
-        let sig = self.tcx.fn_sig(def_id).instantiate_identity().skip_binder();
+        let sig = self.tcx.fn_sig(def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
         let builder = self
             .ctx
             .type_builder(self.ctx.def_ids(), def_id)
             .erasing_params();
-        let generic = |ty: mir_ty::Ty<'tcx>| builder.build(ty).strip_refinement();
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        let facts_ty = |written: mir_ty::Ty<'tcx>, binding: &rty::Type<rty::Closed>| {
+            self.ctx
+                .run_facts_ty(written, generic_args, owner_fn_id, binding.clone())
+        };
+        let generic = |ty: mir_ty::Ty<'tcx>| Some(builder.build(ty).strip_refinement());
         let defs = &self.ctx.enum_defs;
+        let ret_ty = func_ty.ret.ty.clone().strip_refinement();
         let of_ret: rty::Refinement<rty::FunctionParamIdx> = rty::facts_beyond_binding(
-            &func_ty.ret.ty.clone().strip_refinement(),
-            Some(generic(sig.output())),
+            &facts_ty(sig.output(), &ret_ty),
+            &ret_ty,
+            generic(sig.output()),
             defs,
         );
         let of_args: Vec<rty::Refinement<Var>> = func_ty
@@ -3025,13 +3034,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .zip(sig.inputs())
             .map(|(param, ty)| {
                 let param_ty = param.ty.clone().strip_refinement();
-                rty::facts_beyond_binding(&param_ty, Some(generic(*ty)), defs)
+                let facts_ty = facts_ty(*ty, &param_ty);
+                rty::facts_beyond_binding(&facts_ty, &param_ty, generic(*ty), defs)
             })
             .collect();
         if of_ret.is_top() && of_args.iter().all(rty::Refinement::is_top) {
             return;
         }
-        let owner_fn_id = self.type_builder.owner_fn_id();
         let restricts = self
             .ctx
             .contract_restricts_binders(def_id, generic_args, owner_fn_id);

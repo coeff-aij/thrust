@@ -1611,18 +1611,24 @@ where
     Ok(facts_formula(facts, value, fresh))
 }
 
-/// The facts of a value of `ty` that its binding goes without ([`StatedFacts::BeyondBinding`]), to
-/// assume of a value of a run, which has them, or of a ghost value, which is checked to have them
-/// ([`chosen_value_checks`]). Given `generic`, only those of the parts that stand for a type
-/// parameter, as [`premise_formula`] states them. Those of an enum that recurs in its own payload are
-/// left out inside it.
+/// The facts of a value of `ty` that its binding, of type `binding`, goes without
+/// ([`StatedFacts::BeyondBinding`]), to assume of a value of a run, which has them, or of a ghost
+/// value, which is checked to have them ([`chosen_value_checks`]). Where `ty` says more than
+/// `binding`, the length of an array inside a type, all its facts are stated. Given `generic`, only
+/// those of the parts that stand for a type parameter, as [`premise_formula`] states them. Those of
+/// an enum that recurs in its own payload are left out inside it.
 pub fn facts_beyond_binding<FV: chc::Var>(
     ty: &Type<Closed>,
+    binding: &Type<Closed>,
     generic: Option<Type<Closed>>,
     defs: &dyn EnumDefProvider,
 ) -> Refinement<FV> {
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.stated = StatedFacts::BeyondBinding;
+    cx.stated = if ty == binding {
+        StatedFacts::BeyondBinding
+    } else {
+        StatedFacts::All
+    };
     cx.generic = generic;
     let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
     facts.map_free_var(|v| match v {})

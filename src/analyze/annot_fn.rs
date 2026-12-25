@@ -216,9 +216,11 @@ impl<'tcx> FormulaFn<'tcx> {
 }
 
 /// A variable that a formula binds as it is written, because no finite formula states the facts of
-/// what a type parameter in its type stands for. A proof of the formula over the type parameters does
-/// not show it at such types (`Analyzer::refuse_unrestricted_contract`); a contract that nothing
-/// proves, or a formula shown and used at the same types, holds as it is written.
+/// what a type parameter in its type stands for. A contract over the type parameters, proved or
+/// trusted, does not show the formula at such types (`Analyzer::refuse_unrestricted_contract`); the
+/// extern spec of another crate's function is read there as it is written
+/// ([`analyze::Analyzer::reads_as_written`]), and a formula shown and used at the same types holds
+/// so.
 #[derive(Debug, Clone)]
 pub struct Unrestricted {
     pub span: rustc_span::Span,
@@ -450,13 +452,13 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     restricts_binders: Rc<Cell<bool>>,
     /// [`FormulaFn::unrestricted`], shared likewise.
     unrestricted: Rc<RefCell<Option<Unrestricted>>>,
+    /// Whether the variables that the formula binds range as their types are written
+    /// ([`Self::reading_as_written`]).
+    as_written: bool,
     /// The formula function's own generic parameter indices of the const parameters taken as ghost
     /// arguments by the function this formula is the `requires` or `ensures` of: the formula's
     /// parameters are followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
-    /// Whether the formula is of a contract that nothing proves
-    /// ([`analyze::Analyzer::is_unproved_contract`]).
-    unproved: bool,
     /// The functions, at their generic arguments, whose formulas expand the inline predicate this
     /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
     inlined_into: Vec<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)>,
@@ -501,8 +503,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             pre_receivers: Rc::default(),
             restricts_binders: Rc::default(),
             unrestricted: Rc::default(),
+            as_written: false,
             ghost_consts: Vec::new(),
-            unproved: false,
             inlined_into: Vec::new(),
             inline_expansions: Rc::default(),
         };
@@ -532,22 +534,25 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
 
     /// Makes this the translation of the `requires` or `ensures` of `contract_of`, whose formula
     /// parameters its ghost const arguments follow; `path_args` are the generic arguments
-    /// `contract_of`, at `contract_args`, names this formula function with.
+    /// `contract_of` names this formula function with.
     pub fn for_contract(
         mut self,
         contract_of: DefId,
         path_args: mir_ty::GenericArgsRef<'tcx>,
-        contract_args: mir_ty::GenericArgsRef<'tcx>,
     ) -> Self {
         self.ghost_consts = analyze::ghost_const::ghost_consts(self.analyzer, contract_of)
             .iter()
             .map(|ghost| analyze::ghost_const::param_passed(path_args, ghost.param_index?))
             .collect();
-        self.unproved = self.analyzer.is_unproved_contract(
-            contract_of,
-            contract_args,
-            self.type_builder.owner_fn_id(),
-        );
+        self
+    }
+
+    /// Makes this the translation of a formula in a contract that is read as it is written
+    /// ([`analyze::Analyzer::reads_as_written`]): no variable that the formula, or a predicate it
+    /// calls, binds is restricted to the values that have the facts of what a type parameter stands
+    /// for.
+    pub fn reading_as_written(mut self, as_written: bool) -> Self {
+        self.as_written = as_written;
         self
     }
 
@@ -1455,9 +1460,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         )
     }
 
-    /// The formula of a call of an inline predicate (`#[thrust::inline]`): the predicate's body,
-    /// translated at this call with its parameters bound to the call's arguments, as if it were
-    /// written out here; `None` if `instance` is no inline predicate. The body is translated
+    /// The formula of a call of a predicate that is written out where it is called
+    /// ([`Self::is_written_out`]): the predicate's body, translated at this call with its parameters
+    /// bound to the call's arguments; `None` if `instance` is no such predicate. The body is translated
     /// anew at each call rather than taken from [`analyze::Analyzer::formula_fn_with_args`],
     /// which translates it once per owner: each call then binds its own quantified variables,
     /// numbered as the written-out formula's would be.
@@ -1468,11 +1473,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         span: rustc_span::Span,
     ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
         let local = instance.def_id().as_local()?;
-        if !analyze::annot::has_thrust_attr(
-            self.tcx,
-            local.to_def_id(),
-            &analyze::annot::inline_path(),
-        ) {
+        if !self.is_written_out(local, instance.args) {
             return None;
         }
         if local == self.local_def_id || self.inlined_into.iter().any(|(outer, _)| *outer == local)
@@ -1515,6 +1516,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         translator.pre_receivers = Rc::clone(&self.pre_receivers);
         translator.restricts_binders = Rc::clone(&self.restricts_binders);
         translator.unrestricted = Rc::clone(&self.unrestricted);
+        translator.as_written = self.as_written;
         translator.inline_expansions = Rc::clone(&self.inline_expansions);
         translator.inlined_into = self.inlined_into.clone();
         translator
@@ -1528,6 +1530,48 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// Stops at a call, in the body of an inline predicate, of a function whose formula expands
     /// it: the definition of that function would call itself, past the checks a call of itself
     /// written in its own body gets.
+    /// Whether a call of the predicate `local` at `args` stands for the predicate's body: that of an
+    /// inline predicate (`#[thrust::inline]`), and in a formula that is read as it is written that of
+    /// a predicate which restricts a variable, as the query's one definition of it does.
+    fn is_written_out(&self, local: LocalDefId, args: mir_ty::GenericArgsRef<'tcx>) -> bool {
+        let inline = analyze::annot::inline_path();
+        let restricts = || {
+            let owner_fn_id = self.type_builder.owner_fn_id();
+            let definition = self.analyzer.formula_fn_with_args(local, args, owner_fn_id);
+            definition.is_some_and(|definition| definition.restricts_binders())
+        };
+        analyze::annot::has_thrust_attr(self.tcx, local.to_def_id(), &inline)
+            || (self.as_written && restricts())
+    }
+
+    /// Stops where a formula that is read as it is written names, in a `pre!` or `post!`, the
+    /// contract of the function `def_id`, which restricts a variable: the two would speak of
+    /// different values.
+    fn refuse_restricted_contract(
+        &self,
+        span: rustc_span::Span,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) {
+        if !self.as_written {
+            return;
+        }
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        let parts = self
+            .analyzer
+            .contract_restricts_binders(def_id, args, owner_fn_id);
+        if parts.requires || parts.ensures {
+            self.tcx.dcx().span_fatal(
+                span,
+                format!(
+                    "`{}` binds a variable over the values of a type parameter, and the contract \
+                     that names it here one whose values cannot be stated",
+                    self.tcx.def_path_str_with_args(def_id, args)
+                ),
+            );
+        }
+    }
+
     fn reject_call_through_inline_predicate(
         &self,
         instance: mir_ty::Instance<'tcx>,
@@ -2334,6 +2378,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, true) {
             self.record_pre_receiver(self.expr_ty(receiver));
             let (def_id, generic_args) = self.receiver_fn_def(receiver);
+            self.refuse_restricted_contract(receiver.span, def_id, generic_args);
             let args = self.fn_spec_args("pre!", args, def_id, generic_args);
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
         }
@@ -2342,6 +2387,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             // The function item itself, behind the references `G` is instantiated with, is what
             // the `pre!` names.
             self.record_pre_receiver(fn_item_ty);
+            self.refuse_restricted_contract(receiver.span, def_id, generic_args);
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, true);
             let args = self.fn_spec_args("pre!", args, def_id, generic_args);
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
@@ -2382,6 +2428,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, false) {
             let (def_id, generic_args) = self.receiver_fn_def(receiver);
+            self.refuse_restricted_contract(receiver.span, def_id, generic_args);
             let sig = self.fn_def_sig(def_id, generic_args);
             let args = self.fn_spec_args("post!", args, def_id, generic_args);
             let result = self.post_result(result, &sig);
@@ -2389,6 +2436,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
         let receiver_ty = self.expr_ty(receiver);
         if let Some((_, def_id, generic_args)) = self.receiver_fn_item(receiver_ty) {
+            self.refuse_restricted_contract(receiver.span, def_id, generic_args);
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, false);
             let sig = self.fn_def_sig(def_id, generic_args);
             let args = self.fn_spec_args("post!", args, def_id, generic_args);
@@ -2742,15 +2790,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 .generate_user_quantified_var(format!("{ident} at {:?}", param.pat.span));
             let term = chc::Term::UserQuantifiedVar(sort.clone(), var);
             let generic_ty = self.typeck.pat_ty(param.pat);
-            let mut closed_ty = param_rty.ty.clone().strip_refinement();
-            if !self.unproved {
-                closed_ty = self.analyzer.facts_ty(
-                    generic_ty,
-                    self.generic_args,
-                    self.type_builder.owner_fn_id(),
-                    closed_ty,
-                );
-            }
+            let closed_ty = self.analyzer.facts_ty(
+                generic_ty,
+                self.generic_args,
+                self.type_builder.owner_fn_id(),
+                param_rty.ty.clone().strip_refinement(),
+            );
             let fresh = || {
                 self.analyzer
                     .generate_user_quantified_var(format!("a payload of {ident}"))
@@ -2773,9 +2818,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 )
             })];
             // A formula over a type parameter is proved for a type of any values and holds at an
-            // instance of the values of the type there, whose facts are then all stated. A
-            // contract that nothing proves holds as it is written.
-            if generic_ty.has_non_region_param() && !self.unproved {
+            // instance of the values of the type there, whose facts are then all stated. What the
+            // variable ranges over depends only on the type written for it and on the instance, not
+            // on the formula it is in. With another range in the contracts that nothing proves, a
+            // trusted contract that states a formula and the predicate defined as the same formula
+            // would equate the two ranges, a false fact.
+            if generic_ty.has_non_region_param() && !self.as_written {
                 let generic_ty = Some(self.uninstantiated_ty(generic_ty));
                 let defs = &self.analyzer.enum_defs;
                 match rty::premise_formula(&closed_ty, generic_ty, term, fresh, defs) {

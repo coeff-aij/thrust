@@ -39,6 +39,6 @@ impl Good for usize {
 fn every_leaf<T: Good>(_: T) {}
 
 fn main() {
-    //~^ ERROR: `main` uses the contract of `every_leaf::<usize>` at types where it is not proved
+    //~^ ERROR: `main` uses the contract of `every_leaf::<usize>` at types where it cannot be stated
     every_leaf(3usize);
 }

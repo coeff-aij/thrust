@@ -166,6 +166,9 @@ pub struct TypeBuilder<'tcx> {
     /// Whether a type parameter and a projection of one are built as `!`
     /// ([`Self::erasing_params`]).
     erases_params: bool,
+    /// Which arrays inside a type keep their length ([`Self::keeping_inner_arrays`]); none of them
+    /// where it is not set.
+    inner_arrays: Option<InnerArrays>,
 }
 
 // TODO: Fold `TypeBuilder::closure_trait_ret` into `closure_trait_call` so that one function
@@ -312,6 +315,23 @@ impl<'tcx> TyMode<'tcx> for OpaqueFnPtrs {
     }
 }
 
+/// The arrays inside a type whose length a type of its values' facts keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InnerArrays {
+    /// Those that every value of the type holds: what may be assumed of a value.
+    Held,
+    /// Also the one an impl of `Model` names the model by (`type Ty = <[X; N] as Model>::Ty`). A
+    /// proof that reads the array from a field knows its length, so a premise states it; of a value
+    /// that a trusted function makes it need not hold.
+    Any,
+}
+
+/// Whether `ty` names an array type.
+fn holds_array(ty: mir_ty::Ty<'_>) -> bool {
+    ty.walk()
+        .any(|arg| arg.as_type().is_some_and(|ty| ty.is_array()))
+}
+
 impl<'tcx> TypeBuilder<'tcx> {
     pub fn new(
         tcx: mir_ty::TyCtxt<'tcx>,
@@ -347,6 +367,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             enum_defs,
             structs_in_progress: Default::default(),
             erases_params: false,
+            inner_arrays: None,
         }
     }
 
@@ -355,6 +376,61 @@ impl<'tcx> TypeBuilder<'tcx> {
     pub fn erasing_params(mut self) -> Self {
         self.erases_params = true;
         self
+    }
+
+    /// This builder with the length of an array wherever it is in a type. The model of a type is made
+    /// of the models of the types in it, and that of an array is a sequence of any length: the model
+    /// of `([X; N], Y)` or `Vec<[X; N]>` says nothing of `N`.
+    pub fn keeping_inner_arrays(mut self, arrays: InnerArrays) -> Self {
+        self.inner_arrays = Some(arrays);
+        self
+    }
+
+    /// The model of `ty` with the type `X` where its impl of `Model` names the model `X::Ty`:
+    /// `Seq<[X; N]>` of `Vec<[X; N]>`, and an array itself. `None` where no impl gives the model, and
+    /// of a `Ghost<X>`, whose value need not be one of `X`.
+    fn model_over_types(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+        if ty.is_array() {
+            return Some(ty);
+        }
+        let is_ghost = |adt: mir_ty::AdtDef<'tcx>| Some(adt.did()) == self.def_ids.ghost_model();
+        if ty.ty_adt_def().is_some_and(is_ghost) {
+            return None;
+        }
+        let model = self.def_ids.model_ty()?;
+        let ty = self.tcx.erase_regions(ty);
+        let trait_ref = mir_ty::TraitRef::new(self.tcx, self.tcx.parent(model), [ty]);
+        let source = self
+            .tcx
+            .codegen_select_candidate(self.typing_env.as_query_input(trait_ref))
+            .ok()?;
+        let rustc_middle::traits::ImplSource::UserDefined(data) = source else {
+            return None;
+        };
+        let declared = *self
+            .tcx
+            .impl_item_implementor_ids(data.impl_def_id)
+            .get(&model)?;
+        let declared = self.tcx.type_of(declared).instantiate_identity();
+        let at_impl = |ty: mir_ty::Ty<'tcx>| {
+            let ty = mir_ty::EarlyBinder::bind(ty).instantiate(self.tcx, data.args);
+            self.tcx
+                .try_normalize_erasing_regions(self.typing_env, ty)
+                .ok()
+        };
+        // A model that is the model of another type, as that of `Rev<I>` is that of `I`.
+        if let mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) = declared.kind() {
+            if alias.def_id == model {
+                use mir_ty::TypeVisitableExt as _;
+                let of = alias.self_ty();
+                if !of.has_non_region_param() && self.inner_arrays != Some(InnerArrays::Any) {
+                    return None;
+                }
+                let of = at_impl(of)?;
+                return self.model_over_types(of).or(Some(of));
+            }
+        }
+        at_impl(refine::models_as_types(self.tcx, model, declared))
     }
 
     pub fn owner_fn_id(&self) -> DefId {
@@ -1281,10 +1357,15 @@ impl<'tcx> TypeBuilder<'tcx> {
             mir_ty::TyKind::Ref(_, elem, _) => elem.is_array(),
             _ => ty.is_box() && ty.boxed_ty().is_some_and(|elem| elem.is_array()),
         };
-        let ty = if refers_to_array {
-            ty
-        } else {
-            self.resolve_model_ty(ty)
+        let over_types = Some(ty)
+            .filter(|_| self.inner_arrays.is_some())
+            .and_then(|ty| self.model_over_types(ty))
+            .filter(|ty| holds_array(*ty));
+        let ty = match over_types {
+            _ if refers_to_array => ty,
+            Some(array) if array.is_array() => return self.build_ty_in(m, array),
+            Some(over_types) => over_types,
+            None => self.resolve_model_ty(ty),
         };
         match ty.kind() {
             mir_ty::TyKind::Bool => rty::Type::bool(),
