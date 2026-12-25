@@ -1030,8 +1030,47 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         )
     }
 
+    /// Asks of `value` what `expected` states, where `value` becomes one of `expected`: from here on
+    /// it is known only by that type.
+    fn check_enters(&mut self, value: &PlaceType, expected: &rty::RefinedType<Var>) {
+        let clauses = self
+            .env
+            .relate_sub_refined_type(&value.clone().into(), expected);
+        self.ctx.extend_clauses(clauses);
+    }
+
+    /// `value`, as a value of `ty`.
+    ///
+    /// The type of `value` states what is known of it: what its parts are, when it is built from
+    /// them. The written `Model` of `ty` may state more, a range that an integer in it lacks, and
+    /// every value of `ty` is assumed to have that wherever it is read. So it is proved here, where
+    /// the value comes to be a `ty`, before it enters an array, an enum, a call or a reference. A
+    /// value whose model has another sort keeps its type, which fits nowhere a `ty` is expected.
+    fn as_value_of(&mut self, value: PlaceType, ty: mir_ty::Ty<'tcx>) -> PlaceType {
+        let model = self.type_builder.build(ty).vacuous();
+        if value.ty.to_sort() != model.ty.to_sort() || rty::has_facts_of(&value.ty, &model.ty) {
+            return value;
+        }
+        self.check_enters(&value, &model);
+        PlaceType {
+            ty: model.ty,
+            ..value
+        }
+    }
+
+    /// The value of the struct `ty` built from its `fields`: that of the one field that the struct
+    /// is in the logic, or the tuple of them.
+    fn built_struct(&mut self, ty: mir_ty::Ty<'tcx>, mut fields: Vec<PlaceType>) -> PlaceType {
+        let value = match self.type_builder.field_built_from(ty) {
+            Some(idx) => fields.swap_remove(idx),
+            // elaboration: all fields are boxed
+            None => PlaceType::tuple(fields.into_iter().map(PlaceType::boxed).collect()),
+        };
+        self.as_value_of(value, ty)
+    }
+
     fn const_enum_ty(
-        &self,
+        &mut self,
         ty: mir_ty::Ty<'tcx>,
         variant_idx: rustc_abi::VariantIdx,
         fields: Vec<PlaceType>,
@@ -1040,10 +1079,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             panic!("expected an enum type: {:?}", ty);
         };
         let enum_def = self.ctx.get_or_register_enum_def(def.did());
-        let sort_args = args
+        let args: IndexVec<_, _> = args
             .types()
-            .map(|ty| self.type_builder.build(ty).to_sort())
+            .map(|ty| self.type_builder.build(ty).vacuous())
             .collect();
+        let sort_args = args.iter().map(|arg| arg.ty.to_sort()).collect();
         let mut builder = PlaceTypeBuilder::default();
         let field_terms = fields
             .into_iter()
@@ -1055,7 +1095,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             enum_def.variants[variant_idx].name.clone(),
             field_terms,
         );
-        builder.build(self.type_builder.build(ty).vacuous().ty, term)
+        let value = builder.build(rty::EnumType::new(enum_def.name, args).into(), term);
+        self.as_value_of(value, ty)
     }
 
     fn const_variant_idx(
@@ -1114,7 +1155,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    fn const_bytes_ty(&self, ty: mir_ty::Ty<'tcx>, bytes: &[u8]) -> PlaceType {
+    fn const_bytes_ty(&mut self, ty: mir_ty::Ty<'tcx>, bytes: &[u8]) -> PlaceType {
         let typing_env = self.typing_env;
         let layout = self.tcx.layout_of(typing_env.as_query_input(ty)).unwrap();
         let lcx = mir_ty::layout::LayoutCx::new(self.tcx, typing_env);
@@ -1168,10 +1209,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     let start = layout.fields.offset(i).bytes() as usize;
                     let end = start + field.size.bytes() as usize;
                     let field_ty = field_def.ty(self.tcx, args);
-                    let pt = self.const_bytes_ty(field_ty, &bytes[start..end]);
-                    pts.push(pt.boxed());
+                    pts.push(self.const_bytes_ty(field_ty, &bytes[start..end]));
                 }
-                PlaceType::tuple(pts)
+                self.built_struct(ty, pts)
             }
             mir_ty::TyKind::Adt(def, args) if def.is_enum() => {
                 let variant_idx = self.const_variant_idx(ty, &layout, bytes);
@@ -1196,7 +1236,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// of a panic message is one); an integer or a `bool` is read by [`Self::const_bytes_ty`],
     /// which reads values without pointers, such as a scalar constant's.
     fn const_alloc_ty(
-        &self,
+        &mut self,
         alloc: mir::interpret::ConstAllocation<'tcx>,
         offset: rustc_abi::Size,
         ty: mir_ty::Ty<'tcx>,
@@ -1253,10 +1293,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .map(|(i, field)| {
                         let field_ty = field.ty(self.tcx, args);
                         self.const_alloc_ty(alloc, offset + layout.fields.offset(i), field_ty)
-                            .boxed()
                     })
                     .collect();
-                PlaceType::tuple(pts)
+                self.built_struct(ty, pts)
             }
             mir_ty::TyKind::Adt(def, args) if def.is_enum() => {
                 let variant_idx =
@@ -1337,14 +1376,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// The type of a constant struct or tuple of the value `val`, a scalar or nothing: it is a
+    /// The fields of a constant struct or tuple of the value `val`, a scalar or nothing: it is a
     /// scalar only when exactly one field is not zero-sized, which then holds the scalar.
-    fn const_fields_ty(
-        &self,
+    fn const_fields(
+        &mut self,
         val: &mir::ConstValue,
-        fields: impl Iterator<Item = mir_ty::Ty<'tcx>>,
-    ) -> PlaceType {
-        let fields = fields
+        field_tys: Vec<mir_ty::Ty<'tcx>>,
+    ) -> Vec<PlaceType> {
+        field_tys
+            .into_iter()
             .map(|ty| {
                 let layout = self.tcx.layout_of(self.typing_env.as_query_input(ty));
                 let val = if layout.unwrap().is_zst() {
@@ -1352,13 +1392,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 } else {
                     val
                 };
-                self.const_value_ty(val, &ty).boxed()
+                self.const_value_ty(val, &ty)
             })
-            .collect();
-        PlaceType::tuple(fields)
+            .collect()
     }
 
-    fn const_value_ty(&self, val: &mir::ConstValue, ty: &mir_ty::Ty<'tcx>) -> PlaceType {
+    fn const_value_ty(&mut self, val: &mir::ConstValue, ty: &mir_ty::Ty<'tcx>) -> PlaceType {
         if let Some((scalar_ty, term)) = analyze::scalar_const_term(*ty, val) {
             return PlaceType::with_ty_and_term(scalar_ty, term);
         }
@@ -1375,12 +1414,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 PlaceType::with_ty_and_term(rty::Type::unit(), chc::Term::tuple(vec![]))
             }
             (mir_ty::TyKind::Tuple(tys), ConstValue::Scalar(_) | ConstValue::ZeroSized) => {
-                self.const_fields_ty(val, tys.iter())
+                let fields = self.const_fields(val, tys.to_vec());
+                PlaceType::tuple(fields.into_iter().map(PlaceType::boxed).collect())
             }
             (mir_ty::TyKind::Adt(def, args), ConstValue::Scalar(_) | ConstValue::ZeroSized)
                 if def.is_struct() =>
             {
-                self.const_fields_ty(val, def.all_fields().map(|field| field.ty(self.tcx, args)))
+                let field_tys = def.all_fields().map(|field| field.ty(self.tcx, args));
+                let fields = self.const_fields(val, field_tys.collect());
+                self.built_struct(*ty, fields)
             }
             (mir_ty::TyKind::Adt(def, _), ConstValue::Scalar(Scalar::Int(int)))
                 if def.is_enum() =>
@@ -1491,7 +1533,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    fn const_ty(&self, const_: &mir::Const<'tcx>) -> PlaceType {
+    fn const_ty(&mut self, const_: &mir::Const<'tcx>) -> PlaceType {
         match const_ {
             mir::Const::Val(val, ty) => self.const_value_ty(val, ty),
             mir::Const::Unevaluated(unevaluated, ty) => {
@@ -1524,7 +1566,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    fn operand_type(&self, operand: Operand<'tcx>) -> PlaceType {
+    fn operand_type(&mut self, operand: Operand<'tcx>) -> PlaceType {
         let ty = match &operand {
             Operand::Copy(place) | Operand::Move(place) => self.place_type(place),
             Operand::Constant(operand) => self.const_ty(&operand.const_),
@@ -1784,15 +1826,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     mir::AggregateKind::Array(mir_elem_ty) => {
                         // TODO: Stop embedding knowledge of `<[T; N] as Model>::Ty` in the analyzer
                         let mut builder = PlaceTypeBuilder::default();
-                        let elem_ty = self.type_builder.build(mir_elem_ty).vacuous().ty;
-                        let mut seq = chc::Term::seq_empty(elem_ty.to_sort());
+                        let elem_ty = self.type_builder.build(mir_elem_ty).vacuous();
+                        let mut seq = chc::Term::seq_empty(elem_ty.ty.to_sort());
                         for field in fields.iter() {
                             let pty = self.operand_type(field.clone());
+                            self.check_enters(&pty, &elem_ty);
                             let (_, elem_term) = builder.subsume(pty);
                             seq = seq.seq_concat(elem_term.seq_unit());
                         }
                         let len = fields.len() as u64;
-                        builder.build(array_model_type(elem_ty, Some(len)), seq)
+                        builder.build(array_model_type(elem_ty.ty, Some(len)), seq)
                     }
                     mir::AggregateKind::Adt(did, variant_idx, args, _, _)
                         if self.tcx.def_kind(did) == DefKind::Enum =>
@@ -1824,10 +1867,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             field_tys.clone().into_iter().zip(variant_rtys)
                         {
                             variant_rty.instantiate_ty_params(rty_args.clone());
-                            let cs = self
-                                .env
-                                .relate_sub_refined_type(&field_pty.into(), &variant_rty.boxed());
-                            self.ctx.extend_clauses(cs);
+                            self.check_enters(&field_pty, &variant_rty.boxed());
                         }
 
                         let sort_args: Vec<_> =
@@ -1840,7 +1880,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             let (_, field_term) = builder.subsume(field_ty);
                             field_terms.push(field_term);
                         }
-                        builder.build(
+                        let value = builder.build(
                             ty,
                             chc::Term::datatype_ctor(
                                 enum_def.name,
@@ -1848,27 +1888,24 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                                 variant_def.name.clone(),
                                 field_terms,
                             ),
-                        )
+                        );
+                        let adt_ty = mir_ty::Ty::new_adt(self.tcx, self.tcx.adt_def(did), args);
+                        self.as_value_of(value, adt_ty)
                     }
-                    mir::AggregateKind::Adt { .. }
-                    | mir::AggregateKind::Tuple
-                    | mir::AggregateKind::Closure { .. } => {
+                    mir::AggregateKind::Adt(did, _, args, _, _) => {
+                        let adt_ty = mir_ty::Ty::new_adt(self.tcx, self.tcx.adt_def(did), args);
+                        let fields = fields
+                            .into_iter()
+                            .map(|operand| self.operand_type(operand))
+                            .collect();
+                        self.built_struct(adt_ty, fields)
+                    }
+                    mir::AggregateKind::Tuple | mir::AggregateKind::Closure { .. } => {
                         // A closure created here may be called wherever it is passed.
                         if let mir::AggregateKind::Closure(closure_def_id, _) = *kind {
                             self.ctx
                                 .called_fns()
                                 .record(self.local_def_id, closure_def_id);
-                        }
-                        // A struct that the model lowering makes transparent is its live field
-                        // in the logic, so building it out of that field is the identity --
-                        // the same lowering `elaborate_place` gives the field access.
-                        if let mir::AggregateKind::Adt(did, _, args, _, _) = *kind {
-                            let adt_ty = mir_ty::Ty::new_adt(self.tcx, self.tcx.adt_def(did), args);
-                            if let Some(live) = self.type_builder.transparent_field(adt_ty) {
-                                return self.operand_type(
-                                    fields[rustc_abi::FieldIdx::from_usize(live)].clone(),
-                                );
-                            }
                         }
                         // elaboration: all fields are boxed
                         let field_tys: Vec<_> = fields
@@ -1890,14 +1927,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .try_to_target_usize(self.tcx)
                     .expect("array repeat count must be a known constant");
                 let mir_elem_ty = operand.ty(&self.body.local_decls, self.tcx);
-                let elem_ty = self.type_builder.build(mir_elem_ty).ty.vacuous();
+                let elem_ty = self.type_builder.build(mir_elem_ty).vacuous();
+                let elem = self.operand_type(operand);
+                self.check_enters(&elem, &elem_ty);
                 let mut builder = PlaceTypeBuilder::default();
-                let (_, elem_term) = builder.subsume(self.operand_type(operand));
-                let mut seq = chc::Term::seq_empty(elem_ty.to_sort());
+                let (_, elem_term) = builder.subsume(elem);
+                let mut seq = chc::Term::seq_empty(elem_ty.ty.to_sort());
                 for _ in 0..count {
                     seq = seq.seq_concat(elem_term.clone().seq_unit());
                 }
-                builder.build(array_model_type(elem_ty, Some(count)), seq)
+                builder.build(array_model_type(elem_ty.ty, Some(count)), seq)
             }
             Rvalue::Cast(
                 mir::CastKind::PointerCoercion(
@@ -1927,7 +1966,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 self.check_other_unsize(operand.ty(&self.local_decls, self.tcx), ty);
                 // Only treat unsizing as identity when both sides resolve to the same model.
-                let mut op_pty = self.operand_type(operand);
+                let op_pty = self.operand_type(operand);
+                let mut op_pty = self.as_value_of(op_pty, ty);
                 let expected_ty = self.type_builder.build(ty).vacuous().ty;
                 if op_pty.ty.to_sort() != expected_ty.to_sort() {
                     unimplemented!("unsize cast: {:?} -> {:?}", op_pty.ty, expected_ty);

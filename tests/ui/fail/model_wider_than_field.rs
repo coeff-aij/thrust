@@ -12,6 +12,8 @@ impl Model for Index {
     type Ty = Int;
 }
 
+const FIRST: Index = Index(1);
+
 struct Entry {
     index: Index,
     key: usize,
@@ -35,7 +37,7 @@ fn reset(entry: &mut Entry) {
 
 fn main() {
     let mut entry = Entry {
-        index: Index(1),
+        index: FIRST,
         key: 5,
     };
     reset(&mut entry);

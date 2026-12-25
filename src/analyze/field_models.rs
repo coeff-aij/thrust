@@ -51,7 +51,9 @@ impl<'tcx> Visitor<'tcx> for FieldUses<'_, 'tcx> {
                 self.body.source_info(location).span,
                 format!(
                     "thrust: the field `{}` of `{}` is used, but the `Model` of `{}` does not have \
-                     every value of `{field_ty}` in its place, which is not supported",
+                     every value of `{field_ty}` in its place, which is not supported; give it the \
+                     model of `{field_ty}` there, and state the range in a type invariant or a \
+                     contract",
                     variant.fields[idx].name, variant.name, base.ty,
                 ),
             );

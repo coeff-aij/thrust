@@ -738,6 +738,23 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// and the struct is traversed after all, the fields really are projections and this says
     /// so. The other fields are inert, so the identity does not drop anything the model carries.
     pub fn transparent_field(&self, ty: mir_ty::Ty<'tcx>) -> Option<usize> {
+        self.only_field(ty, holds)
+    }
+
+    /// The field whose value is that of a struct `ty` built from its fields: as
+    /// [`transparent_field`](Self::transparent_field), but the model may have facts that the field
+    /// lacks, which are then to be proved of the value built.
+    pub fn field_built_from(&self, ty: mir_ty::Ty<'tcx>) -> Option<usize> {
+        self.only_field(ty, |model, field| model.to_sort() == field.to_sort())
+    }
+
+    /// The field of the struct `ty` when it is the only one not of singleton sort and
+    /// `is_model_of` holds of the struct's model and it.
+    fn only_field(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        is_model_of: impl Fn(&rty::Type<rty::Closed>, &rty::Type<rty::Closed>) -> bool,
+    ) -> Option<usize> {
         let mir_ty::TyKind::Adt(def, args) = ty.kind() else {
             return None;
         };
@@ -750,7 +767,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             (!field.to_sort().is_singleton()).then_some((idx, field))
         });
         match (live.next(), live.next()) {
-            (Some((idx, field)), None) if holds(&model, &field) => Some(idx),
+            (Some((idx, field)), None) if is_model_of(&model, &field) => Some(idx),
             _ => None,
         }
     }
