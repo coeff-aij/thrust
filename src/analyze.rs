@@ -1062,7 +1062,7 @@ struct LogicFnResult {
 struct LogicFnTy {
     ty: rty::Type<rty::Closed>,
     /// Of a function that an impl defines for its trait: the type in the trait's declaration, with
-    /// `!` for the type parameters there.
+    /// `!` for the type parameters there, when it names one.
     generic: Option<rty::Type<rty::Closed>>,
 }
 
@@ -1447,10 +1447,22 @@ impl<'tcx> Analyzer<'tcx> {
         owner_fn_id: DefId,
         model_ty: rty::Type<rty::Closed>,
     ) -> rty::Type<rty::Closed> {
-        use mir_ty::{TypeFoldable as _, TypeVisitableExt as _};
+        use mir_ty::TypeVisitableExt as _;
         if !written.has_non_region_param() {
             return model_ty;
         }
+        self.written_ty(written, args, owner_fn_id, model_ty)
+    }
+
+    /// [`Self::facts_ty`] also where `written` names no type parameter.
+    fn written_ty(
+        &self,
+        written: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+        model_ty: rty::Type<rty::Closed>,
+    ) -> rty::Type<rty::Closed> {
+        use mir_ty::TypeFoldable as _;
         let (model, ghost) = (self.def_ids().model_ty(), self.def_ids().ghost_model());
         let own = written.fold_with(&mut mir_ty::BottomUpFolder {
             tcx: self.tcx,
@@ -1483,7 +1495,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// `args`. A function that an impl defines for its trait has those that the trait declares: a
     /// proof over a type parameter `T` takes `T::f(x)` for a value of the declared type, so at `Self`
     /// or `T::Ty` the value has the facts of the type that stands for the parameter
-    /// ([`Self::facts_ty`]), not only those of its model.
+    /// ([`Self::facts_ty`]), not only those of its model. A parameter declared as `[X; N]` has the
+    /// length too, which bounds the domain of the definition ([`Self::checked_logic_fn_body`]).
     fn logic_fn_tys(
         &self,
         def_id: DefId,
@@ -1492,6 +1505,7 @@ impl<'tcx> Analyzer<'tcx> {
         params: Vec<rty::Type<rty::Closed>>,
         ret: rty::Type<rty::Closed>,
     ) -> (Vec<LogicFnTy>, LogicFnTy) {
+        use mir_ty::TypeVisitableExt as _;
         let Some((trait_fn, trait_args)) = self.declared_by_trait(def_id, args) else {
             let as_defined = |ty| LogicFnTy { ty, generic: None };
             return (
@@ -1501,13 +1515,19 @@ impl<'tcx> Analyzer<'tcx> {
         };
         let sig = self.tcx.fn_sig(trait_fn).instantiate_identity();
         let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
-        let declared = |written, model_ty| LogicFnTy {
-            ty: self.facts_ty(written, trait_args, owner_fn_id, model_ty),
-            generic: Some(self.uninstantiated_ty(written, trait_fn)),
+        let declared = |written: mir_ty::Ty<'tcx>, ty| LogicFnTy {
+            ty,
+            generic: written
+                .has_non_region_param()
+                .then(|| self.uninstantiated_ty(written, trait_fn)),
         };
         let params = std::iter::zip(sig.inputs(), params)
-            .map(|(written, model_ty)| declared(*written, model_ty))
+            .map(|(written, model_ty)| {
+                let ty = self.written_ty(*written, trait_args, owner_fn_id, model_ty);
+                declared(*written, ty)
+            })
             .collect();
+        let ret = self.facts_ty(sig.output(), trait_args, owner_fn_id, ret);
         (params, declared(sig.output(), ret))
     }
 
