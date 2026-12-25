@@ -1,5 +1,6 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 // A witness stored through a borrow is chosen for the borrow's current value, in a logic function
 // the formula calls.
 use thrust_macros::{choose, ghost, logic, proof_assert};
