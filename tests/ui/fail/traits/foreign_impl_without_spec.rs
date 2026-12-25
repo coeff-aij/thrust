@@ -20,7 +20,7 @@ fn duplicate<T: Clone + Model>(x: &T) -> T {
     x.clone()
 }
 
-fn main() { //~ ERROR: of another crate, which nothing checks against it
+fn main() { //~ ERROR: uses `duplicate`, which reaches a call of `std::clone::Clone::clone`
     let copy = duplicate(&Delimiter::None);
     assert!(matches!(copy, Delimiter::None));
 }

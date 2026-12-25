@@ -586,15 +586,15 @@ impl<'tcx> Analyzer<'tcx> {
         self.check_refines_dispatched_spec(override_ty, method, caller_def_id);
     }
 
-    /// Checks `impl_method`, of an impl in a crate Thrust does not analyze, which a reused generic
-    /// body reached by calling the trait method `method` at a type parameter with the trait's
-    /// contract. Nothing checks the impl's body against that contract, so an extern spec of the
-    /// impl's method must say what it does, and refine it.
+    /// Checks `impl_method`, of an impl in a crate Thrust does not analyze, which the body of the
+    /// generic def `reused`, used by `caller_def_id`, reached by calling the trait method `method`
+    /// at a type parameter with the trait's contract. Nothing checks the impl's body against that
+    /// contract, so an extern spec of the impl's method must say what it does, and refine it.
     fn check_foreign_impl_at_instance(
         &mut self,
         method: MethodCall<'tcx>,
         impl_method: MethodCall<'tcx>,
-        caller_def_id: DefId,
+        (reused, caller_def_id): (DefId, DefId),
     ) {
         let (impl_def_id, impl_args) = impl_method;
         let Some(impl_ty) = self.def_ty_with_args(impl_def_id, impl_args, caller_def_id) else {
@@ -602,15 +602,16 @@ impl<'tcx> Analyzer<'tcx> {
             let trait_method = tcx.def_path_str(method.0);
             let impl_method = tcx.def_path_str_with_args(impl_def_id, impl_args);
             let message = format!(
-                "`{}` uses a generic function that calls `{trait_method}` with the trait's \
+                "`{}` uses `{}`, which reaches a call of `{trait_method}` with the trait's \
                  contract, at `{impl_method}` of another crate, which nothing checks against it",
                 tcx.def_path_str(caller_def_id),
+                tcx.def_path_str(reused),
             );
             tcx.dcx()
                 .struct_span_fatal(tcx.def_span(caller_def_id), message)
                 .with_help(format!(
-                    "write an extern spec of `{impl_method}`, which then is assumed of it and \
-                     must refine the contract of `{trait_method}`"
+                    "write an extern spec of `{impl_method}` (`#[thrust::extern_spec_fn]`), which \
+                     then is assumed of it and must refine the contract of `{trait_method}`"
                 ))
                 .emit()
         };
@@ -990,7 +991,7 @@ impl<'tcx> Analyzer<'tcx> {
             instantiate_method_call,
             |(_, args)| args.to_vec(),
             seen,
-            |this, (method, method_args), (_, _, caller_def_id)| {
+            |this, (method, method_args), (reused, _, caller_def_id)| {
                 if method_args.has_param() {
                     return this.record_dispatched_call(caller_def_id, method, method_args);
                 }
@@ -1005,7 +1006,7 @@ impl<'tcx> Analyzer<'tcx> {
                     this.check_foreign_impl_at_instance(
                         (method, method_args),
                         impl_method,
-                        caller_def_id,
+                        (reused, caller_def_id),
                     );
                     return true;
                 }
