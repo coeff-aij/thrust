@@ -173,7 +173,7 @@ impl<I: Idx, T: Model> IndexSlice<I, T>
     #[inline]
     #[requires(true)]
     #[ensures(
-        result.0 == *self && result.1 == !self && result.2 == 0 && (!self).len() == (*self).len()
+        result.0 == *self && !result.1 == !self && result.2 == 0 && (!self).len() == (*self).len()
     )]
     pub fn iter_mut(&mut self) -> IterMut<'_, T> {
         self.raw.iter_mut()

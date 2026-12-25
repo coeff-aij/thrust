@@ -21,6 +21,8 @@ pub(super) struct FnMutReuse {
     /// closure that use a generic def's contract as instantiated: the `hist_inv!` laws and the
     /// precondition clauses, pushed by [`Analyzer::emit_fn_mut_instance_obligations`].
     fn_mut_instance_obligations: Rc<RefCell<FnMutInstanceObligations>>,
+    /// See [`Analyzer::record_hist_inv_param`].
+    hist_inv_params: Rc<RefCell<HashSet<DefId>>>,
     /// See [`Analyzer::record_hist_inv_specified_params`].
     hist_inv_specified_params: Rc<RefCell<HashSet<DefId>>>,
     /// The local fn-like defs with an `FnMut`-bounded type parameter, recorded with
@@ -343,7 +345,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// at an instance that the analysis of a reused caller does not reach, the closure among them
     /// being a type of that caller (`t.apply(|x| ..)` in `gen<T: Ap>`). A bound of the impl's
     /// own parameters is fixed by `Self`; the instance a dispatched call resolves to is analyzed
-    /// where the reused caller's instance is checked (`Analyzer::expand_dispatched_instances`).
+    /// where the reused caller's instance is checked (`Analyzer::check_dispatched_call`).
     pub fn record_dispatched_fn_mut_impls(&self, def_id: DefId) {
         let Some(trait_def_id) = self.tcx.trait_of_assoc(def_id) else {
             return;
@@ -378,7 +380,7 @@ impl<'tcx> Analyzer<'tcx> {
     ///
     /// Only bounds whose self type names the parameter are read: a bound `U: Tr<T>` names the
     /// closure at `T` as a trait argument, and `impl<F: FnMut()> Tr<F> for S` is not found here.
-    /// What keeps that sound is `Analyzer::expand_dispatched_instances`, which analyzes the impl
+    /// What keeps that sound is `Analyzer::check_dispatched_call`, which analyzes the impl
     /// method a call through the bound dispatches to at the instance, where the reused instance
     /// is checked; this check only chooses reuse for the impls it does find.
     fn fn_mut_defs_reached_by_bounds(&self, def_id: DefId, idx: usize) -> Vec<DefId> {
@@ -525,35 +527,28 @@ impl<'tcx> Analyzer<'tcx> {
         }
     }
 
-    /// Records the `FnMut`-bounded type parameters whose `hist_inv!` relation the specifications
-    /// use: those whose relation carries its laws once every contract and predicate definition
-    /// has been translated. Taken once, after refinement, so the choice below does not depend
-    /// on the order bodies are analyzed in.
+    /// Records that a specification uses the `hist_inv!` relation of the closure type parameter
+    /// `param`, in whichever function.
+    pub fn record_hist_inv_param(&self, param: DefId) {
+        self.fn_mut_reuse.hist_inv_params.borrow_mut().insert(param);
+    }
+
+    /// Takes the type parameters whose `hist_inv!` relation the specifications use
+    /// ([`Analyzer::record_hist_inv_param`]), once every contract and predicate definition has been
+    /// translated. Taken once, after refinement, so the choice below does not depend on the order
+    /// bodies are analyzed in.
     pub fn record_hist_inv_specified_params(&mut self, defs: impl Iterator<Item = LocalDefId>) {
-        let system = self.system.borrow();
-        let with_laws: HashSet<&str> = system
-            .forall_preds()
-            .filter(|pred| !system.laws_of(pred).is_empty())
-            .map(|pred| pred.inner())
-            .collect();
-        let mut specified = HashSet::new();
         let mut fn_mut_bounded_defs = Vec::new();
         for def in defs {
             let params = fn_mut_bounded_params(self.tcx, def.to_def_id());
             if self.tcx.def_kind(def).is_fn_like() && !params.is_empty() {
                 fn_mut_bounded_defs.push(def.to_def_id());
             }
-            for param in params {
-                let name = crate::refine::stable_def_id_symbol(self.tcx, param, "q_hist_inv");
-                if with_laws.contains(name.as_str()) {
-                    specified.insert(param);
-                }
-            }
         }
-        drop(system);
         *self.fn_mut_reuse.params_resolved_at_drops.borrow_mut() =
             self.fn_mut_reuse.once_post_params.borrow().clone();
-        *self.fn_mut_reuse.hist_inv_specified_params.borrow_mut() = specified;
+        *self.fn_mut_reuse.hist_inv_specified_params.borrow_mut() =
+            self.fn_mut_reuse.hist_inv_params.borrow().clone();
         *self.fn_mut_reuse.fn_mut_bounded_defs.borrow_mut() = fn_mut_bounded_defs;
     }
 

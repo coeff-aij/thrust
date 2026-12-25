@@ -12,7 +12,7 @@ use rustc_middle::mir::{
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing, TypeParam};
+use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing};
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
@@ -487,6 +487,28 @@ pub fn bindings_in_scope<'a, 'tcx>(
     Vec::new()
 }
 
+/// The live variables that `formula_fn`, called in `scope` of `body`, names by its parameters from
+/// `first_named_param` on ([`FormulaMarker::first_named_param`]), each with its place.
+pub fn places_named<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    formula_fn: DefId,
+    first_named_param: usize,
+    scope: mir::SourceScope,
+) -> Vec<(rustc_span::symbol::Ident, mir::Place<'tcx>)> {
+    let idents = tcx.fn_arg_idents(formula_fn).iter().skip(first_named_param);
+    let mut named = Vec::new();
+    for ident in idents.flatten() {
+        let name = analyze::annot_fn::lifted_param_source_name(*ident);
+        for binding in bindings_in_scope(tcx, body, name, scope) {
+            if let mir::VarDebugInfoContents::Place(place) = binding.value {
+                named.push((name, place));
+            }
+        }
+    }
+    named
+}
+
 /// The identifiers the patterns of `body`'s typeck root bind, its closures' included, keyed by
 /// the span of the pattern and by their own span, with their name: a debug entry carries the
 /// pattern's span (`mut $x` in a macro has the macro's context) or, for a capture, the
@@ -842,7 +864,8 @@ pub(super) fn peel_shared_refs(mut ty: mir_ty::Ty<'_>) -> mir_ty::Ty<'_> {
 
 enum ResolvedCallable<'tcx> {
     Concrete(DefId, mir_ty::GenericArgsRef<'tcx>),
-    Generic(TypeParam),
+    /// A call of a closure type parameter of the function being analyzed.
+    Generic(mir_ty::ParamTy),
     /// A trait method whose impl depends on the caller's type parameters.
     Unresolved,
 }
@@ -2413,10 +2436,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // A call through `dyn Fn*`, which `check_dyn_instance` rejects.
                 mir_ty::TyKind::Dynamic(..) => ResolvedCallable::Concrete(def_id, args),
-                mir_ty::TyKind::Param(ty) => ResolvedCallable::Generic(TypeParam::GenericType {
-                    param_def_id: self.type_builder.param_def_id(ty),
-                    local_idx: self.type_builder.param_local_idx(ty),
-                }),
+                mir_ty::TyKind::Param(ty) => ResolvedCallable::Generic(*ty),
                 // A function item is a closure without captures: the call runs the function
                 // under its own contract. `RustCallVisitor` passes it the call's arguments
                 // untupled.
@@ -2515,13 +2535,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             ));
         }
         match resolved {
-            ResolvedCallable::Generic(type_param) => {
-                tracing::debug!(?type_param, ?self.ctx.closure_type_params);
-                self.ctx
-                    .get_closure_type(type_param)
-                    .expect("unknown closure type")
-                    .into()
-            }
+            ResolvedCallable::Generic(param_ty) => self
+                .type_builder
+                .closure_param_contract(param_ty)
+                .expect("unknown closure type")
+                .into(),
             ResolvedCallable::Unresolved => {
                 // The type inferred from a default body is not the type of the impls that
                 // override it, so a call that may reach any of them takes the unspecified type.
@@ -4253,6 +4271,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         self.type_builder.owner_fn_id(),
                     )
                     .expect("choose! formula function is not registered");
+                self.ctx.reject_final_value_read(
+                    FormulaMarker::Choose,
+                    formula_def_id,
+                    generic_args,
+                    self.type_builder.owner_fn_id(),
+                );
                 let rty = self.type_chosen_value(
                     formula_def_id.to_def_id(),
                     generic_args,
@@ -4316,6 +4340,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         self.type_builder.owner_fn_id(),
                     )
                     .expect("ghost formula function is not registered");
+                self.ctx.reject_final_value_read(
+                    FormulaMarker::Ghost,
+                    formula_def_id,
+                    generic_args,
+                    self.type_builder.owner_fn_id(),
+                );
                 self.type_ghost_value(
                     formula_def_id.to_def_id(),
                     generic_args,

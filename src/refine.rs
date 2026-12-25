@@ -61,11 +61,12 @@ pub fn user_defined_pred_at_instance(
         .named(tcx.def_path_str(did))
 }
 
-/// The symbol of the trait item `did` read at a type parameter in the function `owner_fn_id`, its
-/// closures included. Each function has its own symbol: what a trait's laws say of it is read under
-/// the function's own `where` clauses, which need not hold in another function of the same impl.
-/// Creusot translates each function into a module of its own, with the same effect.
-fn trait_item_symbol(
+/// The symbol of `did`, a trait item read at a type parameter or a closure type parameter, in the
+/// function `owner_fn_id`, its closures included. Each function has its own symbol: its sorts, and
+/// what laws say of it, are read under the function's own `where` clauses, which need not hold in
+/// another function of the same impl. Creusot translates each function into a module of its own,
+/// with the same effect.
+fn symbol_in_function(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,
     prefix: &str,
@@ -92,7 +93,7 @@ pub fn trait_forall_pred(
     params: Vec<Sort>,
 ) -> ForallPred {
     ForallPred::new(
-        trait_item_symbol(tcx, did, prefix, owner_fn_id),
+        symbol_in_function(tcx, did, prefix, owner_fn_id),
         type_arguments,
         type_parameters,
         params,
@@ -109,7 +110,7 @@ pub fn trait_forall_fn(
     result: Sort,
 ) -> ForallPred {
     ForallPred::function(
-        trait_item_symbol(tcx, did, "q", owner_fn_id),
+        symbol_in_function(tcx, did, "q", owner_fn_id),
         type_arguments,
         type_parameters,
         params,
@@ -120,12 +121,13 @@ pub fn trait_forall_fn(
 pub fn closure_pre_forall_pred(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,
+    owner_fn_id: DefId,
     type_arguments: String,
     type_parameters: Vec<Sort>,
     params: Vec<Sort>,
 ) -> ForallPred {
     ForallPred::new(
-        stable_def_id_symbol(tcx, did, "q_pre"),
+        symbol_in_function(tcx, did, "q_pre", owner_fn_id),
         type_arguments,
         type_parameters,
         params,
@@ -135,12 +137,13 @@ pub fn closure_pre_forall_pred(
 pub fn closure_post_forall_pred(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,
+    owner_fn_id: DefId,
     type_arguments: String,
     type_parameters: Vec<Sort>,
     params: Vec<Sort>,
 ) -> ForallPred {
     ForallPred::new(
-        stable_def_id_symbol(tcx, did, "q_post"),
+        symbol_in_function(tcx, did, "q_post", owner_fn_id),
         type_arguments,
         type_parameters,
         params,
@@ -167,12 +170,13 @@ pub fn closure_resolve_forall_pred(
 pub fn closure_hist_inv_forall_pred(
     tcx: mir_ty::TyCtxt<'_>,
     did: DefId,
+    owner_fn_id: DefId,
     type_arguments: String,
     type_parameters: Vec<Sort>,
     params: Vec<Sort>,
 ) -> ForallPred {
     ForallPred::new(
-        stable_def_id_symbol(tcx, did, "q_hist_inv"),
+        symbol_in_function(tcx, did, "q_hist_inv", owner_fn_id),
         type_arguments,
         type_parameters,
         params,

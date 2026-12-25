@@ -30,8 +30,8 @@ fn zero(v: &mut Vec<i64>) {
     while let Some(x) = it.next() {
         thrust_macros::invariant!(|it: IterMut<'_, i64>, v: FnParam<&mut Vec<i64>>|
             it.0 == *v.at_entry()
-            && it.1 == !v.at_entry()
-            && it.1.len() == it.0.len()
+            && !it.1 == !v.at_entry()
+            && (!it.1).len() == it.0.len()
             && it.2 <= it.0.len());
         *x = 0;
     }

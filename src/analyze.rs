@@ -36,6 +36,7 @@ mod did_cache;
 mod extern_spec;
 mod fn_mut_reuse;
 mod ghost_const;
+mod ghost_final_value;
 mod invariant_args;
 mod lemma;
 mod local_def;
@@ -177,6 +178,7 @@ pub fn mir_borrowck_skip_formula_fn(
     analyze::block_contract::check_blocks_stay_in_host(tcx, local_def_id);
     analyze::block_contract::check_closure_parameters(tcx, local_def_id);
     analyze::block_contract::check_mut_ref_parameters(tcx, local_def_id);
+    analyze::ghost_final_value::borrowed_variable::check(tcx, local_def_id);
     (rustc_interface::DEFAULT_QUERY_PROVIDERS
         .queries
         .mir_borrowck)(tcx, local_def_id)
@@ -369,7 +371,7 @@ pub enum Reach<'tcx> {
 /// The number of types [`reaches`] looks at before it gives up and answers yes, which every caller
 /// takes as the cautious answer. A polymorphically recursive type
 /// (`struct N<T>(Option<Box<N<(T, T)>>>)`) holds unboundedly many.
-const MAX_REACHED_TYS: usize = 1024;
+pub const MAX_REACHED_TYS: usize = 1024;
 
 /// The longest chain of nested instances of one `FnMut`-bounded def, each at a strictly deeper
 /// type than the one it was reached from, that is analyzed before the recursion counts as
@@ -872,7 +874,6 @@ pub struct Analyzer<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
 
     type_params: Rc<RefCell<TypeParamMap<'tcx>>>,
-    closure_type_params: Rc<RefCell<HashMap<TypeParam, rty::FunctionType>>>,
 
     /// Where each [`chc::ForallPred`] standing for a trait predicate came from,
     /// so that an instantiation of the item that quantified over it can say
@@ -1211,7 +1212,6 @@ impl<'tcx> Analyzer<'tcx> {
         let basic_blocks = Default::default();
         let enum_defs = Default::default();
         let type_params = Default::default();
-        let closure_type_params = Default::default();
         let forall_pred_origins = Default::default();
         let pending_pred_instances = Default::default();
         let trait_laws = Default::default();
@@ -1234,7 +1234,6 @@ impl<'tcx> Analyzer<'tcx> {
             def_ids: did_cache::DefIdCache::new(tcx),
             enum_defs,
             type_params,
-            closure_type_params,
             forall_pred_origins,
             pending_pred_instances,
             trait_laws,
@@ -1876,10 +1875,6 @@ impl<'tcx> Analyzer<'tcx> {
         );
     }
 
-    pub fn get_closure_type(&self, type_param: TypeParam) -> Option<rty::FunctionType> {
-        self.closure_type_params.borrow().get(&type_param).cloned()
-    }
-
     /// Whether a generic def with a body is analyzed at each instance a call reaches rather than
     /// once over its type parameters: when `THRUST_PER_INSTANCE_GENERICS=1` asks for it, and in a
     /// crate with an `Invariant` impl, where a contract established over type parameters lacks
@@ -1931,7 +1926,7 @@ impl<'tcx> Analyzer<'tcx> {
         let has_path = |path: &[Symbol]| self.extract_path_with_attr(local_def_id, path).is_some();
         let refinements = self.extract_refinement_paths(local_def_id);
         let refines = |is_ret: bool| {
-            refinements.iter().any(|(position, _)| {
+            refinements.iter().any(|(position, _, _)| {
                 position
                     .steps()
                     .first()
@@ -2462,17 +2457,18 @@ impl<'tcx> Analyzer<'tcx> {
         if calls.is_empty() {
             return (Vec::new(), None);
         }
-        let variant_def_id = self
-            .extract_path_with_attr(local_def_id, &analyze::annot::variant_path_path())
+        let (variant_def_id, path_args) = self
+            .extract_path_and_args_with_attr(local_def_id, &analyze::annot::variant_path_path())
             .expect("a recursive logic function has a variant");
+        let variant_args = self.marker_path_args(local_def_id, path_args, generic_args);
         use mir_ty::TypeVisitableExt as _;
         self.defining_predicates.borrow_mut().push((
             variant_def_id,
-            generic_args,
-            generic_args.has_param().then_some(owner_fn_id),
+            variant_args,
+            variant_args.has_param().then_some(owner_fn_id),
         ));
         let variant_fn = self
-            .formula_fn_with_args(variant_def_id.expect_local(), generic_args, owner_fn_id)
+            .formula_fn_with_args(variant_def_id.expect_local(), variant_args, owner_fn_id)
             .expect("a variant is a formula function");
         self.defining_predicates.borrow_mut().pop();
         let annot_fn::FormulaFnBody::Term(variant) = variant_fn.body() else {
@@ -2553,22 +2549,47 @@ impl<'tcx> Analyzer<'tcx> {
         self.formula_fn_translated(local_def_id, generic_args, owner_fn_id, None)
     }
 
-    /// [`Self::formula_fn_with_args`] of the `requires` or `ensures` carried by `contract_of`,
-    /// which may name the const parameters of the function it is the contract of
-    /// ([`ghost_const`]).
+    /// The formula function of the `requires` or `ensures` of `contract_of` (`attr_path` is its
+    /// marker), with `contract_of` at `generic_args`. It may name the const parameters of the
+    /// function it is the contract of ([`ghost_const`]).
     fn contract_formula_fn_with_args(
         &self,
-        local_def_id: LocalDefId,
+        contract_of: LocalDefId,
+        attr_path: &[Symbol],
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
-        contract_of: LocalDefId,
-    ) -> Option<annot_fn::FormulaFn<'tcx>> {
-        self.formula_fn_translated(
-            local_def_id,
-            generic_args,
-            owner_fn_id,
-            Some(contract_of.to_def_id()),
-        )
+    ) -> Option<(DefId, annot_fn::FormulaFn<'tcx>)> {
+        let (formula_def_id, path_args) =
+            self.extract_path_and_args_with_attr(contract_of, attr_path)?;
+        let Some(formula_local) = formula_def_id.as_local() else {
+            panic!("a contract is expected to refer to a local def, but found: {formula_def_id:?}");
+        };
+        let formula_fn = self
+            .formula_fn_translated(
+                formula_local,
+                self.marker_path_args(contract_of, path_args, generic_args),
+                owner_fn_id,
+                Some((contract_of.to_def_id(), path_args)),
+            )
+            .unwrap_or_else(|| panic!("the contract {formula_def_id:?} is not a formula function"));
+        Some((formula_def_id, formula_fn))
+    }
+
+    /// The generic arguments of the function a marker path in the body of `local_def_id` names,
+    /// with `local_def_id` at `generic_args`: `path_args`, which the path is written with, are
+    /// over the generics of `local_def_id`. The two functions' generics do not agree by position
+    /// even where the macros give them the same list: whether a lifetime is among them depends on
+    /// where the signature names it (rustc's late-bound lifetimes).
+    pub fn marker_path_args(
+        &self,
+        local_def_id: LocalDefId,
+        path_args: mir_ty::GenericArgsRef<'tcx>,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> mir_ty::GenericArgsRef<'tcx> {
+        if self.tcx.is_closure_like(local_def_id.to_def_id()) {
+            return self.closure_spec_args(path_args, local_def_id.to_def_id(), generic_args);
+        }
+        mir_ty::EarlyBinder::bind(path_args).instantiate(self.tcx, generic_args)
     }
 
     fn formula_fn_translated(
@@ -2576,14 +2597,14 @@ impl<'tcx> Analyzer<'tcx> {
         local_def_id: LocalDefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
-        contract_of: Option<DefId>,
+        contract_of: Option<(DefId, mir_ty::GenericArgsRef<'tcx>)>,
     ) -> Option<annot_fn::FormulaFn<'tcx>> {
         let deferred_formula_fn = self.formula_fns.get(&local_def_id)?;
 
         let key = InstantiationKey {
             generic_args,
             caller_def_id: owner_fn_id,
-            contract_of,
+            contract_of: contract_of.map(|(def_id, _)| def_id),
         };
         let deferred_formula_fn_cache = Rc::clone(&deferred_formula_fn.cache);
         if let Some(formula_fn) = deferred_formula_fn_cache.borrow().get(&key) {
@@ -2593,8 +2614,8 @@ impl<'tcx> Analyzer<'tcx> {
         let mut translator =
             annot_fn::AnnotFnTranslator::new(self, local_def_id, generic_args, owner_fn_id)
                 .with_def_id_cache(self.def_ids());
-        if let Some(contract_of) = contract_of {
-            translator = translator.for_contract(contract_of);
+        if let Some((contract_of, path_args)) = contract_of {
+            translator = translator.for_contract(contract_of, path_args);
         }
         let formula_fn = translator.into_formula_fn();
         deferred_formula_fn_cache
@@ -2647,6 +2668,43 @@ impl<'tcx> Analyzer<'tcx> {
         caller_def_id: DefId,
     ) -> Option<rty::RefinedType> {
         self.def_ty_at(def_id, generic_args, caller_def_id, DefUse::Contract)
+    }
+
+    /// Stops at a call of the impl method `local_def_id`, whose body is not analyzed, at arguments
+    /// where it has no contract: it writes none, and the std contract of the trait method it
+    /// implements covers its type parameters under an assumption (`W<A>: ModelEq`) that fails
+    /// there. Nothing would define the type the call takes.
+    fn stop_without_contract(
+        &self,
+        local_def_id: LocalDefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) {
+        let def_id = local_def_id.to_def_id();
+        if self.contract_written(local_def_id) {
+            return;
+        }
+        let Some(trait_args) = trait_item_args(self.tcx, def_id, generic_args) else {
+            return;
+        };
+        let Some(trait_item) = self.tcx.associated_item(def_id).trait_item_def_id else {
+            return;
+        };
+        if !matches!(self.defs.get(&trait_item), Some(DefTy::Deferred(_)))
+            || self
+                .covering_spec(trait_item, trait_args, caller_def_id)
+                .is_some()
+        {
+            return;
+        }
+        self.tcx.dcx().fatal(format!(
+            "`{}` calls `{}`, whose body is not analyzed (it is trusted, or outside \
+             `THRUST_VERIFY_ONLY`), and the contract of `{}` does not cover it there: without \
+             `#[thrust::trusted]` the body is analyzed at the call",
+            self.tcx.def_path_str(caller_def_id),
+            self.tcx.def_path_str_with_args(def_id, generic_args),
+            self.tcx.def_path_str(trait_item),
+        ));
     }
 
     fn def_ty_at(
@@ -2730,6 +2788,10 @@ impl<'tcx> Analyzer<'tcx> {
         }
         if let Some(rty) = instantiated_ty_cache.borrow().get(&key) {
             return Some(rty.clone());
+        }
+        let is_own_contract = local_def_id.to_def_id() == def_id;
+        if is_own_contract && deferred_ty_mode.is_some_and(|mode| !mode.should_analyze()) {
+            self.stop_without_contract(local_def_id, call_args, caller_def_id);
         }
 
         let expected = {
@@ -3190,7 +3252,6 @@ impl<'tcx> Analyzer<'tcx> {
             def_ids,
             owner_fn_id,
             self.type_params.clone(),
-            self.closure_type_params.clone(),
             self.system.clone(),
             self.enum_defs.clone(),
         )
@@ -3994,7 +4055,7 @@ impl<'tcx> Analyzer<'tcx> {
             formulas.extend(
                 self.extract_refinement_paths(spec)
                     .into_iter()
-                    .map(|(_, def_id)| def_id),
+                    .map(|(_, def_id, _)| def_id),
             );
         }
         formulas
@@ -4067,31 +4128,13 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
     ) -> Option<(DefId, chc::Formula<rty::FunctionParamIdx>)> {
-        let (formula_def_id, path_args) = self
-            .extract_path_and_args_with_attr(local_def_id, &analyze::annot::requires_path_path())?;
-        let Some(formula_def_id) = formula_def_id.as_local() else {
-            panic!(
-                "require annotation with path is expected to refer to a local def, but found: {:?}",
-                formula_def_id
-            );
-        };
-        let generic_args = if self.tcx.is_closure_like(local_def_id.to_def_id()) {
-            self.closure_spec_args(path_args, local_def_id.to_def_id(), generic_args)
-        } else {
-            generic_args
-        };
-        let Some(formula_fn) = self.contract_formula_fn_with_args(
-            formula_def_id,
+        let (formula_def_id, formula_fn) = self.contract_formula_fn_with_args(
+            local_def_id,
+            &analyze::annot::requires_path_path(),
             generic_args,
             owner_fn_id,
-            local_def_id,
-        ) else {
-            panic!(
-                "require annotation {:?} is not a formula function",
-                formula_def_id
-            );
-        };
-        Some((formula_def_id.to_def_id(), formula_fn.to_require_formula()))
+        )?;
+        Some((formula_def_id, formula_fn.to_require_formula()))
     }
 
     fn extract_ensure_annot(
@@ -4103,39 +4146,22 @@ impl<'tcx> Analyzer<'tcx> {
         DefId,
         chc::Formula<rty::RefinedTypeVar<rty::FunctionParamIdx>>,
     )> {
-        let (formula_def_id, path_args) = self
-            .extract_path_and_args_with_attr(local_def_id, &analyze::annot::ensures_path_path())?;
-        let Some(formula_def_id) = formula_def_id.as_local() else {
-            panic!(
-                "ensure annotation with path is expected to refer to a local def, but found: {:?}",
-                formula_def_id
-            );
-        };
-        let generic_args = if self.tcx.is_closure_like(local_def_id.to_def_id()) {
-            self.closure_spec_args(path_args, local_def_id.to_def_id(), generic_args)
-        } else {
-            generic_args
-        };
-        let Some(formula_fn) = self.contract_formula_fn_with_args(
-            formula_def_id,
+        let (formula_def_id, formula_fn) = self.contract_formula_fn_with_args(
+            local_def_id,
+            &analyze::annot::ensures_path_path(),
             generic_args,
             owner_fn_id,
-            local_def_id,
-        ) else {
-            panic!(
-                "ensure annotation {:?} is not a formula function",
-                formula_def_id
-            );
-        };
-        Some((formula_def_id.to_def_id(), formula_fn.to_ensure_formula()))
+        )?;
+        Some((formula_def_id, formula_fn.to_ensure_formula()))
     }
 
     /// Collects every `#[thrust::refinement_path(..)]` path statement in the
-    /// function body, returning each `(type position, formula_fn DefId)`.
+    /// function body, returning each type position, the formula function there and the generic
+    /// arguments its path is written with.
     fn extract_refinement_paths(
         &self,
         local_def_id: LocalDefId,
-    ) -> Vec<(rty::TypePosition, DefId)> {
+    ) -> Vec<(rty::TypePosition, DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let mut out = Vec::new();
         let Some(body) = self.tcx.hir_maybe_body_owned_by(local_def_id) else {
             return out;
@@ -4178,7 +4204,7 @@ impl<'tcx> Analyzer<'tcx> {
                 );
                 continue;
             };
-            out.push((position, def_id));
+            out.push((position, def_id, typeck.node_args(expr.hir_id)));
         }
         out
     }
@@ -4288,15 +4314,15 @@ impl<'tcx> Analyzer<'tcx> {
         rty::Refinement<rty::FunctionParamIdx>,
     )> {
         let mut out = Vec::new();
-        for (position, def_id) in self.extract_refinement_paths(local_def_id) {
+        for (position, def_id, path_args) in self.extract_refinement_paths(local_def_id) {
             let Some(formula_def_id) = def_id.as_local() else {
                 panic!(
                     "refinement_path annotation is expected to refer to a local def, but found: {:?}",
                     def_id
                 );
             };
-            let Some(formula_fn) =
-                self.formula_fn_with_args(formula_def_id, generic_args, owner_fn_id)
+            let args = self.marker_path_args(local_def_id, path_args, generic_args);
+            let Some(formula_fn) = self.formula_fn_with_args(formula_def_id, args, owner_fn_id)
             else {
                 panic!(
                     "refinement_path annotation {:?} is not a formula function",
