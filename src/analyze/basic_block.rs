@@ -3564,8 +3564,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     self.tcx.dcx().span_fatal(
                         span,
                         format!(
-                            "a value of type `{ghost_ty}`: the lengths of the arrays in the enum `{}`, which recurs, \
-                             cannot be checked; write a ghost! term that takes such values from \
+                            "a value of type `{ghost_ty}`: the lengths of the arrays in the enum \
+                             `{}`, which recurs, cannot be checked; write a ghost! term that takes such values from \
                              variables, or makes them from variables by constructors and `Seq` \
                              operations",
                             recursive.display()

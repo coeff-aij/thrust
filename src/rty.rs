@@ -1461,7 +1461,7 @@ where
 {
     if stops_at_enum(enclosing, enum_ty) {
         let ty = Type::Enum(enum_ty.clone());
-        return if holds_char(&ty, defs) {
+        return if holds_char(&ty, defs, &mut Vec::new()) {
             Err(ty)
         } else {
             Ok(None)
@@ -1512,32 +1512,25 @@ enum FactKind {
     ArrayLengths,
 }
 
-/// Whether a value of `ty` has facts of `kind`, through tuples, pointers, sequences and the payloads
-/// of enums whose definitions are registered; `visited` holds the enums on the way.
-fn holds_facts_of(
-    kind: FactKind,
+/// Whether a value of `ty` holds a `char`, through tuples, pointers, sequences and the payloads of
+/// enums whose definitions are registered.
+fn holds_char(
     ty: &Type<Closed>,
     defs: &dyn EnumDefProvider,
     visited: &mut Vec<chc::DatatypeSymbol>,
 ) -> bool {
     match ty {
-        Type::Char => kind == FactKind::CharCodePoints,
+        Type::Char => true,
         Type::Tuple(tuple) => tuple
             .elems
             .iter()
-            .any(|elem| holds_facts_of(kind, &elem.ty, defs, visited)),
-        Type::Pointer(pointer) => holds_facts_of(kind, &pointer.elem.ty, defs, visited),
-        Type::Seq { elem, fixed_len } => {
-            (kind == FactKind::ArrayLengths && fixed_len.is_some())
-                || holds_facts_of(kind, &elem.ty, defs, visited)
-        }
-        Type::Array(array) => {
-            kind == FactKind::ArrayLengths && holds_facts_of(kind, &array.elem.ty, defs, visited)
-        }
+            .any(|elem| holds_char(&elem.ty, defs, visited)),
+        Type::Pointer(pointer) => holds_char(&pointer.elem.ty, defs, visited),
+        Type::Seq { elem, .. } => holds_char(&elem.ty, defs, visited),
         Type::Enum(enum_ty) if visited.contains(&enum_ty.symbol) => enum_ty
             .args
             .iter()
-            .any(|arg| holds_facts_of(kind, &arg.ty, defs, visited)),
+            .any(|arg| holds_char(&arg.ty, defs, visited)),
         Type::Enum(enum_ty) if !defs.has_enum_def(&enum_ty.symbol) => false,
         Type::Enum(enum_ty) => {
             visited.push(enum_ty.symbol.clone());
@@ -1545,7 +1538,7 @@ fn holds_facts_of(
                 variant
                     .field_tys
                     .iter()
-                    .any(|field_ty| holds_facts_of(kind, field_ty, defs, visited))
+                    .any(|field_ty| holds_char(field_ty, defs, visited))
             });
             visited.pop();
             found
@@ -1559,13 +1552,9 @@ fn holds_facts_of(
         | Type::Never
         | Type::Param(_)
         | Type::Alias(_)
-        | Type::Function(_) => false,
+        | Type::Function(_)
+        | Type::Array(_) => false,
     }
-}
-
-/// Whether a value of `ty` holds a `char` ([`holds_facts_of`]).
-fn holds_char(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
-    holds_facts_of(FactKind::CharCodePoints, ty, defs, &mut Vec::new())
 }
 
 /// The facts of a value of `ty` in an enum's payload: those [`RefinedType::formula_with`] states of
@@ -1796,14 +1785,6 @@ impl<'a> FactsCx<'a> {
             Some(FactKind::ArrayLengths) => true,
             Some(FactKind::CharCodePoints) => false,
             None => !self.skips_outside_elems() && self.seq_depth == 0,
-        }
-    }
-
-    /// Whether the payloads of the enum type `ty` have facts to state.
-    fn states_payload_facts(&self, ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
-        match self.only {
-            Some(FactKind::ArrayLengths) => true,
-            Some(FactKind::CharCodePoints) | None => has_payload_facts(ty, defs),
         }
     }
 }
@@ -2133,16 +2114,15 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     let Some(defs) = cx.defs else {
         return Refinement::top();
     };
-    let enum_ty = Type::Enum(ty.clone());
-    let states_ranges = check_overflow_mode() != IntRange::Off && cx.only.is_none();
-    if !states_ranges && !cx.states_payload_facts(&enum_ty, defs) {
-        return Refinement::top();
-    }
     if cx.only == Some(FactKind::ArrayLengths) {
         return array_lengths_of_payloads(ty, defs, cx);
     }
+    let enum_ty = Type::Enum(ty.clone());
+    if check_overflow_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
+        return Refinement::top();
+    }
     if stops_at_enum(&cx.enclosing, ty) {
-        if cx.use_ == FactsUse::Checked && cx.states_payload_facts(&enum_ty, defs) {
+        if cx.use_ == FactsUse::Checked && has_payload_facts(&enum_ty, defs) {
             cx.unsupported.get_or_insert(enum_ty);
         }
         return Refinement::top();
@@ -2271,7 +2251,7 @@ fn enum_payload_var(depth: usize, field: usize) -> chc::UserQuantifiedVarId {
 /// when [`check_overflow_mode`] is on, and only those of a `char` when it is off.
 pub(super) fn has_payload_facts(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> bool {
     if check_overflow_mode() == IntRange::Off {
-        return holds_char(ty, defs);
+        return holds_char(ty, defs, &mut Vec::new());
     }
     has_range_facts(ty, defs, &mut Vec::new())
 }
