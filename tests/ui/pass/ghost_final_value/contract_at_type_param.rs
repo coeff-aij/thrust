@@ -4,7 +4,7 @@
 // `post!` of a trait's method at a type parameter: the bounds leave `&u64` and `W`, which hold no
 // `&mut`, so a witness may be chosen by it.
 use core::ops::Deref;
-use thrust_macros::{choose, context, ensures, predicate, requires};
+use thrust_macros::{choose, context, ensures, ghost, predicate, requires};
 use thrust_models::model::{Int, UInt};
 use thrust_models::{exists, forall, implies, Ghost, Model};
 
@@ -40,4 +40,7 @@ fn target<F: Deref<Target = u64> + Copy + Model>(f: &F) -> Ghost<Int> {
     choose!(|f: &F| -> Int { derefs_to_one::<F>(*f) })
 }
 
-fn main() {}
+fn main() {
+    let w = W(5, ghost!(0));
+    target(&w);
+}

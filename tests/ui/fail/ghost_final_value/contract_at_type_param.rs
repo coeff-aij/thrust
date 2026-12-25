@@ -3,7 +3,7 @@
 // As in the pass test, but `W` keeps a ghost of a `&mut`, so `post!` at `F = W` may depend on the
 // final value of that borrow.
 use core::ops::Deref;
-use thrust_macros::{choose, context, ensures, predicate, requires};
+use thrust_macros::{choose, context, ensures, ghost, predicate, requires};
 use thrust_models::model::{Int, Mut, UInt};
 use thrust_models::{exists, forall, implies, Ghost, Model};
 
@@ -39,4 +39,9 @@ fn target<F: Deref<Target = u64> + Copy + Model>(f: &F) -> Ghost<Int> {
     choose!(|f: &F| -> Int { derefs_to_one::<F>(*f) }) //~ ERROR: this `choose!` reads the final value of a `&mut`
 }
 
-fn main() {}
+fn main() {
+    let mut a = 0i64;
+    let r = &mut a;
+    let w = W(5, ghost!(|r: &mut i64| -> &mut i64 { r }));
+    target(&w);
+}
