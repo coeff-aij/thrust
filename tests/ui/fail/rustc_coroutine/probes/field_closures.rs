@@ -435,7 +435,9 @@ where
 
     #[predicate]
     fn produces_at(s0: Self, visited: Vec<I::Item>, o: Self, s: Seq<<I::Item as Model>::Ty>) -> bool {
-        s0.1 == o.1 && I::produces(s0.0, s, o.0) && visited.len() <= s.len()
+        s0.1 == o.1
+        && I::produces(s0.0, s, o.0)
+        && visited.len() <= s.len()
         && implies(visited.len() == 0, s.len() == 0)
         && implies(0 < visited.len(), visited[visited.len() - 1] == s[s.len() - 1])
     }
