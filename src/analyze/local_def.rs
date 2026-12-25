@@ -1433,16 +1433,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             };
             let location = body.terminator_loc(block);
-            let idents = self.tcx.fn_arg_idents(formula_def_id.to_def_id());
-            for ident in idents.iter().skip(first_named_param).flatten() {
-                let name = analyze::annot_fn::lifted_param_source_name(*ident);
-                let scope = terminator.source_info.scope;
-                for info in analyze::basic_block::bindings_in_scope(self.tcx, body, name, scope) {
-                    if let mir::VarDebugInfoContents::Place(place) = info.value {
-                        reads.push((place.local, location, name.name));
-                    }
-                }
-            }
+            let named = analyze::basic_block::places_named(
+                self.tcx,
+                body,
+                formula_def_id.to_def_id(),
+                first_named_param,
+                terminator.source_info.scope,
+            );
+            reads.extend(
+                named
+                    .into_iter()
+                    .map(|(name, place)| (place.local, location, name.name)),
+            );
         }
         reads
     }
@@ -3019,6 +3021,31 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
+    /// Stops if a ghost in a parameter or the result may keep a value whose type holds itself
+    /// through a `&mut`, for a trusted function, whose body is not checked.
+    pub fn reject_ghost_of_own_borrow_in_signature(&self) {
+        let signature = self.body.local_decls.iter().take(1 + self.body.arg_count);
+        self.ctx
+            .reject_ghost_of_own_borrow(signature, &self.type_builder);
+    }
+
+    /// Removes the ghosts of each `for` loop with no written invariant over a type that no ghost
+    /// may keep, one that holds itself through a `&mut`: the program has no such ghost of its own.
+    fn erase_for_loop_ghosts_of_own_borrow(&mut self) {
+        // Without std.rs (THRUST_NO_INJECT_STD) there are no markers.
+        let Some(history_marker) = self.ctx.def_ids().for_loop_history_marker() else {
+            return;
+        };
+        let (tcx, type_builder) = (self.tcx, &self.type_builder);
+        erase_for_loop_ghosts(self.ctx, &mut self.body, |iter_ty| {
+            let sig = tcx
+                .fn_sig(history_marker)
+                .instantiate(tcx, &[iter_ty.into()]);
+            let mut ghosts = sig.skip_binder().inputs().iter();
+            ghosts.any(|ghost| type_builder.may_hold_ghost_of_own_borrow(*ghost))
+        });
+    }
+
     pub fn run(&mut self, expected: &rty::RefinedType) {
         let span = tracing::info_span!(
             "def",
@@ -3045,6 +3072,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.unelaborate_derefs();
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
+        self.erase_for_loop_ghosts_of_own_borrow();
+        self.ctx
+            .reject_ghost_of_own_borrow(&self.body.local_decls, &self.type_builder);
         self.window_reads =
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);
@@ -3109,45 +3139,61 @@ fn with_uses_through_copies<'tcx>(
 }
 
 /// Removes the ghost state of each `for` loop whose iterator type does not implement
-/// `IteratorSpec` (`iter_old`, `produced` and the history marker of
-/// `thrust-macros/src/for_loop.rs`), so that the loop is analyzed as without it. A loop whose
-/// iterator implements `IteratorSpec` keeps them.
+/// `IteratorSpec`, so that the loop is analyzed as without it. A loop whose iterator implements
+/// `IteratorSpec` keeps it.
 fn erase_for_loop_ghosts_without_iterator_spec<'tcx>(
     ctx: &analyze::Analyzer<'tcx>,
     body: &mut Body<'tcx>,
     local_def_id: LocalDefId,
 ) {
-    let ghost_locals = rewrite_ghost_markers_without_iterator_spec(ctx, body, local_def_id);
-    remove_statements_defining(body, &ghost_locals);
-}
-
-/// Turns each `for` loop ghost marker call at an iterator type with no `IteratorSpec` into a goto
-/// to its target, and returns the locals the call wrote or read: the ghost locals and the
-/// temporaries that carried the arguments. The call's unwind edge goes with it, so the control
-/// flow graph is changed.
-fn rewrite_ghost_markers_without_iterator_spec<'tcx>(
-    ctx: &analyze::Analyzer<'tcx>,
-    body: &mut Body<'tcx>,
-    local_def_id: LocalDefId,
-) -> std::collections::HashSet<mir::Local> {
     use rustc_infer::infer::TyCtxtInferExt as _;
     use rustc_trait_selection::infer::InferCtxtExt as _;
 
-    let tcx = ctx.tcx;
+    // Without std.rs (THRUST_NO_INJECT_STD) there are no markers.
+    let Some(iterator_spec) = ctx.def_ids().iterator_spec() else {
+        return;
+    };
+    let typing_env = mir_ty::TypingEnv::post_analysis(ctx.tcx, local_def_id.to_def_id());
+    let (infcx, param_env) = ctx.tcx.infer_ctxt().build_with_typing_env(typing_env);
+    erase_for_loop_ghosts(ctx, body, |iter_ty| {
+        !infcx
+            .type_implements_trait(iterator_spec, [iter_ty], param_env)
+            .must_apply_modulo_regions()
+    });
+}
+
+/// Removes the ghost state of each `for` loop at whose iterator type `is_erased` holds (`iter_old`,
+/// `produced` and the history marker of `thrust-macros/src/for_loop.rs`). The locals left behind
+/// get the type `()`, so that no check of the body's types finds the ghosts.
+fn erase_for_loop_ghosts<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    body: &mut Body<'tcx>,
+    is_erased: impl Fn(mir_ty::Ty<'tcx>) -> bool,
+) {
+    let ghost_locals = rewrite_for_loop_ghost_markers(ctx, body, is_erased);
+    remove_statements_defining(body, &ghost_locals);
+    for local in ghost_locals {
+        body.local_decls[local].ty = ctx.tcx.types.unit;
+    }
+}
+
+/// Turns each `for` loop ghost marker call at an iterator type at which `is_erased` holds into a
+/// goto to its target, and returns the locals the call wrote or read: the ghost locals and the
+/// temporaries that carried the arguments. The call's unwind edge goes with it, so the control
+/// flow graph is changed.
+fn rewrite_for_loop_ghost_markers<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    body: &mut Body<'tcx>,
+    is_erased: impl Fn(mir_ty::Ty<'tcx>) -> bool,
+) -> std::collections::HashSet<mir::Local> {
     let def_ids = ctx.def_ids();
     let mut ghost_locals = std::collections::HashSet::new();
-    // Without std.rs (THRUST_NO_INJECT_STD) there are no markers.
-    let Some(iterator_spec) = def_ids.iterator_spec() else {
-        return ghost_locals;
-    };
     let markers = [
         def_ids.for_loop_iter_old_marker(),
         def_ids.for_loop_produced_marker(),
         def_ids.for_loop_produced_push_marker(),
         def_ids.for_loop_history_marker(),
     ];
-    let typing_env = mir_ty::TypingEnv::post_analysis(tcx, local_def_id.to_def_id());
-    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
     for data in body.basic_blocks_mut().iter_mut() {
         let Some(term) = &mut data.terminator else {
             continue;
@@ -3165,13 +3211,7 @@ fn rewrite_ghost_markers_without_iterator_spec<'tcx>(
         let Some((def_id, marker_args)) = func.const_fn_def() else {
             continue;
         };
-        if !markers.contains(&Some(def_id)) {
-            continue;
-        }
-        let has_iterator_spec = infcx
-            .type_implements_trait(iterator_spec, [marker_args.type_at(0)], param_env)
-            .must_apply_modulo_regions();
-        if has_iterator_spec {
+        if !markers.contains(&Some(def_id)) || !is_erased(marker_args.type_at(0)) {
             continue;
         }
         ghost_locals.insert(destination.local);
