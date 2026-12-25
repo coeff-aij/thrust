@@ -2987,6 +2987,27 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         rustc_data_structures::stack::ensure_sufficient_stack(|| self.to_formula_or_term_inner(hir))
     }
 
+    /// A formula is a term of the logic, so it runs nothing before its value: a lemma use is a
+    /// step of the program, which checks the lemma's `requires` where it is written.
+    fn reject_statement(&self, stmt: &'tcx rustc_hir::Stmt<'tcx>) -> ! {
+        let help = match stmt.kind {
+            rustc_hir::StmtKind::Let(_) => {
+                "write the value where the variable is used, or bind it with \
+                 `match value { name => .. }`"
+            }
+            _ if !stmt.span.from_expansion() => "a formula is a single expression",
+            _ => {
+                "write `use_lemma!(..);` as a statement of the program, before the \
+                 `proof_assert!` or the call that needs the lemma"
+            }
+        };
+        self.tcx
+            .dcx()
+            .struct_span_fatal(stmt.span.source_callsite(), "a formula has no statements")
+            .with_help(help)
+            .emit()
+    }
+
     fn to_formula_or_term_inner(
         &self,
         hir: &'tcx rustc_hir::Expr<'tcx>,
@@ -3007,11 +3028,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 }
             }
             ExprKind::Block(block, _) => {
-                if block.stmts.is_empty() {
-                    self.to_formula_or_term(block.expr.expect("expected an expression in block"))
-                } else {
-                    unimplemented!("unsupported block in formula: {:?}", block);
+                if let Some(stmt) = block.stmts.first() {
+                    self.reject_statement(stmt);
                 }
+                self.to_formula_or_term(block.expr.expect("expected an expression in block"))
             }
             ExprKind::Call(func_expr, args) => self.translate_call(hir, func_expr, args),
             ExprKind::MethodCall(method, receiver, args, _) => {
