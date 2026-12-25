@@ -2194,7 +2194,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .unwrap_or_else(|| {
                         spec_param_compared_ty(self.ctx, self.local_def_id, written_ty).to_string()
                     });
-                let input_ty = self.lifted_param_ty(formula_def_id, *input_ty);
+                let input_ty = self.lifted_param_ty(*input_ty);
                 tracing::debug!(?ident, ?input_ty, "resolving");
                 self.written_precondition_param(
                     site,
@@ -2292,51 +2292,86 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         bty.param_of_local(local).unwrap()
     }
 
-    /// The body with each marker call of a formula over live variables (`ghost!`,
-    /// `proof_assert!`, `assume!`, and a written loop invariant) also using, as an operand, the
-    /// locals its formula reads, so that its liveness is the runtime liveness extended to the
-    /// ghost reads; `None` when the body has no such call. A loop invariant's marker sits at the
-    /// start of the loop body, so a local only the invariant reads is live at the loop header,
-    /// as a ghost local Creusot's invariants read is.
+    /// The body with each call that reads locals the MIR does not name at it
+    /// ([`Self::ghost_reads`]) also using them, as operands, so that its liveness is the runtime
+    /// liveness extended to the ghost reads; `None` when the body has no such call. A loop
+    /// invariant's marker sits at the start of the loop body, so a local only the invariant reads
+    /// is live at the loop header, as a ghost local Creusot's invariants read is.
     fn body_with_ghost_reads(&self) -> Option<Body<'tcx>> {
-        let has_ghost_term = self.body.basic_blocks.iter().any(|data| {
-            matches!(&data.terminator().kind, mir::TerminatorKind::Call { func, args, .. }
-                if self.formula_read_call(func, args).is_some())
-        });
-        if !has_ghost_term {
+        let reads: Vec<_> = self
+            .body
+            .basic_blocks
+            .iter_enumerated()
+            .map(|(bb, data)| (bb, self.ghost_reads(data.terminator())))
+            .filter(|(_, places)| !places.is_empty())
+            .collect();
+        if reads.is_empty() {
             return None;
         }
         let mut body = self.body.clone();
-        for data in body.basic_blocks.as_mut() {
-            let terminator = data.terminator_mut();
-            let scope = terminator.source_info.scope;
+        for (bb, places) in reads {
+            let terminator = body.basic_blocks.as_mut()[bb].terminator_mut();
             let span = terminator.source_info.span;
-            let mir::TerminatorKind::Call { func, args, .. } = &mut terminator.kind else {
-                continue;
+            let mir::TerminatorKind::Call { args, .. } = &mut terminator.kind else {
+                unreachable!("only a call has ghost reads");
             };
-            let Some(names) = self.ghost_term_reads(func, args, scope, span) else {
-                continue;
-            };
-            let mut operands = args.to_vec();
-            for name in names {
-                let bindings =
-                    analyze::basic_block::bindings_in_scope(self.tcx, &self.body, name, scope);
-                let places = bindings.into_iter().filter_map(|vdi| match &vdi.value {
-                    mir::VarDebugInfoContents::Place(place) => Some(*place),
-                    _ => None,
-                });
-                for place in places {
-                    let place = self
-                        .window_reads
-                        .read_by_formula(self.tcx, &self.body, span, place);
-                    let node = mir::Operand::Copy(place);
-                    let span = operands[0].span;
-                    operands.push(rustc_span::source_map::Spanned { node, span });
-                }
-            }
-            *args = operands.into_boxed_slice();
+            let reads = places.into_iter().map(|place| {
+                let node = mir::Operand::Copy(place);
+                rustc_span::source_map::Spanned { node, span }
+            });
+            *args = args.iter().cloned().chain(reads).collect();
         }
         Some(body)
+    }
+
+    /// The places a call reads that its operands do not name: the variables of a formula
+    /// (`ghost!`, `proof_assert!`, `assume!`, and a written loop invariant), and the ghost
+    /// arguments of this body that a call passes on as const arguments
+    /// ([`analyze::ghost_const`]).
+    fn ghost_reads(&self, terminator: &mir::Terminator<'tcx>) -> Vec<mir::Place<'tcx>> {
+        let mir::TerminatorKind::Call { func, args, .. } = &terminator.kind else {
+            return Vec::new();
+        };
+        let mir::SourceInfo { span, scope } = terminator.source_info;
+        let Some(names) = self.ghost_term_reads(func, args, scope, span) else {
+            return self.ghost_consts_passed_by(func);
+        };
+        names
+            .into_iter()
+            .flat_map(|name| {
+                analyze::basic_block::bindings_in_scope(self.tcx, &self.body, name, scope)
+            })
+            .filter_map(|vdi| match &vdi.value {
+                mir::VarDebugInfoContents::Place(place) => Some(*place),
+                _ => None,
+            })
+            .map(|place| {
+                self.window_reads
+                    .read_by_formula(self.tcx, &self.body, span, place)
+            })
+            .collect()
+    }
+
+    /// The locals of the ghost const arguments of this body that a call of `func`, or the lemma
+    /// call a `use_lemma!(forall(..))` marker `func` quantifies, passes on.
+    fn ghost_consts_passed_by(&self, func: &mir::Operand<'tcx>) -> Vec<mir::Place<'tcx>> {
+        let forall_marker = self.ctx.def_ids().lemma_forall_marker();
+        let callee = match analyze::lemma::quantified_use_closure(func, forall_marker) {
+            Some((closure, closure_args)) => {
+                let typing_env = self.analysis_key().typing_env(self.tcx);
+                analyze::lemma::quantified_use(self.tcx, typing_env, closure, closure_args)
+                    .ok()
+                    .map(|quantified| (quantified.lemma, quantified.generic_args))
+            }
+            None => func.const_fn_def(),
+        };
+        let Some((callee, args)) = callee else {
+            return Vec::new();
+        };
+        analyze::ghost_const::ghost_locals_passed(self.ctx, self.analysis_key(), callee, args)
+            .into_iter()
+            .map(mir::Place::from)
+            .collect()
     }
 
     /// The formula function of a call whose formula reads live variables by name, with its
@@ -2370,17 +2405,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         Some((formula_def_id, generic_args, 0))
     }
 
-    /// A formula parameter's type as the invariant reads it: the lifted projection
-    /// `<T as Model>::Ty`, normalized and expanded (so `FnParam<_>` shows as itself).
-    fn lifted_param_ty(
-        &self,
-        formula_def_id: LocalDefId,
-        ty: mir_ty::Ty<'tcx>,
-    ) -> mir_ty::Ty<'tcx> {
-        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, formula_def_id.to_def_id());
+    /// The type `ty` of a formula's parameter as the invariant reads it: the lifted projection
+    /// `<T as Model>::Ty`, normalized and expanded (so `FnParam<_>` shows as itself). `ty` is at
+    /// the generic arguments the body names the formula function with, so it is normalized where
+    /// the body is analyzed: the formula function numbers its parameters itself.
+    fn lifted_param_ty(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
         let ty = self
             .tcx
-            .try_normalize_erasing_regions(typing_env, ty)
+            .try_normalize_erasing_regions(self.analysis_key().typing_env(self.tcx), ty)
             .unwrap_or(ty);
         self.expand_model_projection(ty)
     }
@@ -2438,7 +2470,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .iter()
             .zip(inputs)
             .skip(first_named_param)
-            .filter(|(_, ty)| !self.is_fn_param_wrapper(self.lifted_param_ty(formula_def_id, **ty)))
+            .filter(|(_, ty)| !self.is_fn_param_wrapper(self.lifted_param_ty(**ty)))
             .map(|(ident, _)| ident.expect("formula parameters must be named"))
             .filter(|ident| analyze::annot_fn::entry_value_param_name(*ident).is_none())
             .map(analyze::annot_fn::lifted_param_source_name)
