@@ -183,7 +183,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                         .unwrap_or_else(|enum_ty| {
                             self.tcx.dcx().span_fatal(
                                 self.tcx.def_span(law_def_id),
-                                format!("thrust: {}", rty::premise_error(param_ty, &enum_ty)),
+                                format!(
+                                    "thrust: {}",
+                                    rty::premise_error("a variable", param_ty, &enum_ty)
+                                ),
                             )
                         });
                 if let Some((payloads, facts)) = facts {

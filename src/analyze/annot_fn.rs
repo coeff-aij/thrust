@@ -1134,7 +1134,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             self.type_builder.build(instance_ty).ty.strip_refinement(),
         );
         let defs = &self.analyzer.enum_defs;
-        if !rty::has_facts_at_params(&ty, self.uninstantiated_ty(elem_ty), defs) {
+        if rty::facts_at_params(&ty, self.uninstantiated_ty(elem_ty), defs)
+            .is_ok_and(|facts| facts.is_top())
+        {
             return elem;
         }
         let Some(outside) = rty::value_with_all_facts(&ty, elem.clone(), defs) else {
@@ -2788,7 +2790,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     }
                     Err(enum_ty) => self.record_unrestricted(Unrestricted {
                         span: param.pat.span,
-                        reason: rty::premise_error(&closed_ty, &enum_ty),
+                        reason: rty::premise_error("a variable", &closed_ty, &enum_ty),
                     }),
                 }
             }

@@ -3389,7 +3389,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 &self.ctx.enum_defs,
             )
             .unwrap_or_else(|enum_ty| {
-                let error = rty::premise_error(param_ty, &enum_ty);
+                let error = rty::premise_error("a variable", param_ty, &enum_ty);
                 self.tcx.dcx().span_fatal(span, format!("thrust: {error}"))
             });
             if let Some((payloads, facts)) = facts {
