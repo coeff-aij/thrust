@@ -11,10 +11,10 @@ use thrust_models::{forall, model::Int};
 fn clear(mut v: Vec<i64>) -> Vec<i64> {
     for x in v.iter_mut() {
         thrust_macros::invariant!(|iter: IterMut<'_, i64>, v: Vec<i64>|
-            v == iter.1
-            && iter.0.len() == iter.1.len()
+            v == !iter.1
+            && iter.0.len() == (!iter.1).len()
             && 0 <= iter.2 && iter.2 <= iter.0.len()
-            && forall(|k: Int| 0 <= k && k < iter.2 ==> iter.1[k] == 0));
+            && forall(|k: Int| 0 <= k && k < iter.2 ==> (!iter.1)[k] == 0));
         *x = 1;
     }
     v
