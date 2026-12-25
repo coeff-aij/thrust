@@ -882,14 +882,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
 
     /// Binds the variables of `pat`, a parameter's pattern, to the parts of `param` they name.
     /// A parameter's pattern is irrefutable, so the condition [`Self::pat_cond`] also gives
-    /// holds of every value of its type and is dropped.
+    /// holds of every value of its type and is dropped ([`Self::check_untested_pattern`]).
     fn build_env_from_pat(
         &mut self,
         param: chc::Term<rty::FunctionParamIdx>,
         pat: &'tcx rustc_hir::Pat<'tcx>,
     ) {
         let mut bindings = Vec::new();
-        self.pat_cond(param, pat, &mut bindings);
+        let cond = self.pat_cond(param, pat, &mut bindings);
+        self.check_untested_pattern(pat, cond);
         self.env.extend(bindings);
     }
 
@@ -2651,6 +2652,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     param.pat
                 );
             };
+            self.check_binder_has_rust_values(param.pat);
             let param_ty = self.pat_ty(param.pat);
             // The enums in the variable's type may occur nowhere else in the function or
             // predicate, yet the query declares their datatypes.
@@ -2701,6 +2703,41 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
+    /// Stops at a variable that a quantifier or `Array::from_fn` binds if its type, as written, has
+    /// no values or names a type without values: the logic has a value of every type, so a `forall`
+    /// that is true in Rust, since there is nothing to check it for, could be false in the query,
+    /// and an `exists` that is false in Rust true. A type parameter counts as having values, so
+    /// that a formula says at an instance what was proved of it at the parameter.
+    fn check_binder_has_rust_values(&self, pat: &'tcx rustc_hir::Pat<'tcx>) {
+        let ty = self.typeck.pat_ty(pat);
+        if self.may_hold_type_without_values(ty) {
+            self.tcx.dcx().span_fatal(
+                pat.span,
+                format!(
+                    "thrust: a formula cannot bind a variable of type `{ty}`, which has no values \
+                     or names a type without values: the logic has a value of every type, so the \
+                     variable could range over values that no program has; bind one of a type that \
+                     has values, `i64` for `Result<i64, Infallible>`"
+                ),
+            );
+        }
+    }
+
+    /// Whether `ty`, a type of the formula function's typeck results, has no values or holds a
+    /// type without values, over the function's own type parameters. The answer is yes as well for
+    /// a type with too many parts to look at ([`analyze::reaches`]).
+    fn may_hold_type_without_values(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        use analyze::Reach;
+
+        let typing_env =
+            mir_ty::TypingEnv::non_body_analysis(self.tcx, self.local_def_id.to_def_id());
+        analyze::reaches(self.tcx, typing_env, ty, |ty| match ty.kind() {
+            _ if ty.is_privately_uninhabited(self.tcx, typing_env) => Reach::Found,
+            mir_ty::TyKind::RawPtr(..) => Reach::Stop,
+            _ => Reach::Parts,
+        })
+    }
+
     /// The body of a one-parameter closure as a term, with the parameter bound to a fresh
     /// quantified variable (the bound variable of `Array::from_fn`'s `lambda`).
     fn to_term_with_quantified_var(
@@ -2720,6 +2757,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 param.pat
             );
         };
+        self.check_binder_has_rust_values(param.pat);
         let param_ty = self.pat_ty(param.pat);
         let sort = self.type_builder.build(param_ty).to_sort();
         let var = self
@@ -2770,7 +2808,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// checked that the arms are exhaustive, so its pattern holds of every Rust value there and
     /// its selectors are read under their testers. A value of the datatype that no Rust value
     /// is (a variant whose payload is uninhabited, which rustc lets a `match` omit) also takes
-    /// the last arm, with its fields at unspecified values of their sorts. A guard on the last
+    /// the last arm, with its fields at unspecified values of their sorts, unless a field's type
+    /// names a type parameter ([`Self::check_untested_pattern`]). A guard on the last
     /// arm is rejected, as Verus rejects one: the arm would then be the fallback of values its
     /// guard does not hold of.
     fn match_term(
@@ -2781,7 +2820,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let scrutinee = self.to_term(scrutinee);
         let (last, earlier) = arms
             .split_last()
-            .expect("a `match` on an inhabited type has an arm");
+            .expect("a `match` without arms is refused");
         if let Some(guard) = last.guard {
             self.tcx.dcx().span_fatal(
                 guard.span,
@@ -2789,7 +2828,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                  formulas; add an arm after it",
             );
         }
-        let (_, last_translator) = self.arm_pattern(scrutinee.clone(), last.pat);
+        let (cond, last_translator) = self.arm_pattern(scrutinee.clone(), last.pat);
+        self.check_untested_pattern(last.pat, cond);
         let mut term = last_translator.to_term(last.body);
         for arm in earlier.iter().rev() {
             let (cond, arm_translator) = self.arm_pattern(scrutinee.clone(), arm.pat);
@@ -2814,6 +2854,44 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let mut arm_translator = self.clone();
         arm_translator.env.extend(bindings);
         (cond, arm_translator)
+    }
+
+    /// Stops at a pattern that is taken without testing its condition `cond`, since rustc has
+    /// checked that it matches every Rust value, if the logic may have values that it does not
+    /// match, of a variant without values, and it binds a variable whose type names a generic
+    /// parameter. There the variable is an unspecified value of its sort. A proof at the parameter
+    /// takes it for one of the parameter's values, which it need not be at an instance.
+    fn check_untested_pattern(
+        &self,
+        pat: &'tcx rustc_hir::Pat<'tcx>,
+        cond: PatCond<rty::FunctionParamIdx>,
+    ) {
+        use mir_ty::TypeVisitableExt as _;
+
+        let mut generic_ty = None;
+        pat.each_binding(|_, hir_id, _, _| {
+            generic_ty =
+                generic_ty.or(Some(self.typeck.node_type(hir_id)).filter(|ty| ty.has_param()));
+        });
+        let Some(ty) = generic_ty else {
+            return;
+        };
+        if matches!(cond.into_term(), chc::Term::Bool(true))
+            || !self.may_hold_type_without_values(self.typeck.pat_ty(pat))
+        {
+            return;
+        }
+        self.tcx.dcx().span_fatal(
+            pat.span,
+            format!(
+                "thrust: this pattern may omit a variant without values, of which the logic has \
+                 values, and it binds a variable of type `{ty}`, for which there is no value to \
+                 take there; write a Boolean `match` around the formula that uses the variable, \
+                 `match e {{ E::A(x) => p(x) }}` instead of `p(match e {{ E::A(x) => x }})`, which \
+                 is false at the omitted variant (a `requires` can exclude it by \
+                 `matches!(e, E::A(_))`)"
+            ),
+        );
     }
 
     /// The condition under which `term` matches `pat`, with the term each binding of `pat`
@@ -3076,6 +3154,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             ExprKind::If(cond, then_expr, Some(else_expr)) => {
                 self.translate_if(hir, cond, then_expr, else_expr)
             }
+            ExprKind::Match(_, [], _) => self.tcx.dcx().span_fatal(
+                hir.span,
+                "thrust: a `match` without arms says nothing in a formula, where every type has a \
+                 value; write `true` or `false`, or match on the value that holds this one and \
+                 omit its variant",
+            ),
             ExprKind::Match(scrutinee, arms, _) => {
                 if self.expr_ty(hir).is_bool() {
                     FormulaOrTerm::Formula(self.match_formula(scrutinee, arms))
