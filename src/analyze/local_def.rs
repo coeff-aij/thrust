@@ -1589,8 +1589,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     }
                 }
                 // calling an FnMut closure, or a closure type parameter bounded by FnMut, via
-                // FnOnce::call_once takes the contract of a call through &mut {closure}, so RustCallVisitor mutably borrows the
-                // closure argument; see analyze::basic_block::visitor
+                // FnOnce::call_once takes the contract of a call through &mut {closure}, so
+                // RustCallVisitor mutably borrows the closure argument; see
+                // analyze::basic_block::visitor
                 if let mir::TerminatorKind::Call { func, args, .. } = &terminator.kind {
                     if let Some((def_id, generic_args)) = func.const_fn_def() {
                         let trait_did = self
