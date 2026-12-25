@@ -194,6 +194,18 @@ impl<'a> ArrayLengthFacts<'a> {
                 };
                 Some(when(true, &args[1])?.and(when(false, &args[2])?))
             }
+            (Term::App(Function::SEQ_NTH, args), _) => {
+                // An element has them where there is one: outside the length it is any value.
+                let seq = Type::Seq {
+                    elem: Box::new(RefinedType::unrefined(ty.clone())),
+                    fixed_len: None,
+                };
+                let (index, len) = (args[1].clone(), args[0].clone().seq_len());
+                let lower = Term::int(0).le(index.clone());
+                let in_bounds = lower.and(index.lt(len));
+                let in_bounds = chc::Formula::Atom(in_bounds.equal_to(Term::bool(true)));
+                Some(in_bounds.and(self.term_checks(&args[0], &seq, params)?))
+            }
             (Term::Tuple(parts), Type::Tuple(ty)) => all(parts
                 .iter()
                 .zip(ty.elems.iter().map(|elem| &elem.ty))
