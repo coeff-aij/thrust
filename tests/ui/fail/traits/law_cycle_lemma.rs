@@ -23,7 +23,7 @@ trait L {
 fn by_law<U: L>() {}
 
 #[context]
-impl L for i64 { //~ ERROR: the proof of the laws of `<i64 as L>` rests on these laws
+impl L for i64 { //~ ERROR: a law may be proved by itself
     #[predicate]
     fn r() -> bool {
         true

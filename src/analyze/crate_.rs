@@ -1184,6 +1184,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.register_trait_laws();
         self.check_restated_laws();
         self.check_law_clauses();
+        analyze::lemma::check_law_cycles(self.tcx, &proof_calls);
         self.report_unmatched_selection();
         self.refine_local_defs();
         self.ctx.record_trait_spec_premises();
@@ -1209,9 +1210,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.check_instance_laws();
         self.ctx.emit_pending_pred_instances();
         self.ctx.emit_pending_laws();
-        analyze::lemma::check_law_cycles(self.tcx, &proof_calls, &|owner| {
-            self.ctx.stated_laws(owner)
-        });
         self.ctx.emit_fn_mut_instance_obligations();
         self.ctx.check_reused_instances();
         self.ctx.check_derived_predicates();

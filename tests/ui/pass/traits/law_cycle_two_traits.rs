@@ -2,10 +2,10 @@
 //@compile-flags: -C debug-assertions=off -A dead_code
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The impls of `fail/traits/law_cycle_two_traits.rs`, whose laws `T: M` gives to each other's proof,
-// but neither proof takes the other.
+// The impls of `fail/traits/law_cycle_two_traits.rs`, where the proof of one law takes the other, which
+// is proved without it.
 
-use thrust_macros::{ensures, law, predicate, requires};
+use thrust_macros::{context, ensures, law, lemma, predicate, requires};
 
 trait A {
     #[predicate]
@@ -25,12 +25,23 @@ trait B {
     fn b_holds() {}
 }
 
-trait M: A + B {}
+trait M {}
 
+#[lemma]
+#[requires(true)]
+#[ensures(U::b())]
+fn by_b<U: B>() {}
+
+#[context]
 impl<T: M> A for T {
     #[predicate]
     fn a() -> bool {
-        true
+        <T as B>::b()
+    }
+
+    #[law]
+    fn a_holds() {
+        by_b::<T>()
     }
 }
 

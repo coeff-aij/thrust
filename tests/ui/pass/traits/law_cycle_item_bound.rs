@@ -2,9 +2,10 @@
 //@compile-flags: -C debug-assertions=off -A dead_code -A unused_variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The law of `Wrap<T>` is proved with the law of `T::Value`, which `T: Node` gives. Associated types that
-// come back to their own type (`Child`) are no cycle of laws, nor is `Child` of `Y<T>`, whose
-// children are all different types. `fail/traits/law_cycle_item_bound.rs` has the cycle.
+// The law of `Wrap<T>` is proved with the law of `T::Value`, which `T: Node` gives, and that of
+// `fail/traits/law_cycle_item_bound.rs` by itself. An associated type may come back to its own type
+// (`Child`) in a trait that no laws come with; `fail/traits/law_cycle_item_own_type.rs` has the other
+// case.
 
 use thrust_macros::{context, ensures, law, lemma, predicate, requires};
 use thrust_models::Model;
@@ -21,8 +22,11 @@ trait L: Model {
     fn always(x: i64) {}
 }
 
-trait Node: Model {
-    type Child: Node;
+trait Tree: Model {
+    type Child: Tree;
+}
+
+trait Node: Tree {
     type Value: L;
 }
 
@@ -77,13 +81,19 @@ impl<T: Model> Model for Y<T> {
     type Ty = Y<T::Ty>;
 }
 
-impl<T: Node> Node for Y<T> {
+impl<T: Tree> Tree for Y<T> {
     type Child = Y<T::Child>;
+}
+
+impl<T: Node> Node for Y<T> {
     type Value = Wrap<T>;
 }
 
-impl Node for X {
+impl Tree for X {
     type Child = X;
+}
+
+impl Node for X {
     type Value = i64;
 }
 

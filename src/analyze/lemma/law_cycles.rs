@@ -1,442 +1,363 @@
-//! Checks that no law's proof rests on the law itself.
+//! Checks that no law is proved by itself.
 //!
-//! The proof of a law at an impl takes laws of the traits its where-clauses give, stated in the query
-//! for its function, and through the lemmas it calls those stated for them, which may be the lemma's
-//! bound at the very type the law is being proved of. rustc keeps where-clauses well-founded, but
-//! a where-clause also gives the trait's supertraits and the bounds of its associated types, which
-//! an impl may meet by the impl whose law is being proved (`impl M for X { type Item = Wrap<X>; }` for
+//! A law's proof takes the laws its impl's where-clauses give, and calls lemmas and laws. Any of them
+//! may take the law being proved: a lemma generic over the trait, called at the impl's own type, or
+//! an associated type whose bound the impl meets (`impl M for X { type Item = Wrap<X>; }` with
 //! `trait M { type Item: L; }` and `impl<T: M> L for Wrap<T>`).
 //!
-//! So for every impl, the laws that come with its trait reference are followed through the impls
-//! that prove them, to the where-clauses of the impl the search began at; coming back to a law on
-//! the way is an error. The where-clauses end the search: the impls that meet them at a use have
-//! been followed on their own. Verus follows the impls themselves, with every bound they have and
-//! without the types they are used at (`check_traits` in `vir/src/recursive_types.rs`), and Creusot
-//! the bounds of each function called (`validate/terminates.rs`).
+//! So a cycle is an error in the graph with an edge from every impl and lemma to each impl in
+//! rustc's evidence, selected in its own parameters, for
+//!
+//! - the supertraits of an impl's trait reference and the bounds of its associated types;
+//! - the bounds of the lemmas and laws that its proofs call, and to these lemmas;
+//! - the where-clauses of the impls it specializes, whose proofs it may take, and to these impls.
+//!
+//! The evidence for a trait reference without parameters is a finite tree: an impl over the
+//! evidence for its where-clauses. A proof at an impl takes laws from a where-clause, at a subtree,
+//! or at trees built over the subtrees from the impls its edges lead to. Without a cycle these are
+//! smaller trees (the recursive path order of the graph), so all laws hold by induction, at all
+//! arguments. The graph leaves these out, as Verus's does (`check_traits` in
+//! `vir/src/recursive_types.rs`); Creusot too has an edge for each bound of a function called
+//! (`validate/terminates.rs`).
+//!
+//! That needs the laws of an impl in the evidence to be those of the impl an instance selects, which
+//! may specialize it, and no law to come in that nothing names: hence the three other errors.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use rustc_middle::ty::{self as mir_ty, TyCtxt, Upcast as _};
-use rustc_span::def_id::DefId;
+use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
+use rustc_hir::def::DefKind;
+use rustc_middle::traits::specialization_graph::Ancestors;
+use rustc_middle::ty::{self as mir_ty, AssocItem, TyCtxt, Upcast as _};
+use rustc_span::def_id::{DefId, LOCAL_CRATE};
+use rustc_span::Span;
 
-use super::{Call, Calls, Checker};
-use crate::analyze;
-use crate::analyze::pred_inst::{item_at_impl, selected_impl, SelectedImpl};
+use super::{Calls, Checker};
+use crate::analyze::pred_inst::{selected_impl, SelectedImpl};
 
-/// How many impls the search follows, each reached from the one before.
-const DEPTH_LIMIT: usize = 32;
+/// What the proofs of an impl or a lemma rest on, each with the place and the reason.
+type Edges = FxIndexMap<DefId, (Span, String)>;
 
-/// The laws of a trait at an impl. The arguments are left out where each is a type of the
-/// environment (a type parameter, an associated type of one): a proof at one such type that rests
-/// on the proof at another need not end.
-type LawNode<'tcx> = (DefId, Option<mir_ty::GenericArgsRef<'tcx>>);
-
-/// A trait reference an impl gives, with that impl and its arguments.
-#[derive(Clone, Copy)]
-struct Given<'tcx> {
-    trait_ref: mir_ty::TraitRef<'tcx>,
-    impl_did: DefId,
-    args: mir_ty::GenericArgsRef<'tcx>,
-}
-
-impl<'tcx> Given<'tcx> {
-    fn node(&self) -> LawNode<'tcx> {
-        let of_env = |ty: mir_ty::Ty<'_>| matches!(ty.kind(), mir_ty::Param(_) | mir_ty::Alias(..));
-        let args = (!self.args.types().all(of_env)).then_some(self.args);
-        (self.impl_did, args)
+/// Reports the laws whose proof may rest on themselves. `calls` are the calls of every proof. Where
+/// an earlier check refuses the program, such as lemmas that call each other, it adds nothing.
+pub fn check_law_cycles<'tcx>(tcx: TyCtxt<'tcx>, calls: &Calls<'tcx>) {
+    if tcx.dcx().has_errors().is_some() {
+        return;
     }
-}
-
-/// A trait reference whose laws a proof takes.
-#[derive(Clone, Copy)]
-struct Use<'tcx> {
-    trait_ref: mir_ty::TraitRef<'tcx>,
-    /// With the laws of its supertraits and of the bounds of its associated types.
-    with_implied: bool,
-}
-
-/// The trait references whose laws the query states for a function, or for an impl that inherits
-/// a law's proof, in its parameters.
-pub type StatedLaws<'a, 'tcx> = &'a dyn Fn(DefId) -> Vec<mir_ty::TraitRef<'tcx>>;
-
-/// Reports the laws whose proof rests on themselves. `calls` are the calls of every proof.
-pub fn check_law_cycles<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    calls: &Calls<'tcx>,
-    stated: StatedLaws<'_, 'tcx>,
-) {
-    let checker = Checker {
-        tcx,
-        proof_branch: None,
-        markers: [None; 2],
-        forall_marker: None,
+    let checker = Checker::without_markers(tcx);
+    let laws = Laws {
+        law_traits: tcx
+            .traits(LOCAL_CRATE)
+            .iter()
+            .copied()
+            .filter(|&trait_did| gives_laws(&checker, trait_did, &mut HashSet::new()))
+            .collect(),
+        checker,
+        calls,
     };
-    let gives_laws = RefCell::default();
-    let reported = RefCell::default();
-    for (_, impls) in tcx.all_local_trait_impls(()) {
-        for impl_did in impls {
-            let root = impl_did.to_def_id();
-            let mut search = Search {
-                checker: &checker,
-                calls,
-                stated,
-                gives_laws: &gives_laws,
-                reported: &reported,
-                root,
-                typing_env: mir_ty::TypingEnv::post_analysis(tcx, root),
-                type_params: 0,
-                path: Vec::new(),
-                done: HashSet::new(),
-            };
-            let own = Use {
-                trait_ref: tcx.impl_trait_ref(root).unwrap().instantiate_identity(),
-                with_implied: true,
-            };
-            let laws = search.laws_of(vec![own]);
-            search.follow(laws);
+    laws.check_associated_types();
+    let mut graph = FxIndexMap::default();
+    for impl_did in tcx.all_local_trait_impls(()).values().flatten() {
+        let impl_did = impl_did.to_def_id();
+        graph.insert(impl_did, laws.impl_edges(impl_did));
+    }
+    for lemma in tcx.mir_keys(()).iter().map(|key| key.to_def_id()) {
+        if laws.checker.is_lemma(lemma) {
+            let mut edges = Edges::default();
+            let args = mir_ty::GenericArgs::identity_for_item(tcx, lemma);
+            laws.add_calls(lemma, lemma, args, &mut edges);
+            graph.insert(lemma, edges);
         }
+    }
+    let mut done = HashSet::new();
+    for &node in graph.keys() {
+        report_cycles(tcx, &graph, node, &mut Vec::new(), &mut done);
     }
     tcx.dcx().abort_if_errors();
 }
 
-impl<'tcx> Checker<'tcx> {
-    /// The trait references in `clauses`.
-    fn trait_refs(
+/// Whether `item` is an associated type that a proof can name, not one an `impl Trait` stands for.
+fn is_named_type(item: &AssocItem) -> bool {
+    item.is_type() && !item.is_impl_trait_in_trait()
+}
+
+/// `trait_ref` as it is written in a bound.
+fn bound<'tcx>(tcx: TyCtxt<'tcx>, trait_ref: mir_ty::TraitRef<'tcx>) -> mir_ty::Clause<'tcx> {
+    trait_ref.upcast(tcx)
+}
+
+/// `impl_did`, the impls it specializes and its trait.
+fn ancestors(tcx: TyCtxt<'_>, impl_did: DefId) -> Option<Ancestors<'_>> {
+    let trait_def = tcx.trait_def(tcx.trait_id_of_impl(impl_did)?);
+    trait_def.ancestors(tcx, impl_did).ok()
+}
+
+/// Whether every impl that specializes `impl_did` has the definition of `item` that `impl_did` has.
+fn is_final(tcx: TyCtxt<'_>, impl_did: DefId, item: DefId) -> bool {
+    let leaf = ancestors(tcx, impl_did).and_then(|nodes| nodes.leaf_def(tcx, item));
+    leaf.is_some_and(|leaf| leaf.is_final())
+}
+
+/// Whether laws come with `trait_did`: its own, or those of a supertrait or of a bound of an
+/// associated type. `seen` are the traits already asked.
+fn gives_laws(checker: &Checker<'_>, trait_did: DefId, seen: &mut HashSet<DefId>) -> bool {
+    let tcx = checker.tcx;
+    if !trait_did.is_local() || !seen.insert(trait_did) {
+        return false;
+    }
+    let mut bounds = vec![tcx.explicit_implied_predicates_of(trait_did)];
+    for item in tcx.associated_items(trait_did).in_definition_order() {
+        if checker.is_law(item.def_id) {
+            return true;
+        }
+        if is_named_type(item) {
+            bounds.push(tcx.explicit_item_bounds(item.def_id));
+        }
+    }
+    let mut clauses = bounds.iter().flat_map(|bounds| bounds.skip_binder());
+    clauses.any(|(clause, _)| {
+        let bound = clause.as_trait_clause();
+        bound.is_some_and(|bound| gives_laws(checker, bound.def_id(), seen))
+    })
+}
+
+struct Laws<'a, 'tcx> {
+    checker: Checker<'tcx>,
+    calls: &'a Calls<'tcx>,
+    law_traits: FxIndexSet<DefId>,
+}
+
+impl<'tcx> Laws<'_, 'tcx> {
+    /// The trait references in `clauses` that laws come with.
+    fn law_refs(
         &self,
         clauses: impl IntoIterator<Item = mir_ty::Clause<'tcx>>,
     ) -> Vec<mir_ty::TraitRef<'tcx>> {
+        let tcx = self.checker.tcx;
         clauses
             .into_iter()
             .filter_map(|clause| clause.as_trait_clause())
-            .map(|clause| self.tcx.instantiate_bound_regions_with_erased(clause))
-            .map(|clause| clause.trait_ref)
+            .filter(|clause| self.law_traits.contains(&clause.def_id()))
+            .map(|clause| tcx.instantiate_bound_regions_with_erased(clause).trait_ref)
             .collect()
     }
 
-    fn has_laws(&self, trait_did: DefId) -> bool {
-        let items = self.tcx.associated_item_def_ids(trait_did);
-        items.iter().any(|item| self.is_law(*item))
+    /// The bounds of the associated type `item`, read at `args`, that laws come with.
+    fn type_law_refs(
+        &self,
+        item: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Vec<mir_ty::TraitRef<'tcx>> {
+        let tcx = self.checker.tcx;
+        let bounds = tcx.explicit_item_bounds(item);
+        let bounds = bounds.iter_instantiated_copied(tcx, args);
+        self.law_refs(mir_ty::elaborate::elaborate(
+            tcx,
+            bounds.map(|(clause, _)| clause),
+        ))
     }
 
-    /// Whether a law comes with a reference to the trait: its own, a supertrait's or that of a
-    /// bound of an associated type, at any depth.
-    fn gives_laws(&self, trait_did: DefId) -> bool {
-        let mut seen = HashSet::from([trait_did]);
-        let mut open = vec![trait_did];
-        while let Some(next) = open.pop() {
-            if self.has_laws(next) {
-                return true;
-            }
-            let implied = self.tcx.explicit_implied_predicates_of(next).skip_binder();
-            let types = self.tcx.associated_items(next).in_definition_order();
-            let bounds = types
-                .filter(|item| item.is_type())
-                .flat_map(|item| self.tcx.explicit_item_bounds(item.def_id).skip_binder());
-            for (clause, _) in implied.iter().chain(bounds) {
-                if let Some(clause) = clause.as_trait_clause() {
-                    if seen.insert(clause.def_id()) {
-                        open.push(clause.def_id());
+    /// Refuses an associated type with laws both in a bound and in a where-clause of its own
+    /// (`type Item<U: L>: L`): a proof that takes those of `T::Item<X>` would rest on those of `X`,
+    /// which nothing it calls names.
+    fn check_associated_types(&self) {
+        let tcx = self.checker.tcx;
+        for &trait_did in &self.law_traits {
+            let items = tcx.associated_items(trait_did).in_definition_order();
+            for item in items.filter(|item| is_named_type(item)) {
+                let args = mir_ty::GenericArgs::identity_for_item(tcx, item.def_id);
+                let Some(given) = self.type_law_refs(item.def_id, args).pop() else {
+                    continue;
+                };
+                for &(clause, span) in tcx.predicates_of(item.def_id).predicates {
+                    if !self.law_refs([clause]).is_empty() {
+                        let message = format!(
+                            "laws come with the bound `{}` of an associated type and with its \
+                             where-clause `{clause}`, which is not supported",
+                            bound(tcx, given)
+                        );
+                        tcx.dcx().span_err(span, message);
                     }
                 }
             }
         }
-        false
-    }
-}
-
-/// The search from the impl `root`, in its environment.
-struct Search<'a, 'tcx> {
-    checker: &'a Checker<'tcx>,
-    calls: &'a Calls<'tcx>,
-    stated: StatedLaws<'a, 'tcx>,
-    /// [`Checker::gives_laws`] of the traits met.
-    gives_laws: &'a RefCell<HashMap<DefId, bool>>,
-    /// The impls an error names.
-    reported: &'a RefCell<HashSet<DefId>>,
-    root: DefId,
-    /// The environment of `root`, with the where-clauses of the generic associated types met.
-    typing_env: mir_ty::TypingEnv<'tcx>,
-    /// How many parameters of such types the environment has.
-    type_params: usize,
-    /// The laws whose proofs are being followed, each used by the proof of the one before.
-    path: Vec<Given<'tcx>>,
-    done: HashSet<LawNode<'tcx>>,
-}
-
-impl<'tcx> Search<'_, 'tcx> {
-    /// Follows the proofs of `laws`, which the proof of the last law of the path rests on.
-    fn follow(&mut self, laws: Vec<Given<'tcx>>) {
-        for law in laws {
-            let node = law.node();
-            if let Some(start) = self.path.iter().position(|given| given.node() == node) {
-                self.report_cycle(start);
-                continue;
-            }
-            if !self.done.insert(node) {
-                continue;
-            }
-            if self.path.len() == DEPTH_LIMIT {
-                self.report_unknown(law.trait_ref, "is too deep to follow");
-                continue;
-            }
-            self.path.push(law);
-            let uses = self.proof_uses(law);
-            let laws = self.laws_of(uses);
-            self.follow(laws);
-            self.path.pop();
-        }
     }
 
-    /// What the proofs of the laws of `law` take the laws of; a trusted proof takes none.
-    fn proof_uses(&self, law: Given<'tcx>) -> Vec<Use<'tcx>> {
+    fn impl_edges(&self, impl_did: DefId) -> Edges {
         let tcx = self.checker.tcx;
-        let trait_did = law.trait_ref.def_id;
-        let mut uses = Vec::new();
-        for &item in tcx.associated_item_def_ids(trait_did) {
-            if !self.checker.is_law(item) {
+        let mut edges = Edges::default();
+        let own = tcx.impl_trait_ref(impl_did).unwrap().instantiate_identity();
+        if !self.law_traits.contains(&own.def_id) {
+            return edges;
+        }
+        let span = tcx.def_span(impl_did);
+        let implied = mir_ty::elaborate::elaborate(tcx, [bound(tcx, own)]);
+        let mut supertraits = self.law_refs(implied);
+        supertraits.retain(|supertrait| *supertrait != own);
+        self.add_evidence(impl_did, span, supertraits, &mut edges);
+
+        let of_impl = tcx.impl_item_implementor_ids(impl_did);
+        for item in tcx.associated_items(own.def_id).in_definition_order() {
+            // The impl's definition, or the trait's read at the impl.
+            let (def, container, env_of) = match of_impl.get(&item.def_id) {
+                Some(&def) => (def, impl_did, def),
+                None => (item.def_id, own.def_id, impl_did),
+            };
+            let args = mir_ty::GenericArgs::identity_for_item(tcx, def);
+            let trait_args = args.rebase_onto(tcx, container, own.args);
+            if is_named_type(item) {
+                let bounds = self.type_law_refs(item.def_id, trait_args);
+                if !bounds.is_empty() && !is_final(tcx, impl_did, item.def_id) {
+                    let message = "an associated type that laws come with cannot be `default`: a \
+                                   law may rest on it without saying which impl gives it";
+                    tcx.dcx().span_err(tcx.def_span(def), message);
+                    continue;
+                }
+                self.add_evidence(env_of, tcx.def_span(def), bounds, &mut edges);
+            } else if self.checker.is_law(item.def_id) {
+                let args = if def == env_of { args } else { trait_args };
+                self.add_calls(def, env_of, args, &mut edges);
+            }
+        }
+        self.add_specialized(impl_did, &mut edges);
+        edges
+    }
+
+    fn add_specialized(&self, impl_did: DefId, edges: &mut Edges) {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+
+        let tcx = self.checker.tcx;
+        let env = mir_ty::TypingEnv::post_analysis(tcx, impl_did);
+        let args = mir_ty::GenericArgs::identity_for_item(tcx, impl_did);
+        let span = tcx.def_span(impl_did);
+        for node in ancestors(tcx, impl_did).into_iter().flatten() {
+            if node.is_from_trait() || node.def_id() == impl_did {
                 continue;
             }
-            let args = mir_ty::GenericArgs::identity_for_item(tcx, item).rebase_onto(
-                tcx,
-                trait_did,
-                law.trait_ref.args,
+            let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(env);
+            let args = rustc_trait_selection::traits::translate_args(
+                &infcx, param_env, impl_did, args, node,
             );
-            let proof = item_at_impl(tcx, self.typing_env, item, args, (law.impl_did, law.args));
-            let Some((leaf, args)) = proof else {
-                continue;
-            };
-            let proof = leaf.item.def_id;
-            let trusted = analyze::annot::trusted_path();
-            if analyze::annot::has_thrust_attr(tcx, proof, &trusted) {
-                continue;
-            }
-            // The trait's default proof is checked at the impl, in the impl's parameters.
-            if leaf.defining_node.is_from_trait() {
-                uses.extend(self.at(self.own_uses(law.impl_did), law.args));
-            } else {
-                uses.extend(self.at(self.own_uses(proof), args));
-            }
-            uses.extend(self.at(self.called_uses(proof, &mut Vec::new()), args));
+            let reason = || (span, "it specializes that impl".to_owned());
+            edges.entry(node.def_id()).or_insert_with(reason);
+            let clauses = tcx.predicates_of(node.def_id()).instantiate(tcx, args);
+            self.add_evidence(impl_did, span, self.law_refs(clauses.predicates), edges);
         }
-        uses
     }
 
-    /// What `owner`, a proof or an impl that inherits one, takes the laws of itself. The proofs in the
-    /// injected `std.rs` are not analyzed, so there it may be any of the where-clauses.
-    fn own_uses(&self, owner: DefId) -> Vec<Use<'tcx>> {
-        let tcx = self.checker.tcx;
-        let in_std = owner
-            .as_local()
-            .is_some_and(|local| analyze::is_injected_std(tcx, local));
-        let trait_refs = if in_std {
-            self.checker
-                .trait_refs(tcx.param_env(owner).caller_bounds())
-        } else {
-            (self.stated)(owner)
-        };
-        let to_use = |trait_ref| Use {
-            trait_ref,
-            with_implied: in_std,
-        };
-        trait_refs.into_iter().map(to_use).collect()
-    }
-
-    /// What `proof` takes the laws of by its calls: the laws it calls, and what the lemmas it calls
-    /// take themselves, directly or through others.
-    fn called_uses(&self, proof: DefId, path: &mut Vec<DefId>) -> Vec<Use<'tcx>> {
-        // A cycle among lemmas is reported by `check_acyclic`.
-        if path.contains(&proof) {
-            return Vec::new();
-        }
-        let Some(calls) = proof.as_local().and_then(|proof| self.calls.get(&proof)) else {
-            return Vec::new();
-        };
-        let tcx = self.checker.tcx;
-        let law_call = |call: &Call<'tcx>| Use {
-            trait_ref: mir_ty::TraitRef::from_assoc(tcx, tcx.parent(call.def_id), call.args),
-            with_implied: false,
-        };
-        let mut uses: Vec<_> = calls.laws.iter().map(law_call).collect();
-        path.push(proof);
-        for call in &calls.lemmas {
-            uses.extend(self.at(self.own_uses(call.def_id), call.args));
-            uses.extend(self.at(self.called_uses(call.def_id, path), call.args));
-        }
-        path.pop();
-        uses
-    }
-
-    /// `uses` at `args`.
-    fn at(&self, mut uses: Vec<Use<'tcx>>, args: mir_ty::GenericArgsRef<'tcx>) -> Vec<Use<'tcx>> {
-        for used in &mut uses {
-            used.trait_ref =
-                mir_ty::EarlyBinder::bind(used.trait_ref).instantiate(self.checker.tcx, args);
-        }
-        uses
-    }
-
-    /// The laws `uses` take that an impl proves, in the environment of the search.
-    fn laws_of(&mut self, uses: Vec<Use<'tcx>>) -> Vec<Given<'tcx>> {
-        let tcx = self.checker.tcx;
-        let mut laws = Vec::new();
-        let mut seen = HashSet::new();
-        let mut open = Vec::new();
-        for used in uses {
-            if used.with_implied {
-                open.extend(self.with_supertraits(used.trait_ref, 0));
-            } else {
-                open.push((used, 0));
-            }
-        }
-        while let Some((used, depth)) = open.pop() {
-            if !self.gives_laws(used.trait_ref.def_id) {
-                continue;
-            }
-            let trait_ref = tcx.erase_regions(used.trait_ref);
-            let trait_ref = tcx
-                .try_normalize_erasing_regions(self.typing_env, trait_ref)
-                .unwrap_or(trait_ref);
-            let (impl_did, args) = match selected_impl(tcx, self.typing_env, trait_ref, self.root) {
-                SelectedImpl::Impl(impl_did, args) => (impl_did, args),
-                SelectedImpl::WhereClause => continue,
-                SelectedImpl::Unknown => {
-                    self.report_unknown(trait_ref, "is given by no one impl");
-                    continue;
-                }
-            };
-            let given = Given {
-                trait_ref,
-                impl_did,
-                args,
-            };
-            if !seen.insert((given.node(), used.with_implied)) {
-                continue;
-            }
-            if self.checker.has_laws(trait_ref.def_id) {
-                laws.push(given);
-            }
-            if !used.with_implied {
-                continue;
-            }
-            if depth == DEPTH_LIMIT {
-                self.report_unknown(trait_ref, "is too deep to follow");
-                continue;
-            }
-            for item in tcx.associated_items(trait_ref.def_id).in_definition_order() {
-                if !item.is_type() {
-                    continue;
-                }
-                let args = self.associated_type_args(item.def_id, trait_ref);
-                let bounds = tcx.explicit_item_bounds(item.def_id);
-                let bounds = bounds.iter_instantiated_copied(tcx, args);
-                for bound in self.checker.trait_refs(bounds.map(|(clause, _)| clause)) {
-                    open.extend(self.with_supertraits(bound, depth + 1));
-                }
-            }
-        }
-        laws
-    }
-
-    fn gives_laws(&self, trait_did: DefId) -> bool {
-        let known = self.gives_laws.borrow().get(&trait_did).copied();
-        known.unwrap_or_else(|| {
-            let gives_laws = self.checker.gives_laws(trait_did);
-            self.gives_laws.borrow_mut().insert(trait_did, gives_laws);
-            gives_laws
-        })
-    }
-
-    /// The arguments of the associated type `item` of `trait_ref`. Its own parameters stand for any
-    /// types that meet its where-clauses, which the environment takes.
-    fn associated_type_args(
-        &mut self,
-        item: DefId,
-        trait_ref: mir_ty::TraitRef<'tcx>,
-    ) -> mir_ty::GenericArgsRef<'tcx> {
-        let tcx = self.checker.tcx;
-        let own_params = &tcx.generics_of(item).own_params;
-        if own_params.is_empty() {
-            return trait_ref.args;
-        }
-        let first = tcx.generics_of(self.root).count() + self.type_params;
-        self.type_params += own_params.len();
-        let args = trait_ref.args.extend_to(tcx, item, |param, _| {
-            let index = first as u32 + param.index;
-            match param.kind {
-                mir_ty::GenericParamDefKind::Lifetime => tcx.lifetimes.re_erased.into(),
-                mir_ty::GenericParamDefKind::Type { .. } => {
-                    mir_ty::Ty::new_param(tcx, index, param.name).into()
-                }
-                mir_ty::GenericParamDefKind::Const { .. } => {
-                    mir_ty::Const::new_param(tcx, mir_ty::ParamConst::new(index, param.name)).into()
-                }
-            }
-        });
-        let own = tcx.predicates_of(item).instantiate_own(tcx, args);
-        let own = mir_ty::elaborate::elaborate(tcx, own.map(|(clause, _)| clause));
-        let bounds = self.typing_env.param_env.caller_bounds().iter().chain(own);
-        let bounds = tcx.erase_regions(tcx.mk_clauses_from_iter(bounds));
-        self.typing_env.param_env = mir_ty::ParamEnv::new(bounds);
-        args
-    }
-
-    /// `bound` and what its supertraits give, each to be followed on from `depth`.
-    fn with_supertraits(
+    /// The lemmas and laws `proof` calls, with the bounds they are called at. `args` are those of
+    /// `proof` in the parameters of `owner`.
+    fn add_calls(
         &self,
-        bound: mir_ty::TraitRef<'tcx>,
-        depth: usize,
-    ) -> Vec<(Use<'tcx>, usize)> {
+        proof: DefId,
+        owner: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        edges: &mut Edges,
+    ) {
         let tcx = self.checker.tcx;
-        let clause: mir_ty::Clause<'tcx> = bound.upcast(tcx);
-        let to_use = |trait_ref| Use {
-            trait_ref,
-            with_implied: true,
+        let Some(calls) = proof.as_local().and_then(|proof| self.calls.get(&proof)) else {
+            return;
         };
-        self.checker
-            .trait_refs(mir_ty::elaborate::elaborate(tcx, [clause]))
-            .into_iter()
-            .map(|trait_ref| (to_use(trait_ref), depth))
-            .collect()
+        for call in calls.lemmas.iter().chain(&calls.laws) {
+            let args = mir_ty::EarlyBinder::bind(call.args).instantiate(tcx, args);
+            let bounds = tcx.predicates_of(call.def_id).instantiate(tcx, args);
+            self.add_evidence(owner, call.span, self.law_refs(bounds.predicates), edges);
+        }
+        for call in &calls.lemmas {
+            let reason = || (call.span, "a proof calls it".to_owned());
+            edges.entry(call.def_id).or_insert_with(reason);
+        }
     }
 
-    fn report_cycle(&self, start: usize) {
-        let cycle = &self.path[start..];
-        if !self.reported.borrow_mut().insert(cycle[0].impl_did) {
-            return;
-        }
+    /// Adds an edge to each impl in rustc's evidence for `trait_refs` in the parameters of `owner`.
+    fn add_evidence(
+        &self,
+        owner: DefId,
+        span: Span,
+        trait_refs: Vec<mir_ty::TraitRef<'tcx>>,
+        edges: &mut Edges,
+    ) {
         let tcx = self.checker.tcx;
-        let mut err = tcx.dcx().struct_span_err(
-            tcx.def_span(cycle[0].impl_did),
-            format!(
-                "the proof of the laws of `{}` rests on these laws",
-                cycle[0].trait_ref
-            ),
-        );
-        for (index, law) in cycle.iter().enumerate() {
-            let next = cycle.get(index + 1).unwrap_or(&cycle[0]);
-            err.span_note(
-                tcx.def_span(law.impl_did),
-                format!(
-                    "the proof for `{}` takes the laws of `{}`, itself or in a lemma it calls",
-                    law.trait_ref, next.trait_ref
-                ),
-            );
+        let env = mir_ty::TypingEnv::post_analysis(tcx, owner);
+        let mut seen = HashSet::new();
+        let mut open: Vec<_> = trait_refs.iter().map(|given| (*given, given)).collect();
+        while let Some((trait_ref, given)) = open.pop() {
+            let trait_ref = tcx.erase_regions(trait_ref);
+            let trait_ref = tcx
+                .try_normalize_erasing_regions(env, trait_ref)
+                .unwrap_or(trait_ref);
+            if !seen.insert(trait_ref) {
+                continue;
+            }
+            match selected_impl(tcx, env, trait_ref, owner) {
+                SelectedImpl::WhereClause => {}
+                SelectedImpl::Impl(impl_did, args) if !self.has_default_law(impl_did) => {
+                    let reason = || (span, format!("it needs `{}`", bound(tcx, *given)));
+                    edges.entry(impl_did).or_insert_with(reason);
+                    let clauses = tcx.predicates_of(impl_did).instantiate(tcx, args);
+                    let nested = self.law_refs(clauses.predicates);
+                    open.extend(nested.into_iter().map(|nested| (nested, given)));
+                }
+                _ => {
+                    let message = format!(
+                        "cannot tell which impl gives the laws of `{}`, which a law may rest on here",
+                        bound(tcx, trait_ref)
+                    );
+                    tcx.dcx().span_err(span, message);
+                }
+            }
         }
-        err.span_note(tcx.def_span(self.root), "found from this impl");
-        err.emit();
     }
 
-    fn report_unknown(&self, trait_ref: mir_ty::TraitRef<'tcx>, why: &str) {
-        if !self.reported.borrow_mut().insert(self.root) {
-            return;
-        }
+    /// Whether an impl that specializes `impl_did` may have a proof of its own for one of its laws.
+    fn has_default_law(&self, impl_did: DefId) -> bool {
         let tcx = self.checker.tcx;
-        tcx.dcx().span_err(
-            tcx.def_span(self.root),
-            format!(
-                "cannot tell whether a law's proof rests on the law itself: `{trait_ref}`, which comes with this impl, {why}"
-            ),
-        );
+        let trait_did = tcx.trait_id_of_impl(impl_did).unwrap();
+        let mut items = tcx.associated_item_def_ids(trait_did).iter();
+        items.any(|&item| self.checker.is_law(item) && !is_final(tcx, impl_did, item))
     }
+}
+
+/// Reports the cycles that a depth-first search from `node` closes.
+fn report_cycles(
+    tcx: TyCtxt<'_>,
+    graph: &FxIndexMap<DefId, Edges>,
+    node: DefId,
+    path: &mut Vec<DefId>,
+    done: &mut HashSet<DefId>,
+) {
+    if let Some(start) = path.iter().position(|visited| *visited == node) {
+        report_cycle(tcx, graph, &path[start..]);
+    }
+    if !done.insert(node) {
+        return;
+    }
+    path.push(node);
+    for &next in graph.get(&node).into_iter().flat_map(|edges| edges.keys()) {
+        report_cycles(tcx, graph, next, path, done);
+    }
+    path.pop();
+}
+
+fn report_cycle(tcx: TyCtxt<'_>, graph: &FxIndexMap<DefId, Edges>, cycle: &[DefId]) {
+    let name = |node: DefId| match tcx.def_kind(node) {
+        DefKind::Impl { .. } => {
+            let trait_ref = tcx.impl_trait_ref(node).unwrap().instantiate_identity();
+            format!("the impl of `{}`", bound(tcx, trait_ref))
+        }
+        _ => format!("the lemma `{}`", tcx.item_name(node)),
+    };
+    let message = format!("a law may be proved by itself, through {}", name(cycle[0]));
+    let mut err = tcx.dcx().struct_span_err(tcx.def_span(cycle[0]), message);
+    for (index, &node) in cycle.iter().enumerate() {
+        let next = cycle[(index + 1) % cycle.len()];
+        let (span, reason) = &graph[&node][&next];
+        let note = format!("{} rests on {}: {reason}", name(node), name(next));
+        err.span_note(*span, note);
+    }
+    err.help(
+        "leave the bound that leads back out of the trait, as a supertrait or on an associated \
+         type, and state it where it is used, or prove the law without the lemma",
+    );
+    err.emit();
 }

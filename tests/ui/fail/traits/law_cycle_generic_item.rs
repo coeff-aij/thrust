@@ -32,7 +32,7 @@ impl<T: Model> Model for Wrap<T> {
 }
 
 #[context]
-impl<T: M> L for Wrap<T> { //~ ERROR: rests on these laws
+impl<T: M> L for Wrap<T> {
     #[predicate]
     fn r(x: i64) -> bool {
         true
@@ -50,7 +50,7 @@ impl Model for X {
     type Ty = X;
 }
 
-impl M for X {
+impl M for X { //~ ERROR: a law may be proved by itself
     type Item<A: Model> = Wrap<X>;
 }
 

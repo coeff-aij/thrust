@@ -67,24 +67,14 @@ pub fn check_lemmas<'tcx>(
 
 /// Whether `def_id` is a lemma or a law's proof, whose contract is assumed where it does not run.
 pub fn is_proof(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    let checker = Checker {
-        tcx,
-        proof_branch: None,
-        markers: [None; 2],
-        forall_marker: None,
-    };
+    let checker = Checker::without_markers(tcx);
     checker.is_lemma(def_id) || checker.is_lemma_rec(def_id) || checker.is_law_proof(def_id)
 }
 
 /// Whether `callee` is the companion of the lemma `caller`, which a lemma's recursive call
 /// reaches.
 pub fn is_own_companion(tcx: TyCtxt<'_>, caller: LocalDefId, callee: DefId) -> bool {
-    let checker = Checker {
-        tcx,
-        proof_branch: None,
-        markers: [None; 2],
-        forall_marker: None,
-    };
+    let checker = Checker::without_markers(tcx);
     callee
         .as_local()
         .is_some_and(|local| checker.is_lemma_rec(callee) && checker.rec_target(local) == caller)
@@ -143,6 +133,16 @@ pub struct ProofCalls<'tcx> {
 pub type Calls<'tcx> = HashMap<LocalDefId, ProofCalls<'tcx>>;
 
 impl<'tcx> Checker<'tcx> {
+    /// A checker that reads only what the items say of themselves, not the bodies' markers.
+    fn without_markers(tcx: TyCtxt<'tcx>) -> Self {
+        Checker {
+            tcx,
+            proof_branch: None,
+            markers: [None; 2],
+            forall_marker: None,
+        }
+    }
+
     fn is_lemma(&self, def_id: DefId) -> bool {
         analyze::annot::has_thrust_attr(self.tcx, def_id, &analyze::annot::lemma_path())
     }

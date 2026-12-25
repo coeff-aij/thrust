@@ -20,7 +20,6 @@ trait L: Model {
 }
 
 trait Node: Model {
-    type Child: Node;
     type Value: L;
 
     #[predicate]
@@ -49,7 +48,7 @@ impl<T: Model> Model for Wrap<T> {
 }
 
 #[context]
-impl<T: Node> L for Wrap<T> { //~ ERROR: the proof of the laws of `<Wrap<X> as L>` rests on these laws
+impl<T: Node> L for Wrap<T> {
     #[predicate]
     fn r(x: i64) -> bool {
         true
@@ -76,8 +75,7 @@ impl Model for X {
 #[requires(true)]
 fn mention<T: Node>(x: i64) {}
 
-impl Node for X {
-    type Child = X;
+impl Node for X { //~ ERROR: a law may be proved by itself
     type Value = Wrap<X>;
 
     #[predicate]

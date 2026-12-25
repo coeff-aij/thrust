@@ -1,8 +1,8 @@
 //@compile-flags: -C debug-assertions=off -A dead_code
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// Each of two false laws is proved from the other: `T: M` gives both `T: A` and `T: B`, and at `X`
-// they are given by the impls whose laws are being proved.
+// Each of two false laws is proved from the other: `T: A` and `T: B` are given by the impls whose laws
+// are being proved.
 
 use thrust_macros::{context, ensures, law, lemma, predicate, requires};
 
@@ -24,20 +24,20 @@ trait B {
     fn b_false() {}
 }
 
-trait M: A + B {}
+trait M {}
 
 #[lemma]
 #[requires(true)]
-#[ensures(U::a() || !U::a())]
-fn mention_a<U: A>() {}
+#[ensures(U::a() && !U::a())]
+fn by_a<U: A>() {}
 
 #[lemma]
 #[requires(true)]
-#[ensures(U::b() || !U::b())]
-fn mention_b<U: B>() {}
+#[ensures(U::b() && !U::b())]
+fn by_b<U: B>() {}
 
 #[context]
-impl<T: M> A for T { //~ ERROR: rests on these laws
+impl<T: M> A for T { //~ ERROR: a law may be proved by itself
     #[predicate]
     fn a() -> bool {
         true
@@ -45,7 +45,7 @@ impl<T: M> A for T { //~ ERROR: rests on these laws
 
     #[law]
     fn a_false() {
-        mention_b::<T>()
+        by_b::<T>()
     }
 }
 
@@ -58,7 +58,7 @@ impl<T: M> B for T {
 
     #[law]
     fn b_false() {
-        mention_a::<T>()
+        by_a::<T>()
     }
 }
 
