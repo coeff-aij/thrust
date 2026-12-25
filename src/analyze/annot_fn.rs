@@ -998,9 +998,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 format!(
                     "thrust: the pattern that binds this variable of type `{ty}` may omit a variant \
                      without values, of which the logic has values, and the variable has no value \
-                     there; use it in an arm of a Boolean `match`, \
-                     `match e {{ E::A(x) => p(x) }}` instead of `p(match e {{ E::A(x) => x }})` or \
-                     of a parameter `E::A(x)`; the `match` is false at the omitted variant"
+                     there; use it in an arm of a Boolean `match`: `match e {{ E::A(x) => p(x) }}`, \
+                     which is false at the omitted variant, or \
+                     `match e {{ E::A(x) => p(x), E::B(_) => true }}`"
                 ),
             );
         }

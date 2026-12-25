@@ -34,7 +34,7 @@ impl<X: Model> Model for E<X> {
     type Ty = E<X::Ty>;
 }
 
-#[requires(T::good(x))] //~ ERROR: may omit a variant without values
+#[requires(T::good(x))] //~ ERROR: `match e { E::A(x) => p(x), E::B(_) => true }`
 #[ensures(true)]
 fn take<T: Good>(E::A(x): E<T>) {}
 
