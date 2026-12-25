@@ -454,10 +454,7 @@ impl<'a, T: Idx + Model> Iterator for BitIter<'a, T>
         // the ghost state drops the member yielded.
         let this = self;
         loop {
-            thrust_macros::invariant!(|
-                this: &mut BitIter<'a, T>,
-                self: FnParam<&mut BitIter<'a, T>>
-            |
+            thrust_macros::invariant!(|self: FnParam<&mut BitIter<'a, T>>|
                 !this == !self.at_entry()
                 && <BitIter<'a, T> as IteratorSpec>::inv(*this)
                 && *(*this).2.0 == *(*self.at_entry()).2.0
@@ -465,10 +462,10 @@ impl<'a, T: Idx + Model> Iterator for BitIter<'a, T>
                 && (*this).5 == (*self.at_entry()).5
                 && (*this).6 == (*self.at_entry()).6
                 && (*this).7 == (*self.at_entry()).7);
-            let s = ghost!(|this: &mut BitIter<'a, T>| -> Seq<USize> { *(*this).2.0 });
+            let s = ghost!(|| -> Seq<USize> { *(*this).2.0 });
             if this.word != 0 {
                 let bit_pos = this.word.trailing_zeros() as usize;
-                let word = ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).0 });
+                let word = ghost!(|| -> USize { (*this).0 });
                 this.word ^= 1 << bit_pos;
                 thrust_macros::use_lemma!(
                     bits_to_come_clear(s, this.iter.pos, word, bit_pos, this.word)
@@ -486,12 +483,11 @@ impl<'a, T: Idx + Model> Iterator for BitIter<'a, T>
                 thrust_macros::use_lemma!(
                     ones_to_come_le(s, this.iter.pos, this.word, WORD_BITS * this.iter.words.len())
                 );
-                this.count = ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).5 + 1 });
-                this.left = ghost!(|this: &mut BitIter<'a, T>| -> USize { (*this).6 - 1 });
-                this.rest = ghost!(|
-                    this: &mut BitIter<'a, T>,
-                    bit_pos: usize
-                | -> Array<USize, Int> { without_flag((*this).7, bit_pos + (*this).1) });
+                this.count = ghost!(|| -> USize { (*this).5 + 1 });
+                this.left = ghost!(|| -> USize { (*this).6 - 1 });
+                this.rest = ghost!(|bit_pos: usize| -> Array<USize, Int> {
+                    without_flag((*this).7, bit_pos + (*this).1)
+                });
                 #[cfg(thrust_bititer_body_fail)]
                 return Some(T::new(bit_pos + this.offset + 1));
                 #[cfg(not(thrust_bititer_body_fail))]

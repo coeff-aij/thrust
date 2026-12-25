@@ -111,10 +111,11 @@ where
 {
     let mut it = iter;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|it: I|
+        thrust_macros::invariant!(
             I::invariant(it)
             && forall(|c: Closure<P>, x: <<I as Iterator>::Item as Model>::Ty|
-                thrust_macros::pre!(c(x))));
+                thrust_macros::pre!(c(x)))
+        );
         if p(x) {
             return Some(x);
         }
