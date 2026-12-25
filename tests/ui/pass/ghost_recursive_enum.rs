@@ -27,7 +27,9 @@ where
 #[ensures(true)]
 fn terms<'a>(z: u64, l: List<'a, u64>) {
     let _taken: Ghost<List<u64>> = ghost!(|l: List<u64>| -> List<u64> { l });
-    let _made: Ghost<List<u64>> = ghost!(|z: u64, l: List<u64>| -> List<u64> { List::Cons(z - 1, &l) });
+    let _made: Ghost<List<u64>> = ghost!(|z: u64, l: List<u64>| -> List<u64> {
+        List::Cons(z - 1, &l)
+    });
     let empty: Ghost<Seq<List<UInt>>> = ghost!(|| -> Seq<List<UInt>> { Seq::empty() });
     let _pushed: Ghost<Seq<List<UInt>>> =
         ghost!(|empty: Ghost<Seq<List<UInt>>>, l: List<u64>| -> Seq<List<UInt>> { empty.push(l) });

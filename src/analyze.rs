@@ -633,6 +633,16 @@ pub fn const_param_typing_env<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId) -> mir_ty::
     }
 }
 
+/// The arguments of the law `law_def_id` at the arguments `trait_args` of its trait. The parameters a
+/// law may have beside its trait's are lifetimes (`register_trait_laws`).
+pub fn law_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    law_def_id: DefId,
+    trait_args: mir_ty::GenericArgsRef<'tcx>,
+) -> mir_ty::GenericArgsRef<'tcx> {
+    trait_args.extend_to(tcx, law_def_id, |_, _| tcx.lifetimes.re_erased.into())
+}
+
 /// Whether Thrust injects its `std.rs` into the crate; with `THRUST_NO_INJECT_STD=1` the crate
 /// includes `std.rs` as a source file instead, or does without it.
 pub fn std_injected() -> bool {
@@ -1457,7 +1467,8 @@ impl<'tcx> Analyzer<'tcx> {
     where
         T: chc::Var,
     {
-        let sig = self.tcx.fn_sig(def_id).instantiate_identity().skip_binder();
+        let sig = self.tcx.fn_sig(def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
         let tys = params.iter().enumerate().map(|(idx, param)| {
             let model_ty = param.ty.clone().strip_refinement();
             match sig.inputs().get(idx) {

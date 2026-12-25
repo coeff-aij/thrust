@@ -23,5 +23,7 @@ where
 fn main() {
     let z = 0u64;
     let l: List<u64> = List::Nil;
-    let _made: Ghost<List<u64>> = ghost!(|z: u64, l: List<u64>| -> List<u64> { List::Cons(z - 1, &l) });
+    let _made: Ghost<List<u64>> = ghost!(|z: u64, l: List<u64>| -> List<u64> {
+        List::Cons(z - 1, &l)
+    });
 }

@@ -39,7 +39,9 @@ fn first<T: Good>(a: Ghost<Array<Int, T::Ty>>, _t: T) {}
 #[ensures(true)]
 fn below(a: Ghost<Counts>, z: usize) {
     let b: Ghost<Counts> =
-        ghost!(|a: Ghost<Counts>, z: usize| -> Array<Int, <usize as Model>::Ty> { a.store(0, z - 1) });
+        ghost!(|a: Ghost<Counts>, z: usize| -> Array<Int, <usize as Model>::Ty> {
+            a.store(0, z - 1)
+        });
     first::<usize>(b, z);
 }
 

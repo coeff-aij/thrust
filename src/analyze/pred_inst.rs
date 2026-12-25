@@ -146,7 +146,8 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 continue;
             };
             let builder = self.type_builder(self.def_ids(), owner_fn_id);
-            self.register_enums_of_params(law_def_id, generic_args, builder);
+            let law_args = analyze::law_args(self.tcx, law_def_id, generic_args);
+            self.register_enums_of_params(law_def_id, law_args, builder);
             let mut vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = fn_ty
                 .params
                 .iter_enumerated()
@@ -171,7 +172,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             };
             let mut pre = fn_ty.precondition_formula(&args, &mut parts);
             let facts_tys =
-                self.facts_tys_of_params(law_def_id, generic_args, owner_fn_id, &fn_ty.params);
+                self.facts_tys_of_params(law_def_id, law_args, owner_fn_id, &fn_ty.params);
             for (param_ty, arg) in facts_tys.iter().zip(&args) {
                 let payload = || {
                     let name = format!("law payload of {:?}", law_def_id);

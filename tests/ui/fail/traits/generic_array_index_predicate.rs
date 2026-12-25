@@ -31,9 +31,13 @@ fn same<T: Peek>(a: Ghost<Array<T::Ty, Int>>, b: Ghost<Array<T::Ty, Int>>, _t: T
 fn main() {
     let z = 0usize;
     let w = 0i64;
-    let a: Ghost<Array<UInt, Int>> = ghost!(|w: i64| -> Array<UInt, Int> { Array::from_fn(|_i: UInt| w) });
+    let a: Ghost<Array<UInt, Int>> = ghost!(|w: i64| -> Array<UInt, Int> {
+        Array::from_fn(|_i: UInt| w)
+    });
     let b: Ghost<Array<UInt, Int>> =
-        ghost!(|a: Ghost<Array<UInt, Int>>, z: usize, w: i64| -> Array<UInt, Int> { a.store(z - 1, w + 1) });
+        ghost!(|a: Ghost<Array<UInt, Int>>, z: usize, w: i64| -> Array<UInt, Int> {
+            a.store(z - 1, w + 1)
+        });
     same::<usize>(a, b, z);
     assert!(z == 1);
 }
