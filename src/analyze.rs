@@ -1321,7 +1321,7 @@ impl<'tcx> Analyzer<'tcx> {
         }
 
         tracing::debug!(def_id = ?def_id, enum_def = ?enum_def, "register_enum_def");
-        let ctors = enum_def
+        let mut ctors: Vec<_> = enum_def
             .variants
             .iter()
             .map(|v| chc::DatatypeCtor {
@@ -1339,6 +1339,16 @@ impl<'tcx> Analyzer<'tcx> {
                 discriminant: v.discr.clone(),
             })
             .collect();
+        if ctors.is_empty() {
+            // A datatype needs a constructor. That of an enum without variants stands for no Rust
+            // value, as the `()` that models `Infallible` (std.rs) and Creusot's `unit` for such
+            // an enum do.
+            ctors.push(chc::DatatypeCtor {
+                symbol: refine::variant_symbol(&enum_def.name, "no_value"),
+                selectors: Vec::new(),
+                discriminant: 0.into(),
+            });
+        }
         let datatype = chc::Datatype {
             symbol: enum_def.name.clone(),
             params: enum_def.ty_params,
