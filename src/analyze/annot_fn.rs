@@ -1462,19 +1462,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ///
     /// `self.generic_args` is empty only when the owner has no generics, so the callee's own
     /// args are already concrete and there is nothing to instantiate. In both cases
-    /// `Instance::try_resolve` decides the routing: it resolves a call on a concrete type to the
-    /// impl's function, and returns `None` for a call that still depends on the owner's type
-    /// parameters (an `ImplSource::Param`).
+    /// [`analyze::Analyzer::resolve_formula_fn`] decides the routing.
     fn resolve_spec_fn_call(
         &self,
         def_id: DefId,
         func_expr: &'tcx rustc_hir::Expr<'tcx>,
     ) -> (mir_ty::GenericArgsRef<'tcx>, Option<mir_ty::Instance<'tcx>>) {
-        let typing_env = analyze::predicate_typing_env(
-            self.tcx,
-            self.type_builder.owner_fn_id(),
-            self.def_ids.model_ty(),
-        );
         let generic_args = self.spec_fn_call_args(func_expr);
         tracing::debug!(
             lhs = ?def_id,
@@ -1483,8 +1476,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             outer_generic_args = ?self.generic_args,
             "resolving spec function call in formula"
         );
-        let instance =
-            mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        let instance = self
+            .analyzer
+            .resolve_formula_fn(def_id, generic_args, owner_fn_id);
         (generic_args, instance)
     }
 
