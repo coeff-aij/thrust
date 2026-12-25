@@ -142,6 +142,12 @@ pub fn formula_marker_call<'tcx>(
     Some((marker, formula_def_id, generic_args))
 }
 
+/// The values of the live variables a ghost term names, and the types of those variables.
+type GhostTermArgs<'tcx> = (
+    IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>>,
+    Vec<mir_ty::Ty<'tcx>>,
+);
+
 /// The name of the type parameter of a `ghost!` formula function that stands for a value type the
 /// `ghost!` leaves to inference (`thrust_macros::formula_fn_lifting::GHOST_VALUE_HOLE`).
 const GHOST_VALUE_HOLE: &str = "__ThrustGhostValue";
@@ -3461,6 +3467,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         formula_fn_def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         formula_fn: FormulaFn<'tcx>,
+        ghost_ty: mir_ty::Ty<'tcx>,
         expected: &rty::RefinedType<Var>,
         span: rustc_span::Span,
     ) {
@@ -3489,15 +3496,66 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .span;
         let checks = self.value_fact_checks(&value_ty, "a ghost term", terminator_span);
         let term_check = (!checks.is_top()).then(|| (params.clone(), formula_fn.to_refinement()));
-        let func_ty = rty::FunctionType::new(params, value_rty);
-        let args =
+        let func_ty = rty::FunctionType::new(params.clone(), value_rty);
+        let (args, arg_tys) =
             self.ghost_term_args("ghost!", formula_fn_def_id, generic_args, &formula_fn, span);
+        self.check_array_lengths(
+            "a ghost term",
+            params,
+            (args.clone(), arg_tys),
+            ghost_ty,
+            formula_fn.to_refinement(),
+            self.ctx
+                .written_ghost_term(formula_fn_def_id.expect_local())
+                .span,
+        );
 
         if let Some((params, term)) = term_check {
             let clauses = self.check_ghost_term(params, args.clone(), &value_ty, term, checks);
             self.ctx.extend_clauses(clauses);
         }
         let clauses = self.relate_fn_sub_type(func_ty, args, expected.clone());
+        self.ctx.extend_clauses(clauses);
+    }
+
+    /// The goals that a ghost term's or a chosen value (`what`), `term` of `args`, has the length of
+    /// each array in the type `ghost_ty` it is made at. Its model has no lengths, and what is
+    /// proved of a value of that type, by a law of `T` at `[X; N]` for instance, may rest on them.
+    /// The arguments have those of their own types: a run's values do, and a ghost was checked here.
+    fn check_array_lengths(
+        &mut self,
+        what: &str,
+        params: IndexVec<rty::FunctionParamIdx, rty::RefinedType<rty::FunctionParamIdx>>,
+        (mut args, arg_tys): GhostTermArgs<'tcx>,
+        ghost_ty: mir_ty::Ty<'tcx>,
+        term: rty::Refinement<rty::FunctionParamIdx>,
+        span: rustc_span::Span,
+    ) {
+        let value_ty = self
+            .type_builder
+            .build_with_array_lengths(ghost_ty, Some(span))
+            .expect("an error where the lengths are required");
+        let checks =
+            rty::array_length_checks(&value_ty, &self.ctx.enum_defs).unwrap_or_else(|ty| {
+                self.tcx.dcx().span_fatal(
+                    span,
+                    format!(
+                        "{what} of type {}: the lengths of the arrays a recursive enum holds \
+                         cannot be checked",
+                        ty.display()
+                    ),
+                )
+            });
+        if checks.is_top() {
+            return;
+        }
+        for (arg, ty) in args.iter_mut().zip(arg_tys) {
+            if let Some(ty) = self.type_builder.build_with_array_lengths(ty, None) {
+                let facts = rty::array_length_facts(&ty, &self.ctx.enum_defs);
+                arg.refinement.push_conj(facts.map_free_var(|v| match v {}));
+            }
+        }
+        let clauses = self.check_ghost_term(params, args, &value_ty, term, checks);
         self.ctx.extend_clauses(clauses);
     }
 
@@ -3509,7 +3567,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         formula_fn: &FormulaFn<'tcx>,
         span: rustc_span::Span,
-    ) -> IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>> {
+    ) -> GhostTermArgs<'tcx> {
         let sig = self
             .tcx
             .fn_sig(formula_fn_def_id)
@@ -3529,9 +3587,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     ))
                 });
                 self.check_spec_param_ty(what, span, name.name, *written_input_ty, &operand);
-                self.operand_refined_type(operand)
+                let ty = operand.ty(&self.local_decls, self.tcx);
+                (self.operand_refined_type(operand), ty)
             })
-            .collect()
+            .unzip()
     }
 
     /// `choose!`: checks that the formula holds here, as `proof_assert!` does, and types the value
@@ -3545,6 +3604,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         formula_fn_def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         formula_fn: FormulaFn<'tcx>,
+        ghost_ty: mir_ty::Ty<'tcx>,
         span: rustc_span::Span,
     ) -> rty::RefinedType<Var> {
         let (value_ty, param_tys) = formula_fn
@@ -3556,7 +3616,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .iter()
             .map(|ty| self.type_builder.build(*ty).vacuous())
             .collect();
-        let args = self.ghost_term_args(
+        let (args, arg_tys) = self.ghost_term_args(
             "choose!",
             formula_fn_def_id,
             generic_args,
@@ -3576,6 +3636,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let value_ty = self.type_builder.build(*value_ty).ty.strip_refinement();
         let checks = self.value_fact_checks(&value_ty, "a chosen value", span);
         let witnessed = formula_fn.to_witnessed_refinement();
+        self.check_array_lengths(
+            "a chosen value",
+            params.clone(),
+            (args.clone(), arg_tys),
+            ghost_ty,
+            witnessed.clone(),
+            self.ctx
+                .written_ghost_term(formula_fn_def_id.expect_local())
+                .span,
+        );
         if !checks.is_top() {
             let clauses = self.check_ghost_term(params, args, &value_ty, witnessed.clone(), checks);
             self.ctx.extend_clauses(clauses);
@@ -4279,6 +4349,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     formula_def_id.to_def_id(),
                     generic_args,
                     formula_fn,
+                    self.local_decls[destination].ty,
                     term.source_info.span,
                 );
                 self.bind_local(destination, rty);
@@ -4348,6 +4419,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     formula_def_id.to_def_id(),
                     generic_args,
                     formula_fn,
+                    decl.ty,
                     &rty,
                     term.source_info.span,
                 );

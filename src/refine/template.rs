@@ -164,6 +164,19 @@ pub struct TypeBuilder<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
     /// The structs whose fields are being built, outermost first.
     structs_in_progress: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
+    array_lengths: ArrayLengths,
+}
+
+/// Which arrays in a type keep their length ([`rty::Type::Seq`]), which their model does not have.
+#[derive(Debug, Clone, Copy)]
+enum ArrayLengths {
+    /// An array, one in its elements, and one a reference or a box points to. In any other type it
+    /// is replaced by its model with the rest of the type.
+    OutsideOtherTypes,
+    /// Every array ([`TypeBuilder::build_with_array_lengths`]).
+    Everywhere,
+    /// Every array, and a length that is not known is an error here.
+    KnownEverywhere(rustc_span::Span),
 }
 
 // TODO: Fold `TypeBuilder::closure_trait_ret` into `closure_trait_call` so that one function
@@ -346,6 +359,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             system,
             enum_defs,
             structs_in_progress: Default::default(),
+            array_lengths: ArrayLengths::OutsideOtherTypes,
         }
     }
 
@@ -1253,8 +1267,101 @@ impl<'tcx> TypeBuilder<'tcx> {
         rty::RefinedType::unrefined(self.build_ty_in(m, ty))
     }
 
+    /// The type of the values of `ty`, as [`Self::build`] gives it, with the length of every array
+    /// in it, also of one in a tuple, a type argument or a written `Model`. `None` when a model on
+    /// the way is of another sort at the arrays than at their models. With `required`, that and a
+    /// length that is a const parameter of the function are errors there.
+    pub fn build_with_array_lengths(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        required: Option<rustc_span::Span>,
+    ) -> Option<rty::Type<rty::Closed>> {
+        let mut builder = self.clone();
+        builder.array_lengths = match required {
+            Some(span) => ArrayLengths::KnownEverywhere(span),
+            None => ArrayLengths::Everywhere,
+        };
+        // A projection written in `ty` is the type it normalizes to; those met below come from the
+        // impls of `Model`.
+        let ty = self
+            .tcx
+            .try_normalize_erasing_regions(self.typing_env, ty)
+            .unwrap_or(ty);
+        let with_lengths = builder.build_ty(ty);
+        if with_lengths.to_sort() == self.build_ty(ty).to_sort() {
+            return Some(with_lengths);
+        }
+        if let Some(span) = required {
+            self.tcx.dcx().span_fatal(
+                span,
+                format!(
+                    "thrust: the lengths of the arrays in a value of type `{ty}` cannot be checked"
+                ),
+            );
+        }
+        None
+    }
+
+    /// The length `len` of an array, where it is known.
+    fn array_length(&self, len: mir_ty::Const<'tcx>) -> Option<u64> {
+        if matches!(self.array_lengths, ArrayLengths::OutsideOtherTypes) {
+            return len.try_to_target_usize(self.tcx);
+        }
+        let len = self
+            .tcx
+            .try_normalize_erasing_regions(self.typing_env, len)
+            .unwrap_or(len);
+        let known = len.try_to_target_usize(self.tcx);
+        if let (None, ArrayLengths::KnownEverywhere(span)) = (known, self.array_lengths) {
+            self.tcx.dcx().span_fatal(
+                span,
+                format!(
+                    "thrust: the value made here holds an array of length `{len}`, which is not \
+                     known here, so its length cannot be checked"
+                ),
+            );
+        }
+        known
+    }
+
+    /// `X` when `ty` is `<X as Model>::Ty`.
+    fn type_modelled_by(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
+        let mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) = ty.kind() else {
+            return None;
+        };
+        (Some(alias.def_id) == self.def_ids.model_ty()).then(|| alias.self_ty())
+    }
+
+    /// The model of `ty` as its impl of `Model` writes it, with `<X as Model>::Ty` of a part `X`
+    /// in place, which still names the arrays in `X`; the normalized model when no impl is found.
+    fn model_over_parts(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        let Some(model_ty) = self.def_ids.model_ty() else {
+            return self.resolve_model_ty(ty);
+        };
+        [self.typing_env, self.params_are_models(model_ty, ty)]
+            .into_iter()
+            .find_map(|typing_env| {
+                let args = self.tcx.mk_args(&[ty.into()]);
+                analyze::pred_inst::assoc_ty_in_impl(
+                    self.tcx,
+                    typing_env,
+                    model_ty,
+                    args,
+                    self.owner_fn_id,
+                )
+            })
+            .map(|model| self.replace_closure_model(model))
+            .unwrap_or_else(|| self.resolve_model_ty(ty))
+    }
+
     /// Builds `ty`, taking from `m` the parts where an unrefined type and a template differ.
     fn build_ty_in<M: TyMode<'tcx>>(&self, m: &mut M, ty: mir_ty::Ty<'tcx>) -> rty::Type<M::Var> {
+        let keeps_all_lengths = !matches!(self.array_lengths, ArrayLengths::OutsideOtherTypes);
+        if keeps_all_lengths {
+            if let Some(ty) = self.type_modelled_by(ty) {
+                return self.build_ty_in(m, ty);
+            }
+        }
         // An integer keeps its width, which its model `Int` or `UInt` does not have. A `char` is
         // its code point.
         if ty.is_char() {
@@ -1283,7 +1390,7 @@ impl<'tcx> TypeBuilder<'tcx> {
         // An array keeps its length, which its model `Seq` does not have.
         if let mir_ty::TyKind::Array(elem_ty, len) = ty.kind() {
             let elem_ty = self.build_ty_in(m, *elem_ty);
-            return array_model_type(elem_ty, len.try_to_target_usize(self.tcx));
+            return array_model_type(elem_ty, self.array_length(*len));
         }
         // So does an array behind a reference or in a box, whose model would replace the array by
         // the array's.
@@ -1291,8 +1398,19 @@ impl<'tcx> TypeBuilder<'tcx> {
             mir_ty::TyKind::Ref(_, elem, _) => elem.is_array(),
             _ => ty.is_box() && ty.boxed_ty().is_some_and(|elem| elem.is_array()),
         };
+        let names_array = || {
+            ty.walk()
+                .filter_map(|arg| arg.as_type())
+                .any(|part| part.is_array())
+        };
         let ty = if refers_to_array {
             ty
+        } else if keeps_all_lengths && names_array() {
+            let model = self.model_over_parts(ty);
+            if self.type_modelled_by(model).is_some() {
+                return self.build_ty_in(m, model);
+            }
+            model
         } else {
             self.resolve_model_ty(ty)
         };

@@ -42,7 +42,7 @@ mod lemma;
 mod local_def;
 mod mem_drop;
 mod model_eq;
-mod pred_inst;
+pub mod pred_inst;
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
