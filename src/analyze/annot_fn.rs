@@ -2505,7 +2505,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     &[],
                     &mut parts,
                 );
-                match self.explicit_final_state_relation(receiver, receiver_ty) {
+                match self.explicit_final_state_relation(receiver, receiver_ty, &fn_ty) {
                     Some(relation) => post.and(relation),
                     None => post,
                 }
@@ -2547,23 +2547,34 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         self.type_builder.unresolved_by_drop(closure_ty)
     }
 
-    /// The relation `post!(Mut::new(from, to)(..))` at a concrete closure states between its
-    /// states, when the receiver names the final state `to` itself.
+    /// The relation `post!(Mut::new(from, to)(..))` states between the states of a closure whose
+    /// contract is `fn_ty`, when the receiver names the final state `to` itself.
     ///
     /// Creusot's `postcondition_mut_hist_inv` (`creusot-std/src/std/ops.rs`) gives
     /// `postcondition_mut(self, args, to, res) ==> hist_inv(self, to)`, and for `Fn` the
     /// postcondition is that of `postcondition_mut` with `self == to`. Without it a body that
-    /// takes the closure by `&` leaves `to` unconstrained.
+    /// takes the closure by `&` leaves `to` unconstrained. At a closure type parameter the
+    /// first is a law of its `hist_inv!` relation, and only the second is stated here.
     fn explicit_final_state_relation(
         &self,
         receiver: &'tcx rustc_hir::Expr<'tcx>,
         receiver_ty: mir_ty::Ty<'tcx>,
+        fn_ty: &rty::FunctionType,
     ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
         match receiver_ty.kind() {
             mir_ty::TyKind::Adt(adt, _) if Some(adt.did()) == self.def_ids.mut_model() => {}
             _ => return None,
         }
         let pair = self.to_term(receiver);
+        let (closure_ty, refs) = self.receiver_closure_behind_refs(receiver_ty)?;
+        if let (mir_ty::TyKind::Param(_), 0) = (closure_ty.kind(), refs) {
+            let received_as = fn_ty.params[rty::FunctionParamIdx::from_usize(0)]
+                .ty
+                .as_pointer()
+                .map(|ty| ty.kind);
+            return (received_as == Some(rty::PointerKind::Ref(rty::RefKind::Immut)))
+                .then(|| pair.clone().mut_current().equal_to(pair.mut_final()).into());
+        }
         self.concrete_closure_final_relation(
             receiver_ty,
             pair.clone().mut_current(),
