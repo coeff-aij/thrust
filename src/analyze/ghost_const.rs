@@ -144,6 +144,12 @@ fn const_param_index(ct: mir_ty::Const<'_>) -> Option<u32> {
     }
 }
 
+/// The position in `ghosts` of the argument for the const parameter `ct` is, if it is one of them.
+pub fn position_of(ghosts: &[GhostConst<'_>], ct: mir_ty::Const<'_>) -> Option<usize> {
+    let index = const_param_index(ct)?;
+    ghosts.iter().position(|g| g.param_index == Some(index))
+}
+
 fn operand_const_param(operand: &Operand<'_>) -> Option<u32> {
     let Operand::Constant(constant) = operand else {
         return None;
