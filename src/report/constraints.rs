@@ -186,6 +186,13 @@ fn kind(
     if span_name == "overflow_check" {
         return plain("overflow check".to_owned());
     }
+    if span_name == "array_element" && goal {
+        return plain(
+            "a function pointer in an array, whose type has no precondition: `Some` or a tuple \
+             keeps the one of the function"
+                .to_owned(),
+        );
+    }
     if let Some(stmt) = provenance.stmt {
         let written = provenance
             .def

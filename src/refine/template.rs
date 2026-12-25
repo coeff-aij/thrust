@@ -749,6 +749,21 @@ impl<'tcx> TypeBuilder<'tcx> {
         self.only_field(ty, |model, field| model.to_sort() == field.to_sort())
     }
 
+    /// The type of a value of the struct `ty` as the types of its fields state it, in the form of
+    /// the value built from them: that of [`field_built_from`](Self::field_built_from), or the
+    /// tuple of all.
+    pub fn type_from_fields(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
+        let mut field_tys = analyze::field_tys(self.tcx, self.typing_env, ty)?;
+        if let Some(idx) = self.field_built_from(ty) {
+            return Some(self.build(field_tys.swap_remove(idx)).ty);
+        }
+        let fields = field_tys
+            .into_iter()
+            .map(|ty| self.field_type(&mut Unrefined, ty).into())
+            .collect();
+        Some(rty::TupleType::new(fields).into())
+    }
+
     /// The field of the struct `ty` when it is the only one not of singleton sort and
     /// `is_model_of` holds of the struct's model and it.
     fn only_field(

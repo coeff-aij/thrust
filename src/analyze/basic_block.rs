@@ -1061,17 +1061,30 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// [`Self::check_enters`] of an element of an array and the type of the elements. It has the
+    /// facts of its type, so what is left to prove is the precondition of a function pointer, of
+    /// which the elements' type states none.
+    fn check_element(&mut self, elem: &PlaceType, elem_ty: &rty::RefinedType<Var>) {
+        let _span = tracing::info_span!("array_element").entered();
+        self.check_enters(elem, elem_ty);
+    }
+
     /// `value`, as a value of `ty`.
     ///
     /// The type of `value` states what is known of it: what its parts are, when it is built from
-    /// them. The written `Model` of `ty` may state more, a range that an integer in it lacks, and
-    /// every value of `ty` is assumed to have that wherever it is read. So it is proved here, where
-    /// the value comes to be a `ty`, before it enters an array, an enum, a call or a reference. A
-    /// value whose model has another sort keeps its type, which fits nowhere a `ty` is expected.
+    /// them. The written `Model` of `ty` may state more, a range that an integer in it lacks or the
+    /// length of an array for a `Vec`, and every value of `ty` is assumed to have that wherever it is
+    /// read. So it is proved here, where the value comes to be a `ty`, before it enters an array, an
+    /// enum, a call or a reference. A value whose model has another sort keeps its type, which fits
+    /// nowhere a `ty` is expected.
     fn as_value_of(&mut self, value: PlaceType, ty: mir_ty::Ty<'tcx>) -> PlaceType {
-        let model = self.type_builder.build(ty).vacuous();
+        let mut model = self.type_builder.build(ty).vacuous();
         if value.ty.to_sort() != model.ty.to_sort() || rty::has_facts_of(&value.ty, &model.ty) {
             return value;
+        }
+        if let Some(from_fields) = self.type_builder.type_from_fields(ty) {
+            let lengths = rty::lengths_to_prove(&from_fields, &model.ty);
+            model.refinement.push_conj(lengths);
         }
         self.check_enters(&value, &model);
         PlaceType {
@@ -1092,10 +1105,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Whether a value of `source` may be lent as one of `target`, the type `source` unsized: what is
-    /// written at `target` is read at `source` again, unless it is behind a shared reference, so the
-    /// model of `source` must not state more. A struct without a written `Model` states what its
-    /// fields do, a raw pointer nothing, and an array only its length more than the slice, which no
-    /// write changes.
+    /// written at `target` is read at `source` again, unless it is behind a shared reference. So
+    /// `target` states all that the model of `source` does, or the types of the fields of `source`
+    /// do, whose values stay ones of these types. An array has only its length more than the
+    /// slice, which no write changes, and a raw pointer states nothing.
     fn may_be_lent_as(&self, source: mir_ty::Ty<'tcx>, target: mir_ty::Ty<'tcx>) -> bool {
         if source == target || source.is_array() || source.is_raw_ptr() {
             return true;
@@ -1106,15 +1119,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return source.ref_mutability() == Some(mir_ty::Mutability::Not)
                 || self.may_be_lent_as(pointee, target);
         }
-        let field_tys = |ty| analyze::field_tys(self.tcx, self.typing_env, ty);
-        if self.type_builder.resolve_model_ty(source) == source {
-            if let (Some(fields), Some(targets)) = (field_tys(source), field_tys(target)) {
-                let mut fields = fields.into_iter().zip(targets);
-                return fields.all(|(field, target)| self.may_be_lent_as(field, target));
-            }
+        let model = self.type_builder.build(source).ty;
+        let lent = self.type_builder.build(target).ty;
+        if rty::has_facts_of(&lent, &model) {
+            return true;
         }
-        let source = self.type_builder.build(source).ty.without_lengths();
-        rty::has_facts_of(&self.type_builder.build(target).ty, &source)
+        let field_tys = |ty| analyze::field_tys(self.tcx, self.typing_env, ty);
+        let (Some(fields), Some(targets)) = (field_tys(source), field_tys(target)) else {
+            return false;
+        };
+        let mut fields = fields.into_iter().zip(targets);
+        if !fields.all(|(field, target)| self.may_be_lent_as(field, target)) {
+            return false;
+        }
+        self.type_builder
+            .type_from_fields(source)
+            .filter(|from_fields| from_fields.to_sort() == lent.to_sort())
+            .is_some_and(|from_fields| rty::has_facts_of(&lent.with_facts_of(&from_fields), &model))
     }
 
     fn const_enum_ty(
@@ -1878,7 +1899,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         let mut seq = chc::Term::seq_empty(elem_ty.ty.to_sort());
                         for field in fields.iter() {
                             let pty = self.operand_type(field.clone());
-                            self.check_enters(&pty, &elem_ty);
+                            self.check_element(&pty, &elem_ty);
                             let (_, elem_term) = builder.subsume(pty);
                             seq = seq.seq_concat(elem_term.seq_unit());
                         }
@@ -1977,7 +1998,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 let mir_elem_ty = operand.ty(&self.body.local_decls, self.tcx);
                 let elem_ty = self.type_builder.build(mir_elem_ty).vacuous();
                 let elem = self.operand_type(operand);
-                self.check_enters(&elem, &elem_ty);
+                self.check_element(&elem, &elem_ty);
                 let mut builder = PlaceTypeBuilder::default();
                 let (_, elem_term) = builder.subsume(elem);
                 let mut seq = chc::Term::seq_empty(elem_ty.ty.to_sort());
@@ -2022,11 +2043,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     ));
                 }
                 let source = self.type_builder.build(source_ty).vacuous();
-                let expected = self.type_builder.build(ty).vacuous();
+                let mut expected = self.type_builder.build(ty).vacuous();
                 let value = self.operand_type(operand);
                 // The type of a value says more than its model does when it holds a function pointer
                 // with a precondition.
-                if value.ty != source.ty || !rty::has_facts_of(&source.ty, &expected.ty) {
+                let has_model = value.ty == source.ty
+                    && source.ty.to_sort() == expected.ty.to_sort()
+                    && rty::has_facts_of(&source.ty, &expected.ty);
+                if !has_model {
+                    let lengths = rty::lengths_to_prove(&source.ty, &expected.ty);
+                    expected.refinement.push_conj(lengths);
                     self.check_enters(&value, &expected);
                 }
                 PlaceType {

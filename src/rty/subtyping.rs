@@ -422,6 +422,45 @@ where
     facts
 }
 
+/// The lengths of arrays that `expected` states of a value and `got` does not, at the positions that
+/// [`int_range_facts`] looks at outside sequences and enums: nothing assumes the length of an array
+/// inside those. The relation of two types does not ask for them, since the type of an array that
+/// was the element of a slice has lost its length, which the array still has.
+pub fn lengths_to_prove<T, U>(got: &Type<T>, expected: &Type<U>) -> Refinement<U>
+where
+    U: chc::Var,
+{
+    let value = || chc::Term::var(RefinedTypeVar::Value);
+    let mut lengths = Refinement::top();
+    match (got, expected) {
+        (
+            Type::Seq { fixed_len: got, .. },
+            Type::Seq {
+                fixed_len: Some(len),
+                ..
+            },
+        ) if *got != Some(*len) => {
+            lengths.push_conj(super::seq_len_atom(*len, value()).into());
+        }
+        (Type::Tuple(got), Type::Tuple(expected)) => {
+            for (index, (got, expected)) in got.elems.iter().zip(&expected.elems).enumerate() {
+                lengths.push_conj(
+                    lengths_to_prove(&got.ty, &expected.ty)
+                        .subst_value_var(|| value().tuple_proj(index)),
+                );
+            }
+        }
+        (Type::Pointer(got), Type::Pointer(expected)) => {
+            lengths.push_conj(
+                lengths_to_prove(&got.elem.ty, &expected.elem.ty)
+                    .subst_value_var(|| expected.kind.deref_term(value())),
+            );
+        }
+        _ => {}
+    }
+    lengths
+}
+
 #[must_use]
 pub fn relate_sub_param_types(
     got: &IndexVec<FunctionParamIdx, RefinedType<FunctionParamIdx>>,

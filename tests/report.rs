@@ -1213,6 +1213,21 @@ fn an_underflow_is_an_overflow_check() {
     assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
 }
 
+/// The precondition that an array of function pointers cannot keep is named with what keeps it.
+#[test]
+fn a_function_pointer_in_an_array_is_named() {
+    let output = report("fn_pointer_in_array.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("refuted: a function pointer in an array, whose type has no precondition"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tests/report/fn_pointer_in_array.rs:8:"),
+        "{stderr}"
+    );
+}
+
 /// A report of other items leaves a failure without its obligation, so the option showing it is
 /// named; one that shows failures does not name it.
 #[test]

@@ -218,10 +218,21 @@ fn a_vector_lacks_the_length_of_an_array() {
     assert!(!has_facts_of(&vector, &array));
     assert!(has_facts_of(&array, &vector));
     assert!(has_facts_of(&array, &array));
-    assert!(has_facts_of(
-        &mut_ref(vector),
-        &mut_ref(array).without_lengths()
-    ));
+}
+
+#[test]
+fn a_type_takes_over_the_facts_of_another() {
+    let array = |elem: Type<Closed>| Type::Seq {
+        elem: Box::new(RefinedType::unrefined(elem)),
+        fixed_len: Some(2),
+    };
+    let (int, uint) = (|| Type::Int(None), || Type::UInt(None));
+    assert_eq!(seq(uint()).with_facts_of(&array(int())), array(uint()));
+    assert_eq!(array(int()).with_facts_of(&seq(uint())), array(uint()));
+    assert_eq!(
+        mut_ref(seq(int())).with_facts_of(&mut_ref(seq(int()))),
+        mut_ref(seq(int()))
+    );
 }
 
 #[test]
