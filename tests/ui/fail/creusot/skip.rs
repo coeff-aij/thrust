@@ -14,7 +14,7 @@
 // has no `resolve` predicate (fork issue #156).
 use thrust_macros::predicate;
 use thrust_models::model::{Mut, Seq};
-use thrust_models::{exists, Ghost, Model};
+use thrust_models::{exists, Model};
 
 #[path = "../../pass/creusot/auxiliary/common.rs"]
 mod common;
@@ -60,19 +60,13 @@ where
     }
 
     fn next(&mut self) -> Option<I::Item> {
-        let old_self = thrust_macros::ghost!(|self: &mut Self| -> Self { *self });
+        let old_self = thrust_macros::ghost!(|| -> Self { *self });
         let mut n = std::mem::take(&mut self.n);
         let mut skipped = thrust_macros::ghost!(|| -> Seq<<<I as Iterator>::Item as Model>::Ty> {
             Seq::empty()
         });
         loop {
-            thrust_macros::invariant!(|
-                self: &mut Self,
-                n: usize,
-                old_self: Ghost<Self>,
-                skipped: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>,
-                old!(self): &mut Self
-            |
+            thrust_macros::invariant!(|n: usize|
                 skipped.len() + n == old_self.n
                 && I::produces(old_self.iter, skipped, (*self).iter)
                 && (*self).n == 0
@@ -84,7 +78,7 @@ where
             if n <= 1 || r.is_none() {
                 return r;
             }
-            skipped = thrust_macros::ghost!(|skipped: Ghost<Seq<<<I as Iterator>::Item as Model>::Ty>>, r: Option<I::Item>| -> Seq<<<I as Iterator>::Item as Model>::Ty> { match r { Some(x) => skipped.push(x), None => skipped } });
+            skipped = thrust_macros::ghost!(|r: Option<I::Item>| -> Seq<<<I as Iterator>::Item as Model>::Ty> { match r { Some(x) => skipped.push(x), None => skipped } });
             n -= 1
         }
     }

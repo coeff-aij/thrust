@@ -72,7 +72,6 @@ impl<I: Iterator, B: Model, F: FnMut(I::Item, Ghost<Seq<<<I as Iterator>::Item a
         match self.iter.next() {
             Some(v) => {
                 let produced = thrust_macros::ghost!(|
-                    self: &mut Self,
                     v: <I as Iterator>::Item
                 | -> Seq<<<I as Iterator>::Item as Model>::Ty> { (*self).2.push(v) });
                 // Unsat: the history is not extended by `v`, against `produces`.

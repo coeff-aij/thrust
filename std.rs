@@ -373,6 +373,28 @@ mod thrust_models {
             }
         }
 
+        /// The final value of a borrow that a model keeps apart from the current one, read by `!`
+        /// as that of a [`Mut`]. In the logic it is that value itself. A model that keeps it as a
+        /// plain `T` instead hides from the check of `ghost!` that it is a final value.
+        #[thrust::def::final_model]
+        pub struct Final<T: ?Sized>(PhantomData<T>);
+
+        impl<T, U> PartialEq<U> for Final<T> where U: super::Model<Ty = Self> {
+            #[thrust::def::model_operation]
+            fn eq(&self, _other: &U) -> bool {
+                unimplemented!()
+            }
+        }
+
+        impl<T> std::ops::Not for Final<T> {
+            type Output = T;
+
+            #[thrust::def::model_operation]
+            fn not(self) -> Self::Output {
+                unimplemented!()
+            }
+        }
+
         #[thrust::def::box_model]
         pub struct Box<T: ?Sized>(PhantomData<T>);
 
@@ -821,6 +843,10 @@ mod thrust_models {
         type Ty = model::Mut<T>;
     }
 
+    impl<T: ?Sized> Model for model::Final<T> {
+        type Ty = model::Final<T>;
+    }
+
     impl<'a, T: ?Sized> Model for &'a T where T: Model {
         type Ty = &'a <T as Model>::Ty;
     }
@@ -872,7 +898,7 @@ mod thrust_models {
     impl<'a, T> Model for core::slice::IterMut<'a, T> where T: Model {
         type Ty = (
             model::Seq<<T as Model>::Ty>,
-            model::Seq<<T as Model>::Ty>,
+            model::Final<model::Seq<<T as Model>::Ty>>,
             model::Int,
         );
     }
@@ -1118,6 +1144,7 @@ mod thrust_models {
 
     impl<T: ?Sized, U: ?Sized> LogEq<U> for model::Seq<T> where U: Model<Ty = Self> {}
     impl<T: ?Sized, U: ?Sized> LogEq<U> for model::Mut<T> where U: Model<Ty = Self> {}
+    impl<T: ?Sized, U: ?Sized> LogEq<U> for model::Final<T> where U: Model<Ty = Self> {}
     impl<T: ?Sized, U: ?Sized> LogEq<U> for model::Box<T> where U: Model<Ty = Self> {}
     impl<I: ?Sized, T: ?Sized, U: ?Sized> LogEq<U> for model::Array<I, T> where U: Model<Ty = Self> {}
     impl<T: ?Sized, U: ?Sized> LogEq<U> for Ghost<T> where T: Model, U: Model<Ty = <T as Model>::Ty> {}
@@ -2734,7 +2761,7 @@ fn _extern_spec_slice_iter<T>(slice: &[T]) -> core::slice::Iter<'_, T>
 #[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
-    result.0 == *slice && result.1 == !slice && result.2 == 0
+    result.0 == *slice && !result.1 == !slice && result.2 == 0
         && (!slice).len() == (*slice).len()
         && <core::slice::IterMut<'_, T> as IteratorSpec>::inv(result)
 )]
@@ -3227,14 +3254,14 @@ where
     #[cfg(not(thrust_check_overflow))]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
-        self.2 <= self.0.len() && self.1.len() == self.0.len()
+        self.2 <= self.0.len() && (!self.1).len() == self.0.len()
     }
 
     // A slice holds at most `usize::MAX` items, which `enumerate`'s precondition needs.
     #[cfg(thrust_check_overflow)]
     #[thrust_macros::predicate]
     fn inv(self) -> bool {
-        self.2 <= self.0.len() && self.1.len() == self.0.len() && self.0.len() <= <usize>::MAX
+        self.2 <= self.0.len() && (!self.1).len() == self.0.len() && self.0.len() <= <usize>::MAX
     }
 
     #[thrust_macros::predicate]
@@ -3248,7 +3275,7 @@ where
                 !(0 <= i && i < visited.len())
                     || visited[i] == thrust_models::model::Mut::new(
                         self.0[self.2 + i],
-                        self.1[self.2 + i],
+                        (!self.1)[self.2 + i],
                     ))
     }
 
@@ -5188,7 +5215,7 @@ where
 {
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::slice::IterMut<'a, T>) -> bool {
-        it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
+        it.0 == *self && !it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
             && <core::slice::IterMut<'a, T> as IteratorSpec>::inv(it)
     }
 }
@@ -5211,7 +5238,7 @@ where
 {
     #[thrust_macros::predicate]
     fn into_iter_is(self, it: core::slice::IterMut<'a, T>) -> bool {
-        it.0 == *self && it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
+        it.0 == *self && !it.1 == !self && it.2 == 0 && (!self).len() == (*self).len()
             && <core::slice::IterMut<'a, T> as IteratorSpec>::inv(it)
     }
 }
@@ -5372,6 +5399,13 @@ fn _extern_spec_iterator_collect<I, B>(it: I) -> B
           B: FromIteratorSpec<I::Item>
 {
     <I as std::iter::Iterator>::collect::<B>(it)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(result == *slice)]
+fn _extern_spec_slice_into_vec<T>(slice: Box<[T]>) -> Vec<T> where T: thrust_models::Model {
+    <[T]>::into_vec(slice)
 }
 
 #[thrust::extern_spec_fn]

@@ -1,0 +1,23 @@
+//@error-in-other-file: Unsat
+//@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+
+// The guard checks `k` against the row `s[j]` and reads no element, and the arm reads `s[i][k]`
+// after that check: the two rows are told apart.
+
+#[thrust_macros::requires(i < (*s).len() && j < (*s).len() && k < (*(*s)[i]).len())]
+#[thrust_macros::ensures(result == (*(*s)[i])[k])]
+fn f(s: &[&[i64]], i: usize, j: usize, k: usize) -> i64 {
+    match s[i][k] {
+        x if {
+            let _ = s[j][k];
+            true
+        } =>
+        {
+            x
+        }
+        _ => 0,
+    }
+}
+
+fn main() {}

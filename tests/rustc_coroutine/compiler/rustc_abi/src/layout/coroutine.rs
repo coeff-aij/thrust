@@ -572,12 +572,12 @@ fn coroutine_saved_local_eligibility<VariantIdx: Idx, FieldIdx: Idx, LocalIdx: I
                     nb_locals: FnParam<usize>
                 |
                     iter.0.len() == nb_locals.at_entry()
-                    && iter.1.len() == nb_locals.at_entry()
+                    && (!iter.1).len() == nb_locals.at_entry()
                     && 0 <= iter.2 && iter.2 <= iter.0.len()
-                    && assignments == iter.1
+                    && assignments == !iter.1
                     && forall(|k: USize|
                         0 <= k && k < iter.2
-                        ==> iter.1[k] == SavedLocalEligibility::Ineligible(None))
+                        ==> (!iter.1)[k] == SavedLocalEligibility::Ineligible(None))
                     && nb_locals.at_entry() <= 18446744073709551615usize
                     && ineligible_set_wf::<LocalIdx>(ineligible_locals, nb_locals.at_entry())
                     && can_new_below::<FieldIdx, LocalIdx>(nb_locals.at_entry()));
@@ -3543,7 +3543,7 @@ pub fn layout<
     VariantIdx: Idx + Model,
     FieldIdx: Idx + Model<Ty: PartialEq>,
     LocalIdx: Idx + Model,
-    // Rewrite (rewrites.md S10): named, for the `requires` to call `C::dl` on.
+    // Rewrite (rewrites.md S12): named, for the `requires` to call `C::dl` on.
     C: HasDataLayout,
 >(
     calc: &LayoutCalculator<C>,
