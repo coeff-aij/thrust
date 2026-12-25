@@ -2185,16 +2185,39 @@ pub fn fact_witness<V: Clone>(
     value: chc::Term<V>,
     defs: &dyn EnumDefProvider,
 ) -> Option<chc::Term<V>> {
-    fact_witness_within(ty, Some(value), defs, &mut Vec::new())
+    fact_witness_within(ty, Some(value), defs, false, &mut Vec::new())
+}
+
+/// [`fact_witness`] with all the facts of the type ([`StatedFacts::All`]).
+pub fn value_with_all_facts<V: Clone>(
+    ty: &Type<Closed>,
+    value: chc::Term<V>,
+    defs: &dyn EnumDefProvider,
+) -> Option<chc::Term<V>> {
+    fact_witness_within(ty, Some(value), defs, true, &mut Vec::new())
+}
+
+/// Whether the values that stand for one of a type parameter in a value of `ty` have facts, given
+/// `generic`, which is `ty` as [`premise_formula`] takes it.
+pub fn has_facts_at_params(
+    ty: &Type<Closed>,
+    generic: Type<Closed>,
+    defs: &dyn EnumDefProvider,
+) -> bool {
+    let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    cx.stated = StatedFacts::All;
+    cx.generic = Some(generic);
+    fact_checks(ty, cx).map_or(true, |facts| !facts.is_top())
 }
 
 fn fact_witness_within<V: Clone>(
     ty: &Type<Closed>,
     value: Option<chc::Term<V>>,
     defs: &dyn EnumDefProvider,
+    all_facts: bool,
     enclosing: &mut Vec<chc::DatatypeSymbol>,
 ) -> Option<chc::Term<V>> {
-    if !has_range_facts(ty, defs, &mut Vec::new()) {
+    if !has_facts_within(ty, defs, &mut Vec::new(), all_facts, false) {
         return value.or_else(|| any_value(ty, defs, enclosing));
     }
     match ty {
@@ -2204,15 +2227,16 @@ fn fact_witness_within<V: Clone>(
             .enumerate()
             .map(|(index, elem)| {
                 let part = value.clone().map(|value| value.tuple_proj(index));
-                fact_witness_within(&elem.ty, part, defs, enclosing)
+                fact_witness_within(&elem.ty, part, defs, all_facts, enclosing)
             })
             .collect::<Option<Vec<_>>>()
             .map(chc::Term::tuple),
         Type::Pointer(pointer) if pointer.is_mut() => {
             let current = value.clone().map(chc::Term::mut_current);
             let final_ = value.map(chc::Term::mut_final);
-            let current = fact_witness_within(&pointer.elem.ty, current, defs, enclosing)?;
-            let final_ = fact_witness_within(&pointer.elem.ty, final_, defs, enclosing)?;
+            let current =
+                fact_witness_within(&pointer.elem.ty, current, defs, all_facts, enclosing)?;
+            let final_ = fact_witness_within(&pointer.elem.ty, final_, defs, all_facts, enclosing)?;
             Some(chc::Term::mut_(current, final_))
         }
         Type::Pointer(pointer) => {
@@ -2221,6 +2245,7 @@ fn fact_witness_within<V: Clone>(
                 &pointer.elem.ty,
                 elem,
                 defs,
+                all_facts,
                 enclosing,
             )?))
         }
@@ -2228,15 +2253,24 @@ fn fact_witness_within<V: Clone>(
             elem,
             fixed_len: Some(len),
         } => {
-            let elem_value = fact_witness_within::<V>(&elem.ty, None, defs, enclosing)?;
+            let elem_value = fact_witness_within::<V>(&elem.ty, None, defs, all_facts, enclosing)?;
             let empty = chc::Term::seq_empty(elem.ty.to_sort());
             Some((0..*len).fold(empty, |seq, _| {
                 seq.seq_concat(elem_value.clone().seq_unit())
             }))
         }
         Type::Enum(enum_ty) => enum_value(enum_ty, defs, enclosing, |field_ty, enclosing| {
-            fact_witness_within(field_ty, None, defs, enclosing)
+            fact_witness_within(field_ty, None, defs, all_facts, enclosing)
         }),
+        Type::Array(array) => {
+            let elem = fact_witness_within(&array.elem.ty, None, defs, all_facts, enclosing)?;
+            let index = array.index.ty.to_sort();
+            Some(chc::Term::ArrayLambda(
+                seq_elem_var(0),
+                index,
+                Box::new(elem),
+            ))
+        }
         _ => Some(chc::Term::default_for(&ty.to_sort())),
     }
 }
@@ -2478,6 +2512,10 @@ fn has_facts_within(
             .iter()
             .any(|elem| has_facts_within(&elem.ty, defs, visited, all_facts, in_elem)),
         Type::Pointer(ty) => has_facts_within(&ty.elem.ty, defs, visited, all_facts, in_elem),
+        // A binding has none of these ([`StatedFacts`]).
+        Type::Array(ty) if all_facts => {
+            has_facts_within(&ty.elem.ty, defs, visited, all_facts, true)
+        }
         Type::Enum(ty) if visited.contains(&ty.symbol) => ty
             .args
             .iter()

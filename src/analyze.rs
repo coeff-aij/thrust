@@ -1414,9 +1414,10 @@ impl<'tcx> Analyzer<'tcx> {
     /// `T` takes a value of `T::Ty` for a value of `T`, and the model of a type may have fewer facts
     /// than the type: that of `[X; N]` is a sequence of any length. Every variable that ranges over
     /// the values of a type parameter takes its facts from here: a binder of a formula, a law's
-    /// variable and one of `use_lemma!(forall(..))`; and an argument passed at such a type is
-    /// required to have them. A type of another sort than its model (`dyn Trait`) states nothing of a
-    /// value of the model, so `model_ty` is kept.
+    /// variable and one of `use_lemma!(forall(..))`; so does an element read outside the length of a
+    /// sequence; and an argument passed at such a type is required to have them. A type of another
+    /// sort than its model (`dyn Trait`) states nothing of a value of the model, so `model_ty` is
+    /// kept.
     fn facts_ty(
         &self,
         written: mir_ty::Ty<'tcx>,
@@ -1454,6 +1455,20 @@ impl<'tcx> Analyzer<'tcx> {
             return model_ty;
         }
         own.ty.strip_refinement()
+    }
+
+    /// The type `ty`, written in `def_id`, before its type parameters are instantiated, with `!` for
+    /// them.
+    fn uninstantiated_ty(&self, ty: mir_ty::Ty<'tcx>, def_id: DefId) -> rty::Type<rty::Closed> {
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, def_id);
+        let ty = self
+            .tcx
+            .try_normalize_erasing_regions(typing_env, ty)
+            .unwrap_or(ty);
+        self.type_builder(self.def_ids(), def_id)
+            .erasing_params()
+            .build(ty)
+            .strip_refinement()
     }
 
     /// [`Self::facts_ty`] of each parameter of `def_id`, whose types at `args` are those of `params`.
