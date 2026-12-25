@@ -2716,6 +2716,37 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
+    /// Adds to `fn_ty`, whose last parameters are the ghost const arguments, that an array
+    /// parameter `[T; N]`, or one behind a reference or in a box, is as long as the argument for
+    /// `N`. The type of the parameter gives this, as it gives the length where that is a value
+    /// ([`rty::Type::Seq`]'s `fixed_len`), so the body assumes it and no caller has to show it.
+    fn assume_ghost_array_lengths(&self, fn_ty: &mut rty::FunctionType) {
+        let ghosts = analyze::ghost_const::ghost_consts(self.ctx, self.local_def_id.to_def_id());
+        if ghosts.is_empty() {
+            return;
+        }
+        // The declared types name `N` also where the body is analyzed at an instance.
+        let sig = self.tcx.fn_sig(self.local_def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, self.local_def_id);
+        let param_tys = analyze::normalize(self.tcx, typing_env, sig.inputs().to_vec());
+        let first = param_tys.len();
+        for (idx, ty) in param_tys.into_iter().enumerate() {
+            let param = rty::FunctionParamIdx::from_usize(idx);
+            let value = chc::Term::var(rty::RefinedTypeVar::Free(param));
+            let mut arrays = Vec::new();
+            arrays_in(ty, value, &mut arrays);
+            for (len, array) in arrays {
+                let Some(position) = analyze::ghost_const::position_of(&ghosts, len) else {
+                    continue;
+                };
+                let ghost = rty::FunctionParamIdx::from_usize(first + position);
+                let ghost_value = chc::Term::var(rty::RefinedTypeVar::Value);
+                fn_ty.params[ghost].extend_refinement(array.seq_len().equal_to(ghost_value).into());
+            }
+        }
+    }
+
     fn assert_entry(&mut self, expected: &rty::RefinedType) {
         let mut entry_ty = self
             .ctx
@@ -2723,6 +2754,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .clone();
         tracing::debug!(expected = %expected.display(), entry = %entry_ty.display(), "assert_entry before");
         let mut expected = expected.ty.as_function().cloned().unwrap();
+        self.assume_ghost_array_lengths(&mut expected);
         self.elaborate_mut_params(&mut expected);
 
         entry_ty.truncate_outer_fn_params();
@@ -3035,6 +3067,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.hand_over_loop_heads(expected);
         }
         self.ctx.exit_body();
+    }
+}
+
+/// The arrays `value` of type `ty` is or refers to, each with its length: of a `&mut` both the
+/// current and the final one.
+fn arrays_in<'tcx, V: Clone>(
+    ty: mir_ty::Ty<'tcx>,
+    value: chc::Term<V>,
+    arrays: &mut Vec<(mir_ty::Const<'tcx>, chc::Term<V>)>,
+) {
+    match ty.kind() {
+        mir_ty::TyKind::Array(_, len) => arrays.push((*len, value)),
+        mir_ty::TyKind::Ref(_, elem, mir_ty::Mutability::Not) => {
+            arrays_in(*elem, value.box_current(), arrays)
+        }
+        mir_ty::TyKind::Ref(_, elem, mir_ty::Mutability::Mut) => {
+            arrays_in(*elem, value.clone().mut_current(), arrays);
+            arrays_in(*elem, value.mut_final(), arrays);
+        }
+        _ if ty.is_box() => arrays_in(ty.expect_boxed_ty(), value.box_current(), arrays),
+        _ => {}
     }
 }
 
