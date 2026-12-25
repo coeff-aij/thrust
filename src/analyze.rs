@@ -439,7 +439,30 @@ pub fn held_tys<'tcx>(
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
-        _ => Vec::new(),
+        mir_ty::TyKind::Pat(base, _) => vec![*base],
+        mir_ty::TyKind::Bool
+        | mir_ty::TyKind::Char
+        | mir_ty::TyKind::Int(_)
+        | mir_ty::TyKind::Uint(_)
+        | mir_ty::TyKind::Float(_)
+        | mir_ty::TyKind::Str
+        | mir_ty::TyKind::Never
+        | mir_ty::TyKind::FnDef(..)
+        | mir_ty::TyKind::FnPtr(..) => Vec::new(),
+        // What these stand for is not known here; a caller that must not miss it asks for them.
+        mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..) => {
+            Vec::new()
+        }
+        // The logic has no value of these (`TypeBuilder::build`).
+        mir_ty::TyKind::Foreign(_)
+        | mir_ty::TyKind::UnsafeBinder(_)
+        | mir_ty::TyKind::CoroutineClosure(..)
+        | mir_ty::TyKind::Coroutine(..)
+        | mir_ty::TyKind::CoroutineWitness(..)
+        | mir_ty::TyKind::Bound(..)
+        | mir_ty::TyKind::Placeholder(_)
+        | mir_ty::TyKind::Infer(_)
+        | mir_ty::TyKind::Error(_) => Vec::new(),
     }
 }
 
