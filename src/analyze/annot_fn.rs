@@ -1926,6 +1926,21 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         exprs.into_iter().map(|e| self.to_term(e)).collect()
     }
 
+    /// [`Self::spec_args`] for a function, whose type has a unit parameter when it takes none. A
+    /// closure's type has its captures as a parameter, and none for the arguments it does not take.
+    fn fn_spec_args(
+        &self,
+        spec: &str,
+        args: &'tcx rustc_hir::Expr<'tcx>,
+        sig: &CalleeSig<'tcx>,
+    ) -> Vec<chc::Term<rty::FunctionParamIdx>> {
+        let args = self.spec_args(spec, args, sig);
+        if args.is_empty() {
+            return vec![chc::Term::tuple(vec![])];
+        }
+        args
+    }
+
     /// The result term of a `post!`, which stops unless it has the model type of what the callee of
     /// the signature `sig` returns.
     fn post_result(
@@ -2266,7 +2281,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, true) {
             self.record_pre_receiver(self.expr_ty(receiver));
-            let args = self.spec_args("pre!", args, &self.receiver_fn_def_sig(receiver));
+            let args = self.fn_spec_args("pre!", args, &self.receiver_fn_def_sig(receiver));
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
         }
         let receiver_ty = self.expr_ty(receiver);
@@ -2275,7 +2290,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             // the `pre!` names.
             self.record_pre_receiver(fn_item_ty);
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, true);
-            let args = self.spec_args("pre!", args, &self.fn_def_sig(def_id, generic_args));
+            let args = self.fn_spec_args("pre!", args, &self.fn_def_sig(def_id, generic_args));
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
         }
         let fn_ty = self
@@ -2314,7 +2329,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, false) {
             let sig = self.receiver_fn_def_sig(receiver);
-            let args = self.spec_args("post!", args, &sig);
+            let args = self.fn_spec_args("post!", args, &sig);
             let result = self.post_result(result, &sig);
             return FormulaOrTerm::Formula(fn_ty.postcondition_formula(&args, result));
         }
@@ -2322,7 +2337,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         if let Some((_, def_id, generic_args)) = self.receiver_fn_item(receiver_ty) {
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, false);
             let sig = self.fn_def_sig(def_id, generic_args);
-            let args = self.spec_args("post!", args, &sig);
+            let args = self.fn_spec_args("post!", args, &sig);
             let result = self.post_result(result, &sig);
             return FormulaOrTerm::Formula(fn_ty.postcondition_formula(&args, result));
         }
