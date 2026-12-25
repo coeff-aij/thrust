@@ -398,22 +398,14 @@ impl<'tcx> TypeBuilder<'tcx> {
             return None;
         }
         let model = self.def_ids.model_ty()?;
-        let ty = self.tcx.erase_regions(ty);
-        let trait_ref = mir_ty::TraitRef::new(self.tcx, self.tcx.parent(model), [ty]);
-        let source = self
-            .tcx
-            .codegen_select_candidate(self.typing_env.as_query_input(trait_ref))
-            .ok()?;
-        let rustc_middle::traits::ImplSource::UserDefined(data) = source else {
-            return None;
-        };
+        let (impl_def_id, impl_args) = self.model_impl(model, ty)?;
         let declared = *self
             .tcx
-            .impl_item_implementor_ids(data.impl_def_id)
+            .impl_item_implementor_ids(impl_def_id)
             .get(&model)?;
         let declared = self.tcx.type_of(declared).instantiate_identity();
         let at_impl = |ty: mir_ty::Ty<'tcx>| {
-            let ty = mir_ty::EarlyBinder::bind(ty).instantiate(self.tcx, data.args);
+            let ty = mir_ty::EarlyBinder::bind(ty).instantiate(self.tcx, impl_args);
             self.tcx
                 .try_normalize_erasing_regions(self.typing_env, ty)
                 .ok()
@@ -431,6 +423,49 @@ impl<'tcx> TypeBuilder<'tcx> {
             }
         }
         at_impl(refine::models_as_types(self.tcx, model, declared))
+    }
+
+    /// The impl of `Model`, whose associated type is `model`, for `ty`, and its arguments. Rust's own
+    /// unification finds it, and the bounds of the impl are not solved: in an impl of an adapter a
+    /// solver may meet the bound that it is about to show, which is a fatal error.
+    fn model_impl(
+        &self,
+        model: DefId,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+        use mir_ty::TypeVisitableExt as _;
+        use rustc_infer::infer::TyCtxtInferExt as _;
+
+        let is_named = !matches!(
+            ty.kind(),
+            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..)
+        );
+        // The parameters of a function pointer's type name its own lifetimes.
+        if !is_named || ty.has_escaping_bound_vars() {
+            return None;
+        }
+        let ty = self.tcx.erase_regions(ty);
+        let cause = rustc_infer::traits::ObligationCause::dummy();
+        let mut found = None;
+        self.tcx
+            .for_each_relevant_impl(self.tcx.parent(model), ty, |impl_def_id| {
+                let infcx = self
+                    .tcx
+                    .infer_ctxt()
+                    .build(mir_ty::TypingMode::non_body_analysis());
+                let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_def_id);
+                let of = self.tcx.type_of(impl_def_id).instantiate(self.tcx, args);
+                let at = infcx.at(&cause, mir_ty::ParamEnv::empty());
+                let of = self.tcx.erase_regions(of);
+                if at
+                    .eq(rustc_infer::infer::DefineOpaqueTypes::No, of, ty)
+                    .is_ok()
+                {
+                    let args = self.tcx.erase_regions(infcx.resolve_vars_if_possible(args));
+                    found = Some((impl_def_id, args));
+                }
+            });
+        found.filter(|(_, args)| !args.has_infer())
     }
 
     pub fn owner_fn_id(&self) -> DefId {
