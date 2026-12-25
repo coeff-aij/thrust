@@ -455,6 +455,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     /// no `dyn Tr` of a trait with such a function (`check_dyn_trait` in `basic_block`), so the impl
     /// is the one meant, as in Creusot (`TraitResolved::resolve_item`). Taken as open, the
     /// function would have the trait's laws, also in the check of the impl's own.
+    ///
+    /// `Model` is assumed of the type parameters, as in a formula's types, only where an impl or a
+    /// where-clause is selected no other way: an impl for types with a model may specialize the one
+    /// that holds of every type.
     pub fn resolve_formula_fn(
         &self,
         def_id: DefId,
@@ -463,19 +467,28 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     ) -> Option<mir_ty::Instance<'tcx>> {
         let tcx = self.tcx();
         let model_ty = self.def_ids().model_ty();
-        let typing_env = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
+        let assuming_model = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
+        let Some(trait_def_id) = tcx.trait_of_assoc(def_id) else {
+            return mir_ty::Instance::try_resolve(tcx, assuming_model, def_id, args).ok()?;
+        };
+        let trait_args = tcx.erase_regions(args);
+        let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, trait_args);
+        let owner_env = mir_ty::TypingEnv::post_analysis(tcx, owner_fn_id);
+        let (typing_env, selected) = match selected_impl(tcx, owner_env, trait_ref, owner_fn_id) {
+            SelectedImpl::Unknown => {
+                let selected = selected_impl(tcx, assuming_model, trait_ref, owner_fn_id);
+                (assuming_model, selected)
+            }
+            selected => (owner_env, selected),
+        };
         if let Some(instance) = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()? {
             return Some(instance);
         }
-        let trait_def_id = tcx.trait_of_assoc(def_id)?;
-        let args = tcx.erase_regions(args);
-        let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, args);
-        let SelectedImpl::Impl(impl_def_id, impl_args) =
-            selected_impl(tcx, typing_env, trait_ref, owner_fn_id)
-        else {
+        let SelectedImpl::Impl(impl_def_id, impl_args) = selected else {
             return None;
         };
-        let (leaf, args) = item_at_impl(tcx, typing_env, def_id, args, (impl_def_id, impl_args))?;
+        let impl_ = (impl_def_id, impl_args);
+        let (leaf, args) = item_at_impl(tcx, typing_env, def_id, trait_args, impl_)?;
         leaf.is_final()
             .then(|| mir_ty::Instance::new_raw(leaf.item.def_id, args))
     }
