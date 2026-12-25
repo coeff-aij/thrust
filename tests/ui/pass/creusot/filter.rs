@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{ensures, invariant, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Model;
@@ -100,16 +99,10 @@ fn filter(start: isize, end: isize, k: isize) -> Vec<isize> {
     let mut it = Range { start, end };
     let mut out: Vec<isize> = Vec::new();
     while let Some(x) = it.next() {
-        invariant!(|
-            it: Range,
-            out: Vec<isize>,
-            start: FnParam<isize>,
-            end: FnParam<isize>,
-            k: isize
-        |
-            it.start >= start.at_entry() && it.start <= end.at_entry()
-            && it.end == end.at_entry()
-            && out.len() <= it.start - start.at_entry()
+        invariant!(|it: Range|
+            it.start >= old!(start) && it.start <= old!(end)
+            && it.end == old!(end)
+            && out.len() <= it.start - old!(start)
             && forall(|j: Int| (0 <= j && j < out.len()) ==> out[j] >= k));
         if x >= k {
             out.push(x);

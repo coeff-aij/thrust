@@ -10,7 +10,7 @@
 // `I::inv(iter)` is required where Creusot's type invariant holds by typing.
 use thrust_macros::{context, ensures, requires};
 use thrust_models::model::{Mut, Seq};
-use thrust_models::{exists, Ghost, Model};
+use thrust_models::{exists, Model};
 
 #[requires(I::inv(iter))]
 #[ensures(exists(|done: <I as Model>::Ty|
@@ -20,29 +20,17 @@ use thrust_models::{exists, Ghost, Model};
             && I::produces(iter, prod, done)
             && !vec == (*vec).concat(prod)))))]
 fn extend<T: Model, I: IteratorSpec<Item = T>>(vec: &mut Vec<T>, iter: I) {
-    let old_vec = thrust_macros::ghost!(|vec: &mut Vec<T>| -> Seq<<T as Model>::Ty> { *vec });
+    let old_vec = thrust_macros::ghost!(|| -> Seq<<T as Model>::Ty> { *vec });
     for x in iter {
-        thrust_macros::partial_invariant!(|
-            iter: I,
-            iter_old: Ghost<I>,
-            produced: Ghost<Seq<<T as Model>::Ty>>,
-            vec: &mut Vec<T>,
-            old_vec: Ghost<Seq<<T as Model>::Ty>>
-        |
-            *vec == old_vec.concat(produced));
+        thrust_macros::partial_invariant!(|iter: I| *vec == old_vec.concat(produced));
         vec.push(x);
     }
 }
 
 #[context]
 fn extend_index(mut v1: Vec<u32>, v2: Vec<u32>) {
-    let old1 = thrust_macros::ghost!(|v1: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v1 });
-    let old2 = thrust_macros::ghost!(|v2: Vec<u32>| -> Seq<<u32 as Model>::Ty> { v2 });
+    let old1 = thrust_macros::ghost!(|| -> Seq<<u32 as Model>::Ty> { v1 });
+    let old2 = thrust_macros::ghost!(|| -> Seq<<u32 as Model>::Ty> { v2 });
     extend(&mut v1, v2.into_iter());
-    thrust_macros::proof_assert!(|
-        v1: Vec<u32>,
-        old1: Ghost<Seq<<u32 as Model>::Ty>>,
-        old2: Ghost<Seq<<u32 as Model>::Ty>>
-    |
-        v1 == old1.concat(old2));
+    thrust_macros::proof_assert!(v1 == old1.concat(old2));
 }

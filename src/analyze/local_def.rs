@@ -3053,6 +3053,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.generic_args,
             &mut self.body,
         );
+        analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
+        analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
         self.window_reads =
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);

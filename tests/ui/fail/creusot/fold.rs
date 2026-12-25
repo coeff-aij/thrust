@@ -3,7 +3,6 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
 use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::implies;
-use thrust_models::FnParam;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
 use thrust_models::Model;
@@ -107,18 +106,17 @@ fn fold<F: Fn(isize, isize) -> isize>(start: isize, end: isize, init: isize, f: 
     let mut it = Range { start, end };
     let mut acc = init;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|it: Range, acc: isize, f: FnParam<F>|
+        thrust_macros::invariant!(|it: Range|
             0 <= it.start && it.start <= it.end
             && acc >= 0
             && forall(|a: isize|
                 forall(|x: isize|
-                    (a >= 0 && it.start <= x && x < it.end)
-                    ==> thrust_macros::pre!(f.at_entry()(a, x))))
+                    (a >= 0 && it.start <= x && x < it.end) ==> thrust_macros::pre!(old!(f)(a, x))))
             && forall(|a: isize|
                 forall(|x: isize|
                     forall(|r: isize|
                         (a >= 0 && x >= 0)
-                        ==> (thrust_macros::post!(f.at_entry()(a, x), r) ==> r >= 0)))));
+                        ==> (thrust_macros::post!(old!(f)(a, x), r) ==> r >= 0)))));
         acc = f(acc, x);
     }
     acc

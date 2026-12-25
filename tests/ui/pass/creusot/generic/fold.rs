@@ -119,7 +119,7 @@ where
     let mut it = iter;
     let mut acc = init;
     while let Some(x) = it.next() {
-        thrust_macros::invariant!(|it: I, acc: isize|
+        thrust_macros::invariant!(
             I::invariant(it)
             && acc >= 0
             && forall(|c: Closure<F>, a: isize, x: <<I as Iterator>::Item as Model>::Ty|
@@ -131,7 +131,8 @@ where
                 x: <<I as Iterator>::Item as Model>::Ty,
                 r: isize
             |
-                (a >= 0 && thrust_macros::post!(Mut::new(c, d)(a, x), r)) ==> r >= 0));
+                (a >= 0 && thrust_macros::post!(Mut::new(c, d)(a, x), r)) ==> r >= 0)
+        );
         acc = f(acc, x);
     }
     acc
