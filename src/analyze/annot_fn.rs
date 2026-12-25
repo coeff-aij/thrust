@@ -3013,9 +3013,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 "write the value where the variable is used, or bind it with \
                  `match value { name => .. }`"
             }
-            rustc_hir::StmtKind::Item(_)
-            | rustc_hir::StmtKind::Expr(_)
-            | rustc_hir::StmtKind::Semi(_) => {
+            _ if !stmt.span.from_expansion() => "a formula is a single expression",
+            _ => {
                 "write `use_lemma!(..);` as a statement of the program, before the \
                  `proof_assert!` or the call that needs the lemma"
             }
