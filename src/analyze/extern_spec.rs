@@ -11,7 +11,7 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use crate::analyze::fn_mut_reuse::fn_mut_bounded_params;
 use crate::analyze::model_eq::{is_model_eq_clause, model_eq_bound, SpecBound};
-use crate::analyze::{derive, Analyzer, DefTy, DeferredDefTy};
+use crate::analyze::{annot, derive, Analyzer, DefTy, DeferredDefTy};
 use crate::chc;
 use crate::pretty::PrettyDisplayExt as _;
 use crate::rty;
@@ -524,6 +524,46 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
+    /// The trait method whose contract applies to the crate impl's method `def_id`, at the impl's own
+    /// type parameters: one a local trait writes, or an extern spec that covers the impl, such as
+    /// `Iterator::next`'s for a type implementing `IteratorSpec`. `None` when the trait leaves the
+    /// contract to its impls, or its spec covers only some instances of `def_id`, where it is
+    /// checked ([`Self::check_override_at_instance`]).
+    pub fn covering_trait_contract(&self, def_id: DefId) -> Option<DefId> {
+        let trait_item = self.tcx.opt_associated_item(def_id)?.trait_item_def_id?;
+        if !self.trait_method_contract_written(trait_item) {
+            return None;
+        }
+        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, def_id);
+        let trait_args = trait_item_args(self.tcx, def_id, identity)?;
+        let covers = match self.defs.get(&trait_item) {
+            Some(DefTy::Deferred(_)) => {
+                self.covering_spec(trait_item, trait_args, def_id).is_some()
+            }
+            Some(DefTy::Generic(_) | DefTy::Concrete(..)) => true,
+            // A local trait's `#[thrust::callable]` method without a body registers no type.
+            None => trait_item.is_local(),
+        };
+        covers.then_some(trait_item)
+    }
+
+    /// Whether every extern spec of the std trait method `trait_item` is `#[thrust::callable]`: it
+    /// says only that a call does not panic (`Default::default`), and an impl may write what the
+    /// method returns.
+    pub fn trait_specs_leave_contract_to_impls(&self, trait_item: DefId) -> bool {
+        let Some(DefTy::Deferred(specs)) = self.defs.get(&trait_item) else {
+            return false;
+        };
+        !trait_item.is_local()
+            && specs.iter().all(|spec| {
+                annot::has_thrust_attr(
+                    self.tcx,
+                    spec.local_def_id.to_def_id(),
+                    &annot::callable_path(),
+                )
+            })
+    }
+
     /// Whether `def_id`, a crate impl's method that overrides a trait method with an extern spec,
     /// takes at `generic_args` a spec that does not cover its own type parameters:
     /// `Iterator::sum`'s covers only `S = usize`. A method without a contract of its own has
@@ -563,8 +603,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// ([`Self::takes_narrower_trait_spec`]): the override is typed at the instance
     /// ([`Analyzer::def_ty_with_args`]), which analyzes its body there against its contract (the
     /// trait's spec, or a spec of its own such as an extern spec at that instance), and that
-    /// contract must refine the spec the call took, as the check at the impl
-    /// (`check_impl_refinements`) does for a spec that covers it.
+    /// contract must refine the spec the call took.
     fn check_override_at_instance(
         &mut self,
         (method, method_args): MethodCall<'tcx>,

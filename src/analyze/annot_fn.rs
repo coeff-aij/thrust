@@ -2154,7 +2154,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let instance =
             mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
         let Some(instance) = instance else {
-            if self.analyzer.trait_method_contract_written(def_id) {
+            // A spec that leaves the contract to the impls does not say what `post!` is at them.
+            let is_unknown_post =
+                !names_precondition && self.analyzer.trait_specs_leave_contract_to_impls(def_id);
+            if self.analyzer.trait_method_contract_written(def_id) && !is_unknown_post {
                 if let Some(fn_ty) =
                     self.analyzer
                         .known_function_ty_with_args(def_id, generic_args, owner_fn_id)

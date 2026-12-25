@@ -1466,8 +1466,8 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Whether `def_id` is a local method of a trait impl with a contract of its own. A call
-    /// resolved to it uses that contract, which refines the trait's (`check_impl_refinements` in
-    /// [`crate_`]); one without its own contract takes the trait's.
+    /// resolved to it uses that contract, which the trait does not write as well
+    /// (`check_impl_contracts` in [`crate_`]); one without its own contract takes the trait's.
     pub fn has_own_impl_contract(&self, def_id: DefId) -> bool {
         self.impl_methods_with_own_contract.contains(&def_id)
     }

@@ -684,8 +684,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .extract_ensure_annot(self.local_def_id, self.generic_args, self.owner_fn_id);
 
-        // An unreachable impl method has a contract of its own, which refines the trait's
-        // (`check_impl_refinements` in [`analyze::crate_`]).
+        // An unreachable impl method has a contract of its own, an error where the trait writes one
+        // too (`check_impl_contracts` in [`analyze::crate_`]).
         let own_contract = self.is_taken_as_unreachable();
         if let Some((trait_item_id, trait_item_args)) = self
             .local_trait_item_id()

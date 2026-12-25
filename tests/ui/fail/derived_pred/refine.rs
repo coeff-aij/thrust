@@ -1,7 +1,7 @@
 //@compile-flags: -C debug-assertions=off -A unused-variables -A dead_code
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// Rejected, not Unsat. A trusted impl method states a contract weaker than the trait's, with
+// Rejected, not Unsat. A trusted impl method of a trait method without a contract states one with
 // `produces` in it: the contract is not checked against the body, so it is a statement of a
 // relation the inferred one need not be.
 use thrust_macros::{context, predicate};
@@ -42,8 +42,6 @@ impl Iter for Small {
 }
 
 trait Check {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == true)]
     fn check(&self, k: isize) -> bool;
 }
 

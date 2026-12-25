@@ -2556,7 +2556,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // The impl the call resolves to is the one that runs, so its spec is used when it
                 // has one: an extern spec of a std impl, or a local impl method's own contract,
-                // which refines the trait's. A trait-level spec may hold only by assuming a bound
+                // where the trait writes none. A trait-level spec may hold only by assuming a bound
                 // of its own (`I: IntoIteratorSpec` of `IntoIterator::into_iter`), which the
                 // resolved impl does not need (the blanket `impl<I: Iterator> IntoIterator for I`).
                 // A local impl method without a contract of its own takes the trait's, when the
