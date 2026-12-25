@@ -1196,6 +1196,10 @@ fn a_logic_function_outside_its_type_is_reported_at_the_function() {
         "{stderr}"
     );
     assert!(
+        stderr.contains("the body's value has to be one of the result type"),
+        "{stderr}"
+    );
+    assert!(
         stderr.contains("where it fails: n = 0, result = -1"),
         "{stderr}"
     );

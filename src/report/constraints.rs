@@ -118,7 +118,15 @@ pub enum Annotation {
     Checks(Vec<Span>),
     /// The result of a call to the function, as its `ensures` states it.
     Assumes(DefId, Vec<Span>),
+    /// The goal checks no annotation; what to write where it fails.
+    Remedy(&'static str),
 }
+
+/// What to write where the value of a logic function leaves its result type.
+const LOGIC_FN_RESULT_REMEDY: &str = "the body's value has to be one of the result type at every \
+     argument, such as a sequence of length `N` for `[X; N]` or an integer `>= 0` for `usize`; an \
+     integer in an enum's payload or in a sequence of an argument may be any integer here: test it \
+     in the body, or declare a result type without the fact, such as `Int` or `Seq<Int>`";
 
 /// Whether `def_id` is one of the functions a panic calls: the panic language items (those of
 /// `assert!`, `panic!`, a failed bounds or overflow check) and `std::rt::begin_panic`.
@@ -304,7 +312,10 @@ fn kind_outside_body(
                 Annotation::Checks(spans.unwrap_or_default()),
             )
         }
-        "logic_fn_definition" => ("result within its type", Annotation::None),
+        "logic_fn_definition" => (
+            "result within its type",
+            Annotation::Remedy(LOGIC_FN_RESULT_REMEDY),
+        ),
         "logic_fn_variant" => ("decrease of the variant", Annotation::None),
         _ => return None,
     };

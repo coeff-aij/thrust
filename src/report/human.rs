@@ -194,6 +194,9 @@ impl Human<'_, '_> {
                 notes.push(format!("where it fails: {}", values.join(", ")));
             }
         }
+        if let Some(Annotation::Remedy(remedy)) = found.map(|(_, c)| &c.annotation) {
+            notes.push((*remedy).to_owned());
+        }
         if failure.by_elimination {
             notes.push(
                 "found by elimination: the solver satisfies every other obligation on its own, \

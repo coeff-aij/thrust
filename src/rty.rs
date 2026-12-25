@@ -1628,12 +1628,12 @@ pub fn facts_beyond_binding<FV: chc::Var>(
     facts.map_free_var(|v| match v {})
 }
 
-/// The error of a variable of type `ty` whose facts [`premise_formula`] cannot state, because of
-/// `enum_ty`.
-pub fn premise_error<T: chc::Var>(ty: &Type<T>, enum_ty: &Type<Closed>) -> String {
+/// The error of `what`, a variable or a value of type `ty`, whose facts no finite formula states,
+/// because of `enum_ty`.
+pub fn premise_error<T: chc::Var>(what: &str, ty: &Type<T>, enum_ty: &Type<Closed>) -> String {
     use crate::pretty::PrettyDisplayExt as _;
     format!(
-        "the facts of a variable of type `{}` cannot all be stated: `{}` recurs in its own \
+        "the facts of {what} of type `{}` cannot all be stated: `{}` recurs in its own \
          payload or is nested too deep",
         ty.clone().strip_refinement().display(),
         enum_ty.display()
@@ -1918,12 +1918,7 @@ pub fn term_fact_checks<V: chc::Var>(
 ) -> Option<chc::Formula<V>> {
     use chc::{Function, Term};
     if let Ok(checks) = chosen_value_checks(ty, defs) {
-        let facts = checks.body.subst_var(|v| match v {
-            RefinedTypeVar::Value => term.clone(),
-            RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
-            RefinedTypeVar::Free(v) => match v {},
-        });
-        return Some(facts.into_formula());
+        return Some(check_of_value(checks, term.clone()));
     }
     if is_part_of_var(term) {
         return Some(chc::Formula::top());
@@ -2049,16 +2044,20 @@ where
     W: chc::Var,
 {
     let facts = logic_fn_elem_facts(ty, defs);
-    if facts.is_top() {
-        return None;
-    }
-    assert!(!facts.has_existentials(), "a check states no existential");
-    let formula = facts.body.subst_var(|v| match v {
+    (!facts.is_top()).then(|| check_of_value(facts, value))
+}
+
+/// `checks`, facts of a type as an obligation, of `value`.
+pub fn check_of_value<V: chc::Var>(
+    checks: Refinement<Closed>,
+    value: chc::Term<V>,
+) -> chc::Formula<V> {
+    let formula = checks.body.subst_var(|v| match v {
         RefinedTypeVar::Value => value.clone(),
         RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
         RefinedTypeVar::Free(v) => match v {},
     });
-    Some(formula.into_formula())
+    formula.into_formula()
 }
 
 /// The clauses that a value of type `ty`, which `value` states in the scope `builder` holds, has
@@ -2197,17 +2196,37 @@ pub fn value_with_all_facts<V: Clone>(
     fact_witness_within(ty, Some(value), defs, true, &mut Vec::new())
 }
 
-/// Whether the values that stand for one of a type parameter in a value of `ty` have facts, given
-/// `generic`, which is `ty` as [`premise_formula`] takes it.
-pub fn has_facts_at_params(
+/// All the facts of what stands for a type parameter in a value of `ty`, as an obligation, given
+/// `generic`, which is `ty` as [`premise_formula`] takes it. An error names an enum whose facts no
+/// finite formula states.
+pub fn facts_at_params(
     ty: &Type<Closed>,
     generic: Type<Closed>,
     defs: &dyn EnumDefProvider,
-) -> bool {
+) -> Result<Refinement<Closed>, Type<Closed>> {
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
     cx.stated = StatedFacts::All;
     cx.generic = Some(generic);
-    fact_checks(ty, cx).map_or(true, |facts| !facts.is_top())
+    fact_checks(ty, cx)
+}
+
+/// [`facts_at_params`] of the value of a logic function of result type `ty`; top when they are among
+/// those that [`logic_fn_value_fact_checks`] states.
+pub fn logic_fn_facts_at_params(
+    ty: &Type<Closed>,
+    generic: Type<Closed>,
+    defs: &dyn EnumDefProvider,
+) -> Result<Refinement<Closed>, Type<Closed>> {
+    let facts = facts_at_params(ty, generic.clone(), defs)?;
+    let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    cx.seq_elems = SeqElems::Without;
+    cx.generic = Some(generic);
+    let stated = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+    Ok(if facts == stated {
+        Refinement::top()
+    } else {
+        facts
+    })
 }
 
 fn fact_witness_within<V: Clone>(

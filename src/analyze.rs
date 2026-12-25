@@ -1050,11 +1050,33 @@ impl RevealScope {
 type BodyClauses = (LocalDefId, std::ops::Range<usize>);
 
 /// What a call of a logic function is known to have ([`Analyzer::logic_fn_call_facts`]): the facts
-/// of its result type `ret` outside sequences' elements, and `elem_law`, those of the elements under
-/// their premise ([`Analyzer::logic_fn_elem_law`]), a formula over the function's parameters.
+/// of its result type `ret` outside sequences' elements, and `law`, those stated under a premise
+/// ([`Analyzer::logic_fn_elem_law`], [`Analyzer::logic_fn_law_at_params`]), a formula over the
+/// function's parameters.
 struct LogicFnResult {
     ret: rty::Type<rty::Closed>,
-    elem_law: Option<chc::Formula>,
+    law: Option<chc::Formula>,
+}
+
+/// The type of a parameter or of the result of a logic function, whose facts its value has.
+struct LogicFnTy {
+    ty: rty::Type<rty::Closed>,
+    /// Of a function that an impl defines for its trait: the type in the trait's declaration, with
+    /// `!` for the type parameters there, when it names one.
+    generic: Option<rty::Type<rty::Closed>>,
+}
+
+impl LogicFnTy {
+    /// The facts that [`rty::logic_fn_facts_at_params`] states of `value`, a parameter's; none where
+    /// no finite formula states them.
+    fn premise_at_params<V: chc::Var>(
+        &self,
+        value: chc::Term<V>,
+        defs: &dyn rty::EnumDefProvider,
+    ) -> Option<chc::Formula<V>> {
+        let facts = rty::facts_at_params(&self.ty, self.generic.clone()?, defs).ok()?;
+        (!facts.is_top()).then(|| rty::check_of_value(facts, value))
+    }
 }
 
 /// The body of the clauses pushed now (`None` for no body), and the clause count when its
@@ -1425,10 +1447,22 @@ impl<'tcx> Analyzer<'tcx> {
         owner_fn_id: DefId,
         model_ty: rty::Type<rty::Closed>,
     ) -> rty::Type<rty::Closed> {
-        use mir_ty::{TypeFoldable as _, TypeVisitableExt as _};
+        use mir_ty::TypeVisitableExt as _;
         if !written.has_non_region_param() {
             return model_ty;
         }
+        self.written_ty(written, args, owner_fn_id, model_ty)
+    }
+
+    /// [`Self::facts_ty`] also where `written` names no type parameter.
+    fn written_ty(
+        &self,
+        written: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+        model_ty: rty::Type<rty::Closed>,
+    ) -> rty::Type<rty::Closed> {
+        use mir_ty::TypeFoldable as _;
         let (model, ghost) = (self.def_ids().model_ty(), self.def_ids().ghost_model());
         let own = written.fold_with(&mut mir_ty::BottomUpFolder {
             tcx: self.tcx,
@@ -1455,6 +1489,62 @@ impl<'tcx> Analyzer<'tcx> {
             return model_ty;
         }
         own.ty.strip_refinement()
+    }
+
+    /// The types of the parameters `params` and of the result `ret` of the logic function `def_id` at
+    /// `args`. A function that an impl defines for its trait has those that the trait declares: a
+    /// proof over a type parameter `T` takes `T::f(x)` for a value of the declared type, so at `Self`
+    /// or `T::Ty` the value has the facts of the type that stands for the parameter
+    /// ([`Self::facts_ty`]), not only those of its model. A parameter declared as `[X; N]` has the
+    /// length too, which bounds the domain of the definition ([`Self::checked_logic_fn_body`]).
+    fn logic_fn_tys(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+        params: Vec<rty::Type<rty::Closed>>,
+        ret: rty::Type<rty::Closed>,
+    ) -> (Vec<LogicFnTy>, LogicFnTy) {
+        use mir_ty::TypeVisitableExt as _;
+        let Some((trait_fn, trait_args)) = self.declared_by_trait(def_id, args) else {
+            let as_defined = |ty| LogicFnTy { ty, generic: None };
+            return (
+                params.into_iter().map(as_defined).collect(),
+                as_defined(ret),
+            );
+        };
+        let sig = self.tcx.fn_sig(trait_fn).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        let declared = |written: mir_ty::Ty<'tcx>, ty| LogicFnTy {
+            ty,
+            generic: written
+                .has_non_region_param()
+                .then(|| self.uninstantiated_ty(written, trait_fn)),
+        };
+        let params = std::iter::zip(sig.inputs(), params)
+            .map(|(written, model_ty)| {
+                let ty = self.written_ty(*written, trait_args, owner_fn_id, model_ty);
+                declared(*written, ty)
+            })
+            .collect();
+        let ret = self.facts_ty(sig.output(), trait_args, owner_fn_id, ret);
+        (params, declared(sig.output(), ret))
+    }
+
+    /// The function of a trait that `def_id` at `args` is an impl's definition of, with its arguments.
+    fn declared_by_trait(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Option<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+        let impl_def_id = self.tcx.impl_of_assoc(def_id)?;
+        let trait_fn = self.tcx.associated_item(def_id).trait_item_def_id?;
+        let trait_ref = self.tcx.impl_trait_ref(impl_def_id)?;
+        let trait_args = trait_ref.instantiate(self.tcx, args).args;
+        Some((
+            trait_fn,
+            args.rebase_onto(self.tcx, impl_def_id, trait_args),
+        ))
     }
 
     /// The type `ty`, written in `def_id`, before its type parameters are instantiated, with `!` for
@@ -2256,7 +2346,9 @@ impl<'tcx> Analyzer<'tcx> {
                     .map(|ty| type_builder.build(*ty).ty)
                     .collect();
                 let ret = type_builder.build(formula_fn.ret()).ty;
-                let (checks, definition, elem_law) = definition.in_scope(|| {
+                let (params, ret) =
+                    self.logic_fn_tys(def_id, generic_args, owner_fn_id, params, ret);
+                let (checks, definition, law) = definition.in_scope(|| {
                     self.checked_logic_fn_body(local_def_id, &pred, &params, &ret, body)
                 });
                 self.logic_fn_checks(local_def_id, || {
@@ -2266,15 +2358,15 @@ impl<'tcx> Analyzer<'tcx> {
                     }
                 });
                 let mut system = self.system.borrow_mut();
-                let facts = self.logic_fn_result_facts(&mut system, &pred, &arg_sorts, &ret);
-                let facts = match (facts, elem_law) {
+                let facts = self.logic_fn_result_facts(&mut system, &pred, &arg_sorts, &ret.ty);
+                let facts = match (facts, law) {
                     (Some(facts), Some(law)) => Some(facts.and(law)),
                     (facts, law) => facts.or(law),
                 };
                 system.push_fn_define_term(
                     pred.clone(),
                     arg_sorts,
-                    ret.to_sort(),
+                    ret.ty.to_sort(),
                     definition,
                     decreases,
                 );
@@ -2368,6 +2460,10 @@ impl<'tcx> Analyzer<'tcx> {
     /// ([`Self::logic_fn_elem_law`]), which is returned with them and recorded for the calls of
     /// `pred` ([`Self::logic_fn_call_facts`]) with its result type before the body's are read.
     ///
+    /// Of an impl's definition of a trait's function it is also checked that the value has all the
+    /// facts of what stands for a type parameter in the declared result type, where the arguments
+    /// have theirs ([`Self::logic_fn_law_at_params`]): a proof over the parameter assumes so.
+    ///
     /// The definition is total in the facts: where the arguments lack the quantifier-free facts of
     /// the parameters' types (`rty::domain_guard`), its value is a fixed value of `ret` that has
     /// them (`rty::fact_witness`), as a cast in Verus's specifications gives some value of the
@@ -2380,12 +2476,13 @@ impl<'tcx> Analyzer<'tcx> {
         &self,
         local_def_id: LocalDefId,
         pred: &chc::UserDefinedPred,
-        params: &[rty::Type<rty::Closed>],
-        ret: &rty::Type<rty::Closed>,
+        params: &[LogicFnTy],
+        ret_ty: &LogicFnTy,
         body: chc::Term,
     ) -> (Vec<chc::Clause>, chc::Term, Option<chc::Formula>) {
         use rty::ClauseBuilderExt as _;
         let span = self.tcx.def_span(local_def_id);
+        let ret = &ret_ty.ty;
         let checks = rty::logic_fn_value_fact_checks(ret, &self.enum_defs).unwrap_or_else(|ty| {
             self.tcx.dcx().span_fatal(
                 span,
@@ -2396,27 +2493,38 @@ impl<'tcx> Analyzer<'tcx> {
                 ),
             )
         });
+        let checks_at_params = match &ret_ty.generic {
+            None => rty::Refinement::top(),
+            Some(generic) => rty::logic_fn_facts_at_params(ret, generic.clone(), &self.enum_defs)
+                .unwrap_or_else(|enum_ty| self.refuse_result_at_params(span, ret, &enum_ty)),
+        };
         let guard = params
             .iter()
             .enumerate()
             .filter_map(|(i, param)| {
-                rty::domain_guard(param, chc::Term::var(chc::TermVarIdx::from_usize(i)))
+                rty::domain_guard(&param.ty, chc::Term::var(chc::TermVarIdx::from_usize(i)))
             })
             .reduce(chc::Term::and);
         // The definition is made total in the facts outside the elements of sequences only.
-        let total_guard = guard.as_ref().filter(|_| !checks.is_top());
-        let premise_guard = guard.as_ref().filter(|_| checks.is_top());
+        let is_total = !checks.is_top() || !checks_at_params.is_top();
+        let total_guard = guard.as_ref().filter(|_| is_total);
+        let premise_guard = guard.as_ref().filter(|_| !is_total);
         let elem_law = self.logic_fn_elem_law(pred, params, ret, premise_guard);
+        let law_at_params = self.logic_fn_law_at_params(pred, params, ret, &checks_at_params);
+        let law = match (elem_law, law_at_params) {
+            (Some(elems), Some(at_params)) => Some(elems.and(at_params)),
+            (elems, at_params) => elems.or(at_params),
+        };
         let elem_checks = rty::logic_fn_elem_facts(ret, &self.enum_defs);
         self.logic_fn_results.borrow_mut().insert(
             pred.clone(),
             LogicFnResult {
                 ret: ret.clone(),
-                elem_law: elem_law.clone(),
+                law: law.clone(),
             },
         );
-        if checks.is_top() && elem_checks.is_top() {
-            return (Vec::new(), body, elem_law);
+        if !is_total && elem_checks.is_top() {
+            return (Vec::new(), body, law);
         }
         let param_idx = rty::FunctionParamIdx::from_usize;
         let free = |term: &chc::Term| {
@@ -2426,7 +2534,7 @@ impl<'tcx> Analyzer<'tcx> {
 
         let mut builder = chc::ClauseBuilder::default();
         for (i, param) in params.iter().enumerate() {
-            let sort = param.to_sort();
+            let sort = param.ty.to_sort();
             let var = builder.add_mapped_var(param_idx(i), sort.clone());
             builder.add_environment_origin(
                 chc::debug::origin::Entry::parameter(param_idx(i), &sort)
@@ -2449,11 +2557,26 @@ impl<'tcx> Analyzer<'tcx> {
             let mut builder = builder.clone();
             clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), closed(checks));
         }
+        if !checks_at_params.is_top() {
+            let mut builder = builder.clone();
+            for (i, param) in params.iter().enumerate() {
+                let arg = chc::Term::var(rty::RefinedTypeVar::Free(param_idx(i)));
+                if let Some(premise) = param.premise_at_params(arg, &self.enum_defs) {
+                    builder.add_refinement(rty::Refinement::<rty::FunctionParamIdx>::from(premise));
+                }
+            }
+            clauses.extend(rty::fact_check_clauses(
+                &mut builder,
+                ret,
+                value.clone(),
+                closed(checks_at_params),
+            ));
+        }
         if !elem_checks.is_top() {
             // The premise: the facts of the elements of the arguments' sequences.
             for (i, param) in params.iter().enumerate() {
                 let arg = chc::Term::var(rty::RefinedTypeVar::Free(param_idx(i)));
-                if let Some(premise) = rty::logic_fn_elem_formula(param, arg, &self.enum_defs) {
+                if let Some(premise) = rty::logic_fn_elem_formula(&param.ty, arg, &self.enum_defs) {
                     builder.add_refinement(rty::Refinement::<rty::FunctionParamIdx>::from(premise));
                 }
             }
@@ -2466,10 +2589,10 @@ impl<'tcx> Analyzer<'tcx> {
         }
 
         let definition = match total_guard {
-            Some(guard) => self.totalized_logic_fn(span, ret, guard.clone(), body),
+            Some(guard) => self.totalized_logic_fn(span, ret_ty, guard.clone(), body),
             None => body,
         };
-        (clauses, definition, elem_law)
+        (clauses, definition, law)
     }
 
     /// The facts of the elements of the sequences the value of the logic function `pred` holds
@@ -2486,7 +2609,7 @@ impl<'tcx> Analyzer<'tcx> {
     fn logic_fn_elem_law(
         &self,
         pred: &chc::UserDefinedPred,
-        params: &[rty::Type<rty::Closed>],
+        params: &[LogicFnTy],
         ret: &rty::Type<rty::Closed>,
         guard: Option<&chc::Term>,
     ) -> Option<chc::Formula> {
@@ -2497,7 +2620,7 @@ impl<'tcx> Analyzer<'tcx> {
         let premise = params
             .iter()
             .enumerate()
-            .filter_map(|(i, param)| rty::logic_fn_elem_formula(param, arg(i), &self.enum_defs))
+            .filter_map(|(i, param)| rty::logic_fn_elem_formula(&param.ty, arg(i), &self.enum_defs))
             .chain(
                 guard
                     .map(|guard| chc::Formula::Atom(guard.clone().equal_to(chc::Term::bool(true)))),
@@ -2509,22 +2632,79 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
+    /// The facts `checks` (`rty::logic_fn_facts_at_params`) of the value of the logic function `pred`,
+    /// an impl's definition of a trait's function of declared types `params` and `ret`, where what
+    /// stands for a type parameter in its arguments has all its facts too, as a formula over its
+    /// parameters; `None` when there are none. So a formula proved over the parameter, which takes the
+    /// arguments and the value for values of it, holds at the impl's type. Verus states a typed result
+    /// of typed arguments of every spec function (`func_axioms_to_air` in
+    /// `vir/src/sst_to_air_func.rs`). At arguments outside the domain of the definition, which the
+    /// types without a parameter bound, the value has the facts ([`Self::totalized_logic_fn`]).
+    fn logic_fn_law_at_params(
+        &self,
+        pred: &chc::UserDefinedPred,
+        params: &[LogicFnTy],
+        ret: &rty::Type<rty::Closed>,
+        checks: &rty::Refinement<rty::Closed>,
+    ) -> Option<chc::Formula> {
+        if checks.is_top() {
+            return None;
+        }
+        let arg = |i: usize| chc::Term::var(chc::TermVarIdx::from_usize(i));
+        let args = (0..params.len()).map(arg).collect();
+        let value = chc::Term::user_defined_fn(pred.clone(), ret.to_sort(), args);
+        let conclusion = rty::check_of_value(checks.clone(), value);
+        let premise = params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, param)| param.premise_at_params(arg(i), &self.enum_defs))
+            .reduce(chc::Formula::and);
+        Some(match premise {
+            Some(premise) => premise.implies(conclusion),
+            None => conclusion,
+        })
+    }
+
+    /// Refuses an impl's definition of a trait's logic function whose value cannot be checked to have
+    /// the facts of its type `ret`, because of `enum_ty`.
+    fn refuse_result_at_params(
+        &self,
+        span: rustc_span::Span,
+        ret: &rty::Type<rty::Closed>,
+        enum_ty: &rty::Type<rty::Closed>,
+    ) -> ! {
+        let reason = rty::premise_error("a value", ret, enum_ty);
+        self.tcx
+            .dcx()
+            .struct_span_fatal(span, format!("thrust: a trait's logic function: {reason}"))
+            .with_help(
+                "a proof over a type parameter takes the function's value for a value of the \
+                 parameter: declare a result type in the trait that does not name `Self` or a \
+                 type parameter",
+            )
+            .emit()
+    }
+
     /// `ite(guard, body, w)`: the logic function of `body`, at arguments outside its domain `guard`
     /// a value `w` of its result type `ret` that has the type's facts (`rty::fact_witness`).
     fn totalized_logic_fn(
         &self,
         span: rustc_span::Span,
-        ret: &rty::Type<rty::Closed>,
+        ret: &LogicFnTy,
         guard: chc::Term,
         body: chc::Term,
     ) -> chc::Term {
-        let witness = rty::fact_witness(ret, body.clone(), &self.enum_defs).unwrap_or_else(|| {
+        let witness = match ret.generic {
+            Some(_) => rty::value_with_all_facts(&ret.ty, body.clone(), &self.enum_defs),
+            None => rty::fact_witness(&ret.ty, body.clone(), &self.enum_defs),
+        };
+        let witness = witness.unwrap_or_else(|| {
             self.tcx.dcx().span_fatal(
                 span,
                 format!(
                     "a logic function of result type {}: no value of a part of it with facts can be \
                      built",
-                    ret.display()
+                    ret.ty.display()
                 ),
             )
         });
@@ -2539,7 +2719,7 @@ impl<'tcx> Analyzer<'tcx> {
         body.guarded_calls()
             .into_iter()
             .filter_map(|call| {
-                let LogicFnResult { ret, elem_law } = results.get(&call.callee)?;
+                let LogicFnResult { ret, law } = results.get(&call.callee)?;
                 let args: Vec<_> = call
                     .args
                     .iter()
@@ -2561,7 +2741,7 @@ impl<'tcx> Analyzer<'tcx> {
                 let mut facts = rty::logic_fn_value_facts(ret, &self.enum_defs)
                     .map_free_var(|v| match v {})
                     .subst_value_var(|| result.clone());
-                if let Some(law) = elem_law {
+                if let Some(law) = law {
                     let law = law.clone().subst_var(|i| args[i.index()].clone());
                     facts.push_conj(rty::Refinement::from(law));
                 }
