@@ -606,12 +606,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> Option<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)> {
-        let model_ty = self.ctx.def_ids().model_ty();
-        let typing_env = analyze::predicate_typing_env(self.tcx, self.owner_fn_id, model_ty);
-        let Ok(Some(instance)) = mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
-        else {
-            return None;
-        };
+        let instance = self
+            .ctx
+            .resolve_formula_fn(def_id, args, self.owner_fn_id)?;
         let local = instance.def_id().as_local()?;
         self.ctx
             .is_formula_fn(local)
