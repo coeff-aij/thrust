@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compile the programs of the ui tests without verifying them, run each, and list those that panic.
 
-usage: scripts/run_ui_programs.py --rustc <thrust-rustc> --tests <dir> --out <dir>
+usage: LD_LIBRARY_PATH=$(rustc --print sysroot)/lib
+       scripts/run_ui_programs.py --rustc <thrust-rustc> --tests <dir> --out <dir>
            [--overflow-checks on|off] [--jobs N] [--only SUBSTRING] [--list]
 
 A program that Thrust verifies must not panic, so a test under `tests/ui/pass` that panics here is
@@ -14,8 +15,7 @@ Every `*.rs` file under --tests whose `main` is not empty is compiled as the ui 
 `THRUST_COMPILE_ONLY=1`. A trusted stub that may return any integer or `bool` (`ensures(true)`, no
 parameter, `unimplemented!()`) returns a small random value instead, and its program runs 20 times.
 `<out>/results.tsv` gets a line per program: path, outcome, first error. The lines of those that panic
-are printed too. `--list` only prints the
-programs that would run.
+are printed too. `--list` only prints the programs that would run.
 """
 import argparse
 import collections
@@ -60,7 +60,7 @@ def compile_command(text, source, binary, options):
 def first_error(output):
     """The first error rustc reports, or where the program panicked, with the line after it."""
     lines = output.splitlines()
-    start = next((i for i, line in enumerate(lines) if re.match(r"error|thread", line)), None)
+    start = next((i for i, line in enumerate(lines) if re.search(r"^thread|\berror\b", line)), None)
     return "" if start is None else " | ".join(lines[start : start + 2])[:300]
 
 
