@@ -6,7 +6,9 @@
 //!
 //! The analysis rewrites statements in place (`Nop`s, places) and adds blocks after the last one
 //! of `optimized_mir`, so a block and a statement index recorded during it locate the same code
-//! in `optimized_mir`, and a block past its last has no code there.
+//! in `optimized_mir`, and a block past its last has no code there. Where the analysis splits a
+//! block (`reconstruct_box_new`), the call that ends the first part is located at the call that ends
+//! the whole block in `optimized_mir`.
 
 use std::collections::{HashMap, HashSet};
 
