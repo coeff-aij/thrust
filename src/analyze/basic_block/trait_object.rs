@@ -111,7 +111,7 @@ fn principal_def_id(ty: mir_ty::Ty<'_>) -> Option<DefId> {
 impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// Where a diagnostic is: the body analyzed, and the function it is analyzed for when that is
     /// another one (a generic body at an instance).
-    fn site(&self) -> String {
+    pub(super) fn site(&self) -> String {
         let body = self.local_def_id.to_def_id();
         let owner = self.type_builder.owner_fn_id();
         if body == owner {

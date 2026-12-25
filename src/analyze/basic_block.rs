@@ -1069,6 +1069,32 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.as_value_of(value, ty)
     }
 
+    /// Whether a value of `source` may be lent as one of `target`, the type `source` unsized: what is
+    /// written at `target` is read at `source` again, unless it is behind a shared reference, so the
+    /// model of `source` must not state more. A struct without a written `Model` states what its
+    /// fields do, a raw pointer nothing, and an array only its length more than the slice, which no
+    /// write changes.
+    fn may_be_lent_as(&self, source: mir_ty::Ty<'tcx>, target: mir_ty::Ty<'tcx>) -> bool {
+        if source == target || source.is_array() || source.is_raw_ptr() {
+            return true;
+        }
+        if let (Some(pointee), Some(target)) =
+            (source.builtin_deref(true), target.builtin_deref(true))
+        {
+            return source.ref_mutability() == Some(mir_ty::Mutability::Not)
+                || self.may_be_lent_as(pointee, target);
+        }
+        let field_tys = |ty| analyze::field_tys(self.tcx, self.typing_env, ty);
+        if self.type_builder.resolve_model_ty(source) == source {
+            if let (Some(fields), Some(targets)) = (field_tys(source), field_tys(target)) {
+                let mut fields = fields.into_iter().zip(targets);
+                return fields.all(|(field, target)| self.may_be_lent_as(field, target));
+            }
+        }
+        let source = self.type_builder.build(source).ty.without_lengths();
+        rty::has_facts_of(&self.type_builder.build(target).ty, &source)
+    }
+
     fn const_enum_ty(
         &mut self,
         ty: mir_ty::Ty<'tcx>,
@@ -1964,16 +1990,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 if let Some(dyn_ty) = trait_object::dyn_pointee(ty) {
                     return self.unsize_to_dyn(operand, ty, dyn_ty);
                 }
-                self.check_other_unsize(operand.ty(&self.local_decls, self.tcx), ty);
-                // Only treat unsizing as identity when both sides resolve to the same model.
-                let op_pty = self.operand_type(operand);
-                let mut op_pty = self.as_value_of(op_pty, ty);
-                let expected_ty = self.type_builder.build(ty).vacuous().ty;
-                if op_pty.ty.to_sort() != expected_ty.to_sort() {
-                    unimplemented!("unsize cast: {:?} -> {:?}", op_pty.ty, expected_ty);
+                let source_ty = operand.ty(&self.local_decls, self.tcx);
+                self.check_other_unsize(source_ty, ty);
+                if !self.may_be_lent_as(source_ty, ty) {
+                    self.tcx.dcx().fatal(format!(
+                        "a coercion from `{source_ty}` to `{ty}` in {} is not supported: the `Model` \
+                         of the first states what that of the second does not",
+                        self.site(),
+                    ));
                 }
-                op_pty.ty = expected_ty;
-                op_pty
+                let source = self.type_builder.build(source_ty).vacuous();
+                let expected = self.type_builder.build(ty).vacuous();
+                let value = self.operand_type(operand);
+                // The type of a value says more than its model does when it holds a function pointer
+                // with a precondition.
+                if value.ty != source.ty || !rty::has_facts_of(&source.ty, &expected.ty) {
+                    self.check_enters(&value, &expected);
+                }
+                PlaceType {
+                    ty: expected.ty,
+                    ..value
+                }
             }
             // `unsafe` is not part of the refinement type of a function pointer.
             Rvalue::Cast(

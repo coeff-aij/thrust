@@ -2791,6 +2791,18 @@ impl<T> Type<T> {
     pub fn strip_refinement(self) -> Type<Closed> {
         self.map_children(|child| RefinedType::unrefined(child.strip_refinement()))
     }
+
+    /// This type without the lengths of arrays.
+    pub fn without_lengths(self) -> Type<T> {
+        let mut ty = self.map_children(|child| RefinedType {
+            ty: child.ty.without_lengths(),
+            ..child
+        });
+        if let Type::Seq { fixed_len, .. } = &mut ty {
+            *fixed_len = None;
+        }
+        ty
+    }
 }
 
 impl Type<Closed> {

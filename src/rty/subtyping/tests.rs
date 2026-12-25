@@ -218,6 +218,10 @@ fn a_vector_lacks_the_length_of_an_array() {
     assert!(!has_facts_of(&vector, &array));
     assert!(has_facts_of(&array, &vector));
     assert!(has_facts_of(&array, &array));
+    assert!(has_facts_of(
+        &mut_ref(vector),
+        &mut_ref(array).without_lengths()
+    ));
 }
 
 #[test]
