@@ -554,6 +554,82 @@ pub fn relate_refining_function_type(
     clauses
 }
 
+/// Whether every value of `got` has the facts that are assumed of a value of `expected`: the ranges
+/// of integers, the code points of `char`s and the lengths of arrays, also behind a pointer, for
+/// the final value of a `&mut` as for the current one. Of two types of another form, only the
+/// places both have are compared; what one of them states elsewhere, nothing relates to the other.
+pub fn has_facts_of<T, U>(got: &Type<T>, expected: &Type<U>) -> bool {
+    match (got, expected) {
+        (Type::Int(_) | Type::UInt(_) | Type::Char, Type::Int(_) | Type::UInt(_)) => {
+            has_range_of(got, expected)
+        }
+        (Type::Int(_) | Type::UInt(_), Type::Char) => false,
+        (Type::Pointer(got), Type::Pointer(expected)) => {
+            has_facts_of(&got.elem.ty, &expected.elem.ty)
+        }
+        (
+            Type::Seq {
+                elem: got,
+                fixed_len: got_len,
+            },
+            Type::Seq {
+                elem: expected,
+                fixed_len: len,
+            },
+        ) => (len.is_none() || got_len == len) && has_facts_of(&got.ty, &expected.ty),
+        (Type::Array(got), Type::Array(expected)) => {
+            has_facts_of(&got.index.ty, &expected.index.ty)
+                && has_facts_of(&got.elem.ty, &expected.elem.ty)
+        }
+        (Type::Tuple(got), Type::Tuple(expected)) => {
+            let mut elems = got.elems.iter().zip(&expected.elems);
+            elems.all(|(got, expected)| has_facts_of(&got.ty, &expected.ty))
+        }
+        (Type::Enum(got), Type::Enum(expected)) if got.symbol() == expected.symbol() => {
+            let mut args = got.args.iter().zip(&expected.args);
+            args.all(|(got, expected)| has_facts_of(&got.ty, &expected.ty))
+        }
+        (Type::Function(got), Type::Function(expected)) => {
+            let mut params = got.params.iter().zip(&expected.params);
+            params.all(|(got, expected)| has_facts_of(&expected.ty, &got.ty))
+                && has_facts_of(&got.ret.ty, &expected.ret.ty)
+        }
+        // The types without facts, and those of another form than `got`.
+        (
+            _,
+            Type::Int(_)
+            | Type::UInt(_)
+            | Type::Char
+            | Type::BitVec(_)
+            | Type::Bool
+            | Type::String
+            | Type::Opaque
+            | Type::Never
+            | Type::Param(_)
+            | Type::Alias(_)
+            | Type::Pointer(_)
+            | Type::Function(_)
+            | Type::Tuple(_)
+            | Type::Array(_)
+            | Type::Seq { .. }
+            | Type::Enum(_),
+        ) => true,
+    }
+}
+
+/// Whether a value of `got`, an integer type or `char`, has the bounds in use of the integer type
+/// `expected`.
+fn has_range_of<T, U>(got: &Type<T>, expected: &Type<U>) -> bool {
+    let bounds = super::int_range_bounds(
+        expected,
+        chc::Term::var(RefinedTypeVar::<super::Closed>::Value),
+    )
+    .expect("an integer type");
+    let has_lower = bounds.lower.is_none()
+        || matches!((got, expected), (Type::UInt(_) | Type::Char, Type::UInt(_)));
+    fits(got, expected) || (has_lower && bounds.upper.is_none())
+}
+
 /// Whether every value of the integer type `got` is in the range of the integer type `expected`.
 fn fits<T, U>(got: &Type<T>, expected: &Type<U>) -> bool {
     match (got, expected) {

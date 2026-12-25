@@ -9,11 +9,11 @@
 //!   `eq`, `==` on the type must also be equality of models, as std.rs's `ModelEq` decides it
 //!   (`PartialEq` is not derivable for a type holding a `Ghost`, which has none). A clone acts
 //!   on the model of every type, as std.rs's spec states.
-//! - `Hash::hash` and `Default::default` call the same method of each field, whose contracts
-//!   (no panic, nothing more) they then have. The result of `default` is also taken to have what
-//!   the type's model states of every value, which its fields give when that is the model of them
-//!   ([`is_modelled_by_fields`]); a model that may state more, such as the range of a `u64` for an
-//!   `i64`, is proved of the body.
+//! - `Hash::hash` and `Default::default` call the same method of each field, whose contracts (no
+//!   panic, nothing more) they then have. The result of `default` is also taken to have what the
+//!   type's model states of every value, which its fields give unless the model states more of one
+//!   of them ([`gives_its_model`]), such as the range of a `u64` for an `i64`. That is proved of
+//!   the body.
 //! - `Eq::assert_receiver_is_total_eq` only names `AssertParamIsEq<F>` of each field type `F` in
 //!   a `let _:`, a check at type-checking time; its body does nothing at run time, so it has
 //!   std.rs's contract (no panic, nothing more).
@@ -31,6 +31,7 @@ use rustc_span::sym;
 use crate::analyze::{self, model_eq, DefIdCache};
 use crate::chc;
 use crate::refine::{self, TypeBuilder};
+use crate::rty;
 
 /// Whether `def_id` is a method of an impl one of rustc's built-in derives generated whose body
 /// is not analyzed: it has the contract of the trait method.
@@ -56,7 +57,7 @@ pub fn is_trusted<'tcx>(
     };
     match tcx.get_diagnostic_name(trait_did) {
         Some(sym::Hash | sym::Eq) => true,
-        Some(sym::Default) => is_modelled_by_fields(tcx, def_ids, self_ty),
+        Some(sym::Default) => gives_its_model(tcx, def_ids, type_builder, self_ty, def_id),
         Some(sym::PartialEq) => {
             // Without std.rs's `Model` (THRUST_NO_INJECT_STD) nothing says the fields' `==` is
             // model equality, so the derive is analyzed.
@@ -215,44 +216,148 @@ fn live_field<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::T
     live.next().filter(|_| live.next().is_none())
 }
 
-/// Whether each `Model` impl of the ADT `ty`, also one for some of its type arguments only, gives it
-/// the model of its fields: the ADT at the models of its type arguments, or the model of its one
-/// field besides `PhantomData`s. A type without an impl has that model.
-fn is_modelled_by_fields<'tcx>(
+/// Whether the derived `Default::default` `def_id` of the ADT `ty` gives what each `Model` impl of
+/// it states of a value, also one for some of its type arguments only: whether the fields do. A
+/// type without an impl has their model.
+fn gives_its_model<'tcx>(
     tcx: TyCtxt<'tcx>,
     def_ids: &DefIdCache<'tcx>,
+    type_builder: &TypeBuilder<'tcx>,
     ty: mir_ty::Ty<'tcx>,
+    def_id: DefId,
 ) -> bool {
     let Some(model_ty) = def_ids.model_ty() else {
         return true;
     };
-    let has_model_of_fields = |impl_did| {
-        let typing_env = mir_ty::TypingEnv::post_analysis(tcx, impl_did);
-        let model_of = |ty| {
-            let model = mir_ty::Ty::new_projection(tcx, model_ty, [ty]);
-            analyze::normalize(tcx, typing_env, model)
-        };
-        let is_model_of = |model, ty| model == ty || model == model_of(ty);
+    tcx.non_blanket_impls_for_ty(tcx.parent(model_ty), ty)
+        .all(|impl_did| {
+            has_model_of_fields(tcx, model_ty, impl_did)
+                || SharedParts::new(tcx, &type_builder.for_owner(impl_did), impl_did)
+                    .fields_have_facts(tcx, def_id)
+        })
+}
+
+/// Whether the `Model` impl `impl_did` gives its ADT the model of the fields: the ADT at the models
+/// of its type arguments, or the model of its one field besides `PhantomData`s.
+fn has_model_of_fields<'tcx>(tcx: TyCtxt<'tcx>, model_ty: DefId, impl_did: DefId) -> bool {
+    let typing_env = mir_ty::TypingEnv::post_analysis(tcx, impl_did);
+    let model_of = |ty| {
+        let model = mir_ty::Ty::new_projection(tcx, model_ty, [ty]);
+        analyze::normalize(tcx, typing_env, model)
+    };
+    let is_model_of = |model, ty| model == ty || model == model_of(ty);
+    let ty = tcx.type_of(impl_did).instantiate_identity();
+    let ty = analyze::normalize(tcx, typing_env, ty);
+    let model = model_of(ty);
+    if let (mir_ty::TyKind::Adt(model, model_args), mir_ty::TyKind::Adt(adt, args)) =
+        (model.kind(), ty.kind())
+    {
+        if model == adt {
+            let mut args = model_args.iter().zip(args.iter());
+            return args.all(|(model, arg)| match (model.as_type(), arg.as_type()) {
+                (Some(model), Some(arg)) => is_model_of(model, arg),
+                _ => model == arg,
+            });
+        }
+    }
+    live_field(tcx, ty)
+        .is_some_and(|field_ty| is_model_of(model, analyze::normalize(tcx, typing_env, field_ty)))
+}
+
+/// The parts of the value of an ADT that both its fields and its written model have, each with its
+/// type as a field, `None` where the logic has none, and as a part of the model.
+///
+/// Verified code reads each field of a struct as the component at its place of a model that is a
+/// tuple, and the one field that is not of singleton sort as the whole model; and the payloads of
+/// an enum as those of the same enum at the type arguments of its model. It relates no field to any
+/// other model (a sequence that stands for a buffer and an index, an `Option` that stands for an
+/// enum of its own), so no field has to give what such a model states.
+#[derive(Default)]
+struct SharedParts {
+    parts: Vec<(Option<rty::Type<rty::Closed>>, rty::Type<rty::Closed>)>,
+    /// Whether the fields and the model have no other part, so that the model is a value built of
+    /// the fields.
+    are_all: bool,
+}
+
+impl SharedParts {
+    fn new<'tcx>(tcx: TyCtxt<'tcx>, type_builder: &TypeBuilder<'tcx>, impl_did: DefId) -> Self {
         let ty = tcx.type_of(impl_did).instantiate_identity();
-        let ty = analyze::normalize(tcx, typing_env, ty);
-        let model = model_of(ty);
-        if let (mir_ty::TyKind::Adt(model, model_args), mir_ty::TyKind::Adt(adt, args)) =
-            (model.kind(), ty.kind())
-        {
-            if model == adt {
-                let mut args = model_args.iter().zip(args.iter());
-                return args.all(|(model, arg)| match (model.as_type(), arg.as_type()) {
-                    (Some(model), Some(arg)) => is_model_of(model, arg),
-                    _ => model == arg,
-                });
+        let mir_ty::TyKind::Adt(adt, args) = ty.kind() else {
+            unreachable!("a `Model` impl of an ADT: {ty:?}")
+        };
+        let built = |tys: Vec<mir_ty::Ty<'tcx>>| -> Vec<_> {
+            let tys = tys.into_iter();
+            tys.map(|ty| type_builder.build_if_supported(ty)).collect()
+        };
+        let model = type_builder.build(ty).ty;
+        if adt.is_enum() {
+            let symbol = refine::datatype_symbol(tcx, adt.did());
+            let Some(model) = model.as_enum().filter(|model| model.symbol() == &symbol) else {
+                return Self::default();
+            };
+            let args = built(args.types().collect());
+            let model_args = model.args.iter().map(|arg| arg.ty.clone());
+            return SharedParts {
+                parts: args.into_iter().zip(model_args).collect(),
+                are_all: true,
+            };
+        }
+        let fields = built(field_tys(tcx, ty));
+        if fields.iter().all(Option::is_some) {
+            if let Some(live) = type_builder.transparent_field(ty) {
+                return SharedParts {
+                    parts: vec![(fields[live].clone(), model)],
+                    are_all: true,
+                };
             }
         }
-        live_field(tcx, ty).is_some_and(|field_ty| {
-            is_model_of(model, analyze::normalize(tcx, typing_env, field_ty))
-        })
-    };
-    tcx.non_blanket_impls_for_ty(tcx.parent(model_ty), ty)
-        .all(has_model_of_fields)
+        let Some(model) = model.as_tuple() else {
+            return Self::default();
+        };
+        let components = model.elems.iter().map(|elem| {
+            let field = elem.ty.as_pointer().expect("a boxed component");
+            field.elem.ty.clone()
+        });
+        SharedParts {
+            are_all: fields.len() == model.elems.len(),
+            parts: fields.into_iter().zip(components).collect(),
+        }
+    }
+
+    /// Whether the fields have the facts the model states of them. When they do not, the body of
+    /// the derived method `def_id` is to be checked, which stops here if it cannot be: a value of a
+    /// model of another form is built of no fields.
+    fn fields_have_facts(&self, tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+        let has_facts = self.parts.iter().all(|(field, model)| match field {
+            Some(field) => rty::has_facts_of(field, model),
+            None => model.to_sort().is_singleton(),
+        });
+        let has_form_of_fields = self.are_all
+            && self.parts.iter().all(|(field, model)| {
+                let field = field.as_ref();
+                field.is_some_and(|field| field.to_sort() == model.to_sort())
+            });
+        if has_facts || has_form_of_fields {
+            return has_facts;
+        }
+        let impl_did = tcx.parent(def_id);
+        let ty = tcx.type_of(impl_did).instantiate_identity();
+        tcx.dcx()
+            .struct_span_fatal(
+                tcx.def_span(impl_did),
+                format!(
+                    "the `Model` of `{ty}` states more of a field than the field's type gives, and \
+                     has another form than the fields, so the derived `Default` cannot be checked \
+                     to give it"
+                ),
+            )
+            .with_help(format!(
+                "write `impl Default for {ty}` with a contract and `#[thrust::trusted]`, or let the \
+                 `Model` have the model of each field in its place"
+            ))
+            .emit()
+    }
 }
 
 /// The model of `ty`, with a `<X as Model>::Ty` left unresolved taken as the model of `X`, as

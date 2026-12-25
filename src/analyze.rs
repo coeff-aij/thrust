@@ -41,6 +41,7 @@ mod invariant_args;
 mod lemma;
 mod local_def;
 mod mem_drop;
+mod model_at_instance;
 mod model_eq;
 mod pred_inst;
 mod reconstruct_box_new;
@@ -423,7 +424,7 @@ fn is_normalizable<'tcx>(
 /// The types of the values a value of `ty` holds or refers to: the fields of every variant of an
 /// ADT and its type arguments, the components of a tuple, an array or a closure, and the pointee
 /// of a reference or a pointer. Field types are normalized, so an associated type names the type
-/// it stands for.
+/// it stands for. The parameters and the result of a function pointer are no values it holds.
 pub fn held_tys<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
@@ -439,7 +440,28 @@ pub fn held_tys<'tcx>(
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
-        _ => Vec::new(),
+        mir_ty::TyKind::Pat(base, _) => vec![*base],
+        mir_ty::TyKind::Bool
+        | mir_ty::TyKind::Char
+        | mir_ty::TyKind::Int(_)
+        | mir_ty::TyKind::Uint(_)
+        | mir_ty::TyKind::Float(_)
+        | mir_ty::TyKind::Str
+        | mir_ty::TyKind::Never
+        | mir_ty::TyKind::Foreign(_)
+        | mir_ty::TyKind::FnDef(..)
+        | mir_ty::TyKind::FnPtr(..)
+        | mir_ty::TyKind::UnsafeBinder(_)
+        | mir_ty::TyKind::Dynamic(..)
+        | mir_ty::TyKind::CoroutineClosure(..)
+        | mir_ty::TyKind::Coroutine(..)
+        | mir_ty::TyKind::CoroutineWitness(..)
+        | mir_ty::TyKind::Alias(..)
+        | mir_ty::TyKind::Param(_)
+        | mir_ty::TyKind::Bound(..)
+        | mir_ty::TyKind::Placeholder(_)
+        | mir_ty::TyKind::Infer(_)
+        | mir_ty::TyKind::Error(_) => Vec::new(),
     }
 }
 
@@ -2801,10 +2823,10 @@ impl<'tcx> Analyzer<'tcx> {
         // unknown contract, possibly reached through a predicate's definition), and when the
         // instance is not faithful to the generic check: an `FnMut` closure among the type
         // arguments, whose by-value receiver the instantiated `pre!` reads at a final state equal
-        // to the current one; and when the contract at the instance is a trait method's spec that
+        // to the current one; when the contract at the instance is a trait method's spec that
         // does not cover the def's own type parameters, which the generic check did not use
-        // (`Iterator::sum`'s at `S = usize`), or when a type of its signature has another written
-        // `Model` there, which the generic check did not use either. An `FnMut`-bounded def whose contract does not
+        // (`Iterator::sum`'s at `S = usize`); and when a value of the body has another `Model`
+        // there (`is_checked_at_instance`). An `FnMut`-bounded def whose contract does not
         // relate the closure's states by `hist_inv!` is analyzed at every instance, whatever its
         // type arguments (a function item, an `Fn` closure, a type parameter of the caller): its
         // generic analysis is emitted only while no concrete instance has analyzed its body
@@ -2821,7 +2843,7 @@ impl<'tcx> Analyzer<'tcx> {
                 "takes there a spec of the trait method that does not cover its own type \
                  parameters; its body cannot be checked against that spec"
             } else {
-                "has in its signature there a type with another `Model` than over its own type \
+                "has there a value of a type with another `Model` than over its own type \
                  parameters; its body cannot be checked at that model"
             };
             self.tcx.dcx().fatal(format!(
@@ -2845,6 +2867,7 @@ impl<'tcx> Analyzer<'tcx> {
             self.reused_generic_instances
                 .borrow_mut()
                 .push((def_id, generic_args, caller_def_id));
+            self.record_reused_call(def_id, generic_args, caller_def_id);
             // An instance of an `FnMut`-bounded def that is not analyzed here stands on the def's
             // analysis over its type parameters, so that analysis is emitted whatever concrete
             // instances analyze its body (D34).

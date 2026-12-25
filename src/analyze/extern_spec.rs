@@ -39,6 +39,9 @@ pub(super) struct SpecAssumptions<'tcx> {
     /// The trait bounds of std impls a body called at its type parameters, keyed like
     /// `assumed_spec_bounds`; see [`Analyzer::check_reused_bound_impls`].
     assumed_bound_impls: RefCell<HashMap<DefId, Vec<mir_ty::TraitRef<'tcx>>>>,
+    /// The generic defs a body used the contract of as instantiated at its type parameters, keyed
+    /// like `assumed_spec_bounds`; see [`Analyzer::expand_reused_calls`].
+    reused_calls: RefCell<HashMap<DefId, Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>>,
 }
 
 /// Binds the parameters of an extern spec function to the arguments of an actual call, by
@@ -567,88 +570,6 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> bool {
         self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id)
             || self.has_other_model_at_instance(def_id, generic_args, caller_def_id)
-    }
-
-    /// Whether a type that the signature of the generic `def_id` reaches has at `generic_args` another
-    /// model than the one the body was checked at over its type parameters: `W<X>` at `X = Number`,
-    /// when a `Model` is written for `W<Number>` alone. A value of the type is taken there to have
-    /// what that model states, such as the range of an integer, which the check did not prove.
-    fn has_other_model_at_instance(
-        &self,
-        def_id: DefId,
-        generic_args: mir_ty::GenericArgsRef<'tcx>,
-        caller_def_id: DefId,
-    ) -> bool {
-        use super::Reach;
-
-        let adts = self.adts_with_model_of_some_instances();
-        if adts.is_empty() {
-            return false;
-        }
-        let checked_at = self.type_builder(self.def_ids(), def_id);
-        let used_at = self.type_builder(self.def_ids(), caller_def_id);
-        let checked_env = mir_ty::TypingEnv::post_analysis(self.tcx, def_id);
-        let used_env = mir_ty::TypingEnv::post_analysis(self.tcx, caller_def_id);
-        let at_instance = |ty| {
-            let ty = mir_ty::EarlyBinder::bind(ty).instantiate(self.tcx, generic_args);
-            super::normalize(self.tcx, used_env, ty)
-        };
-        let has_other_model = |ty| {
-            let model = checked_at.resolve_model_ty(ty);
-            used_at.resolve_model_ty(at_instance(ty)) != at_instance(model)
-        };
-        let sig = self.tcx.fn_sig(def_id).instantiate_identity();
-        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
-        let sig = self.tcx.erase_regions(sig);
-        sig.inputs_and_output.iter().any(|ty| {
-            super::reaches(self.tcx, checked_env, ty, |ty| {
-                let has_impl = ty.ty_adt_def().is_some_and(|adt| adts.contains(&adt.did()));
-                if has_impl && has_other_model(ty) {
-                    return Reach::Found;
-                }
-                Reach::Parts
-            })
-        })
-    }
-
-    /// The structs and enums with a `Model` impl that is not one for every instance: its type
-    /// arguments are not distinct parameters, or a bound names another type than a parameter.
-    fn adts_with_model_of_some_instances(&self) -> &HashSet<DefId> {
-        use mir_ty::util::CheckRegions;
-
-        let tcx = self.tcx;
-        let has_bound_on_other_type = |impl_def_id| {
-            let bounds = tcx.predicates_of(impl_def_id).instantiate_identity(tcx);
-            bounds.predicates.into_iter().any(|bound| {
-                bound.as_trait_clause().is_some_and(|bound| {
-                    let ty = bound.self_ty().skip_binder();
-                    !matches!(
-                        ty.kind(),
-                        mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..)
-                    )
-                })
-            })
-        };
-        let adt_of_some_instances = |impl_def_id| {
-            let ty = tcx.type_of(impl_def_id).instantiate_identity();
-            let mir_ty::TyKind::Adt(adt, args) = ty.kind() else {
-                return None;
-            };
-            let at_params = tcx
-                .uses_unique_generic_params(args, CheckRegions::No)
-                .is_ok();
-            (!at_params || has_bound_on_other_type(impl_def_id)).then(|| adt.did())
-        };
-        self.adts_with_model_of_some_instances.get_or_init(|| {
-            let model_trait = self
-                .def_ids()
-                .model_ty()
-                .map(|model_ty| tcx.parent(model_ty));
-            let impls = model_trait
-                .into_iter()
-                .flat_map(|model| tcx.all_impls(model));
-            impls.filter_map(adt_of_some_instances).collect()
-        })
     }
 
     /// Checks the crate's override `instance` of the trait method `method`, which a reused
@@ -1286,8 +1207,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// Checks at its own arguments each reused instance that takes there a contract its generic
     /// analysis does not cover ([`Self::is_checked_at_instance`]). A call is analyzed there when it is
     /// typed ([`Analyzer::def_ty_with_args`]), so these are the impl methods that a bound of a std
-    /// function or a trusted derive selects ([`Self::reuse_impl_methods`]). `checked` counts the
-    /// instances looked at.
+    /// function or a trusted derive selects ([`Self::reuse_impl_methods`]) and the calls of reused
+    /// bodies ([`Self::expand_reused_calls`]). `checked` counts the instances looked at.
     fn check_reused_at_instance(&mut self, checked: &mut usize) {
         loop {
             let instance = self
@@ -1305,7 +1226,8 @@ impl<'tcx> Analyzer<'tcx> {
             let Some(impl_ty) = self.def_ty_with_args(method, args, caller_def_id) else {
                 continue;
             };
-            let trait_item = self.tcx.associated_item(method).trait_item_def_id;
+            let item = self.tcx.opt_associated_item(method);
+            let trait_item = item.and_then(|item| item.trait_item_def_id);
             let trait_args = trait_item_args(self.tcx, method, args);
             let Some(trait_method) = trait_item.zip(trait_args) else {
                 continue;
@@ -1315,6 +1237,53 @@ impl<'tcx> Analyzer<'tcx> {
                 self.check_refines_spec(impl_ty, spec_ty, trait_method);
             }
         }
+    }
+
+    /// Records that `caller_def_id` uses the contract of the generic `def_id` as instantiated at
+    /// `generic_args` that name its type parameters, so that each instance of the caller uses it
+    /// too ([`Self::expand_reused_calls`]). Returns whether it is new.
+    pub(super) fn record_reused_call(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> bool {
+        use mir_ty::TypeVisitableExt as _;
+
+        if !generic_args.has_param() || self.adts_with_model_of_some_instances().is_empty() {
+            return false;
+        }
+        let root = self.tcx.typeck_root_def_id(caller_def_id);
+        let call = (def_id, self.tcx.erase_regions(generic_args));
+        let mut calls = self.spec_assumptions.reused_calls.borrow_mut();
+        let recorded = calls.entry(root).or_default();
+        if recorded.contains(&call) {
+            return false;
+        }
+        recorded.push(call);
+        true
+    }
+
+    /// Adds to the reused instances the generic defs that a reused generic body calls, at the
+    /// instance's arguments, since a type may have another model there
+    /// ([`Analyzer::has_other_model_at_instance`]) in the callee's body and not in the caller's:
+    /// `outer::<X>` passes its `X` to `inner::<X>`, which hands a `W<X>` to an impl.
+    fn expand_reused_calls(&mut self, seen: &mut HashSet<(MethodCall<'tcx>, DefId)>) {
+        self.propagate_reused(
+            |this| &this.spec_assumptions.reused_calls,
+            instantiate_method_call,
+            |(_, args)| args.to_vec(),
+            seen,
+            |this, (called, args), (_, _, caller_def_id)| {
+                let instance = (called, args, caller_def_id);
+                let mut reused = this.reused_generic_instances.borrow_mut();
+                let is_new = !reused.contains(&instance);
+                if is_new {
+                    reused.push(instance);
+                }
+                is_new | this.record_reused_call(called, args, caller_def_id)
+            },
+        );
     }
 
     /// Checks, at each instance that uses a generic def's contract as instantiated, the bounds
@@ -1403,9 +1372,11 @@ impl<'tcx> Analyzer<'tcx> {
         let mut total_methods = HashSet::new();
         let mut checked_methods = HashSet::new();
         let mut spec_bounds = HashSet::new();
+        let mut reused_calls = HashSet::new();
         let mut checked_at_instance = 0;
         loop {
             let instances = self.reused_generic_instances.borrow().len();
+            self.expand_reused_calls(&mut reused_calls);
             self.check_reused_at_instance(&mut checked_at_instance);
             self.expand_dispatched_instances(&mut dispatched);
             self.check_reused_bound_impls(&mut bound_impls);

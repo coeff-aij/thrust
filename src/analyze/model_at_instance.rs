@@ -1,0 +1,403 @@
+//! Whether the check of a generic body over its type parameters covers its use at an instance, when
+//! a type of its values has another `Model` there: `W<X>` at `X = Number`, when a `Model` is
+//! written for `W<Number>` alone. The use takes a value to have what that model states, such as the
+//! range of an integer, and the contracts there to speak of it.
+
+use std::collections::HashSet;
+
+use rustc_hir::lang_items::LangItem;
+use rustc_middle::mir::{self, visit::Visitor};
+use rustc_middle::ty::{self as mir_ty, TyCtxt};
+use rustc_span::def_id::DefId;
+
+use crate::analyze::{derive, Analyzer, DefTy, Reach};
+use crate::rty;
+
+/// A function or a closure at its generic arguments.
+type FnAt<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>);
+
+/// The type of a value that passes between a generic body and code that has it at the instance.
+struct PassedTy<'tcx> {
+    ty: mir_ty::Ty<'tcx>,
+    /// Whether the body gives the value, so that it owes the facts the code takes of it. A value
+    /// it only takes has at least the facts the body knows.
+    is_given: bool,
+}
+
+/// Whether `ty` holds or refers to a value of one of `adts`, or a function pointer that takes or
+/// gives one.
+fn holds_adt<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+    adts: &HashSet<DefId>,
+) -> bool {
+    super::reaches(tcx, typing_env, ty, |ty| {
+        let is_found = match ty.kind() {
+            mir_ty::TyKind::Adt(adt, _) => adts.contains(&adt.did()),
+            mir_ty::TyKind::FnPtr(sig, header) => {
+                let sig = tcx.instantiate_bound_regions_with_erased(sig.with(*header));
+                let mut tys = sig.inputs_and_output.iter();
+                tys.any(|ty| holds_adt(tcx, typing_env, ty, adts))
+            }
+            _ => false,
+        };
+        if is_found {
+            Reach::Found
+        } else {
+            Reach::Parts
+        }
+    })
+}
+
+/// Whether a function that takes a value of `ty` may give a value back through it.
+fn may_be_written_through<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+) -> bool {
+    super::reaches(tcx, typing_env, ty, |ty| {
+        let is_written = match ty.kind() {
+            mir_ty::TyKind::Ref(_, _, mutability) => mutability.is_mut(),
+            mir_ty::TyKind::Adt(adt, _) => adt.is_unsafe_cell(),
+            kind => matches!(kind, mir_ty::TyKind::RawPtr(..)),
+        };
+        if is_written {
+            Reach::Found
+        } else {
+            Reach::Parts
+        }
+    })
+}
+
+/// The functions and closures that a body names as values, not to call them there, each at its
+/// generic arguments over the body's parameters.
+struct FnValues<'tcx>(Vec<FnAt<'tcx>>);
+
+impl<'tcx> FnValues<'tcx> {
+    fn of(body: &mir::Body<'tcx>) -> Vec<FnAt<'tcx>> {
+        let mut values = FnValues(Vec::new());
+        values.visit_body(body);
+        values.0
+    }
+}
+
+impl<'tcx> Visitor<'tcx> for FnValues<'tcx> {
+    fn visit_const_operand(&mut self, operand: &mir::ConstOperand<'tcx>, _: mir::Location) {
+        if let mir_ty::TyKind::FnDef(def_id, args) | mir_ty::TyKind::Closure(def_id, args) =
+            *operand.const_.ty().kind()
+        {
+            self.0.push((def_id, args));
+        }
+    }
+
+    fn visit_rvalue(&mut self, rvalue: &mir::Rvalue<'tcx>, location: mir::Location) {
+        if let mir::Rvalue::Aggregate(kind, _) = rvalue {
+            if let mir::AggregateKind::Closure(def_id, args) = **kind {
+                self.0.push((def_id, args));
+            }
+        }
+        self.super_rvalue(rvalue, location);
+    }
+
+    fn visit_terminator(&mut self, terminator: &mir::Terminator<'tcx>, location: mir::Location) {
+        let mir::TerminatorKind::Call { args, .. } = &terminator.kind else {
+            return self.super_terminator(terminator, location);
+        };
+        for arg in args {
+            self.visit_operand(&arg.node, location);
+        }
+    }
+}
+
+impl<'tcx> Analyzer<'tcx> {
+    /// Whether the check of the body of the generic `def_id` over its type parameters does not
+    /// cover its use at `generic_args`, because a value that passes between the body and code of
+    /// the instance has a type with another model there. That code is
+    /// - a user of its contract, which has the values of its signature;
+    /// - a function or a destructor whose bounds name a type parameter, a method of a trait object,
+    ///   or a function pointer, which may run an impl or a closure of the instance, with the values
+    ///   of the call ([`Self::tys_passed_in_calls`]).
+    ///
+    /// The types are compared as the logic has them
+    /// ([`crate::refine::TypeBuilder::build_at_instance`]). A value the body gives must have the
+    /// facts it is taken to have ([`rty::has_facts_of`]). A value of a model of another form is
+    /// covered only when no formula speaks of it, as nothing relates it to the value the body made.
+    pub(super) fn has_other_model_at_instance(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> bool {
+        let tcx = self.tcx;
+        let adts = self.adts_with_model_of_some_instances();
+        if adts.is_empty() || !def_id.is_local() || !tcx.is_mir_available(def_id) {
+            return false;
+        }
+        let checked_at = self.type_builder(self.def_ids(), def_id);
+        let used_at = self.type_builder(self.def_ids(), caller_def_id);
+        let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
+        let is_other = |passed: &PassedTy<'tcx>, has_formula: bool| {
+            if !holds_adt(tcx, typing_env, passed.ty, adts) {
+                return false;
+            }
+            let checked = checked_at.build_at_instance(passed.ty, generic_args, &used_at);
+            let used = used_at.build(used_at.instantiate(passed.ty, generic_args));
+            (passed.is_given && !rty::has_facts_of(&checked, &used.ty))
+                || (has_formula && checked.to_sort() != used.ty.to_sort())
+        };
+
+        let identity = mir_ty::GenericArgs::identity_for_item(tcx, def_id);
+        let has_formula = self.contract_has_formula(def_id);
+        let signature = self.tys_of_signature((def_id, identity), typing_env);
+        if signature.iter().any(|passed| is_other(passed, has_formula)) {
+            return true;
+        }
+        // A derived method calls the method of its trait of each field, which is checked at the
+        // field's type (`local_def::Analyzer::check_derived_field_impls`).
+        if derive::is_trusted(tcx, &self.def_ids(), &checked_at, def_id) {
+            return false;
+        }
+        let passed = self.tys_passed_in_calls((def_id, identity), typing_env);
+        passed.iter().any(|passed| is_other(passed, true))
+    }
+
+    /// The types of the parameters and the result of `function`, which gives its result and what it
+    /// writes through a parameter.
+    fn tys_of_signature(
+        &self,
+        (def_id, args): FnAt<'tcx>,
+        typing_env: mir_ty::TypingEnv<'tcx>,
+    ) -> Vec<PassedTy<'tcx>> {
+        let body = self.tcx.optimized_mir(def_id);
+        let locals = body.local_decls.iter_enumerated().take(body.arg_count + 1);
+        let passed = locals.map(|(local, decl)| {
+            let ty = mir_ty::EarlyBinder::bind(decl.ty).instantiate(self.tcx, args);
+            let ty = super::normalize(self.tcx, typing_env, ty);
+            let is_given =
+                local == mir::RETURN_PLACE || may_be_written_through(self.tcx, typing_env, ty);
+            PassedTy { ty, is_given }
+        });
+        passed.collect()
+    }
+
+    /// The types, over the parameters `typing_env` is of, of the values that `function` passes in
+    /// calls to code the instance may choose, also in the closures and the functions without a
+    /// contract that are analyzed as a part of it. A closure or a function used as a value gives
+    /// its result to such code.
+    fn tys_passed_in_calls(
+        &self,
+        function: FnAt<'tcx>,
+        typing_env: mir_ty::TypingEnv<'tcx>,
+    ) -> Vec<PassedTy<'tcx>> {
+        use mir_ty::TypeVisitableExt as _;
+
+        let tcx = self.tcx;
+        let mut passed = Vec::new();
+        let mut seen = HashSet::from([function]);
+        let mut to_visit = vec![function];
+        while let Some((def_id, args)) = to_visit.pop() {
+            let mut body = tcx.optimized_mir(def_id).clone();
+            super::mem_drop::replace_calls(tcx, &mut body);
+            let body = &body;
+            let at_args = |ty: mir_ty::Ty<'tcx>| {
+                let ty = mir_ty::EarlyBinder::bind(ty).instantiate(tcx, args);
+                super::normalize(tcx, typing_env, ty)
+            };
+            let mut visit = |function: FnAt<'tcx>| {
+                if function.1.has_param() && seen.insert(function) {
+                    to_visit.push(function);
+                }
+            };
+            for (def_id, value_args) in FnValues::of(body) {
+                let value_args = mir_ty::EarlyBinder::bind(value_args).instantiate(tcx, args);
+                let value_args = super::normalize(tcx, typing_env, value_args);
+                let value = self.resolved_at_params((def_id, value_args), typing_env);
+                if self.is_analyzed_in_caller(value.0) {
+                    passed.extend(self.tys_of_signature(value, typing_env));
+                    visit(value);
+                }
+            }
+            // A callee analyzed as a part of the body is looked into, and passes its values itself.
+            let mut may_run_code_of_instance = |callee: FnAt<'tcx>| {
+                if self.is_analyzed_in_caller(callee.0) {
+                    visit(callee);
+                    return false;
+                }
+                self.has_bound_besides_model(callee.0, callee.1)
+            };
+            for block in body.basic_blocks.iter() {
+                match &block.terminator().kind {
+                    mir::TerminatorKind::Drop { place, .. } => {
+                        let ty = at_args(place.ty(body, tcx).ty);
+                        for destructor in self.destructors_run(ty, typing_env) {
+                            if may_run_code_of_instance(destructor) {
+                                passed.push(PassedTy { ty, is_given: true });
+                            }
+                        }
+                    }
+                    mir::TerminatorKind::Call {
+                        func,
+                        args,
+                        destination,
+                        ..
+                    } => {
+                        let func_ty = at_args(func.ty(body, tcx));
+                        if let mir_ty::TyKind::FnDef(def_id, args) = *func_ty.kind() {
+                            let callee = self.resolved_at_params((def_id, args), typing_env);
+                            if !may_run_code_of_instance(callee) {
+                                continue;
+                            }
+                        }
+                        passed.extend(args.iter().map(|arg| PassedTy {
+                            ty: at_args(arg.node.ty(body, tcx)),
+                            is_given: true,
+                        }));
+                        let ty = at_args(destination.ty(body, tcx).ty);
+                        passed.push(PassedTy {
+                            ty,
+                            is_given: may_be_written_through(tcx, typing_env, ty),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        passed
+    }
+
+    /// The destructors of the crate that dropping a value of `ty` may run.
+    fn destructors_run(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        typing_env: mir_ty::TypingEnv<'tcx>,
+    ) -> Vec<FnAt<'tcx>> {
+        let mut destructors = Vec::new();
+        super::reaches(self.tcx, typing_env, ty, |ty| {
+            // A `Drop` impl has the generics of its ADT, so the ADT's arguments instantiate it.
+            if let mir_ty::TyKind::Adt(_, args) = ty.kind() {
+                destructors.extend(super::local_destructor(self.tcx, ty).map(|dtor| (dtor, *args)));
+            }
+            Reach::Parts
+        });
+        destructors
+    }
+
+    /// The function or closure that a call of `function` runs whatever the instance is, or
+    /// `function` itself when the instance chooses it.
+    fn resolved_at_params(
+        &self,
+        (def_id, args): FnAt<'tcx>,
+        typing_env: mir_ty::TypingEnv<'tcx>,
+    ) -> FnAt<'tcx> {
+        let resolved = mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args);
+        match resolved.ok().flatten() {
+            Some(instance) if matches!(instance.def, mir_ty::InstanceKind::Item(_)) => {
+                (instance.def_id(), instance.args)
+            }
+            _ => (def_id, args),
+        }
+    }
+
+    /// Whether the body of `def_id` is analyzed as a part of the functions that call it: a closure,
+    /// and a function whose contract is inferred or taken at each instance.
+    fn is_analyzed_in_caller(&self, def_id: DefId) -> bool {
+        if !def_id.is_local() || !self.tcx.is_mir_available(def_id) {
+            return false;
+        }
+        if self.tcx.is_closure_like(def_id) {
+            return true;
+        }
+        match self.defs.get(&def_id) {
+            Some(DefTy::Generic(generic)) => generic.rty.as_ref().is_none_or(|rty| {
+                let reach = self.pred_var_reach(rty);
+                reach.found || reach.undefined
+            }),
+            Some(DefTy::Deferred(specs)) => specs.iter().any(|spec| spec.mode.should_analyze()),
+            Some(DefTy::Concrete(..)) | None => false,
+        }
+    }
+
+    /// Whether the contract of the generic `def_id` over its type parameters states anything.
+    fn contract_has_formula(&self, def_id: DefId) -> bool {
+        let Some(rty) = self.concrete_def_ty(def_id) else {
+            return true;
+        };
+        let ty = rty.ty.as_function().expect("a function type");
+        ty.ret.has_refinement() || ty.params.iter().any(rty::RefinedType::has_refinement)
+    }
+
+    fn model_trait(&self) -> Option<DefId> {
+        let model_ty = self.def_ids().model_ty()?;
+        Some(self.tcx.parent(model_ty))
+    }
+
+    /// Whether a bound of `def_id` at `args` says more of a type that names a parameter than that
+    /// it has a `Model`.
+    fn has_bound_besides_model(&self, def_id: DefId, args: mir_ty::GenericArgsRef<'tcx>) -> bool {
+        use mir_ty::TypeVisitableExt as _;
+
+        let tcx = self.tcx;
+        let model_trait = self.model_trait();
+        let says_no_more = |trait_def_id| {
+            Some(trait_def_id) == model_trait
+                || matches!(
+                    tcx.as_lang_item(trait_def_id),
+                    Some(LangItem::Sized | LangItem::MetaSized | LangItem::PointeeSized)
+                )
+        };
+        let bounds = tcx.predicates_of(def_id).instantiate(tcx, args);
+        bounds.predicates.into_iter().any(|bound| {
+            let trait_bound = bound.as_trait_clause();
+            let says_more = trait_bound.map_or(bound.as_projection_clause().is_some(), |bound| {
+                !says_no_more(bound.def_id())
+            });
+            says_more && bound.has_param()
+        })
+    }
+
+    /// The structs and enums with a `Model` impl that a body over their type parameters may not
+    /// know of: its type arguments are not distinct parameters, or it has a bound besides that a
+    /// parameter has a `Model`. The impls of std.rs hold of every instance: their bounds are `Model`, and those of `Vec`,
+    /// `Box` and `vec::IntoIter` name the allocator only because no other one has a specification.
+    pub(super) fn adts_with_model_of_some_instances(&self) -> &HashSet<DefId> {
+        use mir_ty::util::CheckRegions;
+
+        let tcx = self.tcx;
+        let model_trait = self.model_trait();
+        let adt_of_some_instances = |impl_def_id: DefId| {
+            let is_of_std = impl_def_id
+                .as_local()
+                .is_some_and(|impl_def_id| super::is_injected_std(tcx, impl_def_id));
+            let ty = tcx.type_of(impl_def_id).instantiate_identity();
+            let mir_ty::TyKind::Adt(adt, args) = ty.kind() else {
+                return None;
+            };
+            let at_params = tcx
+                .uses_unique_generic_params(args, CheckRegions::No)
+                .is_ok();
+            let identity = mir_ty::GenericArgs::identity_for_item(tcx, impl_def_id);
+            let bounds = tcx
+                .predicates_of(impl_def_id)
+                .instantiate_identity(tcx)
+                .predicates;
+            let has_model_of_other_ty = bounds.into_iter().any(|bound| {
+                bound.as_trait_clause().is_some_and(|bound| {
+                    let ty = bound.self_ty().skip_binder();
+                    Some(bound.def_id()) == model_trait
+                        && !matches!(ty.kind(), mir_ty::TyKind::Param(_))
+                })
+            });
+            let is_of_some = !at_params
+                || has_model_of_other_ty
+                || self.has_bound_besides_model(impl_def_id, identity);
+            (!is_of_std && is_of_some).then(|| adt.did())
+        };
+        self.adts_with_model_of_some_instances.get_or_init(|| {
+            let impls = model_trait
+                .into_iter()
+                .flat_map(|model| tcx.all_impls(model));
+            impls.filter_map(adt_of_some_instances).collect()
+        })
+    }
+}
