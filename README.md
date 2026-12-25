@@ -309,7 +309,7 @@ fn g(x: i32) -> i32 {
 }
 ```
 
-Refinements may be nested inside generic arguments and reference types, e.g. `Box<{ v: i64 | v > 0 }>` or `&mut { v: i32 | v >= 0 }`.
+Refinements may be nested inside generic arguments and reference types, e.g. `Box<{ v: i64 | v > 0 }>` or `&mut { v: i32 | v >= 0 }`. A nested refinement holds for as long as the value has the type, so it may not name the final value of a `&mut`, neither one inside (`Option<{ p: &mut i64 | !p > 0 }>` is an error) nor one in an earlier parameter, such as a `Ghost<&mut i64>`. State that of the whole parameter or result, as in `requires(exists(|p: Mut<Int>| x == Some(p) && !p > 0))`.
 
 A refinement on any parameter makes the precondition written, as `requires` does: it is the conjunction of the parameter refinements, a parameter without one is unconstrained, and the body is checked under it whether or not any function calls it. A parameter's refinement may refer only to the parameters before it. `param`, `ret` and `sig` cannot be combined with `requires` or `ensures` on one function.
 
