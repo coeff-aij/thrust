@@ -1010,10 +1010,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         args: IndexVec<rty::FunctionParamIdx, rty::RefinedType<Var>>,
         value_ty: &rty::Type<rty::Closed>,
         term: rty::Refinement<rty::FunctionParamIdx>,
-        checks: rty::Refinement<rty::Closed>,
+        checks: rty::Refinement<rty::FunctionParamIdx>,
     ) -> Vec<chc::Clause> {
-        let term = rty::RefinedType::new(value_ty.clone().vacuous(), term);
-        let term = subst_singleton_params(term, &singleton_params(&params)).refinement;
+        let singletons = singleton_params(&params);
+        let [term, checks] = [term, checks].map(|refinement| {
+            let rty = rty::RefinedType::new(value_ty.clone().vacuous(), refinement);
+            subst_singleton_params(rty, &singletons).refinement
+        });
         let mut builder = self.env.build_clause();
         let mut clauses = self.relate_fn_param_sub_types_with_builder(
             params,
@@ -1262,7 +1265,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     let (_, elem_term) = builder.subsume(pty);
                     seq = seq.seq_concat(elem_term.seq_unit());
                 }
-                builder.build(array_model_type(elem_ty, Some(len)), seq)
+                builder.build(
+                    array_model_type(elem_ty, Some(rty::ArrayLen::Known(len))),
+                    seq,
+                )
             }
             mir_ty::TyKind::Tuple(tys) => {
                 let pts = tys
@@ -1821,7 +1827,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             seq = seq.seq_concat(elem_term.seq_unit());
                         }
                         let len = fields.len() as u64;
-                        builder.build(array_model_type(elem_ty, Some(len)), seq)
+                        builder.build(
+                            array_model_type(elem_ty, Some(rty::ArrayLen::Known(len))),
+                            seq,
+                        )
                     }
                     mir::AggregateKind::Adt(did, variant_idx, args, _, _)
                         if self.tcx.def_kind(did) == DefKind::Enum =>
@@ -1926,7 +1935,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 for _ in 0..count {
                     seq = seq.seq_concat(elem_term.clone().seq_unit());
                 }
-                builder.build(array_model_type(elem_ty, Some(count)), seq)
+                builder.build(
+                    array_model_type(elem_ty, Some(rty::ArrayLen::Known(count))),
+                    seq,
+                )
             }
             Rvalue::Cast(
                 mir::CastKind::PointerCoercion(
@@ -3496,10 +3508,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let (args, arg_tys) =
             self.ghost_term_args("ghost!", formula_fn_def_id, generic_args, &formula_fn, span);
         self.check_array_lengths(
-            "a ghost term",
             params,
             (args.clone(), arg_tys),
             ghost_ty,
+            &formula_fn,
             formula_fn.to_refinement(),
             self.ctx
                 .written_ghost_term(formula_fn_def_id.expect_local())
@@ -3507,50 +3519,108 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         );
 
         if let Some((params, term)) = term_check {
-            let clauses = self.check_ghost_term(params, args.clone(), &value_ty, term, checks);
+            let clauses = self.check_ghost_term(
+                params,
+                args.clone(),
+                &value_ty,
+                term,
+                checks.map_free_var(|v| match v {}),
+            );
             self.ctx.extend_clauses(clauses);
         }
         let clauses = self.relate_fn_sub_type(func_ty, args, expected.clone());
         self.ctx.extend_clauses(clauses);
     }
 
-    /// The goals that a ghost term's or a chosen value (`what`), `term` of `args`, has the length of
-    /// each array in the type `ghost_ty` it is made at. Its model has no lengths, and what is
-    /// proved of a value of that type, by a law of `T` at `[X; N]` for instance, may rest on them.
-    /// The arguments have those of their own types: a run's values do, and a ghost was checked here.
+    /// The goals that a ghost term's or a chosen value, stated by `term` over `args`, has
+    /// the length of each array in the type `ghost_ty` it is made at. Its model has no lengths, and
+    /// what is proved of a value of that type, by a law of `T` at `[X; N]` for instance, may rest on
+    /// them. The arguments have those of their own types: a run's values do, and a ghost was
+    /// checked here. The length `N` of a const parameter is a variable: the goals hold for every
+    /// value of it, so for that of each caller, and an argument has the length for the same one.
     fn check_array_lengths(
         &mut self,
-        what: &str,
-        params: IndexVec<rty::FunctionParamIdx, rty::RefinedType<rty::FunctionParamIdx>>,
+        mut params: IndexVec<rty::FunctionParamIdx, rty::RefinedType<rty::FunctionParamIdx>>,
         (mut args, arg_tys): GhostTermArgs<'tcx>,
         ghost_ty: mir_ty::Ty<'tcx>,
+        formula_fn: &FormulaFn<'tcx>,
         term: rty::Refinement<rty::FunctionParamIdx>,
         span: rustc_span::Span,
     ) {
-        let value_ty = self
-            .type_builder
-            .build_with_array_lengths(ghost_ty, Some(span))
-            .expect("an error where the lengths are required");
-        let checks =
-            rty::array_length_checks(&value_ty, &self.ctx.enum_defs).unwrap_or_else(|ty| {
-                self.tcx.dcx().span_fatal(
-                    span,
-                    format!(
-                        "{what} of type {}: the lengths of the arrays a recursive enum holds \
-                         cannot be checked",
-                        ty.display()
-                    ),
-                )
-            });
+        let types = crate::refine::ArrayLengthTypes::new(&self.type_builder);
+        let Some(value_ty) = types.build(ghost_ty) else {
+            self.tcx.dcx().span_fatal(
+                span,
+                format!(
+                    "a value of type `{ghost_ty}`: its model has another sort at an array than the \
+                     array's model, so the array's length cannot be checked"
+                ),
+            )
+        };
+        let arg_tys: Vec<_> = arg_tys.into_iter().map(|ty| types.build(ty)).collect();
+        let payloads = types.enum_payloads();
+        let facts = rty::ArrayLengthFacts::new(&self.ctx.enum_defs, &payloads);
+        let checks = match facts.checks(&value_ty) {
+            Ok(checks) => checks.map_free_var(|v| match v {}),
+            Err(recursive) => {
+                // The value is the first parameter of the formula function.
+                let param_tys: Vec<_> = std::iter::once(None).chain(arg_tys.clone()).collect();
+                let checks = formula_fn
+                    .ghost_term()
+                    .and_then(|term| facts.term_checks(term, &value_ty, &param_tys));
+                let Some(checks) = checks else {
+                    self.tcx.dcx().span_fatal(
+                        span,
+                        format!(
+                            "a value of type `{ghost_ty}`: the lengths of the arrays in the enum `{}`, which recurs, \
+                             cannot be checked; write a ghost! term that takes such values from \
+                             variables, or makes them from variables by constructors and `Seq` \
+                             operations",
+                            recursive.display()
+                        ),
+                    )
+                };
+                rty::Refinement::from(checks.map_var(|param| {
+                    rty::RefinedTypeVar::Free(rty::FunctionParamIdx::from(param.as_usize() - 1))
+                }))
+            }
+        };
         if checks.is_top() {
             return;
         }
-        for (arg, ty) in args.iter_mut().zip(arg_tys) {
-            if let Some(ty) = self.type_builder.build_with_array_lengths(ty, None) {
-                let facts = rty::array_length_facts(&ty, &self.ctx.enum_defs);
-                arg.refinement.push_conj(facts.map_free_var(|v| match v {}));
-            }
+        let mut lengths_in_checks = HashMap::new();
+        let mut lengths_in_args = HashMap::new();
+        let unknown = types.unknown_lengths();
+        if args.is_empty() && !unknown.is_empty() {
+            // Without the parameter that only makes `params` nonempty.
+            params.raw.clear();
         }
+        let arg_facts = arg_tys
+            .iter()
+            .map(|ty| ty.as_ref().map(|ty| facts.assumed(ty)));
+        let arg_facts: Vec<_> = arg_facts.collect();
+        for var in unknown {
+            let uint = rty::Type::uint();
+            let len = self
+                .env
+                .immut_bind_tmp(rty::RefinedType::unrefined(uint.clone()));
+            let equals_len = chc::Term::var(rty::RefinedTypeVar::Value)
+                .equal_to(chc::Term::var(rty::RefinedTypeVar::Free(len)));
+            args.push(rty::RefinedType::new(
+                uint.clone(),
+                chc::Formula::Atom(equals_len).into(),
+            ));
+            let param = params.push(rty::RefinedType::unrefined(rty::Type::uint()));
+            lengths_in_checks.insert(var, chc::Term::var(rty::RefinedTypeVar::Free(param)));
+            lengths_in_args.insert(var, chc::Term::var(rty::RefinedTypeVar::Free(len)));
+        }
+        for (arg, facts) in args.iter_mut().zip(arg_facts) {
+            let Some(facts) = facts else { continue };
+            let facts = facts.map_free_var(|v| match v {});
+            arg.refinement
+                .push_conj(with_lengths(facts, &lengths_in_args));
+        }
+        let checks = with_lengths(checks, &lengths_in_checks);
         let clauses = self.check_ghost_term(params, args, &value_ty, term, checks);
         self.ctx.extend_clauses(clauses);
     }
@@ -3633,17 +3703,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let checks = self.value_fact_checks(&value_ty, "a chosen value", span);
         let witnessed = formula_fn.to_witnessed_refinement();
         self.check_array_lengths(
-            "a chosen value",
             params.clone(),
             (args.clone(), arg_tys),
             ghost_ty,
+            &formula_fn,
             witnessed.clone(),
             self.ctx
                 .written_ghost_term(formula_fn_def_id.expect_local())
                 .span,
         );
         if !checks.is_top() {
-            let clauses = self.check_ghost_term(params, args, &value_ty, witnessed.clone(), checks);
+            let clauses = self.check_ghost_term(
+                params,
+                args,
+                &value_ty,
+                witnessed.clone(),
+                checks.map_free_var(|v| match v {}),
+            );
             self.ctx.extend_clauses(clauses);
         }
 
@@ -4892,6 +4968,17 @@ pub(crate) fn relate_param_sub_types<T: chc::Var>(
         }
     }
     clauses
+}
+
+/// `facts` with the terms `lengths` in place of the variables of unknown array lengths.
+fn with_lengths<FV: chc::Var>(
+    mut facts: rty::Refinement<FV>,
+    lengths: &HashMap<chc::UserQuantifiedVarId, chc::Term<rty::RefinedTypeVar<FV>>>,
+) -> rty::Refinement<FV> {
+    if !lengths.is_empty() {
+        facts.body = facts.body.into_formula().subst_quantified(lengths).into();
+    }
+    facts
 }
 
 /// The parameters of a singleton sort (such as `()`). They get no clause variable, so a
