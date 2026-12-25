@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 //@rustc-env: THRUST_SOLVER_TIMEOUT_SECS=180
-// The solve time varies 12-110 s from run to run on the same query (the CEGIS path differs between runs), a solver-side variance, so the cap is 180 s.
+// slow: refuted in 10 s or not within 180 s, on the same query; the features by default: fail/slice_split_first_loop.rs, fail/slice_split_first_mut.rs, fail/slice_split_first_mut_loop_invariant.rs
 
 use thrust_macros::{ensures, requires};
 #[thrust::trusted]
