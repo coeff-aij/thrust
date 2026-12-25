@@ -12,5 +12,5 @@ fn none<'a, const N: usize, const M: usize>() -> Option<&'a i64> {
 }
 
 fn main() {
-    none::<0, 1>();
+    none::<1, 1>();
 }
