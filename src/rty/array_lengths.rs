@@ -67,6 +67,10 @@ impl EnumPayloads {
     pub fn set_incomplete(&mut self) {
         self.incomplete = true;
     }
+
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete
+    }
 }
 
 /// `defs` with the payloads at the instances in `payloads`.
@@ -97,6 +101,18 @@ impl EnumDefProvider for EnumsAtInstance<'_> {
     fn knows_payloads(&self, ty: &EnumType<Closed>) -> bool {
         matches!(self.payloads.variants.get(ty), Some(Some(_)))
     }
+}
+
+/// `ty` without the boxes and shared references around it. [`chc::passes::unbox`] drops them, so a
+/// formula reads what they hold in their place: a field, whose type is boxed, for one.
+fn unboxed(mut ty: &Type<Closed>) -> &Type<Closed> {
+    while let Type::Pointer(pointer) = ty {
+        if pointer.is_mut() {
+            break;
+        }
+        ty = &pointer.elem.ty;
+    }
+    ty
 }
 
 /// States the lengths of the arrays in values of types that keep them.
@@ -147,6 +163,10 @@ impl<'a> ArrayLengthFacts<'a> {
             // Equal types may have other lengths.
             return None;
         }
+        let ty = unboxed(ty);
+        if let Term::Box(part) = term {
+            return self.term_checks(part, ty, params);
+        }
         let taken_ty = self.ty_of_part(term, params);
         if taken_ty.as_ref() == Some(ty) {
             return Some(chc::Formula::top());
@@ -178,7 +198,6 @@ impl<'a> ArrayLengthFacts<'a> {
                 .iter()
                 .zip(ty.elems.iter().map(|elem| &elem.ty))
                 .collect()),
-            (Term::Box(part), Type::Pointer(ty)) => all(vec![(&**part, &ty.elem.ty)]),
             (Term::Mut(current, final_), Type::Pointer(ty)) => {
                 all(vec![(&**current, &ty.elem.ty), (&**final_, &ty.elem.ty)])
             }
@@ -221,16 +240,17 @@ impl<'a> ArrayLengthFacts<'a> {
 
     /// The type of `term` when it is a variable, of the types `params`, or a part that its type
     /// gives: a field, what a pointer points to, or the payload of an enum, which a formula reads
-    /// under the test of its variant.
+    /// under the test of its variant. It is [`unboxed`].
     fn ty_of_part(
         &self,
         term: &chc::Term<FunctionParamIdx>,
         params: &[Option<Type<Closed>>],
     ) -> Option<Type<Closed>> {
         use chc::Term;
-        match term {
+        let ty = match term {
             Term::Var(param) => params.get(param.as_usize())?.clone(),
-            Term::BoxCurrent(whole) | Term::MutCurrent(whole) | Term::MutFinal(whole) => {
+            Term::BoxCurrent(whole) => self.ty_of_part(whole, params),
+            Term::MutCurrent(whole) | Term::MutFinal(whole) => {
                 match self.ty_of_part(whole, params)? {
                     Type::Pointer(ty) => Some(ty.elem.ty),
                     _ => None,
@@ -249,6 +269,7 @@ impl<'a> ArrayLengthFacts<'a> {
                 _ => None,
             },
             _ => None,
-        }
+        };
+        ty.map(|ty| unboxed(&ty).clone())
     }
 }

@@ -28,4 +28,11 @@ fn replace_first(rows: Rows<[i64; 1]>, z: i64) {
     });
 }
 
+#[requires(true)]
+#[ensures(true)]
+fn from_field(pair: (i64, Rows<[i64; 1]>)) {
+    let rows: Ghost<Rows<[i64; 1]>> =
+        ghost!(|pair: (i64, Rows<[i64; 1]>)| -> Rows<[i64; 1]> { pair.1 });
+}
+
 fn main() {}

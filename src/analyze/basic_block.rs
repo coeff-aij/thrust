@@ -93,6 +93,14 @@ impl FormulaMarker {
             FormulaMarker::Assert | FormulaMarker::Assume => 0,
         }
     }
+
+    /// Whether the call makes a ghost value, checked to have the array lengths of its type.
+    pub fn makes_ghost_value(self) -> bool {
+        match self {
+            FormulaMarker::Ghost | FormulaMarker::Choose => true,
+            FormulaMarker::Assert | FormulaMarker::Assume => false,
+        }
+    }
 }
 
 /// The marker and the formula function a marker call carries, or `None` for any other call. A
@@ -3528,7 +3536,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// the length of each array in the type `ghost_ty` it is made at. Its model has no lengths, and
     /// what is proved of a value of that type, by a law of `T` at `[X; N]` for instance, may rest on
     /// them. The arguments have those of their own types: a run's values do, and a ghost was
-    /// checked here. The length `N` of a const parameter is a variable: the goals hold for every
+    /// checked here. The length `N` of a const parameter is the function's ghost argument for it
+    /// ([`analyze::ghost_const`]), and where there is none a variable: the goals hold for every
     /// value of it, so for that of each caller, and an argument has the length for the same one.
     fn check_array_lengths(
         &mut self,
@@ -3561,16 +3570,22 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .ghost_term()
                     .and_then(|term| facts.term_checks(term, &value_ty, &param_tys));
                 let Some(checks) = checks else {
-                    self.tcx.dcx().span_fatal(
-                        span,
+                    let recursive = recursive.display();
+                    let message = if payloads.is_incomplete() {
                         format!(
                             "a value of type `{ghost_ty}`: the lengths of the arrays in the enum \
-                             `{}`, which recurs, cannot be checked; write a ghost! term that takes such values from \
-                             variables, or makes them from variables by constructors and `Seq` \
-                             operations",
-                            recursive.display()
-                        ),
-                    )
+                             `{recursive}` cannot be checked: the model of its type stands for \
+                             two types with arrays of other lengths here, or is nested too deeply"
+                        )
+                    } else {
+                        format!(
+                            "a value of type `{ghost_ty}`: the lengths of the arrays in the enum \
+                             `{recursive}`, which recurs, cannot be checked; write a ghost! term \
+                             that takes such values from variables, or makes them from variables \
+                             by constructors and `Seq` operations"
+                        )
+                    };
+                    self.tcx.dcx().span_fatal(span, message)
                 };
                 rty::Refinement::from(checks.map_var(|param| {
                     rty::RefinedTypeVar::Free(rty::FunctionParamIdx::from(param.as_usize() - 1))
@@ -3591,18 +3606,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .iter()
             .map(|ty| ty.as_ref().map(|ty| facts.assumed(ty)));
         let arg_facts: Vec<_> = arg_facts.collect();
-        for var in unknown {
-            let uint = rty::Type::uint();
-            let len = self
-                .env
-                .immut_bind_tmp(rty::RefinedType::unrefined(uint.clone()));
+        for (ct, var) in unknown {
+            let usize_ty = self.tcx.types.usize;
+            let uint = self.type_builder.build(usize_ty).ty;
+            let ghost_arg = analyze::ghost_const::ghost_local(self.ctx(), self.analysis_key, ct)
+                .filter(|local| self.is_defined(*local));
+            let len = match ghost_arg {
+                Some(local) => self.place_type(&mir::Place::from(local)),
+                None => self.unknown_value_ty(usize_ty),
+            };
+            let len = self.env.immut_bind_tmp(len.into());
             let equals_len = chc::Term::var(rty::RefinedTypeVar::Value)
                 .equal_to(chc::Term::var(rty::RefinedTypeVar::Free(len)));
             args.push(rty::RefinedType::new(
-                uint.clone(),
+                uint.clone().vacuous(),
                 chc::Formula::Atom(equals_len).into(),
             ));
-            let param = params.push(rty::RefinedType::unrefined(rty::Type::uint()));
+            let param = params.push(rty::RefinedType::unrefined(uint.vacuous()));
             lengths_in_checks.insert(var, chc::Term::var(rty::RefinedTypeVar::Free(param)));
             lengths_in_args.insert(var, chc::Term::var(rty::RefinedTypeVar::Free(len)));
         }
@@ -3670,10 +3690,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .raw
             .split_first()
             .expect("choose! formula function takes the value as its first parameter");
-        let params: IndexVec<_, _> = param_tys
+        let mut params: IndexVec<_, _> = param_tys
             .iter()
             .map(|ty| self.type_builder.build(*ty).vacuous())
             .collect();
+        if params.is_empty() {
+            // elaboration: we need at least one predicate variable in parameter
+            params.push(rty::RefinedType::unrefined(rty::Type::unit()).vacuous());
+        }
         let (args, arg_tys) = self.ghost_term_args(
             "choose!",
             formula_fn_def_id,

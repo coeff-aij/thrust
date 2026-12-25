@@ -215,15 +215,15 @@ impl<'tcx> ArrayLengthTypes<'tcx> {
     /// than at the array's model.
     pub fn build(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
         // A `<X as Model>::Ty` written in `ty` is the type it normalizes to.
-        let ty = self.model.normalize(ty);
+        let ty = analyze::normalize(self.model.tcx, self.model.typing_env, ty);
         let with_lengths = self.with_lengths.build_ty(ty);
         (with_lengths.to_sort() == self.model.build_ty(ty).to_sort()).then_some(with_lengths)
     }
 
-    /// The variables that stand for the lengths without a value here, in the types built so far.
-    pub fn unknown_lengths(&self) -> Vec<chc::UserQuantifiedVarId> {
-        let kept = self.kept.borrow();
-        kept.unknown.iter().map(|(_, var)| *var).collect()
+    /// The lengths without a value here in the types built so far, each with the variable that stands
+    /// for it.
+    pub fn unknown_lengths(&self) -> Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)> {
+        self.kept.borrow().unknown.clone()
     }
 
     /// The payloads of the enums in the types built so far.
@@ -1282,22 +1282,12 @@ impl<'tcx> TypeBuilder<'tcx> {
         rty::RefinedType::unrefined(self.build_ty_in(m, ty))
     }
 
-    /// `value`, normalized in the function analyzed; as it is where that fails.
-    fn normalize<T>(&self, value: T) -> T
-    where
-        T: mir_ty::TypeFoldable<mir_ty::TyCtxt<'tcx>> + Copy,
-    {
-        self.tcx
-            .try_normalize_erasing_regions(self.typing_env, value)
-            .unwrap_or(value)
-    }
-
     /// The length `len` of an array type.
     fn array_len(&self, len: mir_ty::Const<'tcx>) -> Option<rty::ArrayLen> {
         let Some(kept) = &self.kept_lengths else {
             return len.try_to_target_usize(self.tcx).map(rty::ArrayLen::Known);
         };
-        let len = self.normalize(len);
+        let len = analyze::normalize(self.tcx, self.typing_env, len);
         if let Some(len) = len.try_to_target_usize(self.tcx) {
             return Some(rty::ArrayLen::Known(len));
         }
@@ -1311,6 +1301,13 @@ impl<'tcx> TypeBuilder<'tcx> {
             }
         };
         Some(rty::ArrayLen::Unknown(var))
+    }
+
+    /// The const arguments in `args`, by name.
+    fn const_arg_names(&self, args: mir_ty::GenericArgsRef<'tcx>) -> Vec<String> {
+        args.consts()
+            .map(|ct| self.const_symbol(analyze::normalize(self.tcx, self.typing_env, ct)))
+            .collect()
     }
 
     /// Records the payloads of the enum type `ty`, `def` at `args`, for [`ArrayLengthTypes`].
@@ -1350,8 +1347,9 @@ impl<'tcx> TypeBuilder<'tcx> {
         let symbol = refine::datatype_symbol(self.tcx, def.did());
         let mut kept = kept.borrow_mut();
         kept.enclosing_sizes.pop();
-        kept.payloads
-            .insert(rty::EnumType::new(symbol, arg_tys), field_tys);
+        let enum_ty =
+            rty::EnumType::new(symbol, arg_tys).with_const_args(self.const_arg_names(args));
+        kept.payloads.insert(enum_ty, field_tys);
     }
 
     /// `X` when `ty` is `<X as Model>::Ty`.
@@ -1397,7 +1395,7 @@ impl<'tcx> TypeBuilder<'tcx> {
                 return self.build_ty_in(m, ty);
             }
             if let mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, _) = ty.kind() {
-                let normalized = self.normalize(ty);
+                let normalized = analyze::normalize(self.tcx, self.typing_env, ty);
                 if normalized != ty {
                     return self.build_ty_in(m, normalized);
                 }
@@ -1515,7 +1513,12 @@ impl<'tcx> TypeBuilder<'tcx> {
                     }
                     let args: IndexVec<_, _> =
                         params.types().map(|ty| m.enum_arg(self, ty)).collect();
-                    rty::EnumType::new(sym, args).into()
+                    let enum_ty = rty::EnumType::new(sym, args);
+                    if self.kept_lengths.is_some() {
+                        let const_args = self.const_arg_names(params);
+                        return enum_ty.with_const_args(const_args).into();
+                    }
+                    enum_ty.into()
                 } else if def.is_struct() {
                     // A struct is the tuple of its fields, which has no finite form when the
                     // struct reaches itself through them. An enum is a datatype and may.

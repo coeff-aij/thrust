@@ -1020,6 +1020,10 @@ impl EnumType<Closed> {
 pub struct EnumType<T> {
     pub symbol: chc::DatatypeSymbol,
     pub args: IndexVec<TypeParamIdx, RefinedType<T>>,
+    /// The names of the const arguments, which the sort does not have. Only a type that keeps the
+    /// lengths of its arrays has them ([`crate::refine::ArrayLengthTypes`]): elsewhere nothing
+    /// depends on them.
+    const_args: Vec<String>,
 }
 
 impl<'a, D, V> Pretty<'a, D, termcolor::ColorSpec> for &EnumType<V>
@@ -1046,7 +1050,15 @@ where
 
 impl<T> EnumType<T> {
     pub fn new(symbol: chc::DatatypeSymbol, args: RefinedTypeArgs<T>) -> Self {
-        EnumType { symbol, args }
+        EnumType {
+            symbol,
+            args,
+            const_args: Vec::new(),
+        }
+    }
+
+    pub fn with_const_args(self, const_args: Vec<String>) -> Self {
+        EnumType { const_args, ..self }
     }
 
     pub fn symbol(&self) -> &chc::DatatypeSymbol {
@@ -2854,6 +2866,7 @@ impl<T> Type<T> {
             Type::Enum(ty) => Type::Enum(EnumType {
                 symbol: ty.symbol,
                 args: ty.args.into_iter().map(f).collect(),
+                const_args: ty.const_args,
             }),
         }
     }
