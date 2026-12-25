@@ -182,6 +182,18 @@ impl<'tcx> FormulaFn<'tcx> {
         value_refinement(self.formula().clone())
     }
 
+    /// The term of a `ghost!`, whose formula equates it with the value, parameter `0`.
+    pub fn ghost_term(&self) -> Option<&chc::Term<rty::FunctionParamIdx>> {
+        let chc::Formula::Atom(atom) = self.formula() else {
+            return None;
+        };
+        let equates = atom.pred == chc::KnownPred::EQUAL.into() && atom.guard.is_none();
+        match &atom.args[..] {
+            [chc::Term::Var(value), term] if equates && value.as_usize() == 0 => Some(term),
+            _ => None,
+        }
+    }
+
     /// [`Self::witnessed_formula`] as a refinement, laid out as [`Self::to_refinement`].
     pub fn to_witnessed_refinement(&self) -> rty::Refinement<rty::FunctionParamIdx> {
         value_refinement(self.witnessed_formula().clone())

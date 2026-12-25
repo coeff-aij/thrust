@@ -43,6 +43,7 @@ mod local_def;
 mod mem_drop;
 mod model_eq;
 mod pred_inst;
+pub(crate) use pred_inst::assoc_ty_in_impl;
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
@@ -2361,6 +2362,7 @@ impl<'tcx> Analyzer<'tcx> {
         let mut clauses = Vec::new();
         if !checks.is_top() {
             let mut builder = builder.clone();
+            let checks = checks.map_free_var(|v| match v {});
             clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), checks);
         }
         if !elem_checks.is_top() {
@@ -2375,7 +2377,7 @@ impl<'tcx> Analyzer<'tcx> {
                 &mut builder,
                 ret,
                 value,
-                elem_checks,
+                elem_checks.map_free_var(|v| match v {}),
             ));
         }
 
