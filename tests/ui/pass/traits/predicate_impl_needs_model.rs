@@ -3,14 +3,27 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `g` and `h` give no bound that says `U` and `V` have a model, but no other impl can apply, so the one that
-// needs it is meant.
+// needs it is meant: the impl for every `I: A` covers neither `Option<U>` nor `&mut Option<U>`.
 
 use thrust_macros::{ensures, predicate, requires};
 use thrust_models::Model;
 
+trait A {}
+
+impl A for i64 {}
+
+impl<I: A> A for &mut I {}
+
 trait R {
     #[predicate]
     fn q() -> bool;
+}
+
+impl<I: A> R for I {
+    #[predicate]
+    fn q() -> bool {
+        false
+    }
 }
 
 impl<T: Model> R for Option<T> {
@@ -20,16 +33,16 @@ impl<T: Model> R for Option<T> {
     }
 }
 
-impl R for i64 {
+impl<'a, T: Model> R for &'a mut Option<T> {
     #[predicate]
     fn q() -> bool {
-        false
+        true
     }
 }
 
 #[requires(true)]
-#[ensures(<Option<U> as R>::q())]
-fn g<U>() {}
+#[ensures(<Option<U> as R>::q() && <&'static mut Option<U> as R>::q())]
+fn g<U: 'static>() {}
 
 trait P {
     type Assoc;

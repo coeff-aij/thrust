@@ -64,6 +64,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
     ) {
+        // `<Option<U> as Tr>::f()` may be the only place an enum occurs, yet its sort is in the name.
+        let type_builder = self.type_builder(self.def_ids(), owner_fn_id);
+        self.register_enum_defs(generic_args.types(), type_builder);
         let trait_def_id = self
             .tcx()
             .opt_associated_item(def_id)
@@ -477,8 +480,8 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             .then(|| mir_ty::Instance::new_raw(leaf.item.def_id, args))
     }
 
-    /// The function that a formula of `owner_fn_id` names by `def_id` at `args`, as rustc resolves it, or
-    /// `None` where it stays open.
+    /// The function that a formula of `owner_fn_id` names by `def_id` at `args`, as rustc resolves it,
+    /// or `None` where it stays open.
     pub fn resolve_named_fn(
         &self,
         def_id: DefId,
@@ -503,7 +506,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     /// `Model` is assumed of the type parameters, as in a formula's types, only where nothing is
     /// selected without. A type without a model may then have another impl, or give the impl other
     /// arguments, by an associated type of its own (`impl<U: P<Assoc = V>, V> R<U> for S`). So an impl
-    /// selected this way is taken only if no other can apply, whatever the parameters are, and the
+    /// selected this way is taken only if no other may apply ([`other_impl_may_apply`]) and the
     /// projections in its where-clauses hold without the assumption.
     fn formula_impl(
         &self,
@@ -522,13 +525,6 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         let SelectedImpl::Impl(impl_def_id, impl_args) = assumed else {
             return (assuming_model, assumed);
         };
-        let can_apply = |other| {
-            let of_other = tcx.impl_trait_ref(other).unwrap().skip_binder();
-            mir_ty::fast_reject::DeepRejectCtxt::relate_infer_infer(tcx)
-                .args_may_unify(trait_ref.args, of_other.args)
-        };
-        let mut impls = tcx.all_impls(trait_ref.def_id);
-        let another = impls.any(|other| other != impl_def_id && can_apply(other));
         let holds = |clause: mir_ty::Clause<'tcx>| {
             let Some(projection) = clause.as_projection_clause() else {
                 return true;
@@ -540,7 +536,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 == tcx.erase_regions(projection.term)
         };
         let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, impl_args);
-        if another || !where_clauses.predicates.into_iter().all(holds) {
+        if !where_clauses.predicates.into_iter().all(holds)
+            || other_impl_may_apply(tcx, trait_ref, impl_def_id)
+        {
             return (owner_env, SelectedImpl::Unknown);
         }
         (assuming_model, assumed)
@@ -806,6 +804,93 @@ fn selected_impl<'tcx>(
         Ok(ImplSource::Param(_)) => SelectedImpl::WhereClause,
         _ => SelectedImpl::Unknown,
     }
+}
+
+/// Whether an impl of the trait other than `selected` may be the one of an instance of `trait_ref`,
+/// whatever types its parameters and projections stand for.
+///
+/// An impl is ruled out only if its header does not unify, or if a bound it has by a trait of this
+/// crate has no impl that may apply in turn: `impl<I: IteratorSpec> IntoIteratorSpec for I` is none for
+/// `Vec<T>`, which no impl of `IteratorSpec` covers. What is not compared counts as holding: the other
+/// bounds, a type with a binder, and the bounds of a bound past `BOUND_DEPTH`.
+fn other_impl_may_apply<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    trait_ref: mir_ty::TraitRef<'tcx>,
+    selected: DefId,
+) -> bool {
+    use rustc_infer::infer::TyCtxtInferExt as _;
+
+    const BOUND_DEPTH: usize = 4;
+    let infcx = tcx
+        .infer_ctxt()
+        .build(mir_ty::TypingMode::non_body_analysis());
+    let trait_ref = open_types(&infcx, trait_ref);
+    tcx.all_impls(trait_ref.def_id)
+        .filter(|&impl_def_id| impl_def_id != selected)
+        .any(|impl_def_id| impl_may_apply(&infcx, trait_ref, impl_def_id, BOUND_DEPTH))
+}
+
+fn impl_may_apply<'tcx>(
+    infcx: &rustc_infer::infer::InferCtxt<'tcx>,
+    trait_ref: mir_ty::TraitRef<'tcx>,
+    impl_def_id: DefId,
+    depth: usize,
+) -> bool {
+    use rustc_infer::infer::DefineOpaqueTypes;
+
+    let tcx = infcx.tcx;
+    let bound_may_hold = |clause: mir_ty::Clause<'tcx>| {
+        let Some(bound) = clause.as_trait_clause() else {
+            return true;
+        };
+        let bound = tcx.instantiate_bound_regions_with_erased(bound).trait_ref;
+        let bound = open_types(infcx, infcx.resolve_vars_if_possible(bound));
+        let by_impls = bound.def_id.is_local() && !tcx.trait_is_auto(bound.def_id);
+        depth == 0
+            || !by_impls
+            || bound.self_ty().is_ty_var()
+            || tcx
+                .all_impls(bound.def_id)
+                .any(|impl_def_id| impl_may_apply(infcx, bound, impl_def_id, depth - 1))
+    };
+    infcx.probe(|_| {
+        let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_def_id);
+        let header = tcx.impl_trait_ref(impl_def_id).unwrap();
+        let header = open_types(infcx, header.instantiate(tcx, args));
+        let cause = rustc_infer::traits::ObligationCause::dummy();
+        let at = infcx.at(&cause, mir_ty::ParamEnv::empty());
+        let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, args);
+        at.eq(DefineOpaqueTypes::No, trait_ref, header).is_ok()
+            && where_clauses.predicates.into_iter().all(bound_may_hold)
+    })
+}
+
+/// `trait_ref` with an inference variable for each type and constant in it that says nothing of its
+/// instances (a parameter, a projection) or that has a binder.
+fn open_types<'tcx>(
+    infcx: &rustc_infer::infer::InferCtxt<'tcx>,
+    trait_ref: mir_ty::TraitRef<'tcx>,
+) -> mir_ty::TraitRef<'tcx> {
+    use mir_ty::{ConstKind, TyKind, TypeFoldable as _};
+
+    let tcx = infcx.tcx;
+    tcx.erase_regions(trait_ref)
+        .fold_with(&mut mir_ty::BottomUpFolder {
+            tcx,
+            ty_op: |ty| match ty.kind() {
+                TyKind::Param(_) | TyKind::Alias(..) | TyKind::FnPtr(..) | TyKind::Dynamic(..) => {
+                    infcx.next_ty_var(rustc_span::DUMMY_SP)
+                }
+                _ => ty,
+            },
+            lt_op: |region| region,
+            ct_op: |ct| match ct.kind() {
+                ConstKind::Param(_) | ConstKind::Unevaluated(_) => {
+                    infcx.next_const_var(rustc_span::DUMMY_SP)
+                }
+                _ => ct,
+            },
+        })
 }
 
 /// Whether the trait item `def_id` stands for no body at `generic_args`, in the parameters of
