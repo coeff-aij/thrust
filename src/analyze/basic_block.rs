@@ -941,6 +941,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.env.contains_local(local)
     }
 
+    /// The locals that the refinement of an enum's payload of type `payload` may name. A mutable
+    /// local is none of them, since its current value may be the final value of a borrow that has
+    /// not ended.
+    fn scope_without_finals(&self, payload: mir_ty::Ty<'tcx>) -> rty::TemplateBuilder<Var> {
+        self.env.scope_of_immutable_locals(|local| {
+            let ty = self.local_decls[local].ty;
+            !self.type_builder.may_hold_final_value_of(ty, payload)
+        })
+    }
+
     fn is_mut_local(&self, local: Local) -> bool {
         self.local_decls[local].mutability.is_mut()
     }
@@ -1852,10 +1862,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         let rty_args: IndexVec<_, _> = args
                             .types()
                             .map(|ty| {
+                                let scope = self.scope_without_finals(ty);
                                 self.type_builder
                                     .for_template(&mut self.ctx)
-                                    .with_scope(&self.env)
-                                    .build_refined(ty)
+                                    .with_scope(scope)
+                                    .build_enum_arg(ty)
                             })
                             .collect();
                         for (field_pty, mut variant_rty) in

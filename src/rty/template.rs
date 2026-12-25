@@ -92,18 +92,32 @@ where
         self.add_dependency(v, sort);
     }
 
-    pub fn build(mut self, ty: Type<FV>) -> Template<FV> {
-        self.dependencies
-            .insert(RefinedTypeVar::Value, ty.to_sort());
+    pub fn build(self, ty: Type<FV>) -> Template<FV> {
+        let value = (chc::Term::var(RefinedTypeVar::Value), ty.to_sort());
+        self.build_of_parts(ty, vec![value])
+    }
+
+    /// Builds the template of `ty` whose predicate variable takes, beside the dependencies, only
+    /// `parts` of the value: terms over it, each with its sort.
+    pub fn build_of_parts(
+        mut self,
+        ty: Type<FV>,
+        parts: Vec<(chc::Term<RefinedTypeVar<FV>>, chc::Sort)>,
+    ) -> Template<FV> {
+        let parts = parts.into_iter().map(|(part, sort)| (None, part, sort));
+        let dependencies = self.dependencies.into_iter().map(|(v, sort)| {
+            let description = self.descriptions.remove(&v);
+            (description, chc::Term::Var(v), sort)
+        });
         let mut atom_args = Vec::new();
         let mut arg_descriptions = Vec::new();
         let mut pred_sig = chc::PredSig::new();
-        for (v, sort) in self.dependencies.into_iter() {
+        for (description, arg, sort) in parts.chain(dependencies) {
             if sort.is_singleton() {
                 continue;
             }
-            arg_descriptions.push(self.descriptions.remove(&v));
-            atom_args.push(chc::Term::Var(v));
+            arg_descriptions.push(description);
+            atom_args.push(arg);
             pred_sig.push(sort);
         }
         Template {
