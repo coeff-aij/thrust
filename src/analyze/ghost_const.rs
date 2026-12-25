@@ -144,6 +144,12 @@ fn const_param_index(ct: mir_ty::Const<'_>) -> Option<u32> {
     }
 }
 
+/// The position in `ghosts` of the argument for the const parameter `ct` is, if it is one of them.
+pub fn position_of(ghosts: &[GhostConst<'_>], ct: mir_ty::Const<'_>) -> Option<usize> {
+    let index = const_param_index(ct)?;
+    ghosts.iter().position(|g| g.param_index == Some(index))
+}
+
 /// The index of the parameter that `args` passes the const parameter `param_index` of the caller
 /// as, if it passes it.
 pub fn param_passed(args: mir_ty::GenericArgsRef<'_>, param_index: u32) -> Option<u32> {
