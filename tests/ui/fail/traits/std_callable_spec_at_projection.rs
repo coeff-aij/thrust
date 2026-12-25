@@ -1,4 +1,3 @@
-//@error-in-other-file: covers only
 //@compile-flags: -A unused -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
@@ -49,7 +48,7 @@ fn _extern_spec_vec_hash(v: &Vec<i64>, state: &mut Used) {
 }
 
 #[requires(true)]
-#[ensures(post!(<Vec<<C as Container>::Item> as Hash>::hash::<Used>(v, state), ()))]
+#[ensures(post!(<Vec<<C as Container>::Item> as Hash>::hash::<Used>(v, state), ()))] //~ ERROR: covers only at some type arguments
 fn hash_items<C: Container>(v: &Vec<<C as Container>::Item>, state: &mut Used) {}
 
 fn main() {

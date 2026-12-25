@@ -1,4 +1,3 @@
-//@error-in-other-file: both cover
 //@compile-flags: -A unused -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
@@ -51,7 +50,7 @@ fn _extern_spec_vec_item_hash<C: Container + Model>(v: &Vec<<C as Container>::It
 #[thrust::extern_spec_fn]
 #[requires(true)]
 #[ensures((!state).writes == 1)]
-fn _extern_spec_vec_hash(v: &Vec<i64>, state: &mut Used) {
+fn _extern_spec_vec_hash(v: &Vec<i64>, state: &mut Used) { //~ ERROR: both cover some of its instances
     <Vec<i64> as Hash>::hash(v, state)
 }
 
