@@ -22,8 +22,9 @@
 //! - No `&mut` is made from a pointer that may not write. The chain is the whole body and the
 //!   result has the parameter's lifetime, so the parameter is not used while the result lives.
 //! - What a type promises beyond its valid values rests on the lifetimes in it and on its private
-//!   fields. The lifetimes agree, and every field of the wrapper is accessible to the function, as
-//!   writing `Wrapper { field }` asks. A type invariant is part of the function's contract.
+//!   fields. The lifetimes agree, and the function may write `Wrapper { field }`: every field of the
+//!   wrapper is accessible to it, and the wrapper is not a `#[non_exhaustive]` struct of another
+//!   crate. A type invariant is part of the function's contract.
 
 use std::ops::Bound;
 
@@ -167,9 +168,14 @@ fn is_wrapper_of<'tcx>(
     let Some(wrapped) = model_field(wrapper) else {
         return false;
     };
+    // `Wrapper { field }` is an error in another crate, whatever the fields' visibility.
+    let variant = adt.non_enum_variant();
+    if variant.field_list_has_applicable_non_exhaustive() {
+        return false;
+    }
     // `repr(transparent)` allows more fields: the one the struct has the layout of, where the model
     // is that of a `Ghost`, and zero-sized ones, which may be of a type without values.
-    let mut fields = adt.non_enum_variant().fields.iter().enumerate();
+    let mut fields = variant.fields.iter().enumerate();
     fields.all(|(idx, field)| {
         let ty = field.ty(tcx, args);
         let expected = if idx == wrapped {
