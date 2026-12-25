@@ -1,13 +1,14 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use num_bigint::BigInt;
 use rustc_abi::FieldIdx;
+use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
 use rustc_middle::mir::{Local, Mutability};
 use rustc_middle::ty as mir_ty;
-use rustc_span::def_id::DefId;
+use rustc_span::def_id::{DefId, LocalDefId};
 
 use super::basic_block::BasicBlockType;
 use crate::analyze::{self, DefIdCache, EnumDefs, Reach, TypeParam, TypeParamMap};
@@ -921,6 +922,128 @@ impl<'tcx> TypeBuilder<'tcx> {
         })
     }
 
+    /// Whether a specification can read the final value of a `&mut` in a value of `ty`: the logic
+    /// may have a `&mut` in it, also behind a shared reference, by its Rust type or by a written
+    /// `Model`, or a value of a type parameter or a trait object, which may stand for one.
+    pub fn may_hold_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |ty| {
+            let is_open = matches!(
+                ty.kind(),
+                mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..)
+            );
+            is_open || self.has_final_value(ty)
+        })
+    }
+
+    /// Whether `!` reads a final value of `ty`: a `&mut`, its model, or a final value a model
+    /// keeps apart (`Final`).
+    pub fn has_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        match ty.kind() {
+            mir_ty::TyKind::Ref(_, _, mutability) => mutability.is_mut(),
+            mir_ty::TyKind::Adt(adt, _) => {
+                let models = [self.def_ids.mut_model(), self.def_ids.final_model()];
+                models.contains(&Some(adt.did()))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a value of `ty` has a part whose type says that it is a final value.
+    pub fn shows_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |ty| self.has_final_value(ty))
+    }
+
+    /// Whether a ghost in a value of `ty` may keep a value whose type holds itself through a `&mut`.
+    /// The answer is yes as well for a type with too many parts to look at if one may be a ghost.
+    pub fn may_hold_ghost_of_own_borrow(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.find_part(ty, |part| {
+            self.ghost_content(part)
+                .is_some_and(|content| self.may_hold_own_borrow(content))
+        })
+        .unwrap_or_else(|| self.definitions_name_ghost(ty))
+    }
+
+    /// Whether `ty`, or the definition of a type that a value of it may hold, names a ghost. Each
+    /// definition is looked at once, whatever its instances are. An associated type may be that of
+    /// any impl in the crate; one of another crate cannot name `Ghost`.
+    fn definitions_name_ghost(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        let written = |def_id: DefId| tcx.type_of(def_id).instantiate_identity();
+        let mut pending: Vec<_> = tcx
+            .iter_local_def_id()
+            .map(LocalDefId::to_def_id)
+            .filter(|def_id| tcx.impl_of_assoc(*def_id).is_some())
+            .filter(|def_id| tcx.def_kind(*def_id) == DefKind::AssocTy)
+            .map(written)
+            .collect();
+        pending.push(ty);
+        let mut visited = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            for part in ty.walk().filter_map(|arg| arg.as_type()) {
+                if self.ghost_content(part).is_some() {
+                    return true;
+                }
+                match part.kind() {
+                    mir_ty::TyKind::Adt(adt, _) if visited.insert(adt.did()) => {
+                        pending.extend(adt.all_fields().map(|field| written(field.did)));
+                    }
+                    mir_ty::TyKind::FnDef(def_id, _) if visited.insert(*def_id) => {
+                        let sig = tcx.fn_sig(*def_id).instantiate_identity();
+                        pending.push(sig.skip_binder().output());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether a type in `ty` may hold itself through a `&mut`, as `enum L { Nil, Cons(&mut L) }`.
+    pub fn may_hold_own_borrow(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |part| {
+            let borrowed = match part.kind() {
+                mir_ty::TyKind::Ref(_, borrowed, mir_ty::Mutability::Mut) => *borrowed,
+                mir_ty::TyKind::Adt(_, args) if self.has_final_value(part) => args.type_at(0),
+                _ => return false,
+            };
+            self.any_part(borrowed, |inner| inner == part)
+        })
+    }
+
+    /// Whether `found` holds of `ty`, of the type of a value in it or of one in their models, a type
+    /// parameter and an associated type of one standing for themselves alone. The answer is yes as
+    /// well where there are too many types to look at.
+    fn any_part(&self, ty: mir_ty::Ty<'tcx>, found: impl Fn(mir_ty::Ty<'tcx>) -> bool) -> bool {
+        self.find_part(ty, found).unwrap_or(true)
+    }
+
+    /// [`Self::any_part`], with `None` where there are more than [`analyze::MAX_REACHED_TYS`] types,
+    /// as those of a polymorphically recursive type.
+    fn find_part(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        found: impl Fn(mir_ty::Ty<'tcx>) -> bool,
+    ) -> Option<bool> {
+        let mut visited = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            if !visited.insert(ty) || matches!(ty.kind(), mir_ty::TyKind::RawPtr(..)) {
+                continue;
+            }
+            // The model is what the logic has, whatever its own model is.
+            for ty in [ty, self.resolve_model_ty(ty)] {
+                if found(ty) {
+                    return Some(true);
+                }
+                pending.extend(analyze::held_tys(self.tcx, self.typing_env, ty));
+            }
+            if visited.len() > analyze::MAX_REACHED_TYS {
+                return None;
+            }
+        }
+        Some(false)
+    }
+
     /// The parts of a value of `ty` that a specification does not take as resolved when the value
     /// is dropped: its ghosts, and all of it when the drop runs a destructor of the crate, whose
     /// effect a specification does not see (README, destructors).
@@ -1004,6 +1127,11 @@ impl<'tcx> TypeBuilder<'tcx> {
         if Some(adt.did()) == self.def_ids.mut_model() {
             let elem_ty = self.build_in(m, args.type_at(0));
             return Some(rty::PointerType::mut_to_refined(elem_ty).into());
+        }
+
+        // The value itself: what tells it from a current value is its type alone.
+        if Some(adt.did()) == self.def_ids.final_model() {
+            return Some(self.build_ty_in(m, args.type_at(0)));
         }
 
         if Some(adt.did()) == self.def_ids.box_model() {

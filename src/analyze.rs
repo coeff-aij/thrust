@@ -37,6 +37,7 @@ mod extern_spec;
 mod field_models;
 mod fn_mut_reuse;
 mod ghost_const;
+mod ghost_final_value;
 mod invariant_args;
 mod lemma;
 mod local_def;
@@ -178,6 +179,7 @@ pub fn mir_borrowck_skip_formula_fn(
     analyze::block_contract::check_blocks_stay_in_host(tcx, local_def_id);
     analyze::block_contract::check_closure_parameters(tcx, local_def_id);
     analyze::block_contract::check_mut_ref_parameters(tcx, local_def_id);
+    analyze::ghost_final_value::borrowed_variable::check(tcx, local_def_id);
     (rustc_interface::DEFAULT_QUERY_PROVIDERS
         .queries
         .mir_borrowck)(tcx, local_def_id)
@@ -370,7 +372,7 @@ pub enum Reach<'tcx> {
 /// The number of types [`reaches`] looks at before it gives up and answers yes, which every caller
 /// takes as the cautious answer. A polymorphically recursive type
 /// (`struct N<T>(Option<Box<N<(T, T)>>>)`) holds unboundedly many.
-const MAX_REACHED_TYS: usize = 1024;
+pub const MAX_REACHED_TYS: usize = 1024;
 
 /// The longest chain of nested instances of one `FnMut`-bounded def, each at a strictly deeper
 /// type than the one it was reached from, that is analyzed before the recursion counts as

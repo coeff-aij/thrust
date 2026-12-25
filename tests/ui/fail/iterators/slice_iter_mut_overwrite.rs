@@ -23,10 +23,10 @@ fn overwrite<T>(s: &mut [T], v: T)
     while let Some(x) = it.next() {
         thrust_macros::invariant!(|it: IterMut<'_, T>, v: T, s: FnParam<&mut [T]>|
             it.0 == *s.at_entry()
-            && it.1 == !s.at_entry()
-            && it.1.len() == it.0.len()
+            && !it.1 == !s.at_entry()
+            && (!it.1).len() == it.0.len()
             && it.2 <= it.0.len()
-            && forall(|j: Int| (0 <= j && j < it.2) ==> (it.1[j] == v)));
+            && forall(|j: Int| (0 <= j && j < it.2) ==> ((!it.1)[j] == v)));
         *x = v;
     }
 }

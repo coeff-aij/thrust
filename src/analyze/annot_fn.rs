@@ -205,7 +205,7 @@ fn value_refinement(
 }
 
 /// `expr` past the blocks and the temporaries scopes around it.
-fn peel_wrappers<'tcx>(mut expr: &'tcx rustc_hir::Expr<'tcx>) -> &'tcx rustc_hir::Expr<'tcx> {
+pub fn peel_wrappers<'tcx>(mut expr: &'tcx rustc_hir::Expr<'tcx>) -> &'tcx rustc_hir::Expr<'tcx> {
     loop {
         match expr.kind {
             rustc_hir::ExprKind::Block(block, _) if block.stmts.is_empty() => match block.expr {
@@ -3155,6 +3155,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     Some(adt) if Some(adt.did()) == self.def_ids.mut_model() => {
                         let operand = self.to_term(operand);
                         FormulaOrTerm::Term(operand.mut_final())
+                    }
+                    Some(adt) if Some(adt.did()) == self.def_ids.final_model() => {
+                        FormulaOrTerm::Term(self.to_term(operand))
                     }
                     Some(adt) if Some(adt.did()) == self.def_ids.bit_vec_model() => {
                         let operand = self.to_term(operand);
