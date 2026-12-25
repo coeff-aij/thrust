@@ -1249,8 +1249,9 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Records that a body or contract analysed under `owner_fn_id` called the trait method
-    /// `def_id`, which has no specification, or named its `pre!`, at `generic_args` that name type
-    /// parameters, and so took it to accept any arguments. Returns whether it is new.
+    /// `def_id`, which has no specification or one that leaves its postcondition to the impls
+    /// ([`Self::trait_specs_leave_contract_to_impls`]), or named its `pre!`, at `generic_args` that
+    /// name type parameters, and so took it to accept any arguments. Returns whether it is new.
     pub fn record_assumed_total_method(
         &self,
         owner_fn_id: DefId,
@@ -1274,7 +1275,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// the impl the call resolves to holds of all of them. A call still at a type parameter of
     /// the instance's caller is assumed by that caller in turn, as
     /// [`Self::check_reused_spec_bounds`] does with spec bounds. An impl Thrust knows no contract
-    /// of is not accepted, as a direct call to it is not.
+    /// of is not accepted, as a direct call to it is not, unless the trait has a spec, which then
+    /// is the impl's and accepts any arguments.
     fn check_reused_total_methods(
         &mut self,
         seen: &mut HashSet<(MethodCall<'tcx>, DefId)>,
@@ -1396,7 +1398,8 @@ impl<'tcx> Analyzer<'tcx> {
         else {
             return;
         };
-        if let mir_ty::InstanceKind::Virtual(..) = instance.def {
+        let trait_spec_accepts_all = self.trait_specs_leave_contract_to_impls(def_id);
+        if matches!(instance.def, mir_ty::InstanceKind::Virtual(..)) && !trait_spec_accepts_all {
             self.tcx.dcx().fatal(format!(
                 "`{}` uses the contract of `{}`, whose body was analyzed over its type parameters \
                  assuming that `{}`, which has no contract on the trait, accepts any arguments; \
@@ -1410,6 +1413,9 @@ impl<'tcx> Analyzer<'tcx> {
         }
         let Some(def_ty) = self.def_ty_with_args(instance.def_id(), instance.args, caller_def_id)
         else {
+            if trait_spec_accepts_all {
+                return;
+            }
             panic!("unknown def (reached at a type parameter): {instance}");
         };
         let fn_ty = def_ty
