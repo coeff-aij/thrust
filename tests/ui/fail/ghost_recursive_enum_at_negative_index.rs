@@ -16,7 +16,7 @@ impl<A: Model> Model for Rows<A> {
     type Ty = Rows<A::Ty>;
 }
 
-#[requires(i >= -1 && i < 2)]
+#[requires(-1 <= i && i < 2)]
 #[ensures(true)]
 fn of_array(lists: [Rows<[i64; 2]>; 2], i: i64) {
     let rows: Ghost<Rows<[i64; 2]>> =
