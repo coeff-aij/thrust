@@ -15,7 +15,7 @@
 use core::ops::Range;
 use thrust_macros::{context, ensures, requires};
 use thrust_models::model::{Mut, Seq};
-use thrust_models::{exists, forall, Ghost, Model};
+use thrust_models::{exists, forall, Model};
 
 #[requires(I::inv(*it))]
 #[ensures(I::inv(!it))]
@@ -32,16 +32,9 @@ fn advance_by<I: IteratorSpec>(it: &mut I, n: usize) -> Result<(), usize>
 where
     I::Item: Model,
 {
-    let old_it = thrust_macros::ghost!(|it: &mut I| -> I { *it });
+    let old_it = thrust_macros::ghost!(|| -> I { *it });
     for i in 0..n {
-        thrust_macros::partial_invariant!(|
-            iter: Range<usize>,
-            iter_old: Ghost<Range<usize>>,
-            produced: Ghost<Seq<<usize as Model>::Ty>>,
-            it: &mut I,
-            old_it: Ghost<I>,
-            n: usize
-        |
+        thrust_macros::partial_invariant!(|iter: Range<usize>|
             iter_old.start == 0
             && iter_old.end == n
             && I::inv(*it)

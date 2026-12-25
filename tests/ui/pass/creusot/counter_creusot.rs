@@ -188,10 +188,9 @@ where
     fn next(&mut self) -> Option<B> {
         match self.iter.next() {
             Some(v) => {
-                let produced = thrust_macros::ghost!(|
-                    self: &mut Self,
-                    v: <I as Iterator>::Item
-                | -> Seq<A> { (*self).2.push(v) });
+                let produced = thrust_macros::ghost!(|v: <I as Iterator>::Item| -> Seq<A> {
+                    (*self).2.push(v)
+                });
                 let r = (self.func)(v, self.produced);
                 self.produced = produced;
                 Some(r)
@@ -288,7 +287,7 @@ pub fn counter(v: Vec<u32>) {
             }))
         .collect();
 
-    thrust_macros::proof_assert!(|x: Vec<u32>, v: Vec<u32>| x.len() == v.len());
-    thrust_macros::proof_assert!(|x: Vec<u32>, v: Vec<u32>| x == v);
-    thrust_macros::proof_assert!(|cnt: usize, x: Vec<u32>| cnt == x.len());
+    thrust_macros::proof_assert!(x.len() == v.len());
+    thrust_macros::proof_assert!(x == v);
+    thrust_macros::proof_assert!(cnt == x.len());
 }
