@@ -558,7 +558,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         };
         let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, impl_args);
         if where_clauses.predicates.into_iter().any(decided)
-            || other_impl_may_apply(tcx, trait_ref, impl_def_id)
+            || other_impl_may_apply(tcx, trait_ref, impl_def_id, owner_fn_id)
         {
             return (owner_env, SelectedImpl::Unknown);
         }
@@ -855,81 +855,49 @@ where
 }
 
 /// Whether an impl of the trait other than `selected` may be the one of an instance of `trait_ref`,
-/// whatever types its parameters and projections stand for: its header unifies, and rustc rules out
-/// none of its bounds, as in the coherence check. rustc rules out too much where a type is `default`:
-/// it is kept apart from its value until the types are concrete.
+/// whose parameters are those of `owner_fn_id`. This is rustc's question of two impls in its coherence
+/// check (`overlap` in `rustc_trait_selection::traits::coherence`), asked in the same mode of its
+/// solver: a projection, an opaque type, a `default` type and an impl that a crate using this one may
+/// add count as unknown, under a binder too.
 fn other_impl_may_apply<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     trait_ref: mir_ty::TraitRef<'tcx>,
     selected: DefId,
+    owner_fn_id: DefId,
 ) -> bool {
     use rustc_infer::infer::{DefineOpaqueTypes, TyCtxtInferExt as _};
     use rustc_infer::traits::{Obligation, ObligationCause};
-    use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+    use rustc_trait_selection::traits::ObligationCtxt;
 
-    let infcx = tcx.infer_ctxt().build(mir_ty::TypingMode::PostAnalysis);
-    let (cause, env) = (ObligationCause::dummy(), mir_ty::ParamEnv::empty());
-    let trait_ref = open_types(&infcx, trait_ref);
-    let default_type = std::cell::LazyCell::new(|| has_default_type(tcx));
     let may_apply = |impl_def_id: DefId| {
+        let infcx = tcx
+            .infer_ctxt()
+            .with_next_trait_solver(true)
+            .build(mir_ty::TypingMode::Coherence);
+        let (cause, env) = (ObligationCause::dummy(), mir_ty::ParamEnv::empty());
+        let owner_args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, owner_fn_id);
+        let trait_ref = mir_ty::EarlyBinder::bind(trait_ref).instantiate(tcx, owner_args);
         let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_def_id);
         let header = tcx.impl_trait_ref(impl_def_id).unwrap();
-        let header = open_types(&infcx, header.instantiate(tcx, args));
+        let header = header.instantiate(tcx, args);
         let unified = infcx
             .at(&cause, env)
-            .eq(DefineOpaqueTypes::No, trait_ref, header);
+            .eq(DefineOpaqueTypes::Yes, trait_ref, header);
+        let Ok(unified) = unified else {
+            return false;
+        };
         let bounds = tcx.predicates_of(impl_def_id).instantiate(tcx, args);
-        unified.is_ok()
-            && bounds.predicates.into_iter().all(|bound| {
-                let bound = open_types(&infcx, bound);
-                infcx.predicate_may_hold(&Obligation::new(tcx, cause.clone(), env, bound))
-                    || *default_type
-            })
+        let bounds = bounds.predicates.into_iter();
+        let ocx = ObligationCtxt::new(&infcx);
+        ocx.register_obligations(unified.obligations);
+        ocx.register_obligations(
+            bounds.map(|bound| Obligation::new(tcx, cause.clone(), env, bound)),
+        );
+        ocx.select_where_possible().is_empty()
     };
     tcx.all_impls(trait_ref.def_id)
         .filter(|&impl_def_id| impl_def_id != selected)
-        .any(|impl_def_id| infcx.probe(|_| may_apply(impl_def_id)))
-}
-
-/// Whether an impl of the crate or of one it uses marks an associated type `default` (`specialization`).
-fn has_default_type(tcx: mir_ty::TyCtxt<'_>) -> bool {
-    let local = tcx.all_local_trait_impls(()).values().flatten();
-    let crates = tcx.crates(()).iter();
-    let of_crates = crates.flat_map(|krate| tcx.trait_impls_in_crate(*krate));
-    let mut impls = local.map(|did| did.to_def_id()).chain(of_crates.copied());
-    impls.any(|impl_did| {
-        let default_impl = tcx.defaultness(impl_did).is_default();
-        let mut items = tcx.associated_items(impl_did).in_definition_order();
-        items.any(|item| item.is_type() && (default_impl || item.defaultness(tcx).is_default()))
-    })
-}
-
-/// `value` with an inference variable for each type and constant in it that says nothing of its
-/// instances (a parameter, a projection) or that has a binder.
-fn open_types<'tcx, T: mir_ty::TypeFoldable<mir_ty::TyCtxt<'tcx>>>(
-    infcx: &rustc_infer::infer::InferCtxt<'tcx>,
-    value: T,
-) -> T {
-    use mir_ty::{ConstKind, TyKind};
-
-    let tcx = infcx.tcx;
-    tcx.erase_regions(value)
-        .fold_with(&mut mir_ty::BottomUpFolder {
-            tcx,
-            ty_op: |ty| match ty.kind() {
-                TyKind::Param(_)
-                | TyKind::Alias(..)
-                | TyKind::FnPtr(..)
-                | TyKind::UnsafeBinder(_)
-                | TyKind::Dynamic(..) => infcx.next_ty_var(rustc_span::DUMMY_SP),
-                _ => ty,
-            },
-            lt_op: |region| region,
-            ct_op: |ct| match ct.kind() {
-                ConstKind::Value(_) | ConstKind::Infer(_) => ct,
-                _ => infcx.next_const_var(rustc_span::DUMMY_SP),
-            },
-        })
+        .any(may_apply)
 }
 
 /// The associated type `item` at `args` as the impl selected there defines it, not normalized:
