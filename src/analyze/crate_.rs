@@ -1697,9 +1697,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // A method entered through a vtable runs on the value the trait object packs, whose
             // invariant the packing required.
             let through_vtable = matches!(from.def, mir_ty::InstanceKind::Virtual(..));
-            // The contract of code outside the crate and that of a derived method rest on the methods
-            // it runs. Also of a callee that a trusted function of the crate, whose contract its
-            // author states, entered before.
+            // The contract of code outside the crate and that of a derived method rest on the
+            // methods it runs. They are recorded before the `fixed` test, since a trusted function
+            // of the crate, whose contract its author states, may have entered the callee before,
+            // which records nothing.
             if !from.def_id().is_local() || self.is_verified_code(from.def_id()) {
                 self.ctx.record_method_std_runs(*callee);
             }
