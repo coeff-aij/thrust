@@ -55,6 +55,8 @@ annotated_defs! {
     mut_model => mut_model_path;
     final_model => final_model_path;
     box_model => box_model_path;
+    /// `Shared` of std_threads.rs: the model of a pointer several owners hold, typed as `&T`.
+    shared_model => shared_model_path;
     array_model => array_model_path;
     closure_model => closure_model_path;
     dyn_model => dyn_model_path;
@@ -142,6 +144,11 @@ impl<'tcx> DefIdCache<'tcx> {
             tcx,
             def_ids: Rc::new(DefIds::default()),
         }
+    }
+
+    /// Whether the specifications of threads (std_threads.rs, `THRUST_THREADS=1`) are injected.
+    pub fn has_thread_specs(&self) -> bool {
+        self.shared_model().is_some()
     }
 
     pub fn box_(&self) -> Option<DefId> {
