@@ -74,8 +74,7 @@ impl<'tcx> mir::visit::Visitor<'tcx> for ElementUseFinder<'tcx> {
 /// The bounds check of an array, which rustc has compare the index with the constant that is the
 /// length in the type.
 struct ArrayCheck<'tcx> {
-    /// The assignment of the condition, in the block that ends in the check.
-    comparison: mir::Location,
+    condition: Local,
     index: Local,
     len: mir::Const<'tcx>,
 }
@@ -178,18 +177,18 @@ pub fn reconstruct<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     for block in body.basic_blocks.indices() {
         read_length_through_reference(tcx, body, block);
     }
-    for (check, array) in guarded_arrays(tcx, body) {
-        compare_with_array_length(tcx, body, &check, array);
+    for (comparison, array) in guarded_arrays(tcx, body) {
+        compare_with_array_length(tcx, body, comparison, array);
     }
     call_index_where_used(tcx, body);
 }
 
-/// The checks of arrays in `body`, each with the array it guards as a place to read at the check,
-/// where there is one.
+/// The checks of arrays in `body` that tell the array they guard ([`guarded_array`]): where each
+/// compares the index, and the array.
 fn guarded_arrays<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
-) -> Vec<(ArrayCheck<'tcx>, mir::Place<'tcx>)> {
+) -> Vec<(mir::Location, mir::Place<'tcx>)> {
     use mir::visit::Visitor as _;
 
     let mut finder = ElementUseFinder {
@@ -200,51 +199,60 @@ fn guarded_arrays<'tcx>(
         finder.visit_basic_block_data(block, data);
     }
     let blocks = body.basic_blocks.indices();
-    let checks = blocks.filter_map(|block| array_check(body, block));
-    let guarded = checks.filter_map(|check| {
-        let array = guarded_array(tcx, body, &finder.uses, &check)?;
-        Some((check, array))
+    let guarded = blocks.filter_map(|block| {
+        let check = array_check(body, block)?;
+        let comparison = comparison_in(body, block, check.condition)?;
+        let array = guarded_array(tcx, body, &finder.uses, &check, comparison)?;
+        Some((comparison, array))
     });
     guarded.collect()
 }
 
 /// The check that ends `block`, if it is one of an array.
 fn array_check<'tcx>(body: &Body<'tcx>, block: BasicBlock) -> Option<ArrayCheck<'tcx>> {
-    let data = &body.basic_blocks[block];
-    let TerminatorKind::Assert { cond, msg, .. } = &data.terminator().kind else {
+    let TerminatorKind::Assert { cond, msg, .. } = &body.basic_blocks[block].terminator().kind
+    else {
         return None;
     };
     let mir::AssertMessage::BoundsCheck { len, index } = &**msg else {
         return None;
     };
-    let condition = cond.place()?.as_local()?;
-    let is_comparison = |statement: &mir::Statement<'tcx>| {
+    Some(ArrayCheck {
+        condition: cond.place()?.as_local()?,
+        index: index.place()?.as_local()?,
+        len: len.constant()?.const_,
+    })
+}
+
+/// The comparison in `block` that `condition` holds. An optimized check may take its condition from
+/// an equal one in another block.
+fn comparison_in(body: &Body<'_>, block: BasicBlock, condition: Local) -> Option<mir::Location> {
+    let is_comparison = |statement: &mir::Statement<'_>| {
         let assign = statement.kind.as_assign();
         assign.is_some_and(|(lhs, rvalue)| {
             lhs.as_local() == Some(condition)
                 && matches!(rvalue, Rvalue::BinaryOp(mir::BinOp::Lt, _))
         })
     };
-    Some(ArrayCheck {
-        comparison: mir::Location {
-            block,
-            statement_index: data.statements.iter().rposition(is_comparison)?,
-        },
-        index: index.place()?.as_local()?,
-        len: len.constant()?.const_,
+    let statements = &body.basic_blocks[block].statements;
+    Some(mir::Location {
+        block,
+        statement_index: statements.iter().rposition(is_comparison)?,
     })
 }
 
-/// The array that `check` guards an access of, one of `uses` that the check dominates, as a place
-/// that holds it at the check already. `None` when the use does not tell such a place.
+/// The array that `check`, with its condition from `comparison`, guards an access of, one of `uses`
+/// that the check dominates, as a place that holds it at the comparison already. `None` when the use
+/// does not tell such a place.
 fn guarded_array<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
     uses: &[ElementUse<'tcx>],
     check: &ArrayCheck<'tcx>,
+    comparison: mir::Location,
 ) -> Option<mir::Place<'tcx>> {
     let dominators = body.basic_blocks.dominators();
-    let assert = body.terminator_loc(check.comparison.block);
+    let assert = body.terminator_loc(comparison.block);
     let is_same_check = |location: &&mir::Location| {
         **location == body.terminator_loc(location.block)
             && array_check(body, location.block)
@@ -259,7 +267,7 @@ fn guarded_array<'tcx>(
         .filter(|element| assert.dominates(element.location, dominators));
     guarded_uses.find_map(|element| {
         let between =
-            analyze::two_phase_borrow::locations_between(body, check.comparison, element.location);
+            analyze::two_phase_borrow::locations_between(body, comparison, element.location);
         // The elements of a place are checked from the outside in, so the last of these checks,
         // `check` or one after it, is of the innermost.
         let later_checks = between.iter().filter(is_same_check).count() - 1;
@@ -319,7 +327,8 @@ fn place_before<'tcx>(
     is_same.then_some(place)
 }
 
-/// Makes `check` compare the index with the length of `array`, the array it guards an access of.
+/// Makes the check whose condition is assigned at `comparison` compare the index with the length of
+/// `array`, the array it guards an access of.
 ///
 /// rustc compares with the `N` of the type `[T; N]`. That is the length of every value of the type
 /// there is at the check, so the question is the same; but Thrust does not know it of every array:
@@ -329,10 +338,10 @@ fn place_before<'tcx>(
 fn compare_with_array_length<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &mut Body<'tcx>,
-    check: &ArrayCheck<'tcx>,
+    comparison: mir::Location,
     array: mir::Place<'tcx>,
 ) {
-    let source_info = *body.source_info(check.comparison);
+    let source_info = *body.source_info(comparison);
     let (slice, borrow) = unsize_array(tcx, body, array, mir_ty::Mutability::Not, source_info);
     let len = body
         .local_decls
@@ -340,15 +349,15 @@ fn compare_with_array_length<'tcx>(
     let read_len = Rvalue::UnaryOp(mir::UnOp::PtrMetadata, Operand::Copy(slice.into()));
     let read_len = StatementKind::Assign(Box::new((len.into(), read_len)));
 
-    let statements = &mut body.basic_blocks.as_mut()[check.comparison.block].statements;
-    let comparison = check.comparison.statement_index;
-    if let StatementKind::Assign(assign) = &mut statements[comparison].kind {
+    let statements = &mut body.basic_blocks.as_mut()[comparison.block].statements;
+    let compared = comparison.statement_index;
+    if let StatementKind::Assign(assign) = &mut statements[compared].kind {
         if let Rvalue::BinaryOp(_, operands) = &mut assign.1 {
             operands.1 = Operand::Copy(len.into());
         }
     }
     let read_len = mir::Statement::new(source_info, read_len);
-    statements.splice(comparison..comparison, borrow.into_iter().chain([read_len]));
+    statements.splice(compared..compared, borrow.into_iter().chain([read_len]));
 }
 
 /// Calls `index` or `index_mut` for each use of an element, right before the statement or terminator
