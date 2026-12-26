@@ -257,8 +257,8 @@ fn has_transparent_model<'tcx>(
 /// Whether the derived `Default::default` `def_id` of the ADT `ty` gives what the `Model` of `ty`
 /// states of every value: whether the value its fields build does ([`rty::has_facts_of`]). When it
 /// does not, the body is to be checked, which stops here if it cannot be, as the fields build no
-/// value of the model. What depends on a type parameter in `ty`, such as whether they do, is asked
-/// at each instance ([`analyze::Analyzer::has_other_model_at_instance`]).
+/// value of the model. What depends on a type or const parameter in `ty`, such as whether they do,
+/// is asked at each instance ([`analyze::Analyzer::has_other_model_at_instance`]).
 pub fn gives_its_model<'tcx>(
     analyzer: &analyze::Analyzer<'tcx>,
     type_builder: &TypeBuilder<'tcx>,
@@ -281,7 +281,7 @@ pub fn gives_its_model<'tcx>(
     if from_fields.to_sort() == model.to_sort() {
         return false;
     }
-    if ty.has_param() {
+    if ty.has_non_region_param() {
         return true;
     }
     let tcx = analyzer.tcx();
