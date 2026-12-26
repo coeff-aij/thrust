@@ -18,7 +18,7 @@ use rustc_span::def_id::DefId;
 
 use super::held_guard::{GuardPlaces, HeldGuard};
 use super::{stop_at_unfollowed_guard, GuardTypes};
-use crate::analyze::{self, Analyzer, Reach};
+use crate::analyze::{self, Analyzer};
 use crate::chc;
 use crate::refine::TypeBuilder;
 use crate::rty;
@@ -78,21 +78,7 @@ impl<'tcx> Analyzer<'tcx> {
         };
         let in_signature = mir_ty::TypingEnv::post_analysis(tcx, contract.def_id);
         let written = analyze::normalize(tcx, in_signature, written);
-        analyze::reaches(tcx, in_signature, written, |ty| match ty.kind() {
-            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) => {
-                let ty = mir_ty::EarlyBinder::bind(ty).instantiate(tcx, contract.generic_args);
-                let ty = analyze::normalize(tcx, at_use, ty);
-                if guard_types.has_guard(ty) {
-                    Reach::Found
-                } else {
-                    Reach::Stop
-                }
-            }
-            mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Not) | mir_ty::TyKind::RawPtr(..) => {
-                Reach::Stop
-            }
-            _ => Reach::Parts,
-        })
+        guard_types.stands_for_guard(written, in_signature, contract.generic_args)
     }
 
     /// The invariants of the guards that a function of the parameter types `inputs` is given at the

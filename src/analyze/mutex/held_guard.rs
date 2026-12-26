@@ -47,6 +47,32 @@ impl<'tcx> GuardTypes<'tcx> {
         self.has_mut_ref_to(ty, |pointee| self.lends_guard(pointee))
     }
 
+    /// Whether a value of `written`, a type of a signature in the environment `in_signature`, may
+    /// have a guard in what a type parameter or an associated type stands for at `generic_args`.
+    pub(super) fn stands_for_guard(
+        &self,
+        written: mir_ty::Ty<'tcx>,
+        in_signature: mir_ty::TypingEnv<'tcx>,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> bool {
+        let tcx = self.locks.tcx;
+        analyze::reaches(tcx, in_signature, written, |ty| match ty.kind() {
+            mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) => {
+                let ty = mir_ty::EarlyBinder::bind(ty).instantiate(tcx, generic_args);
+                let ty = analyze::normalize(tcx, self.typing_env, ty);
+                if self.has_guard(ty) {
+                    Reach::Found
+                } else {
+                    Reach::Stop
+                }
+            }
+            mir_ty::TyKind::Ref(_, _, mir_ty::Mutability::Not) | mir_ty::TyKind::RawPtr(..) => {
+                Reach::Stop
+            }
+            _ => Reach::Parts,
+        })
+    }
+
     fn has_mut_ref_to(
         &self,
         ty: mir_ty::Ty<'tcx>,
