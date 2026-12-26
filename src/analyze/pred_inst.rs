@@ -695,7 +695,7 @@ fn item_at_impl<'tcx>(
 }
 
 /// What gives the items of a trait at a trait reference.
-enum SelectedImpl<'tcx> {
+pub enum SelectedImpl<'tcx> {
     /// This impl, at these arguments.
     Impl(DefId, mir_ty::GenericArgsRef<'tcx>),
     /// A where-clause: whichever impl the caller's type has.
@@ -709,7 +709,7 @@ enum SelectedImpl<'tcx> {
 /// In a function of an impl, or an impl a law is checked at, the impl's own trait reference is given
 /// by that impl. rustc prefers a where-clause, and a bound of the impl can imply the reference
 /// (`impl<T: M> L for T` where `M: L`): the items would have the laws that are being proved.
-fn selected_impl<'tcx>(
+pub fn selected_impl<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     trait_ref: mir_ty::TraitRef<'tcx>,
