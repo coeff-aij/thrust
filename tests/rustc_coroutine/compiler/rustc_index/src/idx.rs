@@ -169,18 +169,6 @@ impl<I: Idx + thrust_models::Model> Iterator for IdxRange<I>
 {
     type Item = I;
 
-    #[thrust_macros::requires(forall(|s: USize|
-        s == (*self).start && s < (*self).end ==> <I as Idx>::can_new(s)))]
-    #[thrust_macros::ensures(forall(|s: USize|
-        s == (*self).start && s < (*self).end
-        ==> (exists(|x: <I as thrust_models::Model>::Ty|
-                result == Some(x) && <I as Idx>::index_is(x, s))
-            && s + 1 == (!self).start
-            && (!self).end == (*self).end)))]
-    #[thrust_macros::ensures(
-        !((*self).start < (*self).end)
-        ==> result == None && (!self).start == (*self).start && (!self).end == (*self).end
-    )]
     fn next(&mut self) -> Option<I> {
         if self.start < self.end {
             let n = self.start;
@@ -192,7 +180,7 @@ impl<I: Idx + thrust_models::Model> Iterator for IdxRange<I>
     }
 }
 
-// The positions left are buildable; `produces` and `completed` restate `next`'s contract.
+// The positions left are buildable; `next` takes std.rs's contract of `Iterator::next` over them.
 impl<I: Idx + thrust_models::Model> IteratorSpec for IdxRange<I>
 {
     #[predicate]

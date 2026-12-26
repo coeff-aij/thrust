@@ -40,15 +40,11 @@ impl Keep for List {
     fn keep_grows(r: &Mut<List>) {}
 
     #[thrust::trusted]
-    #[requires(true)]
-    #[ensures(true)]
     fn nothing() -> Ghost<List> { //~ ERROR: may keep a value whose type holds itself through a `&mut`
         unimplemented!()
     }
 
     #[thrust::trusted]
-    #[requires(true)]
-    #[ensures(result == List::keep(*r))]
     fn kept(r: &Ghost<Mut<List>>) -> Ghost<List> {
         unimplemented!()
     }
