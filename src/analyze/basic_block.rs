@@ -1103,17 +1103,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// them. The written `Model` of `ty` may state more, a range that an integer in it lacks or the
     /// length of an array for a `Vec`, and every value of `ty` is assumed to have that wherever it is
     /// read. So it is proved here, where the value comes to be a `ty`, before it enters an array, an
-    /// enum, a call or a reference. A value whose model has another sort keeps its type, which fits
-    /// nowhere a `ty` is expected.
+    /// enum, a call or a reference. What is behind a `&mut` is written later at the type of the field,
+    /// so a value of which the model states more there is an error. A value whose model has another
+    /// sort keeps its type, which fits nowhere a `ty` is expected.
     fn as_value_of(&mut self, value: PlaceType, ty: mir_ty::Ty<'tcx>) -> PlaceType {
         let model = self.type_builder.build(ty).ty;
         if value.ty.to_sort() != model.to_sort() {
             return value;
         }
-        let lengths = self.lengths_to_prove(ty, |types| types.type_from_fields(ty));
+        let from_fields = |types: &TypeBuilder<'tcx>| types.type_from_fields(ty);
+        let lengths = self.lengths_to_prove(ty, from_fields);
         let has_facts = rty::has_facts_of(&value.ty.clone().strip_refinement(), &model, None);
         if has_facts && lengths.is_top() {
             return value;
+        }
+        if self.type_builder.states_more_behind_mut(ty, from_fields) {
+            self.tcx.dcx().fatal(format!(
+                "a value of `{ty}` in {} is not supported: the `Model` of `{ty}` states more of what \
+                 is behind a `&mut` than the type of the field does; give it the model of the field \
+                 there, and state the range or the length in a contract",
+                self.site(),
+            ));
         }
         let mut model = rty::RefinedType::unrefined(model).vacuous();
         model.refinement.push_conj(lengths);
@@ -1132,17 +1142,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         ty: mir_ty::Ty<'tcx>,
         got: impl FnOnce(&TypeBuilder<'tcx>) -> Option<rty::Type<rty::Closed>>,
     ) -> rty::Refinement<Var> {
-        let types = self.type_builder.with_unknown_lengths();
-        let model = types.build(ty).ty.vacuous();
-        let lengths = got(&types).map(|got| rty::lengths_to_prove(&got, &model));
-        let Some(lengths) = lengths.filter(|lengths| !lengths.is_top()) else {
+        let Some((lengths, unknown)) = self.type_builder.lengths_to_prove(ty, got) else {
             return rty::Refinement::top();
         };
-        let values = types.unknown_lengths().into_iter().map(|(ct, var)| {
+        let values = unknown.into_iter().map(|(ct, var)| {
             let len = self.array_length_var(ct);
             (var, chc::Term::var(rty::RefinedTypeVar::Free(len)))
         });
-        with_lengths(lengths, &values.collect())
+        with_lengths(lengths.map_free_var(|v| match v {}), &values.collect())
     }
 
     /// The value of the struct `ty` built from its `fields`: that of the one field that the struct
@@ -2178,13 +2185,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let value = self.operand_type(operand);
         // The type of a value says more than its model does when it holds a function pointer with a
         // precondition.
-        let lengths = self.lengths_to_prove(ty, |types| Some(types.build(source_ty).ty));
+        let from_source = |types: &TypeBuilder<'tcx>| Some(types.build(source_ty).ty);
+        let lengths = self.lengths_to_prove(ty, from_source);
         let has_model = lengths.is_top()
             && value.ty == source.clone().vacuous()
             && source.to_sort() == expected.to_sort()
             && rty::has_facts_of(&source, &expected, None);
         let mut expected = rty::RefinedType::unrefined(expected).vacuous();
         if !has_model {
+            if self.type_builder.states_more_behind_mut(ty, from_source) {
+                self.tcx.dcx().fatal(format!(
+                    "a coercion from `{source_ty}` to `{ty}` in {} is not supported: the `Model` of \
+                     the second states more of what is behind a `&mut` than that of the first",
+                    self.site(),
+                ));
+            }
             expected.refinement.push_conj(lengths);
             self.check_enters(&value, &expected);
         }

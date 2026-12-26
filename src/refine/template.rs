@@ -591,6 +591,10 @@ impl<'tcx> TypeBuilder<'tcx> {
                      supported"
                 ),
             ),
+            mir_ty::TyKind::Adt(def, _) if def.is_union() => self.tcx.dcx().span_fatal(
+                self.tcx.def_span(def.did()),
+                format!("thrust: the union `{ty}` has no `Model`, which is not supported"),
+            ),
             mir_ty::TyKind::Adt(..) => unimplemented!("unsupported ADT: {ty:?}"),
             kind => unimplemented!("unsupported type: {kind:?}"),
         }
@@ -981,17 +985,38 @@ impl<'tcx> TypeBuilder<'tcx> {
         from_fields.to_sort() == model.to_sort() && !rty::has_facts_of(&from_fields, &model, None)
     }
 
-    /// Whether the model of the struct or enum `ty` states the length of an array that is a const
-    /// parameter here and that the types of the fields do not state.
+    /// The lengths of arrays that the model of `ty` states and `got`, the type of what a value of `ty`
+    /// is made of, does not, and the variables in them ([`Self::unknown_lengths`]). `None` when there
+    /// is no such length.
+    pub fn lengths_to_prove(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        got: impl FnOnce(&Self) -> Option<rty::Type<rty::Closed>>,
+    ) -> Option<(rty::Refinement<rty::Closed>, UnknownLengths<'tcx>)> {
+        let types = self.with_unknown_lengths();
+        let lengths = rty::lengths_to_prove(&got(&types)?, &types.build(ty).ty);
+        (!lengths.is_top()).then(|| (lengths, types.unknown_lengths()))
+    }
+
+    /// Whether the model of the struct or enum `ty` states the length of an array that the types of
+    /// the fields do not state, and a const parameter here is one of the lengths compared.
     pub fn is_unknown_length_to_prove(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let lengths = self.lengths_to_prove(ty, |types| types.type_from_fields(ty));
+        lengths.is_some_and(|(_, unknown)| !unknown.is_empty())
+    }
+
+    /// Whether the model of `ty` states more of what is behind a `&mut` than `got`, the type of what a
+    /// value of `ty` is made of, does ([`rty::states_more_behind_mut`]).
+    pub fn states_more_behind_mut(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        got: impl FnOnce(&Self) -> Option<rty::Type<rty::Closed>>,
+    ) -> bool {
         let types = self.with_unknown_lengths();
         let model = types.build(ty).ty;
-        if types.unknown_lengths().is_empty() {
-            return false;
-        }
-        types.type_from_fields(ty).is_some_and(|from_fields| {
-            !rty::lengths_to_prove::<_, rty::Closed>(&from_fields, &model).is_top()
-        })
+        got(&types)
+            .filter(|got| got.to_sort() == model.to_sort())
+            .is_some_and(|got| rty::states_more_behind_mut(&got, &model))
     }
 
     /// The field of the struct `ty` when it is the only one not of singleton sort and

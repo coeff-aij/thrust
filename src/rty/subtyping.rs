@@ -423,9 +423,11 @@ where
 }
 
 /// The lengths of arrays that `expected` states of a value and `got` does not, at the positions that
-/// [`int_range_facts`] looks at outside sequences and enums: nothing assumes the length of an array
-/// inside those. The relation of two types does not ask for them, since the type of an array that
-/// was the element of a slice has lost its length, which the array still has.
+/// [`int_range_facts`] looks at outside sequences and enums. The type of a value read there states no
+/// length, but the lengths in a ghost term (`Analyzer::check_array_lengths`) are proved from those of
+/// its variables, which are assumed inside sequences and enums too (#790). The relation of two types
+/// does not ask for lengths, since the type of an array that was the element of a slice has lost its
+/// length, which the array still has.
 pub fn lengths_to_prove<T, U>(got: &Type<T>, expected: &Type<U>) -> Refinement<U>
 where
     U: chc::Var,
@@ -456,9 +458,40 @@ where
                     .subst_value_var(|| expected.kind.deref_term(value())),
             );
         }
-        _ => {}
+        (
+            Type::Int(_)
+            | Type::UInt(_)
+            | Type::Char
+            | Type::BitVec(_)
+            | Type::Bool
+            | Type::String
+            | Type::Opaque
+            | Type::Never
+            | Type::Param(_)
+            | Type::Alias(_)
+            | Type::Function(_)
+            | Type::Pointer(_)
+            | Type::Tuple(_)
+            | Type::Array(_)
+            | Type::Seq { .. }
+            | Type::Enum(_),
+            _,
+        ) => {}
     }
     lengths
+}
+
+/// Whether `expected`, a type of the sort of `got`, states more of what is behind a `&mut` than `got`
+/// does. The facts of a `&mut` type hold of the final value too, and that one is written later, at the
+/// type of the borrow, so it cannot be proved of a value that comes to be an `expected`.
+pub fn states_more_behind_mut(got: &Type<Closed>, expected: &Type<Closed>) -> bool {
+    if let (Type::Pointer(got), Type::Pointer(expected)) = (got, expected) {
+        if expected.is_mut() {
+            return !has_facts_of(&got.elem.ty, &expected.elem.ty, None);
+        }
+    }
+    let mut parts = got.children().into_iter().zip(expected.children());
+    parts.any(|(got, expected)| states_more_behind_mut(&got.ty, &expected.ty))
 }
 
 #[must_use]

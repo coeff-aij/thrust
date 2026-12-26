@@ -54,7 +54,7 @@ pub use clause_builder::ClauseBuilderExt;
 mod subtyping;
 pub use subtyping::{
     has_facts_of, lengths_to_prove, relate_refining_function_type, relate_sub_param_types,
-    ClauseScope, ScopedBuilder, Subtyping,
+    states_more_behind_mut, ClauseScope, ScopedBuilder, Subtyping,
 };
 
 mod array_lengths;
