@@ -165,10 +165,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         };
         let typing_env =
             analyze::predicate_typing_env(tcx, caller.owner, self.def_ids().model_ty());
-        let resolved = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, generic_args)
-            .ok()
-            .flatten()
-            .filter(|resolved| !matches!(resolved.def, mir_ty::InstanceKind::Virtual(..)));
+        let resolved = analyze::resolved_callee(tcx, typing_env, def_id, generic_args);
         if let Some(resolved) = resolved {
             return vec![instance(resolved.def_id(), resolved.args, caller.owner)];
         }
