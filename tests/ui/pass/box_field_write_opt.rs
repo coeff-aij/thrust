@@ -2,8 +2,7 @@
 //@compile-flags: -C debug-assertions=off -C opt-level=1
 //@rustc-env: THRUST_OPTIMIZED_MIR=1
 use thrust_models::Model;
-// At `-C opt-level=1` the `deref_copy` of the `Box` behind `b` becomes a `copy`, through which
-// the field is written.
+// The field is written through the `deref_copy` of the `Box` behind `b`.
 struct Tri {
     a: u32,
 }

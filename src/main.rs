@@ -86,6 +86,18 @@ impl Callbacks for CompilerCalls {
                 .push((pass.to_owned(), false));
         }
 
+        // These passes copy a value the program moves, and `analyze::moves_only` stops at such a
+        // copy: `GVN` turns a move into a copy of another place that holds the value, and a
+        // `deref_copy` into a plain copy; `ReferencePropagation` turns every move of a pointer
+        // into a copy.
+        for pass in ["GVN", "ReferencePropagation"] {
+            config
+                .opts
+                .unstable_opts
+                .mir_enable_passes
+                .push((pass.to_owned(), false));
+        }
+
         // With UB checks on, these passes insert null and alignment checks before every
         // dereference of a raw pointer, which includes each `Box` dereference once
         // `ElaborateBoxDerefs` has run. A `Box` pointer is always non-null and aligned, and

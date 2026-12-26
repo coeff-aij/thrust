@@ -1,70 +1,8 @@
-use std::io::Write as _;
-use std::sync::Mutex;
-
-use rustc_driver::{Callbacks, Compilation};
-use rustc_interface::interface::Compiler;
 use rustc_middle::mir::{BasicBlock, Body, Operand, Rvalue, TerminatorKind};
-use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::Spanned;
 
 use super::{lang_item_method, reconstruct};
-
-type MirInspector = dyn for<'tcx> FnOnce(TyCtxt<'tcx>, Body<'tcx>) + Send;
-
-struct TestCallbacks {
-    function_name: &'static str,
-    inspect: Option<Box<MirInspector>>,
-}
-
-impl Callbacks for TestCallbacks {
-    fn after_analysis<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
-        let local_def_id = tcx
-            .mir_keys(())
-            .iter()
-            .copied()
-            .filter(|local_def_id| tcx.def_kind(*local_def_id).is_fn_like())
-            .find(|local_def_id| {
-                tcx.item_name(local_def_id.to_def_id()).as_str() == self.function_name
-            })
-            .unwrap_or_else(|| panic!("function `{}` was not compiled", self.function_name));
-        let body = tcx.optimized_mir(local_def_id.to_def_id()).clone();
-        let inspect = self
-            .inspect
-            .take()
-            .expect("MIR inspector was already called");
-        inspect(tcx, body);
-        Compilation::Stop
-    }
-}
-
-fn with_optimized_mir(
-    source: &str,
-    function_name: &'static str,
-    inspect: impl for<'tcx> FnOnce(TyCtxt<'tcx>, Body<'tcx>) + Send + 'static,
-) {
-    // rustc_driver installs process-global compiler state, so do not run embedded compilers in
-    // parallel when the test harness executes these focused tests on different worker threads.
-    static RUSTC_DRIVER: Mutex<()> = Mutex::new(());
-    let _guard = RUSTC_DRIVER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    let mut input = tempfile::Builder::new().suffix(".rs").tempfile().unwrap();
-    input.write_all(source.as_bytes()).unwrap();
-    let args = [
-        "rustc".to_owned(),
-        input.path().display().to_string(),
-        "--crate-name=reconstruct_slice_indexing_test".to_owned(),
-        "--crate-type=lib".to_owned(),
-        "--edition=2021".to_owned(),
-        "-Cdebug-assertions=off".to_owned(),
-    ];
-    let mut callbacks = TestCallbacks {
-        function_name,
-        inspect: Some(Box::new(inspect)),
-    };
-    rustc_driver::run_compiler(&args, &mut callbacks);
-}
+use crate::analyze::test_mir::with_optimized_mir;
 
 struct ReconstructedCall<'a, 'tcx> {
     block: BasicBlock,
@@ -97,6 +35,7 @@ fn find_call<'a, 'tcx>(
 #[test]
 fn reconstructs_shared_slice_indexing() {
     with_optimized_mir(
+        &[],
         "pub fn test(slice: &[i32], index: usize) -> i32 { slice[index] }",
         "test",
         |tcx, mut body| {
@@ -121,6 +60,7 @@ fn reconstructs_shared_slice_indexing() {
 #[test]
 fn reconstructs_mutable_slice_indexing() {
     with_optimized_mir(
+        &[],
         "pub fn test(slice: &mut [i32], index: usize) -> i32 { slice[index] += 1; slice[index] }",
         "test",
         |tcx, mut body| {
@@ -169,6 +109,7 @@ fn reconstructs_mutable_slice_indexing() {
 #[test]
 fn reconstructs_shared_indexing_through_mutable_slice() {
     with_optimized_mir(
+        &[],
         "pub fn test(slice: &mut [i32], index: usize) -> i32 { slice[index] }",
         "test",
         |tcx, mut body| {

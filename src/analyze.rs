@@ -42,11 +42,14 @@ mod lemma;
 mod local_def;
 mod mem_drop;
 mod model_eq;
+mod moves_only;
 mod pred_inst;
 pub(crate) use pred_inst::assoc_ty_in_impl;
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
+#[cfg(test)]
+mod test_mir;
 mod two_phase_borrow;
 pub mod unanalyzed_entry;
 
