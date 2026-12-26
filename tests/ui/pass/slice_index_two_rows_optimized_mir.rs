@@ -4,7 +4,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // Both rows are loaded from `v[i]`, before and after `i` changes, and are read at one index `k`:
-// each check of `k` is paired with the element of its own row.
+// each element is the one of its own row.
 
 #[thrust_macros::requires(
     i < (*v).len() && j < (*v).len() && k < (*(*v)[i]).len() && k < (*(*v)[j]).len()

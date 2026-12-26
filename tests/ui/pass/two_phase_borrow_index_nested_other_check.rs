@@ -2,8 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The inner index of `a[i][j]` is checked against `c` first, then against `a[i]`; the bounds check
-// of the borrow is the one of `a[i]`, and the check of `c` stays.
+// The inner index of `a[i][j]` is checked against `c` first, then against `a[i]`: both checks stay.
 
 use thrust_macros::requires;
 trait Bump {

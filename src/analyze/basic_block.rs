@@ -2068,7 +2068,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if let Some(dyn_ty) = trait_object::dyn_pointee(ty) {
             return self.unsize_to_dyn(operand, ty, dyn_ty);
         }
-        self.check_other_unsize(operand.ty(&self.local_decls, self.tcx), ty);
+        let source_ty = operand.ty(&self.local_decls, self.tcx);
+        self.check_other_unsize(source_ty, ty);
         // Only treat unsizing as identity when both sides resolve to the same model.
         let mut op_pty = self.operand_type(operand);
         let expected_ty = self.type_builder.build(ty).vacuous().ty;
@@ -2076,7 +2077,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             unimplemented!("unsize cast: {:?} -> {:?}", op_pty.ty, expected_ty);
         }
         op_pty.ty = expected_ty;
-        op_pty
+        self.with_unsized_array_len(op_pty, source_ty)
     }
 
     /// The type and term of the integer, `bool` or `char` `operand` cast to `ty`.
@@ -3846,6 +3847,25 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .subst_value_var(|| chc::Term::default_for(&sort));
         }
         value
+    }
+
+    /// `slice`, a pointer coerced from the type `source_ty`, with the length that `source_ty` gives
+    /// when it points to an array: the type of the slice does not keep it.
+    fn with_unsized_array_len(&self, slice: PlaceType, source_ty: mir_ty::Ty<'tcx>) -> PlaceType {
+        let source_ty = self.type_builder.build(source_ty).ty;
+        let source_elem = source_ty.as_pointer().map(|pointer| &pointer.elem.ty);
+        let Some(&rty::Type::Seq {
+            fixed_len: Some(len),
+            ..
+        }) = source_elem
+        else {
+            return slice;
+        };
+        let mut builder = PlaceTypeBuilder::default();
+        let (ty, term) = builder.subsume(slice);
+        let kind = ty.as_pointer().expect("a pointer to a slice").kind;
+        builder.push_formula(rty::seq_len_atom(len, kind.deref_term(term.clone())));
+        builder.build(ty, term)
     }
 
     fn elaborate_place(&self, place: &mir::Place<'tcx>) -> mir::Place<'tcx> {
