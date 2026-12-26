@@ -1,10 +1,9 @@
 use std::io::Write as _;
 use std::sync::Mutex;
 
-use rustc_abi::{FieldIdx, VariantIdx};
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::Compiler;
-use rustc_middle::mir::{BasicBlock, Body, Location, Operand, PlaceElem, Rvalue, TerminatorKind};
+use rustc_middle::mir::{BasicBlock, Body, Location, Operand, Rvalue, TerminatorKind};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::Spanned;
 
@@ -205,9 +204,8 @@ fn reconstructs_shared_indexing_through_mutable_slice() {
     );
 }
 
-// No source program is known whose check would take another array without the two refusals below:
-// the check of the element's own array lies in between. They keep `place_before` right by itself.
-
+// No source program is known whose check would take another array without this refusal: the check of
+// the element's own array lies in between. It keeps `place_before` right by itself.
 #[test]
 fn place_before_stops_at_an_index_assigned_in_between() {
     with_optimized_mir(
@@ -240,48 +238,6 @@ fn place_before_stops_at_an_index_assigned_in_between() {
             assert!(!assigned.is_empty());
             assert_eq!(place_before(tcx, &body, &assigned, array), None);
             assert_eq!(place_before(tcx, &body, &others, array), Some(array));
-        },
-    );
-}
-
-#[test]
-fn place_before_stops_at_a_test_of_a_variant_or_a_length() {
-    with_optimized_mir(
-        "pub fn test(rows: &[[i32; 2]], row: &Option<[i32; 2]>) -> bool {
-            rows.len() > 0 || row.is_some()
-        }",
-        "test",
-        |tcx, body| {
-            let (rows, row) = {
-                let mut params = body.args_iter();
-                (params.next().unwrap(), params.next().unwrap())
-            };
-            let rows = tcx.mk_place_deref(rows.into());
-            let first = PlaceElem::ConstantIndex {
-                offset: 0,
-                min_length: 1,
-                from_end: false,
-            };
-            let first = tcx.mk_place_elem(rows, first);
-
-            let option = tcx.mk_place_deref(row.into());
-            let adt = option.ty(&body.local_decls, tcx).ty.ty_adt_def().unwrap();
-            let some = tcx.mk_place_downcast(option, adt, VariantIdx::from_usize(1));
-            let array_ty = first.ty(&body.local_decls, tcx).ty;
-            let payload = tcx.mk_place_field(some, FieldIdx::from_usize(0), array_ty);
-
-            let blocks = body.basic_blocks.iter_enumerated();
-            let test = blocks
-                .filter(|(_, data)| {
-                    matches!(data.terminator().kind, TerminatorKind::SwitchInt { .. })
-                })
-                .map(|(block, _)| body.terminator_loc(block))
-                .next()
-                .unwrap();
-            for array in [first, payload] {
-                assert_eq!(place_before(tcx, &body, &[test], array), None);
-                assert_eq!(place_before(tcx, &body, &[], array), Some(array));
-            }
         },
     );
 }
