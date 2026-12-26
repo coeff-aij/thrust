@@ -716,7 +716,7 @@ pub fn visit_location<'tcx>(
 }
 /// The statements and terminators on a path from `from` to `to`, both excluded. A path that
 /// reaches `from` again starts over, so `from`'s block is not entered from its start.
-fn locations_between(body: &Body<'_>, from: Location, to: Location) -> Vec<Location> {
+pub fn locations_between(body: &Body<'_>, from: Location, to: Location) -> Vec<Location> {
     if from.block == to.block && from.statement_index < to.statement_index {
         return block_range(from.block, from.statement_index + 1, to.statement_index);
     }
