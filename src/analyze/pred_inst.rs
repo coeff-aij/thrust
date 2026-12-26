@@ -64,6 +64,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
     ) {
+        // `<Option<U> as Tr>::f()` may be the only place an enum occurs, yet its sort is in the name.
+        let type_builder = self.type_builder(self.def_ids(), owner_fn_id);
+        self.register_enum_defs(generic_args.types(), type_builder);
         let trait_def_id = self
             .tcx()
             .opt_associated_item(def_id)
@@ -462,22 +465,104 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         owner_fn_id: DefId,
     ) -> Option<mir_ty::Instance<'tcx>> {
         let tcx = self.tcx();
-        let model_ty = self.def_ids().model_ty();
-        let typing_env = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
-        if let Some(instance) = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()? {
+        if self.assumed_model_decides(args, owner_fn_id) {
+            return None;
+        }
+        if let Some(instance) = self.resolve_named_fn(def_id, args, owner_fn_id) {
             return Some(instance);
         }
         let trait_def_id = tcx.trait_of_assoc(def_id)?;
         let args = tcx.erase_regions(args);
         let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, args);
-        let SelectedImpl::Impl(impl_def_id, impl_args) =
-            selected_impl(tcx, typing_env, trait_ref, owner_fn_id)
-        else {
+        let (typing_env, selected) = self.formula_impl(trait_ref, owner_fn_id);
+        let SelectedImpl::Impl(impl_def_id, impl_args) = selected else {
             return None;
         };
         let (leaf, args) = item_at_impl(tcx, typing_env, def_id, args, (impl_def_id, impl_args))?;
         leaf.is_final()
             .then(|| mir_ty::Instance::new_raw(leaf.item.def_id, args))
+    }
+
+    /// The function that a formula of `owner_fn_id` names by `def_id` at `args`, as rustc resolves it,
+    /// or `None` where it stays open.
+    pub fn resolve_named_fn(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> Option<mir_ty::Instance<'tcx>> {
+        let tcx = self.tcx();
+        if self.assumed_model_decides(args, owner_fn_id) {
+            return None;
+        }
+        let typing_env = match tcx.trait_of_assoc(def_id) {
+            Some(trait_def_id) => {
+                let args = tcx.erase_regions(args);
+                let trait_ref = mir_ty::TraitRef::from_assoc(tcx, trait_def_id, args);
+                self.formula_impl(trait_ref, owner_fn_id).0
+            }
+            None => analyze::predicate_typing_env(tcx, owner_fn_id, self.def_ids().model_ty()),
+        };
+        // `<U as P>::Assoc` where only a model gives `U: P`: `try_resolve` would panic.
+        tcx.try_normalize_erasing_regions(typing_env, tcx.erase_regions(args))
+            .ok()?;
+        mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()?
+    }
+
+    /// Whether a type in `args` depends on the models assumed in a formula of `owner_fn_id`.
+    fn assumed_model_decides(
+        &self,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> bool {
+        let tcx = self.tcx();
+        let owner_env = mir_ty::TypingEnv::post_analysis(tcx, owner_fn_id);
+        let model_ty = self.def_ids().model_ty();
+        let assuming_model = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
+        assumption_decides(tcx, args, owner_env, assuming_model)
+    }
+
+    /// What gives the items of `trait_ref` in a formula of `owner_fn_id`, with the environment it is
+    /// selected in.
+    ///
+    /// `Model` is assumed of the type parameters, as in a formula's types, only where nothing is
+    /// selected without. A type without a model may then have another impl, or give the impl other
+    /// arguments, by an associated type of its own (`impl<U: P<Assoc = V>, V> R<U> for S`). So an impl
+    /// selected this way is taken only if no other may apply ([`other_impl_may_apply`]) and the
+    /// projections in its where-clauses hold without the assumption.
+    fn formula_impl(
+        &self,
+        trait_ref: mir_ty::TraitRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> (mir_ty::TypingEnv<'tcx>, SelectedImpl<'tcx>) {
+        let tcx = self.tcx();
+        let owner_env = mir_ty::TypingEnv::post_analysis(tcx, owner_fn_id);
+        let selected = selected_impl(tcx, owner_env, trait_ref, owner_fn_id);
+        if !matches!(selected, SelectedImpl::Unknown) {
+            return (owner_env, selected);
+        }
+        let model_ty = self.def_ids().model_ty();
+        let assuming_model = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
+        let assumed = selected_impl(tcx, assuming_model, trait_ref, owner_fn_id);
+        let SelectedImpl::Impl(impl_def_id, impl_args) = assumed else {
+            return (assuming_model, assumed);
+        };
+        // A parameter of the impl that its header does not fix is fixed by a projection clause: rustc
+        // refuses others (E0207).
+        let decided = |clause: mir_ty::Clause<'tcx>| {
+            clause.as_projection_clause().is_some_and(|projection| {
+                let projection = tcx.instantiate_bound_regions_with_erased(projection);
+                let projected = projection.projection_term.to_term(tcx);
+                assumption_decides(tcx, projected, owner_env, assuming_model)
+            })
+        };
+        let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, impl_args);
+        if where_clauses.predicates.into_iter().any(decided)
+            || other_impl_may_apply(tcx, trait_ref, impl_def_id)
+        {
+            return (owner_env, SelectedImpl::Unknown);
+        }
+        (assuming_model, assumed)
     }
 
     fn resolve_forall_pred(
@@ -742,6 +827,111 @@ pub fn selected_impl<'tcx>(
     }
 }
 
+/// Whether a type in `value` depends on what `assuming` assumes beyond `env`: `<U as P>::Assoc` where
+/// it has a model of `U` and `P` an impl for the types with a model. A type without one may have
+/// another impl of `P`.
+///
+/// rustc normalizes all of `value` in each environment, and "no" needs equal results. So there is no
+/// form of type to know here, and none to miss: rustc's folder enters every type, constant and binder
+/// (`for<'a> fn(<&'a U as P>::Assoc)`), and what it leaves as written cannot have chosen an impl,
+/// since [`selected_impl`] selects at the type that the same normalization gives.
+fn assumption_decides<'tcx, T>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    value: T,
+    env: mir_ty::TypingEnv<'tcx>,
+    assuming: mir_ty::TypingEnv<'tcx>,
+) -> bool
+where
+    T: mir_ty::TypeFoldable<mir_ty::TyCtxt<'tcx>> + PartialEq + Copy,
+{
+    let written = tcx.erase_regions(value);
+    // Nothing to compare.
+    let Ok(assumed) = tcx.try_normalize_erasing_regions(assuming, written) else {
+        return true;
+    };
+    // Where `env` does not give `U: P`, the type stays as it is written until an instance fills it in.
+    let known = tcx.try_normalize_erasing_regions(env, written);
+    known.unwrap_or(written) != assumed
+}
+
+/// Whether an impl of the trait other than `selected` may be the one of an instance of `trait_ref`,
+/// whatever types its parameters and projections stand for: its header unifies, and rustc rules out
+/// none of its bounds, as in the coherence check. rustc rules out too much where a type is `default`:
+/// it is kept apart from its value until the types are concrete.
+fn other_impl_may_apply<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    trait_ref: mir_ty::TraitRef<'tcx>,
+    selected: DefId,
+) -> bool {
+    use rustc_infer::infer::{DefineOpaqueTypes, TyCtxtInferExt as _};
+    use rustc_infer::traits::{Obligation, ObligationCause};
+    use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+
+    let infcx = tcx.infer_ctxt().build(mir_ty::TypingMode::PostAnalysis);
+    let (cause, env) = (ObligationCause::dummy(), mir_ty::ParamEnv::empty());
+    let trait_ref = open_types(&infcx, trait_ref);
+    let default_type = std::cell::LazyCell::new(|| has_default_type(tcx));
+    let may_apply = |impl_def_id: DefId| {
+        let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_def_id);
+        let header = tcx.impl_trait_ref(impl_def_id).unwrap();
+        let header = open_types(&infcx, header.instantiate(tcx, args));
+        let unified = infcx
+            .at(&cause, env)
+            .eq(DefineOpaqueTypes::No, trait_ref, header);
+        let bounds = tcx.predicates_of(impl_def_id).instantiate(tcx, args);
+        unified.is_ok()
+            && bounds.predicates.into_iter().all(|bound| {
+                let bound = open_types(&infcx, bound);
+                infcx.predicate_may_hold(&Obligation::new(tcx, cause.clone(), env, bound))
+                    || *default_type
+            })
+    };
+    tcx.all_impls(trait_ref.def_id)
+        .filter(|&impl_def_id| impl_def_id != selected)
+        .any(|impl_def_id| infcx.probe(|_| may_apply(impl_def_id)))
+}
+
+/// Whether an impl of the crate or of one it uses marks an associated type `default` (`specialization`).
+fn has_default_type(tcx: mir_ty::TyCtxt<'_>) -> bool {
+    let local = tcx.all_local_trait_impls(()).values().flatten();
+    let crates = tcx.crates(()).iter();
+    let of_crates = crates.flat_map(|krate| tcx.trait_impls_in_crate(*krate));
+    let mut impls = local.map(|did| did.to_def_id()).chain(of_crates.copied());
+    impls.any(|impl_did| {
+        let default_impl = tcx.defaultness(impl_did).is_default();
+        let mut items = tcx.associated_items(impl_did).in_definition_order();
+        items.any(|item| item.is_type() && (default_impl || item.defaultness(tcx).is_default()))
+    })
+}
+
+/// `value` with an inference variable for each type and constant in it that says nothing of its
+/// instances (a parameter, a projection) or that has a binder.
+fn open_types<'tcx, T: mir_ty::TypeFoldable<mir_ty::TyCtxt<'tcx>>>(
+    infcx: &rustc_infer::infer::InferCtxt<'tcx>,
+    value: T,
+) -> T {
+    use mir_ty::{ConstKind, TyKind};
+
+    let tcx = infcx.tcx;
+    tcx.erase_regions(value)
+        .fold_with(&mut mir_ty::BottomUpFolder {
+            tcx,
+            ty_op: |ty| match ty.kind() {
+                TyKind::Param(_)
+                | TyKind::Alias(..)
+                | TyKind::FnPtr(..)
+                | TyKind::UnsafeBinder(_)
+                | TyKind::Dynamic(..) => infcx.next_ty_var(rustc_span::DUMMY_SP),
+                _ => ty,
+            },
+            lt_op: |region| region,
+            ct_op: |ct| match ct.kind() {
+                ConstKind::Value(_) | ConstKind::Infer(_) => ct,
+                _ => infcx.next_const_var(rustc_span::DUMMY_SP),
+            },
+        })
+}
+
 /// The associated type `item` at `args` as the impl selected there defines it, not normalized:
 /// `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`.
 pub fn assoc_ty_in_impl<'tcx>(
@@ -769,8 +959,10 @@ pub fn assoc_ty_in_impl<'tcx>(
 /// is to show. Where a where-clause is selected, the item stands for every impl, as at a type
 /// parameter, and takes the laws each impl proves.
 ///
-/// For an item some impl marks `default`, an outcome of selection other than these two (an
-/// ambiguity, an error) also takes no laws, which only leaves out facts.
+/// For an item some impl marks `default`, and in a lemma or a law's proof for every item, an outcome
+/// of selection other than these two (an ambiguity, an impl that may need a model the parameter
+/// lacks) also takes no laws. A proof that took them would rest on the law of an impl that nothing
+/// it calls or bounds names, which [`analyze::lemma::check_law_cycles`] could not follow.
 fn opaque_by_specialization<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     def_id: DefId,
@@ -780,7 +972,11 @@ fn opaque_by_specialization<'tcx>(
     let Some(trait_def_id) = tcx.trait_of_assoc(def_id) else {
         return false;
     };
-    if !marked_default_in_some_impl(tcx, trait_def_id, def_id) {
+    let owner = tcx.typeck_root_def_id(owner_fn_id);
+    // A law's proof that an impl inherits is checked in the impl itself.
+    let of_impl = matches!(tcx.def_kind(owner), rustc_hir::def::DefKind::Impl { .. });
+    let in_proof = of_impl || analyze::lemma::is_proof(tcx, owner);
+    if !in_proof && !marked_default_in_some_impl(tcx, trait_def_id, def_id) {
         return false;
     }
     let trait_args = generic_args.truncate_to(tcx, tcx.generics_of(trait_def_id));

@@ -2312,10 +2312,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         names_precondition: bool,
     ) -> rty::FunctionType {
         let owner_fn_id = self.type_builder.owner_fn_id();
-        let typing_env =
-            analyze::predicate_typing_env(self.tcx, owner_fn_id, self.def_ids.model_ty());
-        let instance =
-            mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
+        let instance = self
+            .analyzer
+            .resolve_named_fn(def_id, generic_args, owner_fn_id);
         let Some(instance) = instance else {
             if self.analyzer.trait_method_contract_written(def_id) {
                 if let Some(fn_ty) =
