@@ -91,20 +91,31 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 unreachable!("a statement gives the program no value")
             }
         };
+        let (or_result, or_given, join, or_handle) = if self.def_ids().has_thread_specs() {
+            (
+                ", or the result of a thread before it is joined",
+                " or given to that thread",
+                "; a thread's result is what `join` returns",
+                " and `!handle`",
+            )
+        } else {
+            Default::default()
+        };
         self.tcx
             .dcx()
             .struct_span_fatal(
                 term.span,
                 format!(
-                    "this `{what}` reads the final value of a `&mut`, which would be defined by \
-                     itself if the ghost value were stored through that borrow"
+                    "this `{what}` reads the final value of a `&mut`{or_result}, which would be \
+                     defined by itself if the ghost value were stored through that borrow{or_given}"
                 ),
             )
             .with_span_note(read.span, read.how)
-            .with_help(
+            .with_help(format!(
                 "after the last use of a borrow `r`, the final value is `*r`, and the value of \
-                 the variable it borrows; contracts, invariants and `proof_assert!` may read `!r`",
-            )
+                 the variable it borrows{join}; contracts, invariants and `proof_assert!` may \
+                 read `!r`{or_handle}"
+            ))
             .emit()
     }
 
@@ -132,6 +143,24 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         None
     }
 
+    fn depends_on_all_of(&self, ty: mir_ty::Ty<'tcx>) -> String {
+        let or_param = if ty.has_param() {
+            "; no bound says that a type parameter holds none, but a trait's logic function can \
+             give what is needed of the value"
+        } else {
+            ""
+        };
+        let or_handle = if self.def_ids().has_thread_specs() {
+            ", or the handle of a thread"
+        } else {
+            ""
+        };
+        format!(
+            "this depends on all of a value of type `{ty}`, which may hold a `&mut`, its final \
+             value included{or_handle}{or_param}"
+        )
+    }
+
     /// What `instance` says may depend on the final value of any `&mut` in its signature.
     fn read_by_unknown_body(&self, instance: &SpecFnInstance<'tcx>) -> Option<FinalValueRead> {
         let type_builder = self.type_builder(self.def_ids(), instance.owner);
@@ -139,7 +168,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         let ty = tys.find(|ty| type_builder.may_hold_final_value(*ty))?;
         Some(FinalValueRead {
             span: self.tcx.def_span(instance.def_id),
-            how: depends_on_all_of(ty),
+            how: self.depends_on_all_of(ty),
         })
     }
 
@@ -294,19 +323,6 @@ fn written_term<'tcx>(body: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
     term
 }
 
-fn depends_on_all_of(ty: mir_ty::Ty<'_>) -> String {
-    let or_param = if ty.has_param() {
-        "; no bound says that a type parameter holds none, but a trait's logic function can give \
-         what is needed of the value"
-    } else {
-        ""
-    };
-    format!(
-        "this depends on all of a value of type `{ty}`, which may hold a `&mut`, its final value \
-         included{or_param}"
-    )
-}
-
 /// The walk over the body of one instance, the closures of its quantifiers included.
 struct BodySearch<'a, 'tcx> {
     analyzer: &'a analyze::Analyzer<'tcx>,
@@ -377,7 +393,7 @@ impl<'a, 'tcx> BodySearch<'a, 'tcx> {
             .into_iter()
             .map(|operand| self.expr_ty(operand))
             .find(|ty| self.type_builder.may_hold_final_value(*ty))
-            .map(depends_on_all_of)
+            .map(|ty| self.analyzer.depends_on_all_of(ty))
     }
 
     fn callee(&self, func: &Expr<'tcx>) -> Option<DefId> {

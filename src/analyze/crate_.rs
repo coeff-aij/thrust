@@ -1212,8 +1212,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// for S { type Ty = S; }` of a struct holding a `&str`: the part has the null sort, so a
     /// specification comparing models of the type, also at a type parameter instantiated with it,
     /// would hold of any two values (`==`) or of none (`!=`). Stops as well at the model of a type
-    /// holding a `&mut` that has no part whose type shows a final value: a contract over the model
-    /// could give one where a `ghost!` may read it (`ghost_final_value`).
+    /// holding a `&mut`, or, with the specifications of threads, a value whose own model is a
+    /// `Final` (a thread's handle), that has no part whose type shows a final value: a contract
+    /// over the model could give one where a `ghost!` may read it (`ghost_final_value`).
     fn check_model_impls(&self) {
         let Some(model_ty) = self.ctx.def_ids().model_ty() else {
             return;
@@ -1233,7 +1234,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             };
             let ty = self.tcx.type_of(assoc.def_id).instantiate_identity();
-            if let Some(part) = analyze::model_eq::modelless_part(self.tcx, model_trait, ty) {
+            if let Some(part) = analyze::model_eq::modelless_part(self.tcx, &self.ctx.def_ids(), ty)
+            {
                 self.tcx.dcx().span_fatal(
                     self.tcx.def_span(impl_did),
                     format!(
@@ -1256,14 +1258,20 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     mir_ty::TyKind::Adt(adt, _) if adt.is_phantom_data() => analyze::Reach::Stop,
                     _ => analyze::Reach::Parts,
                 });
-            if has_pointer
-                && analyze::may_hold_mut_ref(self.tcx, typing_env, self_ty)
-                && !type_builder.shows_final_value(ty)
+            let held = if has_pointer && analyze::may_hold_mut_ref(self.tcx, typing_env, self_ty) {
+                "a `&mut`"
+            } else if self.ctx.def_ids().has_thread_specs()
+                && type_builder.may_hold_final_model(self_ty)
             {
+                "a value modelled by a `model::Final<_>`"
+            } else {
+                continue;
+            };
+            if !type_builder.shows_final_value(ty) {
                 self.tcx.dcx().span_fatal(
                     self.tcx.def_span(impl_did),
                     format!(
-                        "thrust: `{self_ty}` holds a `&mut`, but its model `{ty}` has no \
+                        "thrust: `{self_ty}` holds {held}, but its model `{ty}` has no \
                          `model::Mut<_>` or `model::Final<_>`: a final value that it gives as any \
                          other type could be read in a `ghost!`"
                     ),
