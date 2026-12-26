@@ -912,6 +912,85 @@ impl<'tcx> TypeBuilder<'tcx> {
         replaced
     }
 
+    /// The model that an injected impl gives the std struct `adt` at `args`, of which one has no
+    /// `Model`, so that rustc does not select the impl: `Final<Option<P>>` for a `JoinHandle<P>` of
+    /// a struct `P` of the crate, whose impl is over `T: Model`. The model of the argument is built
+    /// from its structure, as everywhere else. `None` without the specifications of threads, and
+    /// if no impl over `T: Model` alone gives the struct a model, or if its model is itself
+    /// (`Range`), whose fields are then its model.
+    fn std_struct_model(
+        &self,
+        adt: mir_ty::AdtDef<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Option<mir_ty::Ty<'tcx>> {
+        use mir_ty::TypeFoldable as _;
+        if adt.did().is_local() || !self.def_ids.has_thread_specs() {
+            return None;
+        }
+        let tcx = self.tcx;
+        let model_ty = self.def_ids.model_ty()?;
+        let model_trait = tcx.parent(model_ty);
+        // Only a `T: Model` may fail to hold of `args`: no other bound is checked here.
+        let requires_only_models = |impl_did| {
+            let predicates = tcx.predicates_of(impl_did).predicates;
+            predicates.iter().all(|(predicate, _)| {
+                predicate.as_trait_clause().is_some_and(|bound| {
+                    bound.def_id() == model_trait
+                        || tcx.is_lang_item(bound.def_id(), rustc_hir::LangItem::Sized)
+                        || tcx.is_lang_item(bound.def_id(), rustc_hir::LangItem::MetaSized)
+                })
+            })
+        };
+        let (impl_did, impl_args) = tcx.all_impls(model_trait).find_map(|impl_did| {
+            if !analyze::is_injected_std(tcx, impl_did.as_local()?)
+                || !requires_only_models(impl_did)
+            {
+                return None;
+            }
+            let impl_ty = tcx.type_of(impl_did).instantiate_identity();
+            let self_args = match impl_ty.kind() {
+                mir_ty::TyKind::Adt(impl_adt, self_args) if impl_adt.did() == adt.did() => {
+                    *self_args
+                }
+                _ => return None,
+            };
+            let impl_args = tcx
+                .generics_of(impl_did)
+                .own_params
+                .iter()
+                .map(|param| {
+                    let param = tcx.mk_param_from_def(param);
+                    let idx = self_args.iter().position(|arg| arg == param)?;
+                    Some(args[idx])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            // The impl may be one for another instance of the struct.
+            let impl_args = tcx.mk_args(&impl_args);
+            let covered = mir_ty::EarlyBinder::bind(self_args).instantiate(tcx, impl_args);
+            (tcx.erase_regions(covered) == tcx.erase_regions(args)).then_some((impl_did, impl_args))
+        })?;
+        let model = tcx
+            .type_of(*tcx.impl_item_implementor_ids(impl_did).get(&model_ty)?)
+            .instantiate_identity()
+            .fold_with(&mut mir_ty::BottomUpFolder {
+                tcx,
+                ty_op: |ty| match ty.kind() {
+                    mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias)
+                        if alias.def_id == model_ty =>
+                    {
+                        alias.args.type_at(0)
+                    }
+                    _ => ty,
+                },
+                lt_op: |lt| lt,
+                ct_op: |ct| ct,
+            });
+        if model.ty_adt_def().is_some_and(|model_adt| model_adt == adt) {
+            return None;
+        }
+        Some(mir_ty::EarlyBinder::bind(model).instantiate(tcx, impl_args))
+    }
+
     /// The field of the struct `ty` that *is* the whole value in the logic, so that reading it
     /// -- or building the struct out of it -- is the identity rather than a projection.
     ///
@@ -1238,6 +1317,15 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
     }
 
+    /// Whether a value of `ty` may hold one whose model is a final value kept apart (`Final`), such
+    /// as the handle of a thread, also behind a reference.
+    pub fn may_hold_final_model(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |ty| {
+            ty.ty_adt_def()
+                .is_some_and(|adt| Some(adt.did()) == self.def_ids.final_model())
+        })
+    }
+
     /// Whether a value of `ty` has a part whose type says that it is a final value.
     pub fn shows_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
         self.any_part(ty, |ty| self.has_final_value(ty))
@@ -1482,6 +1570,11 @@ impl<'tcx> TypeBuilder<'tcx> {
         if Some(adt.did()) == self.def_ids.box_model() {
             let elem_ty = self.build_ty_in(m, args.type_at(0));
             return Some(rty::PointerType::own(elem_ty).into());
+        }
+
+        if Some(adt.did()) == self.def_ids.shared_model() {
+            let elem_ty = self.build_ty_in(m, args.type_at(0));
+            return Some(rty::PointerType::immut_to(elem_ty).into());
         }
 
         if Some(adt.did()) == self.def_ids.seq_model() {
@@ -1892,6 +1985,9 @@ impl<'tcx> TypeBuilder<'tcx> {
                     }
                     enum_ty.into()
                 } else if def.is_struct() {
+                    if let Some(model) = self.std_struct_model(*def, params) {
+                        return self.build_ty_in(m, model);
+                    }
                     // A struct is the tuple of its fields.
                     if self.structs_in_progress.borrow().contains(&ty) {
                         return m.unsupported(self, ty);

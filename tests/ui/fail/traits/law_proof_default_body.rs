@@ -20,7 +20,7 @@ where
     #[requires(true)]
     #[ensures(U::tag(*b))]
     fn l(a: &Self, b: &U) {
-        <U as Tr<U>>::l(b, b) //~ ERROR: a law's proof uses a law only at a type parameter strictly inside the impl's self type
+        <U as Tr<U>>::l(b, b)
     }
 }
 
@@ -38,7 +38,7 @@ impl<T: Model> Model for Wrap<T> {
     type Ty = Wrap<T::Ty>;
 }
 
-impl Tr<S> for S {
+impl Tr<S> for S { //~ ERROR: a law may be proved by itself
     #[predicate]
     fn tag(self) -> bool {
         false

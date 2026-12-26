@@ -20,6 +20,10 @@
 //! `vir/src/recursive_types.rs`); Creusot too has an edge for each bound of a function called
 //! (`validate/terminates.rs`).
 //!
+//! The laws are those of the traits of every crate, since a proof here may call each. The nodes are the
+//! impls and lemmas of this crate: a proof of another crate was checked there, and what it takes from
+//! an impl of this one comes by a where-clause, which the evidence names.
+//!
 //! That needs the laws of an impl in the evidence to be those of the impl an instance selects, which
 //! may specialize it, and no law to come in that nothing names: hence the three other errors.
 
@@ -29,7 +33,7 @@ use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
 use rustc_hir::def::DefKind;
 use rustc_middle::traits::specialization_graph::Ancestors;
 use rustc_middle::ty::{self as mir_ty, AssocItem, TyCtxt, Upcast as _};
-use rustc_span::def_id::{DefId, LOCAL_CRATE};
+use rustc_span::def_id::DefId;
 use rustc_span::Span;
 
 use super::{Calls, Checker};
@@ -47,9 +51,7 @@ pub fn check_law_cycles<'tcx>(tcx: TyCtxt<'tcx>, calls: &Calls<'tcx>) {
     let checker = Checker::without_markers(tcx);
     let laws = Laws {
         law_traits: tcx
-            .traits(LOCAL_CRATE)
-            .iter()
-            .copied()
+            .all_traits_including_private()
             .filter(|&trait_did| gives_laws(&checker, trait_did, &mut HashSet::new()))
             .collect(),
         checker,
@@ -102,7 +104,7 @@ fn is_final(tcx: TyCtxt<'_>, impl_did: DefId, item: DefId) -> bool {
 /// associated type. `seen` are the traits already asked.
 fn gives_laws(checker: &Checker<'_>, trait_did: DefId, seen: &mut HashSet<DefId>) -> bool {
     let tcx = checker.tcx;
-    if !trait_did.is_local() || !seen.insert(trait_did) {
+    if !seen.insert(trait_did) {
         return false;
     }
     let mut bounds = vec![tcx.explicit_implied_predicates_of(trait_did)];
@@ -289,33 +291,64 @@ impl<'tcx> Laws<'_, 'tcx> {
             if !seen.insert(trait_ref) {
                 continue;
             }
-            match selected_impl(tcx, env, trait_ref, owner) {
-                SelectedImpl::WhereClause => {}
-                SelectedImpl::Impl(impl_did, args) if !self.has_default_law(impl_did) => {
-                    let reason = || (span, format!("it needs `{}`", bound(tcx, *given)));
-                    edges.entry(impl_did).or_insert_with(reason);
-                    let clauses = tcx.predicates_of(impl_did).instantiate(tcx, args);
-                    let nested = self.law_refs(clauses.predicates);
-                    open.extend(nested.into_iter().map(|nested| (nested, given)));
+            let default_law = match selected_impl(tcx, env, trait_ref, owner) {
+                SelectedImpl::WhereClause => continue,
+                SelectedImpl::Impl(impl_did, args) => {
+                    let default_law = self.default_law(impl_did);
+                    if default_law.is_none() {
+                        let reason = || (span, format!("it needs `{}`", bound(tcx, *given)));
+                        edges.entry(impl_did).or_insert_with(reason);
+                        let clauses = tcx.predicates_of(impl_did).instantiate(tcx, args);
+                        let nested = self.law_refs(clauses.predicates);
+                        open.extend(nested.into_iter().map(|nested| (nested, given)));
+                        continue;
+                    }
+                    default_law
                 }
-                _ => {
-                    let message = format!(
-                        "cannot tell which impl gives the laws of `{}`, which a law may rest on here",
-                        bound(tcx, trait_ref)
-                    );
-                    tcx.dcx().span_err(span, message);
-                }
-            }
+                SelectedImpl::Unknown => None,
+            };
+            report_unknown_laws(tcx, span, trait_ref, default_law);
         }
     }
 
-    /// Whether an impl that specializes `impl_did` may have a proof of its own for one of its laws.
-    fn has_default_law(&self, impl_did: DefId) -> bool {
+    /// The definition of a law at `impl_did` that an impl specializing it may replace.
+    fn default_law(&self, impl_did: DefId) -> Option<DefId> {
         let tcx = self.checker.tcx;
         let trait_did = tcx.trait_id_of_impl(impl_did).unwrap();
-        let mut items = tcx.associated_item_def_ids(trait_did).iter();
-        items.any(|&item| self.checker.is_law(item) && !is_final(tcx, impl_did, item))
+        let items = tcx.associated_item_def_ids(trait_did).iter().copied();
+        let mut laws = items.filter(|&item| self.checker.is_law(item));
+        laws.find_map(|law| {
+            let leaf = ancestors(tcx, impl_did).and_then(|nodes| nodes.leaf_def(tcx, law));
+            match leaf {
+                Some(leaf) if leaf.is_final() => None,
+                Some(leaf) => Some(leaf.item.def_id),
+                None => Some(law),
+            }
+        })
     }
+}
+
+/// Reports that a proof at `span` takes laws of `trait_ref` that no impl or where-clause settles:
+/// none is selected, or the impl selected has the law `default_law`, which another may replace.
+fn report_unknown_laws<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    span: Span,
+    trait_ref: mir_ty::TraitRef<'tcx>,
+    default_law: Option<DefId>,
+) {
+    let needed = bound(tcx, trait_ref);
+    let message = format!(
+        "cannot tell which impl gives the laws of `{needed}`, which a law may rest on here"
+    );
+    let mut err = tcx.dcx().struct_span_err(span, message);
+    let mut help = format!("state the bound `{needed}` on the impl or the lemma this is in");
+    if let Some(law) = default_law {
+        let note = "this proof is `default`: an impl that specializes this impl may have another";
+        err.span_note(tcx.def_span(law), note);
+        help += ", or leave `default` out of the law";
+    }
+    err.help(help);
+    err.emit();
 }
 
 /// Reports the cycles that a depth-first search from `node` closes.

@@ -35,9 +35,9 @@ impl<T: Model> Model for Wrap<T> {
 }
 
 #[context]
-impl<T: Base + Model> Tagged for T {
+impl<T: Base + Model> Tagged for T { //~ ERROR: a law may be proved by itself
     fn all_small(a: &T, b: &T) {
-        <T as Tagged>::all_small(a, b) //~ ERROR: a law's proof uses a law only at a type parameter strictly inside the impl's self type
+        <T as Tagged>::all_small(a, b)
     }
 }
 

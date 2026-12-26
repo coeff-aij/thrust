@@ -84,6 +84,7 @@ thrust_paths! {
     mut_model_path = "mut_model";
     final_model_path = "final_model";
     box_model_path = "box_model";
+    shared_model_path = "shared_model";
     array_model_path = "array_model";
     closure_model_path = "closure_model";
     iterator_spec_path = "iterator_spec";
