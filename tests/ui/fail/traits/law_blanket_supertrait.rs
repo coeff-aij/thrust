@@ -3,9 +3,9 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `T: M` implies `T: L`, which is this very impl: the proof of its law reads the impl's own
-// predicates, and does not take the law of `T: L`.
+// predicates, and does not take the law of `T: L`. `fail/traits/law_cycle_supertrait.rs` implements `M`.
 
-use thrust_macros::{ensures, law, predicate, requires};
+use thrust_macros::{ensures, law, predicate};
 
 trait L {
     #[predicate]
@@ -31,13 +31,4 @@ impl<T: M> L for T {
     }
 }
 
-struct X;
-impl M for X {}
-
-#[requires(T::r())]
-#[ensures(T::q())]
-fn by_law<T: L>() {}
-
-fn main() {
-    by_law::<X>();
-}
+fn main() {}

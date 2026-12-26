@@ -11,6 +11,8 @@
 //! assigns stays its own. A law is stated for every value of its parameters, so it takes no
 //! `&mut` it could write through either (see [`Checker::check_law_signatures`]).
 
+mod law_cycles;
+
 use std::collections::HashMap;
 
 use rustc_middle::mir::visit::Visitor;
@@ -20,14 +22,16 @@ use rustc_span::def_id::{DefId, LocalDefId};
 
 use crate::analyze;
 
+pub use law_cycles::check_law_cycles;
+
 /// Checks every lemma of the crate; the errors are reported with those of
-/// [`check_proof_branches`].
-pub fn check_lemmas(
-    tcx: TyCtxt<'_>,
+/// [`check_proof_branches`]. Returns the calls of every proof, for [`check_law_cycles`].
+pub fn check_lemmas<'tcx>(
+    tcx: TyCtxt<'tcx>,
     proof_branch: Option<DefId>,
     markers: [Option<DefId>; 2],
     forall_marker: Option<DefId>,
-) {
+) -> Calls<'tcx> {
     let checker = Checker {
         tcx,
         proof_branch,
@@ -58,28 +62,19 @@ pub fn check_lemmas(
     }
     checker.check_acyclic(&lemmas, &calls);
     checker.check_law_uses(&lemmas, &calls);
+    calls
 }
 
 /// Whether `def_id` is a lemma or a law's proof, whose contract is assumed where it does not run.
 pub fn is_proof(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    let checker = Checker {
-        tcx,
-        proof_branch: None,
-        markers: [None; 2],
-        forall_marker: None,
-    };
+    let checker = Checker::without_markers(tcx);
     checker.is_lemma(def_id) || checker.is_lemma_rec(def_id) || checker.is_law_proof(def_id)
 }
 
 /// Whether `callee` is the companion of the lemma `caller`, which a lemma's recursive call
 /// reaches.
 pub fn is_own_companion(tcx: TyCtxt<'_>, caller: LocalDefId, callee: DefId) -> bool {
-    let checker = Checker {
-        tcx,
-        proof_branch: None,
-        markers: [None; 2],
-        forall_marker: None,
-    };
+    let checker = Checker::without_markers(tcx);
     callee
         .as_local()
         .is_some_and(|local| checker.is_lemma_rec(callee) && checker.rec_target(local) == caller)
@@ -121,7 +116,7 @@ struct Checker<'tcx> {
 
 /// A call a lemma or a law's proof makes, at generic arguments in the caller's own parameters.
 #[derive(Clone, Copy)]
-struct Call<'tcx> {
+pub struct Call<'tcx> {
     def_id: DefId,
     args: mir_ty::GenericArgsRef<'tcx>,
     span: rustc_span::Span,
@@ -130,14 +125,24 @@ struct Call<'tcx> {
 /// The calls a proof rests on: the lemmas it calls, other than itself under its variant, and
 /// the laws it calls at a type parameter.
 #[derive(Default)]
-struct ProofCalls<'tcx> {
+pub struct ProofCalls<'tcx> {
     lemmas: Vec<Call<'tcx>>,
     laws: Vec<Call<'tcx>>,
 }
 
-type Calls<'tcx> = HashMap<LocalDefId, ProofCalls<'tcx>>;
+pub type Calls<'tcx> = HashMap<LocalDefId, ProofCalls<'tcx>>;
 
 impl<'tcx> Checker<'tcx> {
+    /// A checker that reads only what the items say of themselves, not the bodies' markers.
+    fn without_markers(tcx: TyCtxt<'tcx>) -> Self {
+        Checker {
+            tcx,
+            proof_branch: None,
+            markers: [None; 2],
+            forall_marker: None,
+        }
+    }
+
     fn is_lemma(&self, def_id: DefId) -> bool {
         analyze::annot::has_thrust_attr(self.tcx, def_id, &analyze::annot::lemma_path())
     }

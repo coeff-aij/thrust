@@ -8,7 +8,7 @@
 #![feature(specialization)]
 #![allow(incomplete_features)]
 
-use thrust_macros::{ensures, law, predicate, requires};
+use thrust_macros::{ensures, law, predicate};
 
 trait L {
     #[predicate]
@@ -34,13 +34,4 @@ impl<T: M> L for T {
     }
 }
 
-struct X;
-impl M for X {}
-
-#[requires(T::r())]
-#[ensures(T::q())]
-fn by_law<T: L>() {}
-
-fn main() {
-    by_law::<X>();
-}
+fn main() {}
