@@ -357,7 +357,7 @@ Not supported, each stopping with an error:
 - a type parameter instantiated with a trait object, written (`g::<dyn Tr>`) or through an impl the call resolves to (`impl<T: ?Sized + Tr> Tr for Box<T>` at `Box<dyn Tr>`), as Verus rejects an unsized blanket impl (this is checked at the calls Thrust analyzes: a default body whose contract a call through a trait object uses at `Self = dyn Tr` is not analyzed there, since the body that runs is the one at the packed type, but a method without a contract it calls through `Self` stops the analysis);
 - trait objects of `std` traits and of the closure traits (`dyn Fn`), and of a trait with such a supertrait other than an auto trait (`trait Tr: Send + Sync` is supported);
 - upcasting to a supertrait's trait object;
-- trait objects made by another coercion (`Rc<dyn Tr>`, a `CoerceUnsized` struct);
+- trait objects made by another coercion (`Rc<dyn Tr>`, a `CoerceUnsized` struct, the last field of a struct as in `&W<dyn Tr>`);
 - a constant holding a trait object. An associated constant of a type parameter (`T::O`) is not refused: it is any value of its type, also where that is a trait object or a function pointer, and nothing checks the value an impl gives against the contract that a call of it takes.
 
 An impl for a trait object itself (`impl Other for dyn Tr`) is an ordinary impl, checked at `Self = dyn Tr`.
