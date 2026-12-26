@@ -2985,13 +2985,29 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             func_ty.ret.ty = func_ty.ret.ty.without_width();
         }
         if let Some((def_id, generic_args)) = func.const_fn_def() {
-            if !self.tcx.is_closure_like(def_id) && func_ty.abi == rty::FunctionAbi::Rust {
-                let callee = (def_id, generic_args);
+            let callee = self.called_fn_item(def_id, generic_args);
+            if !self.tcx.is_closure_like(callee.0) && func_ty.abi == rty::FunctionAbi::Rust {
                 let span = func.span(&*self.body);
                 self.require_facts_of_params(callee, &mut func_ty, &mut expected_args, span);
             }
         }
         (func_ty, expected_args)
+    }
+
+    /// The function whose parameters a call of `def_id` at `args` passes its arguments to: a function
+    /// item that is called through an `Fn` bound, which `RustCallVisitor` passes them one by one.
+    fn called_fn_item(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> (DefId, mir_ty::GenericArgsRef<'tcx>) {
+        if self.ctx.is_fn_trait_method(def_id) {
+            if let mir_ty::TyKind::FnDef(item, item_args) = peel_shared_refs(args.type_at(0)).kind()
+            {
+                return (*item, item_args);
+            }
+        }
+        (def_id, args)
     }
 
     /// Whether an argument, bound at `binding`, may go without some of the facts of `facts_ty`, those
