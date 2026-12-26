@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 //@rustc-env: THRUST_SOLVER_TIMEOUT_SECS=180
-// slow: refuted in 10 s or not within 180 s, on the same query; the features by default: fail/slice_split_first_loop.rs, fail/slice_split_first_mut.rs, fail/slice_split_first_mut_loop_invariant.rs
+// slow: no answer in 4 of 4 runs of 180 s, refuted in 18 and 20 s in 2 of 18 runs of 60 s; the features by default: fail/slice_split_first_loop.rs, fail/slice_split_first_mut.rs, fail/slice_split_first_mut_loop_invariant.rs
 
 use thrust_macros::{ensures, requires};
 #[thrust::trusted]
