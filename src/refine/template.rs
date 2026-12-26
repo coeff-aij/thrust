@@ -2338,9 +2338,10 @@ impl<'tcx> TypeBuilder<'tcx> {
         rty::FunctionType::new(params, ret)
     }
 
-    /// The contract of the trait method `def_id`, which has no specification, called at
-    /// `generic_args` that still name type parameters: it can be called with any arguments, and
-    /// its result is related to them by a forall predicate, which `post!` names.
+    /// The contract of the trait method `def_id`, which has no specification or one that leaves the
+    /// postcondition to its impls, called at `generic_args` that still name type parameters: it can
+    /// be called with any arguments, and its result is related to them by a forall predicate, which
+    /// `post!` names.
     pub fn build_unspecified_method_type(
         &self,
         def_id: DefId,

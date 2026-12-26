@@ -23,8 +23,6 @@ impl<T> Model for Shared<T> {
 
 impl Clone for Shared<Local> {
     #[thrust::trusted]
-    #[requires(true)]
-    #[ensures(result == *self)]
     fn clone(&self) -> Self {
         Shared(Box::leak(Box::new(self.0.to_vec())), PhantomData)
     }

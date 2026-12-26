@@ -1,9 +1,8 @@
-//@check-pass
 //@compile-flags: -C debug-assertions=off
-//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A method of an impl of a local trait with a contract of its own, which refines the trait's:
-// the call at `One` uses the impl's contract, the call through `T: Get` the trait's.
+// A method's contract is written in one place: here the trait method and the impl method both
+// write one. What depends on the impl goes into a trait predicate
+// (`pass/traits/local_trait_impl_own_predicate.rs`).
 use thrust_models::Model;
 trait Get {
     #[thrust_macros::requires(true)]
@@ -19,7 +18,7 @@ impl Model for One {
 
 impl Get for One {
     #[thrust_macros::ensures(result == 1)]
-    fn get(&self) -> i64 {
+    fn get(&self) -> i64 { //~ ERROR: has a contract of its own
         1
     }
 }

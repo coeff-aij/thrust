@@ -1549,8 +1549,8 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Whether `def_id` is a local method of a trait impl with a contract of its own. A call
-    /// resolved to it uses that contract, which refines the trait's (`check_impl_refinements` in
-    /// [`crate_`]); one without its own contract takes the trait's.
+    /// resolved to it uses that contract, which the trait does not write as well
+    /// (`check_impl_contracts` in [`crate_`]); one without its own contract takes the trait's.
     pub fn has_own_impl_contract(&self, def_id: DefId) -> bool {
         self.impl_methods_with_own_contract.contains(&def_id)
     }
@@ -1565,34 +1565,44 @@ impl<'tcx> Analyzer<'tcx> {
             && self.trait_method_contract_written(def_id)
     }
 
+    /// Whether a `pre!` (`names_precondition`) or a `post!` of the trait method `def_id` reads the
+    /// contract the trait writes. `#[thrust::callable]` on a std trait's spec gives the precondition
+    /// and leaves the postcondition to the impls.
+    pub fn names_trait_contract(&self, def_id: DefId, names_precondition: bool) -> bool {
+        self.trait_method_contract_written(def_id)
+            && (names_precondition || !self.trait_specs_leave_contract_to_impls(def_id))
+    }
+
     /// The functions whose contract a `pre!`/`post!` naming the trait method `def_id` at `args`
-    /// reads when the path resolves to `instance`, in the order a call takes them: the impl's own
-    /// contract (an extern spec of a std impl, a local impl method's contract), then the
-    /// trait-level spec, which describes std's impls and the crate's own, whose bodies are
-    /// checked against it, then the type inferred for a local impl method that has no contract
-    /// of its own, which a call falls back to when the trait gives none. An impl of another
-    /// crate is checked by nothing, so it has none.
+    /// reads when the path resolves to `instance`, the first that covers `args`: with
+    /// `trait_first` ([`Self::names_trait_contract`]) the contract the trait writes, which it reads
+    /// at a type parameter as well, so that a formula proved there means the same at the instance;
+    /// then the impl's (an extern spec of a std impl, a local impl method's contract, or the type
+    /// inferred for it). A call at the instance takes the impl's first, which may say more. Where
+    /// the trait leaves the postcondition to its impls, a type parameter has an unknown one, and
+    /// the instance the impl's. An impl of another crate is checked by nothing, so the trait's
+    /// contract does not describe it.
     pub fn named_contract_sources(
         &self,
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
         instance: mir_ty::Instance<'tcx>,
+        trait_first: bool,
     ) -> Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
         let resolved = instance.def_id();
-        let mut sources = Vec::new();
-        if resolved != def_id && !self.takes_trait_contract(def_id, resolved) {
-            sources.push((resolved, instance.args));
+        let of_trait = (def_id, args);
+        let of_impl = (resolved, instance.args);
+        if resolved == def_id {
+            return vec![of_trait];
         }
         if is_unchecked_foreign_impl(self.tcx, def_id, resolved) {
-            return sources;
+            return vec![of_impl];
         }
-        sources.push((def_id, args));
-        // A local impl method that takes the trait's contract falls back to its own inferred
-        // type when the trait has no spec to give (`Deref::deref` of a local impl), as a call does.
-        if resolved != def_id && self.takes_trait_contract(def_id, resolved) {
-            sources.push((resolved, instance.args));
+        if trait_first {
+            vec![of_trait, of_impl]
+        } else {
+            vec![of_impl, of_trait]
         }
-        sources
     }
 
     /// The roots of a walk over what the crate can run: `roots`, the runtime's `start` at `main`'s
@@ -2743,6 +2753,46 @@ impl<'tcx> Analyzer<'tcx> {
         self.def_ty_at(def_id, generic_args, caller_def_id, DefUse::Contract)
     }
 
+    /// Stops at a call of the impl method `local_def_id`, whose body is not analyzed, at arguments
+    /// where it has no contract: it writes none, and the std contract of the trait method it
+    /// implements covers its type parameters under an assumption (`W<A>: ModelEq`) that fails
+    /// there. Nothing would define the type the call takes.
+    fn stop_without_contract(
+        &self,
+        local_def_id: LocalDefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) {
+        let def_id = local_def_id.to_def_id();
+        // The contract it writes, which a call takes, or none of a trait's: a trusted function that
+        // writes none is refused where it is registered.
+        if self.contract_written(local_def_id) {
+            return;
+        }
+        let Some(trait_args) = trait_item_args(self.tcx, def_id, generic_args, caller_def_id)
+        else {
+            return;
+        };
+        let Some(trait_item) = self.tcx.associated_item(def_id).trait_item_def_id else {
+            return;
+        };
+        if !matches!(self.defs.get(&trait_item), Some(DefTy::Deferred(_)))
+            || self
+                .covering_spec(trait_item, trait_args, caller_def_id)
+                .is_some()
+        {
+            return;
+        }
+        self.tcx.dcx().fatal(format!(
+            "`{}` calls `{}`, whose body is not analyzed (it is trusted, or outside \
+             `THRUST_VERIFY_ONLY`), and the contract of `{}` does not cover it there: without \
+             `#[thrust::trusted]` the body is analyzed at the call",
+            self.tcx.def_path_str(caller_def_id),
+            self.tcx.def_path_str_with_args(def_id, generic_args),
+            self.tcx.def_path_str(trait_item),
+        ));
+    }
+
     fn def_ty_at(
         &mut self,
         def_id: DefId,
@@ -2824,6 +2874,10 @@ impl<'tcx> Analyzer<'tcx> {
         }
         if let Some(rty) = instantiated_ty_cache.borrow().get(&key) {
             return Some(rty.clone());
+        }
+        let is_own_contract = local_def_id.to_def_id() == def_id;
+        if is_own_contract && deferred_ty_mode.is_some_and(|mode| !mode.should_analyze()) {
+            self.stop_without_contract(local_def_id, call_args, caller_def_id);
         }
 
         let expected = {
