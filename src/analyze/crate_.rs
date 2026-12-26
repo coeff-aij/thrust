@@ -366,6 +366,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
 
         if analyzer.is_annotated_as_extern_spec_fn() {
+            analyzer.reject_callable_with_contract();
             assert!(
                 analyzer.is_fully_annotated(),
                 "an extern spec needs both `requires` and `ensures` (or `#[thrust::callable]`) on `{}`",
@@ -548,7 +549,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    fn analyze_local_defs(&mut self) {
+    /// Analyzes every body. Returns the `FnMut`-bounded defs whose analysis over their type
+    /// parameters is left out.
+    fn analyze_local_defs(&mut self) -> Vec<LocalDefId> {
         // Inherited laws first: with them after the bodies, the `skip_take` query (the same clauses
         // in another order) is not answered by the solver within 300 s, where it answers in 8 s.
         self.analyze_inherited_laws();
@@ -575,14 +578,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             }
             self.analyze_placeholder(*local_def_id);
         }
-        // A def is skipped (D34) when a concrete instantiation has analyzed its body and no
-        // instance has used its generic analysis instead: an instance that reuses it through
-        // `Analyzer::reuse_fn_mut_generic` (a `hist_inv!`-specified def), or any instance the
-        // analysis did not analyze at its arguments (`Analyzer::record_fn_mut_generic_reused`,
-        // with the impls of a trait method reached at a type parameter). Analyzing a def may add
-        // one for a def skipped before, which is then analyzed too.
-        let mut pending = fn_mut_generic_defs;
-        while !pending.is_empty() {
+        self.analyze_reused_fn_mut_defs(fn_mut_generic_defs)
+    }
+
+    /// Analyzes over its type parameters each of `defs`, `FnMut`-bounded defs, that is not skipped,
+    /// and returns the skipped ones.
+    ///
+    /// A def is skipped (D34) when a concrete instantiation has analyzed its body and no
+    /// instance has used its generic analysis instead: an instance that reuses it through
+    /// `Analyzer::reuse_fn_mut_generic` (a `hist_inv!`-specified def), or any instance the
+    /// analysis did not analyze at its arguments (`Analyzer::record_fn_mut_generic_reused`,
+    /// with the impls of a trait method reached at a type parameter). Analyzing a def may add
+    /// one for a def skipped before, which is then analyzed too.
+    fn analyze_reused_fn_mut_defs(&mut self, defs: Vec<LocalDefId>) -> Vec<LocalDefId> {
+        let mut pending = defs;
+        loop {
             let mut skipped = Vec::new();
             for local_def_id in pending {
                 if self.ctx.has_concrete_instance(local_def_id)
@@ -601,16 +611,32 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 self.analyze_placeholder(local_def_id);
             }
-            pending = skipped
+            let (reused, per_instance): (Vec<_>, Vec<_>) = skipped
                 .into_iter()
-                .filter(|local_def_id| {
-                    let reused = self.ctx.has_reused_instance(*local_def_id);
-                    if !reused {
-                        tracing::debug!(?local_def_id, "verified per concrete instantiation");
-                    }
-                    reused
-                })
-                .collect();
+                .partition(|local_def_id| self.ctx.has_reused_instance(*local_def_id));
+            if reused.is_empty() {
+                tracing::debug!(?per_instance, "verified per concrete instantiation");
+                return per_instance;
+            }
+            pending = reused.into_iter().chain(per_instance).collect();
+        }
+    }
+
+    /// Stops where the check of the instances found a use of the contract of one of `per_instance`
+    /// that rests on the analysis [`Self::analyze_reused_fn_mut_defs`] left out.
+    fn stop_reused_without_analysis(&self, per_instance: Vec<LocalDefId>) {
+        for local_def_id in per_instance {
+            if self.ctx.has_reused_instance(local_def_id) {
+                self.tcx.dcx().span_fatal(
+                    self.tcx.def_span(local_def_id),
+                    format!(
+                        "`{}` is verified at the closures it is called with, and the contract of a \
+                         function reached at an instance rests on it at others, which is not \
+                         supported",
+                        self.tcx.def_path_str(local_def_id)
+                    ),
+                );
+            }
         }
     }
 
@@ -635,22 +661,32 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .tcx
                 .def_ident_span(def_id)
                 .unwrap_or_else(|| self.tcx.def_span(def_id));
+            let bounds = self.ctx.unstated_bounds_of_trait_contract(def_id);
+            let place = if bounds.is_empty() {
+                String::new()
+            } else {
+                format!(" where `{}` holds", bounds.join("`, `"))
+            };
             let message = format!(
                 "`{}` has a contract of its own, and the contract of the trait method `{}` applies \
-                 to it",
+                 to it{place}",
                 self.tcx.def_path_str(def_id),
                 self.tcx.def_path_str(trait_item),
             );
-            self.tcx
-                .dcx()
-                .struct_span_err(span, message)
-                .with_help(
-                    "delete it if it repeats the trait's; what depends on the impl goes into a \
-                     trait predicate that the trait's contract names and the impl defines, or, \
-                     where the trait can declare none (another crate's trait, or one used as \
-                     `dyn`), into the contract of an inherent method that this one calls",
-                )
-                .emit();
+            let mut error = self.tcx.dcx().struct_span_err(span, message);
+            if !bounds.is_empty() {
+                error.note(
+                    "without a contract of its own the method has the trait's where that bound \
+                     holds, and one inferred from its body elsewhere",
+                );
+            }
+            error.help(
+                "delete it if it repeats the trait's; what depends on the impl goes into a \
+                 trait predicate that the trait's contract names and the impl defines, or, \
+                 where the trait can declare none (another crate's trait, or one used as \
+                 `dyn`), into the contract of an inherent method that this one calls",
+            );
+            error.emit();
         }
     }
 
@@ -672,7 +708,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .local_def_analyzer(def_id.expect_local())
             .trait_item_ty()
         else {
-            return;
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(def_id),
+                format!(
+                    "the contract of the trait method that `{}` implements, which applies to it, \
+                     cannot be read",
+                    self.tcx.def_path_str(def_id)
+                ),
+            );
         };
         // A trusted method of a generic impl is deferred, with no type registered.
         let impl_ty = impl_ty.unwrap_or_else(|| {
@@ -1265,8 +1308,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 &self.ctx.trait_laws.borrow(),
             );
         }
-        self.analyze_local_defs();
+        let per_instance = self.analyze_local_defs();
         self.fix_entered_preconditions();
+        // Std may have been found to run some of them at closures of its own.
+        let per_instance = self.analyze_reused_fn_mut_defs(per_instance);
         // The compatibility mode with Creusot, Verus and Prusti, which check every function.
         if std::env::var_os("THRUST_CHECK_UNCALLED_FNS").is_some() {
             self.fix_unnamed_fn_preconditions();
@@ -1276,6 +1321,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.emit_pending_laws();
         self.ctx.emit_fn_mut_instance_obligations();
         self.ctx.check_reused_instances();
+        self.stop_reused_without_analysis(per_instance);
         self.ctx.check_derived_predicates();
         self.check_invariants_not_assumed_unanalyzed();
         self.assert_callable_entry();
@@ -1645,6 +1691,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             }
             self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
+            if !from.def_id().is_local() {
+                self.ctx.record_method_std_runs(*callee);
+            }
             self.stop_unanalyzed_closure_arg(*callee, *from);
             // A call through the trait object takes the trait's contract, which states nothing
             // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted

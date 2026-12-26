@@ -1500,15 +1500,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// A const parameter of the function being analyzed: its ghost argument when it takes one,
     /// otherwise any value of its type, as the body is checked for every instance.
     fn const_param_ty(&self, ty: mir_ty::Ty<'tcx>, ct: mir_ty::Const<'tcx>) -> PlaceType {
-        let mir_ty::ConstKind::Param(param) = ct.kind() else {
-            unreachable!("a const parameter");
-        };
-        let ghost = analyze::ghost_const::ghost_local(
-            self.ctx(),
-            self.local_def_id.to_def_id(),
-            param.index,
-        );
-        match ghost {
+        match analyze::ghost_const::ghost_local(self.ctx(), self.analysis_key, ct) {
             Some(local) => self.place_type(&mir::Place::from(local)),
             None => self.unknown_value_ty(ty),
         }
@@ -2613,11 +2605,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 if let Some(def_ty) = def_ty {
                     // otherwise nothing asks for a deferred impl method's type and its body goes unchecked
                     if resolved_def_id != def_id {
-                        let _ = self.ctx.def_ty_with_args(
+                        let resolved_ty = self.ctx.def_ty_with_args(
                             resolved_def_id,
                             resolved_args,
                             caller_def_id,
                         );
+                        // The body is checked against the trait's contract at the arguments the
+                        // impl gives the trait. Where that is not the contract handed out here, the
+                        // body is checked against this one too.
+                        let is_checked_here = resolved_ty.is_some()
+                            && !self.ctx.typed_by_another_contract(
+                                (def_id, args),
+                                (resolved_def_id, resolved_args),
+                                caller_def_id,
+                            );
+                        if resolved_def_id.is_local() && !is_checked_here {
+                            self.ctx.record_dispatched_call(caller_def_id, def_id, args);
+                        }
                     }
                     return def_ty.ty;
                 }
