@@ -29,7 +29,7 @@ use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
 use rustc_hir::def::DefKind;
 use rustc_middle::traits::specialization_graph::Ancestors;
 use rustc_middle::ty::{self as mir_ty, AssocItem, TyCtxt, Upcast as _};
-use rustc_span::def_id::{DefId, LOCAL_CRATE};
+use rustc_span::def_id::DefId;
 use rustc_span::Span;
 
 use super::{Calls, Checker};
@@ -47,9 +47,7 @@ pub fn check_law_cycles<'tcx>(tcx: TyCtxt<'tcx>, calls: &Calls<'tcx>) {
     let checker = Checker::without_markers(tcx);
     let laws = Laws {
         law_traits: tcx
-            .traits(LOCAL_CRATE)
-            .iter()
-            .copied()
+            .all_traits_including_private()
             .filter(|&trait_did| gives_laws(&checker, trait_did, &mut HashSet::new()))
             .collect(),
         checker,
@@ -102,7 +100,7 @@ fn is_final(tcx: TyCtxt<'_>, impl_did: DefId, item: DefId) -> bool {
 /// associated type. `seen` are the traits already asked.
 fn gives_laws(checker: &Checker<'_>, trait_did: DefId, seen: &mut HashSet<DefId>) -> bool {
     let tcx = checker.tcx;
-    if !trait_did.is_local() || !seen.insert(trait_did) {
+    if !seen.insert(trait_did) {
         return false;
     }
     let mut bounds = vec![tcx.explicit_implied_predicates_of(trait_did)];
