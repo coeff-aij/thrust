@@ -193,3 +193,28 @@ fn sequence_entering_elements_without_facts_needs_no_check() {
     let expected = seq(Type::Int(None));
     assert!(int_range_facts(&got, &expected, Some(&NoEnums)).is_top());
 }
+
+fn boxed_tuple(elems: Vec<Type<Closed>>) -> Type<Closed> {
+    let elems = elems.into_iter().map(|elem| PointerType::own(elem).into());
+    TupleType::new(elems.collect()).into()
+}
+
+#[test]
+fn a_model_of_another_form_is_met_when_it_states_nothing() {
+    let (int, uint) = (|| Type::Int(None), || Type::UInt(None));
+    let holds = |got: &Type<Closed>, expected: &Type<Closed>| has_facts_of(got, expected, &NoEnums);
+    let fields = || boxed_tuple(vec![uint(), uint()]);
+    assert!(holds(&fields(), &int()));
+    assert!(holds(&fields(), &seq(int())));
+    assert!(!holds(&fields(), &uint()));
+    assert!(!holds(&fields(), &seq(uint())));
+    // At any depth.
+    assert!(!holds(
+        &boxed_tuple(vec![int()]),
+        &boxed_tuple(vec![fields()])
+    ));
+    assert!(!holds(&boxed_tuple(vec![uint()]), &uint()));
+    // Of the same form, place by place.
+    assert!(holds(&fields(), &boxed_tuple(vec![int(), uint()])));
+    assert!(!holds(&boxed_tuple(vec![uint(), int()]), &fields()));
+}
