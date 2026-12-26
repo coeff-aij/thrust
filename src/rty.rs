@@ -36,7 +36,7 @@
 //! - [`subtyping`]: Generates CHC constraints [`crate::chc`] from subtyping relations between types.
 //! - [`clause_builder`]: Helper to build [`crate::chc::Clause`] from the refinement types.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_bigint::BigInt;
 use pretty::{termcolor, Pretty};
@@ -1715,18 +1715,22 @@ where
     if facts.is_top() {
         return None;
     }
-    let vars: Vec<_> = facts
+    let mut vars: Vec<_> = facts
         .existentials()
         .map(|(_, sort)| (fresh(), sort.clone()))
         .collect();
+    let mut stated = HashSet::new();
     let formula = facts.body.subst_var(|v| match v {
         RefinedTypeVar::Value => value.clone(),
         RefinedTypeVar::Existential(ev) => {
             let (var, sort) = &vars[ev.index()];
+            stated.insert(*var);
             chc::Term::UserQuantifiedVar(sort.clone(), *var)
         }
         RefinedTypeVar::Free(_) => unreachable!("the facts of a type have no free variable"),
     });
+    // The payload of a variant without facts is in none of them.
+    vars.retain(|(var, _)| stated.contains(var));
     Some((vars, formula.into_formula()))
 }
 

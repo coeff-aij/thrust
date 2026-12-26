@@ -54,12 +54,12 @@ pub struct StatedFunctionPre<'tcx> {
     pub function_args: mir_ty::GenericArgsRef<'tcx>,
 }
 
-/// Which parts of a contract speak only of values that have the facts of what a type parameter
-/// stands for ([`Analyzer::contract_restricts_binders`]).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RestrictedParts {
-    pub requires: bool,
-    pub ensures: bool,
+/// Where the parts of a contract ask of a value the facts of what a type parameter stands for
+/// ([`Analyzer::facts_asked_by_contract`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FactsAskedByContract {
+    pub requires: annot_fn::AskedFacts,
+    pub ensures: annot_fn::AskedFacts,
 }
 
 /// What a `requires` reads the precondition of with `pre!`, as its translation records it
@@ -186,25 +186,28 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         }
     }
 
-    /// Which parts of the contract a call of `def_id` at `args` takes, translated for
-    /// `owner_fn_id`, speak only of values that have the facts of what a type parameter stands for
-    /// ([`annot_fn::FormulaFn::restricts_binders`]).
-    pub fn contract_restricts_binders(
+    /// Where the parts of the contract a call of `def_id` at `args` takes, translated for
+    /// `owner_fn_id`, ask of a value the facts of what a type parameter stands for
+    /// ([`annot_fn::FormulaFn::asked_facts`]).
+    pub fn facts_asked_by_contract(
         &self,
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
-    ) -> RestrictedParts {
+    ) -> FactsAskedByContract {
         let contract = || {
             let (contract_def_id, args) = self.contract_of(def_id, args)?;
             Some(self.contract_formulas_at(contract_def_id.as_local()?, args, owner_fn_id))
         };
-        let restricts = |formulas: &[annot_fn::FormulaFn<'tcx>]| {
-            formulas.iter().any(annot_fn::FormulaFn::restricts_binders)
+        let asked = |formulas: &[annot_fn::FormulaFn<'tcx>]| {
+            let asked = formulas.iter().map(annot_fn::FormulaFn::asked_facts);
+            asked.fold(annot_fn::AskedFacts::default(), annot_fn::AskedFacts::or)
         };
-        contract().map_or_else(RestrictedParts::default, |contract| RestrictedParts {
-            requires: restricts(&contract.requires),
-            ensures: restricts(&contract.ensures),
+        contract().map_or_else(FactsAskedByContract::default, |contract| {
+            FactsAskedByContract {
+                requires: asked(&contract.requires),
+                ensures: asked(&contract.ensures),
+            }
         })
     }
 

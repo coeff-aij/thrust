@@ -11,7 +11,7 @@ use rustc_index::IndexVec;
 use rustc_middle::mir;
 use rustc_middle::ty::{self as mir_ty, TyCtxt, TypeFoldable};
 
-use crate::analyze::{self, did_cache::DefIdCache};
+use crate::analyze::{self, did_cache::DefIdCache, unanalyzed_entry::FactsAskedByContract};
 use crate::chc;
 use crate::pretty::PrettyDisplayExt as _;
 use crate::refine::{self, TypeBuilder};
@@ -38,8 +38,35 @@ pub struct FormulaFn<'tcx> {
     /// (`Formula::exists_over_payload`); a `witness` instantiates this form.
     exists: Option<ExistsParts>,
     pre_receivers: Vec<mir_ty::Ty<'tcx>>,
-    restricts_binders: bool,
+    asked_facts: AskedFacts,
     unrestricted: Option<Unrestricted>,
+}
+
+/// Where a formula asks of a value the facts of what a type parameter stands for, because a
+/// variable ranges only over the values that have them ([`rty::premise_formula`]): an `exists` asks
+/// them of its witness where it is proved, and a `forall` of the value it is used at where it is
+/// assumed. The other two give them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AskedFacts {
+    pub where_proved: bool,
+    pub where_assumed: bool,
+}
+
+impl AskedFacts {
+    pub fn or(self, other: Self) -> Self {
+        Self {
+            where_proved: self.where_proved || other.where_proved,
+            where_assumed: self.where_assumed || other.where_assumed,
+        }
+    }
+
+    /// Those of the formula's negation.
+    fn negated(self) -> Self {
+        Self {
+            where_proved: self.where_assumed,
+            where_assumed: self.where_proved,
+        }
+    }
 }
 
 /// The binders of an `exists` and its body.
@@ -147,7 +174,12 @@ impl<'tcx> FormulaFn<'tcx> {
     /// facts of what a type parameter stands for ([`rty::premise_formula`]), in it or in a predicate
     /// it calls.
     pub fn restricts_binders(&self) -> bool {
-        self.restricts_binders
+        self.asked_facts != AskedFacts::default()
+    }
+
+    /// Where the formula, or a predicate it calls, asks those facts of a value.
+    pub fn asked_facts(&self) -> AskedFacts {
+        self.asked_facts
     }
 
     /// The first variable the formula, or a predicate it calls, binds without the facts of what a
@@ -434,6 +466,9 @@ struct QuantifiedBody {
     vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)>,
     facts: Option<chc::Formula<rty::FunctionParamIdx>>,
     fact_vars: rty::QuantifiedVars,
+    /// Whether the variables range only over the values that have the facts of what a type
+    /// parameter stands for.
+    restricted: bool,
     body: chc::Formula<rty::FunctionParamIdx>,
 }
 
@@ -452,8 +487,11 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     env: HashMap<HirId, chc::Term<rty::FunctionParamIdx>>,
     /// [`FormulaFn::pre_receivers`], shared with the translators of quantifier bodies.
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
-    /// [`FormulaFn::restricts_binders`], shared likewise.
-    restricts_binders: Rc<Cell<bool>>,
+    /// [`FormulaFn::asked_facts`], shared likewise.
+    asked_facts: Rc<Cell<AskedFacts>>,
+    /// The polarity in the formula of the part this translator translates, read as the head of a
+    /// clause; `None` for both.
+    position: Option<chc::Position>,
     /// [`FormulaFn::unrestricted`], shared likewise.
     unrestricted: Rc<RefCell<Option<Unrestricted>>>,
     /// Whether the variables that the formula binds range as their types are written
@@ -505,7 +543,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             type_builder,
             env: HashMap::default(),
             pre_receivers: Rc::default(),
-            restricts_binders: Rc::default(),
+            asked_facts: Rc::default(),
+            position: Some(chc::Position::Head),
             unrestricted: Rc::default(),
             as_written: false,
             ghost_consts: Vec::new(),
@@ -1183,11 +1222,36 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// Records that the formula reads `body`, the formula of a predicate it calls, whose variables
     /// range as its own do.
     fn take_over_binders(&self, body: &FormulaFn<'tcx>) {
-        if body.restricts_binders() {
-            self.restricts_binders.set(true);
-        }
+        self.ask_facts(body.asked_facts());
         if let Some(unrestricted) = body.unrestricted() {
             self.record_unrestricted(unrestricted.clone());
+        }
+    }
+
+    /// Records that the part this translator translates asks facts where `asked` says.
+    fn ask_facts(&self, asked: AskedFacts) {
+        let asked = match self.position {
+            Some(chc::Position::Head) => asked,
+            Some(chc::Position::Body) => asked.negated(),
+            None => asked.or(asked.negated()),
+        };
+        self.asked_facts.set(self.asked_facts.get().or(asked));
+    }
+
+    /// The translator of a part that stands negated in the part this one translates.
+    fn negated(&self) -> Self {
+        Self {
+            position: self.position.map(chc::Position::flip),
+            ..self.clone()
+        }
+    }
+
+    /// The translator of a part that stands both as it is and negated in the part this one
+    /// translates, as an operand of `==` does.
+    fn at_both_positions(&self) -> Self {
+        Self {
+            position: None,
+            ..self.clone()
         }
     }
 
@@ -1262,7 +1326,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             witnessed,
             exists,
             pre_receivers: self.pre_receivers.borrow().clone(),
-            restricts_binders: self.restricts_binders.get(),
+            asked_facts: self.asked_facts.get(),
             unrestricted: self.unrestricted.borrow().clone(),
         }
     }
@@ -1438,8 +1502,13 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             vars,
             facts,
             fact_vars,
+            restricted,
             body,
         } = self.to_formula_with_quantified_vars(self.closure_arg_body("exists", args));
+        self.ask_facts(AskedFacts {
+            where_proved: restricted,
+            where_assumed: false,
+        });
         // `exists x. (exists f. facts) && body`: the variables of the facts are bound inside, so
         // `vars` stay the written binders that a `witness` and `exists_over_payload` match.
         let body = match facts {
@@ -1549,7 +1618,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         )
         .with_def_id_cache(self.def_ids.clone());
         translator.pre_receivers = Rc::clone(&self.pre_receivers);
-        translator.restricts_binders = Rc::clone(&self.restricts_binders);
+        translator.asked_facts = Rc::clone(&self.asked_facts);
+        translator.position = self.position;
         translator.unrestricted = Rc::clone(&self.unrestricted);
         translator.as_written = self.as_written;
         translator.inline_expansions = Rc::clone(&self.inline_expansions);
@@ -1589,10 +1659,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             return;
         }
         let owner_fn_id = self.type_builder.owner_fn_id();
-        let parts = self
+        let asked = self
             .analyzer
-            .contract_restricts_binders(def_id, args, owner_fn_id);
-        if parts.requires || parts.ensures {
+            .facts_asked_by_contract(def_id, args, owner_fn_id);
+        if asked != FactsAskedByContract::default() {
             self.tcx.dcx().span_fatal(
                 span,
                 format!(
@@ -1748,7 +1818,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 rustc_hir::BorrowKind::Ref,
                 rustc_hir::Mutability::Not,
                 operand,
-            ) => (self.expr_ty(operand), self.to_formula_or_term(operand)),
+            ) => {
+                let ty = self.expr_ty(operand);
+                let value = if ty.is_bool() {
+                    self.at_both_positions().to_formula_or_term(operand)
+                } else {
+                    self.to_formula_or_term(operand)
+                };
+                (ty, value)
+            }
             _ => (
                 self.expr_ty(arg).peel_refs(),
                 FormulaOrTerm::Term(self.to_term(arg).box_current()),
@@ -2817,6 +2895,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let mut vars = Vec::new();
         let mut facts: Option<chc::Formula<rty::FunctionParamIdx>> = None;
         let mut fact_vars = Vec::new();
+        let mut restricted = false;
         for param in closure.params {
             let rustc_hir::PatKind::Binding(_, hir_id, ident, None) = param.pat.kind else {
                 panic!(
@@ -2882,7 +2961,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 match rty::premise_formula(&closed_ty, generic_ty, term, fresh, &enums) {
                     Ok(None) => {}
                     Ok(premise) => {
-                        self.restricts_binders.set(true);
+                        restricted = true;
                         binder_facts.push(premise);
                     }
                     Err(enum_ty) => self.record_unrestricted(Unrestricted {
@@ -2909,6 +2988,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             vars,
             facts,
             fact_vars,
+            restricted,
             body,
         }
     }
@@ -2961,7 +3041,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             let (cond, arm_translator) = self.arm_pattern(scrutinee.clone(), arm.pat);
             let mut hit = cond.into_formula();
             if let Some(guard) = arm.guard {
-                hit = hit.and(arm_translator.to_formula(guard));
+                // The later arms are taken where the guard does not hold.
+                hit = hit.and(arm_translator.at_both_positions().to_formula(guard));
             }
             let body = arm_translator.to_formula(arm.body);
             if !body.is_bottom() {
@@ -3449,7 +3530,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                         FormulaOrTerm::Term(chc::Term::App(chc::Function::BVNOT, vec![operand]))
                     }
                     _ => {
-                        let operand = self.to_formula_or_term(operand);
+                        let operand = self.negated().to_formula_or_term(operand);
                         FormulaOrTerm::Not(Box::new(operand))
                     }
                 }
@@ -3500,7 +3581,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             let [cond, then, els] = parts.map(|part| self.to_term(part));
             return FormulaOrTerm::Term(chc::Term::ite(cond, then, els));
         }
-        let [cond, then, els] = parts.map(|part| self.to_formula_or_term(part));
+        // The condition is assumed of one branch and refuted of the other.
+        let cond = self.at_both_positions().to_formula_or_term(cond);
+        let [then, els] = [then_expr, else_expr].map(|part| self.to_formula_or_term(part));
         match (
             cond.clone().into_term(),
             then.clone().into_term(),
@@ -3792,8 +3875,13 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 mut vars,
                 facts,
                 fact_vars,
+                restricted,
                 body,
             } = self.to_formula_with_quantified_vars(self.closure_arg_body("forall", args));
+            self.ask_facts(AskedFacts {
+                where_proved: false,
+                where_assumed: restricted,
+            });
             // `forall x. (exists f. facts) => body` is `forall x f. facts => body`.
             let body = match facts {
                 Some(facts) => facts.implies(body),
@@ -3805,7 +3893,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             let [lhs, rhs] = args else {
                 panic!("implies takes exactly 2 arguments");
             };
-            let lhs = self.to_formula_or_term(lhs);
+            let lhs = self.negated().to_formula_or_term(lhs);
             let rhs = self.to_formula_or_term(rhs);
             FormulaOrTerm::Implies(lhs.into(), rhs.into())
         } else {

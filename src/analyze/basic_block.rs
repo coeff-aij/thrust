@@ -3082,9 +3082,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// States of the arguments and the result of a call the facts that their bindings go without of
-    /// the parts that stand for a type parameter of the callee, where the contract speaks only of
-    /// values that have them, or an argument is `required` to have them: a run's values do, and a
-    /// ghost value is checked to. Those of the arguments are known where the precondition is checked.
+    /// the parts that stand for a type parameter of the callee, where the contract asks them of a
+    /// value ([`analyze::annot_fn::AskedFacts`]) or an argument is `required` to have them: a run's
+    /// values do, and a ghost value is checked to. Those the `requires` asks are known where it is
+    /// checked, those the `ensures` asks where it is assumed.
     fn state_facts_at_params(
         &mut self,
         (def_id, generic_args): (DefId, mir_ty::GenericArgsRef<'tcx>),
@@ -3119,34 +3120,42 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .collect();
         let payloads = types.enum_payloads();
         let enums = rty::EnumsAtInstance::new(&self.ctx.enum_defs, &payloads);
-        let of_ret: rty::Refinement<rty::FunctionParamIdx> =
-            rty::facts_beyond_binding(&of_ret.0, &of_ret.1, Some(of_ret.2), &enums);
-        let of_args: Vec<rty::Refinement<Var>> = of_args
-            .into_iter()
-            .map(|(ty, binding, generic)| {
-                rty::facts_beyond_binding(&ty, &binding, Some(generic), &enums)
-            })
-            .collect();
+        let beyond_binding = |(ty, binding, generic)| -> rty::Refinement<rty::Closed> {
+            rty::facts_beyond_binding(&ty, &binding, Some(generic), &enums)
+        };
+        let of_ret = beyond_binding(of_ret);
+        let of_args: Vec<_> = of_args.into_iter().map(beyond_binding).collect();
         if of_ret.is_top() && of_args.iter().all(rty::Refinement::is_top) {
             return;
         }
         let owner_fn_id = self.type_builder.owner_fn_id();
-        let restricts = self
+        let asked = self
             .ctx
-            .contract_restricts_binders(def_id, generic_args, owner_fn_id);
-        if !(required || restricts.requires || restricts.ensures) {
+            .facts_asked_by_contract(def_id, generic_args, owner_fn_id);
+        let by_requires = required || asked.requires.where_proved;
+        let by_ensures = asked.ensures.where_assumed;
+        if !(by_requires || by_ensures) {
             return;
         }
         let (param_lengths, arg_lengths) =
             self.push_unknown_lengths(&types, &mut func_ty.params, args);
-        for (arg, facts) in args.iter_mut().zip(of_args) {
-            arg.refinement.push_conj(with_lengths(facts, &arg_lengths));
+        let ensured = &mut func_ty.ret.refinement;
+        for ((idx, arg), facts) in args.iter_enumerated_mut().zip(of_args) {
+            if by_requires {
+                let facts = facts.map_free_var(|v| match v {});
+                arg.refinement.push_conj(with_lengths(facts, &arg_lengths));
+            } else {
+                let facts = facts.map_var(|v| match v {
+                    rty::RefinedTypeVar::Value => rty::RefinedTypeVar::Free(idx),
+                    rty::RefinedTypeVar::Existential(v) => rty::RefinedTypeVar::Existential(v),
+                    rty::RefinedTypeVar::Free(v) => match v {},
+                });
+                ensured.push_conj(with_lengths(facts, &param_lengths));
+            }
         }
-        if restricts.ensures {
-            func_ty
-                .ret
-                .refinement
-                .push_conj(with_lengths(of_ret, &param_lengths));
+        if by_ensures {
+            let facts = of_ret.map_free_var(|v| match v {});
+            ensured.push_conj(with_lengths(facts, &param_lengths));
         }
     }
 

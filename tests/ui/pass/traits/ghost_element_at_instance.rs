@@ -42,7 +42,9 @@ fn first<T: Model>(x: Ghost<Seq<<T as Model>::Ty>>) -> Ghost<T> {
 
 fn main() {
     let z = 0i64;
-    let x: Ghost<Seq<Seq<Int>>> = ghost!(|z: i64| -> Seq<Seq<Int>> { Seq::singleton(Seq::singleton(z).push(z)) });
+    let x: Ghost<Seq<Seq<Int>>> = ghost!(|z: i64| -> Seq<Seq<Int>> {
+        Seq::singleton(Seq::singleton(z).push(z))
+    });
     every::<[i64; 2]>(first::<[i64; 2]>(x));
     assert!(z == 0);
 }
