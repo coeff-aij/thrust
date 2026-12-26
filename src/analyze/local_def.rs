@@ -563,8 +563,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     fn analyze_named_fn_contracts(&mut self, named: Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>) {
         use mir_ty::TypeVisitableExt as _;
 
-        let model_ty = self.ctx.def_ids().model_ty();
-        let typing_env = analyze::predicate_typing_env(self.tcx, self.owner_fn_id, model_ty);
         let formula_env = analyze::const_param_typing_env(self.tcx, self.owner_fn_id);
         for (def_id, args) in named {
             // As the translation normalizes the types of a formula (`annot_fn`'s `expr_ty`), which
@@ -573,9 +571,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .tcx
                 .try_normalize_erasing_regions(formula_env, args)
                 .unwrap_or(args);
-            let Ok(Some(instance)) =
-                mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
-            else {
+            let instance = self.ctx.resolve_named_fn(def_id, args, self.owner_fn_id);
+            let Some(instance) = instance else {
                 if args.has_param() {
                     // A trait-level spec, as a call at the type parameters takes.
                     let _ = self.ctx.def_ty_with_args(def_id, args, self.owner_fn_id);
