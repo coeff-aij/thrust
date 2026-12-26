@@ -21,7 +21,7 @@ use rustc_span::Symbol;
 use crate::analyze;
 use crate::chc::{self, ForallSortIdx};
 use crate::pretty::PrettyDisplayExt as _;
-use crate::refine::{self, BasicBlockType, TypeBuilder};
+use crate::refine::{self, ArrayLengthTypes, BasicBlockType, TypeBuilder};
 use crate::rty;
 
 pub(crate) mod annot;
@@ -593,6 +593,9 @@ struct InstantiationKey<'tcx> {
     /// For a formula function translated as a contract, the function whose ghost const arguments
     /// it binds ([`ghost_const`]); `None` otherwise.
     contract_of: Option<DefId>,
+    /// For a formula function translated for a contract that is read as it is written
+    /// ([`Analyzer::reads_as_written`]).
+    as_written: bool,
 }
 
 /// Identifies one instance of a predicate with a Rust body: the predicate, its generic
@@ -659,6 +662,25 @@ pub fn const_param_typing_env<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId) -> mir_ty::
         param_env: mir_ty::ParamEnv::new(tcx.mk_clauses_from_iter(const_types)),
         ..mir_ty::TypingEnv::fully_monomorphized()
     }
+}
+
+/// The error of a variable or a value of type `ty` whose arrays have lengths that are not known
+/// ([`Analyzer::facts_ty`]).
+pub fn array_lengths_error(ty: mir_ty::Ty<'_>) -> String {
+    format!(
+        "the lengths of the arrays in a value of type `{ty}` cannot be stated: its model has another \
+         sort at an array than the array's model"
+    )
+}
+
+/// The arguments of the law `law_def_id` at the arguments `trait_args` of its trait. The parameters a
+/// law may have beside its trait's are lifetimes (`register_trait_laws`).
+pub fn law_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    law_def_id: DefId,
+    trait_args: mir_ty::GenericArgsRef<'tcx>,
+) -> mir_ty::GenericArgsRef<'tcx> {
+    trait_args.extend_to(tcx, law_def_id, |_, _| tcx.lifetimes.re_erased.into())
 }
 
 /// The `Fn`, `FnMut` or `FnOnce` bound that `param_env` gives the type parameter `param`, and which
@@ -793,6 +815,12 @@ impl<'tcx> AnalysisKey<'tcx> {
         };
         mir_ty::TypingEnv::post_analysis(tcx, params_of)
     }
+}
+
+/// The formulas of a contract: those a call has to establish, and those it assumes.
+struct ContractFormulas<'tcx> {
+    requires: Vec<annot_fn::FormulaFn<'tcx>>,
+    ensures: Vec<annot_fn::FormulaFn<'tcx>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1456,6 +1484,81 @@ impl<'tcx> Analyzer<'tcx> {
         }
     }
 
+    /// Builds the types whose facts the values of a type parameter have at an instance, for
+    /// `owner_fn_id` ([`Self::facts_ty`]).
+    pub fn array_length_types(&self, owner_fn_id: DefId) -> ArrayLengthTypes<'tcx> {
+        ArrayLengthTypes::new(&self.type_builder(self.def_ids(), owner_fn_id))
+    }
+
+    /// The type whose facts the values written at the type `written` have where its type parameters
+    /// stand for `args`, given `model_ty`, the type that `written` is there: `model_ty` with the
+    /// type that stands for `T` in place of its model, for a `T::Ty` and a `Ghost<T>`. A proof over
+    /// `T` takes a value of `T::Ty` for a value of `T`, and the model of a type may have fewer facts
+    /// than the type: that of `[X; N]` is a sequence of any length, also inside another type. Every
+    /// variable that ranges over the values of a type parameter takes its facts from here, built by
+    /// `types`: a binder of a formula, a law's variable and one of `use_lemma!(forall(..))`; and an
+    /// argument passed at such a type is required to have them. `None` when `types` cannot give the
+    /// lengths of its arrays.
+    pub fn facts_ty(
+        &self,
+        types: &ArrayLengthTypes<'tcx>,
+        written: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        model_ty: rty::Type<rty::Closed>,
+    ) -> Option<rty::Type<rty::Closed>> {
+        let ty = types.build_at(written, args)?;
+        if ty.to_sort() != model_ty.to_sort() {
+            return Some(model_ty);
+        }
+        Some(ty.strip_refinement())
+    }
+
+    /// Whether the type `written` names the model of a type over a type parameter `T`, a `T::Ty` or a
+    /// `Ghost<T>`: a value there need not be one of a run.
+    pub fn names_model_of_param(&self, written: mir_ty::Ty<'tcx>) -> bool {
+        use mir_ty::TypeVisitableExt as _;
+        let def_ids = self.def_ids();
+        written
+            .walk()
+            .filter_map(|arg| arg.as_type())
+            .any(|ty| match ty.kind() {
+                mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) => {
+                    Some(alias.def_id) == def_ids.model_ty()
+                        && alias.self_ty().has_non_region_param()
+                }
+                mir_ty::TyKind::Adt(adt, args) => {
+                    Some(adt.did()) == def_ids.ghost_model() && args.has_non_region_param()
+                }
+                _ => false,
+            })
+    }
+
+    /// [`Self::facts_ty`] of each parameter of `def_id`, whose types at `args` are those of `params`;
+    /// the parameter of which there is none, by its written type.
+    pub fn facts_tys_of_params<T>(
+        &self,
+        types: &ArrayLengthTypes<'tcx>,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        params: &IndexVec<rty::FunctionParamIdx, rty::RefinedType<T>>,
+    ) -> Result<IndexVec<rty::FunctionParamIdx, rty::Type<rty::Closed>>, mir_ty::Ty<'tcx>>
+    where
+        T: chc::Var,
+    {
+        let sig = self.tcx.fn_sig(def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        let tys = params.iter().enumerate().map(|(idx, param)| {
+            let model_ty = param.ty.clone().strip_refinement();
+            match sig.inputs().get(idx) {
+                Some(written) => self
+                    .facts_ty(types, *written, args, model_ty)
+                    .ok_or(*written),
+                None => Ok(model_ty),
+            }
+        });
+        tys.collect()
+    }
+
     pub fn register_def(&mut self, def_id: DefId, rty: rty::RefinedType, spec: Option<LocalDefId>) {
         tracing::info!(def_id = ?def_id, rty = %rty.display(), "register_def");
         if let Some(spec) = spec {
@@ -1544,6 +1647,35 @@ impl<'tcx> Analyzer<'tcx> {
             && resolved_def_id.is_local()
             && !self.has_own_impl_contract(resolved_def_id)
             && self.trait_method_contract_written(def_id)
+    }
+
+    /// Whether `carrier`, at `args`, states the contract of a function of another crate: that
+    /// function's extern spec. The spec of a trait method is one only where the method is that of
+    /// another crate's impl.
+    fn is_foreign_contract(
+        &self,
+        carrier: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> bool {
+        let Some(local) = carrier
+            .as_local()
+            .filter(|local| local_def::is_annotated_as_extern_spec_fn_impl(&self.tcx, local))
+        else {
+            return false;
+        };
+        let (target, target_args) = local_def::extern_spec_fn_target_def_id_impl(
+            &self.tcx,
+            &local,
+            self.tcx.optimized_mir(carrier),
+        );
+        if target.is_local() {
+            return false;
+        }
+        let target_args = mir_ty::EarlyBinder::bind(target_args).instantiate(self.tcx, args);
+        let typing_env = predicate_typing_env(self.tcx, owner_fn_id, self.def_ids().model_ty());
+        let resolved = mir_ty::Instance::try_resolve(self.tcx, typing_env, target, target_args);
+        matches!(resolved, Ok(Some(instance)) if !instance.def_id().is_local())
     }
 
     /// The functions whose contract a `pre!`/`post!` naming the trait method `def_id` at `args`
@@ -2018,6 +2150,7 @@ impl<'tcx> Analyzer<'tcx> {
             generic_args,
             caller_def_id,
             contract_of: None,
+            as_written: false,
         };
         let mut def_ty = match self.defs.get(&def_id)? {
             DefTy::Concrete(rty, _) => rty.clone(),
@@ -2028,6 +2161,7 @@ impl<'tcx> Analyzer<'tcx> {
                     generic_args: spec_args,
                     caller_def_id,
                     contract_of: None,
+                    as_written: false,
                 };
                 spec.cache.borrow().get(&key).cloned()
             })?,
@@ -2359,11 +2493,11 @@ impl<'tcx> Analyzer<'tcx> {
         let value = rty::Refinement::<rty::FunctionParamIdx>::from(
             chc::Term::var(rty::RefinedTypeVar::Value).equal_to(free(&body)),
         );
+        let closed = |checks: rty::Refinement<rty::Closed>| checks.map_free_var(|v| match v {});
         let mut clauses = Vec::new();
         if !checks.is_top() {
             let mut builder = builder.clone();
-            let checks = checks.map_free_var(|v| match v {});
-            clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), checks);
+            clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), closed(checks));
         }
         if !elem_checks.is_top() {
             // The premise: the facts of the elements of the arguments' sequences.
@@ -2377,7 +2511,7 @@ impl<'tcx> Analyzer<'tcx> {
                 &mut builder,
                 ret,
                 value,
-                elem_checks.map_free_var(|v| match v {}),
+                closed(elem_checks),
             ));
         }
 
@@ -2600,7 +2734,27 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
     ) -> Option<annot_fn::FormulaFn<'tcx>> {
-        self.formula_fn_translated(local_def_id, generic_args, owner_fn_id, None)
+        self.formula_fn_translated(local_def_id, generic_args, owner_fn_id, None, false)
+    }
+
+    /// Whether the contract written on `spec`, at `args` for `owner_fn_id`, is read as it is
+    /// written, its variables ranging over every value of their sorts: that of an extern spec of a
+    /// function of another crate which binds a variable whose values no finite formula states, so
+    /// that the iterators of `std` serve such an enum. It is read so as a whole, the predicates it
+    /// calls included: with one variable restricted and another not, it would say more than either
+    /// reading.
+    fn reads_as_written(
+        &self,
+        spec: LocalDefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> bool {
+        if !self.is_foreign_contract(spec.to_def_id(), args, owner_fn_id) {
+            return false;
+        }
+        let contract = self.contract_formulas_read(spec, args, owner_fn_id, false);
+        let mut formulas = contract.requires.iter().chain(&contract.ensures);
+        formulas.any(|formula| formula.unrestricted().is_some())
     }
 
     /// The formula function of the `requires` or `ensures` of `contract_of` (`attr_path` is its
@@ -2613,6 +2767,25 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
     ) -> Option<(DefId, annot_fn::FormulaFn<'tcx>)> {
+        let as_written = self.reads_as_written(contract_of, generic_args, owner_fn_id);
+        self.contract_formula_fn_read(
+            contract_of,
+            attr_path,
+            generic_args,
+            owner_fn_id,
+            as_written,
+        )
+    }
+
+    /// [`Self::contract_formula_fn_with_args`], read as it is written where `as_written` is set.
+    fn contract_formula_fn_read(
+        &self,
+        contract_of: LocalDefId,
+        attr_path: &[Symbol],
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+        as_written: bool,
+    ) -> Option<(DefId, annot_fn::FormulaFn<'tcx>)> {
         let (formula_def_id, path_args) =
             self.extract_path_and_args_with_attr(contract_of, attr_path)?;
         let Some(formula_local) = formula_def_id.as_local() else {
@@ -2624,6 +2797,7 @@ impl<'tcx> Analyzer<'tcx> {
                 self.marker_path_args(contract_of, path_args, generic_args),
                 owner_fn_id,
                 Some((contract_of.to_def_id(), path_args)),
+                as_written,
             )
             .unwrap_or_else(|| panic!("the contract {formula_def_id:?} is not a formula function"));
         Some((formula_def_id, formula_fn))
@@ -2652,6 +2826,7 @@ impl<'tcx> Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner_fn_id: DefId,
         contract_of: Option<(DefId, mir_ty::GenericArgsRef<'tcx>)>,
+        as_written: bool,
     ) -> Option<annot_fn::FormulaFn<'tcx>> {
         let deferred_formula_fn = self.formula_fns.get(&local_def_id)?;
 
@@ -2659,6 +2834,7 @@ impl<'tcx> Analyzer<'tcx> {
             generic_args,
             caller_def_id: owner_fn_id,
             contract_of: contract_of.map(|(def_id, _)| def_id),
+            as_written,
         };
         let deferred_formula_fn_cache = Rc::clone(&deferred_formula_fn.cache);
         if let Some(formula_fn) = deferred_formula_fn_cache.borrow().get(&key) {
@@ -2667,7 +2843,8 @@ impl<'tcx> Analyzer<'tcx> {
 
         let mut translator =
             annot_fn::AnnotFnTranslator::new(self, local_def_id, generic_args, owner_fn_id)
-                .with_def_id_cache(self.def_ids());
+                .with_def_id_cache(self.def_ids())
+                .reading_as_written(as_written);
         if let Some((contract_of, path_args)) = contract_of {
             translator = translator.for_contract(contract_of, path_args);
         }
@@ -2797,6 +2974,7 @@ impl<'tcx> Analyzer<'tcx> {
             generic_args,
             caller_def_id,
             contract_of: None,
+            as_written: false,
         };
         let body_unanalyzed = !deferred_ty_mode.is_some_and(|mode| mode.should_analyze())
             || (is_generic && !self.per_instance_too.contains(&def_id));
@@ -2857,6 +3035,9 @@ impl<'tcx> Analyzer<'tcx> {
                     fn_mut_bounded,
                 )
                 || narrower_spec);
+        if !analyze_body && may_analyze {
+            self.refuse_unrestricted_contract(def_id, local_def_id, spec_args, caller_def_id);
+        }
         if is_generic && !analyze_body {
             self.reused_generic_instances
                 .borrow_mut()
@@ -4077,6 +4258,90 @@ impl<'tcx> Analyzer<'tcx> {
             .collect()
     }
 
+    /// The formulas of the contract written on `spec`, at `args` for `owner_fn_id`.
+    fn contract_formulas_at(
+        &self,
+        spec: LocalDefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> ContractFormulas<'tcx> {
+        let as_written = self.reads_as_written(spec, args, owner_fn_id);
+        self.contract_formulas_read(spec, args, owner_fn_id, as_written)
+    }
+
+    /// [`Self::contract_formulas_at`], read as they are written where `as_written` is set.
+    fn contract_formulas_read(
+        &self,
+        spec: LocalDefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+        as_written: bool,
+    ) -> ContractFormulas<'tcx> {
+        let clause = |path: &[Symbol]| {
+            let (_, formula) =
+                self.contract_formula_fn_read(spec, path, args, owner_fn_id, as_written)?;
+            Some(formula)
+        };
+        let mut formulas = ContractFormulas {
+            requires: Vec::from_iter(clause(&analyze::annot::requires_path_path())),
+            ensures: Vec::from_iter(clause(&analyze::annot::ensures_path_path())),
+        };
+        for (position, formula, path_args) in self.extract_refinement_paths(spec) {
+            let args = self.marker_path_args(spec, path_args, args);
+            let formula = formula.as_local().and_then(|formula| {
+                self.formula_fn_translated(formula, args, owner_fn_id, None, as_written)
+            });
+            match position.steps().first() {
+                Some(rty::TypePositionStep::Param(_)) => formulas.requires.extend(formula),
+                Some(rty::TypePositionStep::Return | rty::TypePositionStep::TypeArg(_)) | None => {
+                    formulas.ensures.extend(formula)
+                }
+            }
+        }
+        formulas
+    }
+
+    /// Stops where `caller_def_id` uses the contract of `def_id`, written on `spec`, at `args`, and a
+    /// contract over type parameters does not show it there ([`annot_fn::Unrestricted`]). That a
+    /// function is trusted changes who answers for its contract, not what the contract says. The
+    /// extern spec of another crate's function holds as it is written. A function that proves such a
+    /// contract, its own or its trait's, over its own parameters is `caller_def_id` too.
+    fn refuse_unrestricted_contract(
+        &self,
+        def_id: DefId,
+        spec: LocalDefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) {
+        if self.tcx.is_closure_like(spec.to_def_id())
+            || self.is_foreign_contract(spec.to_def_id(), args, caller_def_id)
+        {
+            return;
+        }
+        let contract = self.contract_formulas_at(spec, args, caller_def_id);
+        let mut formulas = contract.requires.iter().chain(&contract.ensures);
+        let Some(unrestricted) = formulas.find_map(|formula| formula.unrestricted()) else {
+            return;
+        };
+        self.tcx
+            .dcx()
+            .struct_span_fatal(
+                self.tcx.def_span(caller_def_id),
+                format!(
+                    "`{}` uses the contract of `{}` at types where it cannot be stated: {}",
+                    self.tcx.def_path_str(caller_def_id),
+                    self.tcx.def_path_str_with_args(def_id, args),
+                    unrestricted.reason,
+                ),
+            )
+            .with_span_note(unrestricted.span, "the contract binds this variable")
+            .with_help(
+                "the contract speaks of the values of its type parameters: state it without this \
+                 variable, or write the function for the type it is used at",
+            )
+            .emit();
+    }
+
     /// Whether the contract `def_id` has at `generic_args`, for `caller_def_id`, ensures the type
     /// invariant of the final value of its `&mut` parameter `idx` where that type has one, read
     /// from the def that gives the contract there, as [`Analyzer::def_ty_with_args`] picks it. A
@@ -4327,6 +4592,7 @@ impl<'tcx> Analyzer<'tcx> {
         rty::Refinement<rty::FunctionParamIdx>,
     )> {
         let mut out = Vec::new();
+        let as_written = self.reads_as_written(local_def_id, generic_args, owner_fn_id);
         for (position, def_id, path_args) in self.extract_refinement_paths(local_def_id) {
             let Some(formula_def_id) = def_id.as_local() else {
                 panic!(
@@ -4335,7 +4601,8 @@ impl<'tcx> Analyzer<'tcx> {
                 );
             };
             let args = self.marker_path_args(local_def_id, path_args, generic_args);
-            let Some(formula_fn) = self.formula_fn_with_args(formula_def_id, args, owner_fn_id)
+            let Some(formula_fn) =
+                self.formula_fn_translated(formula_def_id, args, owner_fn_id, None, as_written)
             else {
                 panic!(
                     "refinement_path annotation {:?} is not a formula function",

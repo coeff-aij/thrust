@@ -2285,7 +2285,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// The locals of the ghost const arguments of this body that a call of `func`, or the lemma
-    /// call a `use_lemma!(forall(..))` marker `func` quantifies, passes on.
+    /// call a `use_lemma!(forall(..))` marker `func` quantifies, passes on, or that its check reads.
     fn ghost_consts_passed_by(&self, func: &mir::Operand<'tcx>) -> Vec<mir::Place<'tcx>> {
         let forall_marker = self.ctx.def_ids().lemma_forall_marker();
         let callee = match analyze::lemma::quantified_use_closure(func, forall_marker) {
@@ -2300,10 +2300,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let Some((callee, args)) = callee else {
             return Vec::new();
         };
-        analyze::ghost_const::ghost_locals_passed(self.ctx, self.analysis_key(), callee, args)
-            .into_iter()
-            .map(mir::Place::from)
-            .collect()
+        let key = self.analysis_key();
+        let mut locals = analyze::ghost_const::ghost_locals_passed(self.ctx, key, callee, args);
+        // The lengths that an argument at the model of a type parameter is required to have.
+        let sig = self.tcx.fn_sig(callee).skip_binder().skip_binder();
+        if sig
+            .inputs()
+            .iter()
+            .any(|ty| self.ctx.names_model_of_param(*ty))
+        {
+            let tys = args.types().collect();
+            locals.extend(analyze::ghost_const::ghost_locals_named(self.ctx, key, tys));
+        }
+        locals.into_iter().map(mir::Place::from).collect()
     }
 
     /// The formula function of a call whose formula reads live variables by name, with its
@@ -3042,6 +3051,26 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         });
     }
 
+    /// Stops if this body proves over its own type parameters a contract that binds a variable whose
+    /// facts cannot be stated there, as the length of an array that is a const parameter without a
+    /// ghost argument ([`analyze::ghost_const`]): at the instance of a use, where they are known, the
+    /// contract would speak of other values than the ones it is proved for.
+    fn refuse_contract_over_unknown_lengths(&self) {
+        let def_id = self.local_def_id.to_def_id();
+        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, def_id);
+        if self.tcx.erase_regions(self.generic_args) != self.tcx.erase_regions(identity) {
+            return;
+        }
+        let own = (def_id, self.generic_args);
+        let of_trait = self.local_trait_item_id().zip(self.trait_item_args());
+        for (contract, args) in
+            std::iter::once(own).chain(of_trait.map(|(id, args)| (id.to_def_id(), args)))
+        {
+            self.ctx
+                .refuse_unrestricted_contract(contract, contract.expect_local(), args, def_id);
+        }
+    }
+
     pub fn run(&mut self, expected: &rty::RefinedType) {
         let span = tracing::info_span!(
             "def",
@@ -3065,6 +3094,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .body_checks()
             .record(self.local_def_id, analyze::BodyCheck::Checked);
         self.ctx.enter_body(self.local_def_id);
+        self.refuse_contract_over_unknown_lengths();
         self.unelaborate_derefs();
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);

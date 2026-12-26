@@ -163,6 +163,9 @@ pub struct TypeBuilder<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
     /// The structs whose fields are being built, outermost first.
     structs_in_progress: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
+    /// Whether a type parameter and a projection of one are built as `!`
+    /// ([`Self::erasing_params`]).
+    erases_params: bool,
     /// Set in the builder of [`ArrayLengthTypes`].
     kept_lengths: Option<Rc<RefCell<KeptLengths<'tcx>>>>,
 }
@@ -170,6 +173,11 @@ pub struct TypeBuilder<'tcx> {
 /// What the building of types with the lengths of all their arrays collects.
 #[derive(Default)]
 struct KeptLengths<'tcx> {
+    /// Whether only the lengths that a value of a run is known to have are kept
+    /// ([`ArrayLengthTypes::of_run_values`]).
+    of_run_values: bool,
+    /// Whether an array was met in the type built last.
+    met_array: bool,
     /// The variable that stands for each length without a value here.
     unknown: Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)>,
     payloads: rty::EnumPayloads,
@@ -201,7 +209,24 @@ pub struct ArrayLengthTypes<'tcx> {
 
 impl<'tcx> ArrayLengthTypes<'tcx> {
     pub fn new(builder: &TypeBuilder<'tcx>) -> Self {
-        let kept = Rc::new(RefCell::new(KeptLengths::default()));
+        Self::keeping(builder, KeptLengths::default())
+    }
+
+    /// As [`Self::new`], for the lengths that a value of a run is known to have. A ghost made where
+    /// `X` is a type parameter is not checked to have those of an array that stands for it, and
+    /// nothing relates the values of a type to the length of an array that its impl of `Model`
+    /// names (`type Ty = <[X; N] as Model>::Ty`): a `Ghost<X>` is built as the model of `X` here,
+    /// and such an array as its model.
+    pub fn of_run_values(builder: &TypeBuilder<'tcx>) -> Self {
+        let kept = KeptLengths {
+            of_run_values: true,
+            ..Default::default()
+        };
+        Self::keeping(builder, kept)
+    }
+
+    fn keeping(builder: &TypeBuilder<'tcx>, kept: KeptLengths<'tcx>) -> Self {
+        let kept = Rc::new(RefCell::new(kept));
         let mut with_lengths = builder.clone();
         with_lengths.kept_lengths = Some(Rc::clone(&kept));
         ArrayLengthTypes {
@@ -215,9 +240,38 @@ impl<'tcx> ArrayLengthTypes<'tcx> {
     /// than at the array's model.
     pub fn build(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
         // A `<X as Model>::Ty` written in `ty` is the type it normalizes to.
-        let ty = analyze::normalize(self.model.tcx, self.model.typing_env, ty);
-        let with_lengths = self.with_lengths.build_ty(ty);
-        (with_lengths.to_sort() == self.model.build_ty(ty).to_sort()).then_some(with_lengths)
+        self.build_unnormalized(analyze::normalize(
+            self.model.tcx,
+            self.model.typing_env,
+            ty,
+        ))
+    }
+
+    /// [`Self::build`] of `written`, a type over type parameters, where they stand for `args`. A
+    /// `<T as Model>::Ty` written there is built as the type that stands for `T`: a proof over `T`
+    /// takes a value of it for the model of a value of `T`, which has the lengths of that type.
+    pub fn build_at(
+        &self,
+        written: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Option<rty::Type<rty::Closed>> {
+        let tcx = self.model.tcx;
+        let ty = mir_ty::EarlyBinder::bind(written).instantiate(tcx, args);
+        self.build_unnormalized(tcx.erase_regions(ty))
+    }
+
+    fn build_unnormalized(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
+        self.kept.borrow_mut().met_array = false;
+        let sort = self.model.build_ty(ty).to_sort();
+        let of_sort = |ty| Some(self.with_lengths.build_ty(ty)).filter(|ty| ty.to_sort() == sort);
+        of_sort(ty).or_else(|| {
+            // A type whose model has another sort than the type, as a trait object: the facts are
+            // those of the model.
+            if self.kept.borrow().met_array {
+                return None;
+            }
+            of_sort(self.model.resolve_model_ty(ty))
+        })
     }
 
     /// The lengths without a value here in the types built so far, each with the variable that stands
@@ -414,8 +468,16 @@ impl<'tcx> TypeBuilder<'tcx> {
             system,
             enum_defs,
             structs_in_progress: Default::default(),
+            erases_params: false,
             kept_lengths: None,
         }
+    }
+
+    /// This builder with `!` for each type parameter and each projection of one: the type around
+    /// them, to compare with an instance of it. It declares no sort for them.
+    pub fn erasing_params(mut self) -> Self {
+        self.erases_params = true;
+        self
     }
 
     pub fn owner_fn_id(&self) -> DefId {
@@ -506,6 +568,9 @@ impl<'tcx> TypeBuilder<'tcx> {
     }
 
     fn translate_param_type(&self, ty: &mir_ty::ParamTy) -> rty::Type<rty::Closed> {
+        if self.erases_params {
+            return rty::Type::never();
+        }
         // FIXME:
         // `__ThrustSelf` is currently treated as a distinct `ParamTy` from `Self`,
         // which can lead to cache/key mismatches (e.g. in `TypeParamMap`).
@@ -563,6 +628,9 @@ impl<'tcx> TypeBuilder<'tcx> {
                 return self.build_ty(normalized);
             }
         }
+        if self.erases_params {
+            return rty::Type::never();
+        }
 
         // `<T as Model>::Ty` that rustc cannot normalize because `T` contains a
         // projection that is stuck (an associated type of an instantiation that
@@ -581,7 +649,12 @@ impl<'tcx> TypeBuilder<'tcx> {
             return self.build_ty(modeled);
         }
 
-        let args: Vec<rty::Type<rty::Closed>> = ty.args.types().map(|t| self.build_ty(t)).collect();
+        // The sort of a projection is one, whichever lengths and widths the type it is in keeps.
+        let plain = TypeBuilder {
+            kept_lengths: None,
+            ..self.clone()
+        };
+        let args: Vec<_> = ty.args.types().map(|t| plain.build_ty(t)).collect();
         // The arguments' sorts do not tell two projections apart (`<(T, A) as Tr>::Out` and
         // `<(T, B) as Tr>::Out` for two structs of one sort); their Rust types do.
         let args_symbol = self.generic_args_symbol(ty.args);
@@ -1297,6 +1370,18 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
 
         if Some(adt.did()) == self.def_ids.array_model() {
+            use mir_ty::TypeVisitableExt as _;
+            // Over the parameter, arrays that agree at every value of it are equal, and a predicate
+            // says the same of both. At an instance they may differ at an index that is no value of
+            // the type (`-1`, for `usize`).
+            if args.type_at(0).has_non_region_param() {
+                self.tcx.dcx().span_fatal(
+                    self.tcx.def_span(self.owner_fn_id),
+                    "thrust: a model `Array` indexed by a type parameter is not supported: arrays \
+                     that agree at every value of the parameter would be equal, also at a type \
+                     whose model has other values",
+                );
+            }
             let idx_ty = self.build_ty_in(m, args.type_at(0));
             let elem_ty = self.build_ty_in(m, args.type_at(1));
             return Some(rty::ArrayType::new(idx_ty, elem_ty).into());
@@ -1466,6 +1551,7 @@ impl<'tcx> TypeBuilder<'tcx> {
         let Some(kept) = &self.kept_lengths else {
             return len.try_to_target_usize(self.tcx).map(rty::ArrayLen::Known);
         };
+        kept.borrow_mut().met_array = true;
         let len = analyze::normalize(self.tcx, self.typing_env, len);
         if let Some(len) = len.try_to_target_usize(self.tcx) {
             return Some(rty::ArrayLen::Known(len));
@@ -1551,11 +1637,21 @@ impl<'tcx> TypeBuilder<'tcx> {
     }
 
     /// The model of `ty` as its impl of `Model` writes it, not normalized: `<X as Model>::Ty` of a
-    /// part `X` still says which arrays are in `X`. The normalized model when no impl is found.
-    fn written_model(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+    /// part `X` still says which arrays are in `X`. The normalized model when no impl is found, and
+    /// where the lengths of `ty` are not known of a value of a run
+    /// ([`ArrayLengthTypes::of_run_values`]).
+    fn written_model(
+        &self,
+        kept: &RefCell<KeptLengths<'tcx>>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> mir_ty::Ty<'tcx> {
         let Some(model_ty) = self.def_ids.model_ty() else {
             return self.resolve_model_ty(ty);
         };
+        let of_run_values = kept.borrow().of_run_values;
+        if of_run_values && self.ghost_content(ty).is_some() {
+            return self.resolve_model_ty(ty);
+        }
         let args = self.tcx.mk_args(&[ty.into()]);
         [self.typing_env, self.params_are_models(model_ty, ty)]
             .into_iter()
@@ -1563,8 +1659,30 @@ impl<'tcx> TypeBuilder<'tcx> {
                 let owner = self.owner_fn_id;
                 analyze::assoc_ty_in_impl(self.tcx, typing_env, model_ty, args, owner)
             })
-            .map(|model| self.replace_closure_model(model))
+            .map(|(written, args)| {
+                let written = if of_run_values {
+                    written.map_bound(|written| self.named_models_resolved(written))
+                } else {
+                    written
+                };
+                self.replace_closure_model(written.instantiate(self.tcx, args))
+            })
             .unwrap_or_else(|| self.resolve_model_ty(ty))
+    }
+
+    /// `written`, the model that an impl writes, with the model of `X` in place of each
+    /// `<X as Model>::Ty` whose `X` names no parameter of the impl.
+    fn named_models_resolved(&self, written: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
+        use mir_ty::{TypeFoldable as _, TypeVisitableExt as _};
+        written.fold_with(&mut mir_ty::BottomUpFolder {
+            tcx: self.tcx,
+            ty_op: |ty| match self.type_modelled_by(ty) {
+                Some(named) if !named.has_non_region_param() => self.resolve_model_ty(named),
+                _ => ty,
+            },
+            lt_op: |lt| lt,
+            ct_op: |ct| ct,
+        })
     }
 
     /// Builds `ty`, taking from `m` the parts where an unrefined type and a template differ.
@@ -1587,10 +1705,14 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
         if ty.is_integral() {
             let width = ty.primitive_size(self.tcx).bits() as u32;
+            // For [`ArrayLengthTypes`] only a width that is used, so that a type and its model are
+            // alike where they have the same facts.
+            let says_nothing = rty::check_overflow_mode() == rty::IntRange::Off;
+            let width = (!(self.kept_lengths.is_some() && says_nothing)).then_some(width);
             return if ty.is_signed() {
-                rty::Type::int_of_width(width)
+                rty::Type::Int(width)
             } else {
-                rty::Type::uint_of_width(width)
+                rty::Type::UInt(width)
             };
         }
         // A trait object is opaque whatever `Model` impl it has: its value is never read.
@@ -1618,8 +1740,8 @@ impl<'tcx> TypeBuilder<'tcx> {
         };
         let ty = if refers_to_array {
             ty
-        } else if self.kept_lengths.is_some() {
-            let model = self.written_model(ty);
+        } else if let Some(kept) = &self.kept_lengths {
+            let model = self.written_model(kept, ty);
             if let mir_ty::TyKind::Alias(..) = model.kind() {
                 if model != ty {
                     return self.build_ty_in(m, model);

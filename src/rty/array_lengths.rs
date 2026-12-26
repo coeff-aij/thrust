@@ -1,4 +1,4 @@
-//! The lengths of the arrays in a value, as facts.
+//! The lengths of the arrays in a value, among the facts of its type.
 //!
 //! The model of an array is a sequence, whose sort says nothing of its length. The types here are
 //! those that [`crate::refine::ArrayLengthTypes`] builds, which keep the length of every array.
@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use super::{
-    seq_len_atom, Closed, EnumDatatypeDef, EnumDefProvider, EnumType, EnumVariant, FactKind,
-    FactsCx, FactsUse, FunctionParamIdx, RefinedType, RefinedTypeVar, Refinement, Type,
+    chosen_value_checks, seq_len_atom, Closed, EnumDatatypeDef, EnumDefProvider, EnumType,
+    EnumVariant, FunctionParamIdx, RefinedType, RefinedTypeVar, Type,
 };
 use crate::chc;
 
@@ -71,10 +71,17 @@ impl EnumPayloads {
     pub fn is_incomplete(&self) -> bool {
         self.incomplete
     }
+
+    /// Whether each instance in `other` has the same payloads here.
+    pub fn includes(&self, other: &Self) -> bool {
+        let mut others = other.variants.iter();
+        !other.incomplete && others.all(|(ty, field_tys)| self.variants.get(ty) == Some(field_tys))
+    }
 }
 
-/// `defs` with the payloads at the instances in `payloads`.
-struct EnumsAtInstance<'a> {
+/// `defs` with the payloads at the instances in `payloads`: what the facts of a type that keeps the
+/// lengths of its arrays are read with.
+pub struct EnumsAtInstance<'a> {
     defs: &'a dyn EnumDefProvider,
     payloads: &'a EnumPayloads,
 }
@@ -115,43 +122,17 @@ fn unboxed(mut ty: &Type<Closed>) -> &Type<Closed> {
     ty
 }
 
-/// States the lengths of the arrays in values of types that keep them.
-pub struct ArrayLengthFacts<'a> {
-    enums: EnumsAtInstance<'a>,
-}
-
-impl<'a> ArrayLengthFacts<'a> {
+impl<'a> EnumsAtInstance<'a> {
     pub fn new(defs: &'a dyn EnumDefProvider, payloads: &'a EnumPayloads) -> Self {
-        ArrayLengthFacts {
-            enums: EnumsAtInstance { defs, payloads },
-        }
+        EnumsAtInstance { defs, payloads }
     }
 
-    /// The lengths of all the arrays in a value of `ty`, as an assumption. The facts of a binding
-    /// ([`RefinedType::formula_with`]) leave out those in elements and, in the default mode, in enum
-    /// payloads.
-    pub fn assumed(&self, ty: &Type<Closed>) -> Refinement<Closed> {
-        let mut cx = FactsCx::new(FactsUse::Assumed, Some(&self.enums));
-        cx.only = Some(FactKind::ArrayLengths);
-        RefinedType::unrefined(ty.clone()).facts(&mut cx)
-    }
-
-    /// The lengths as an obligation, as [`super::type_fact_checks`] states the facts of a value; the
-    /// enum whose payloads no finite formula follows, if there is one.
-    pub fn checks(&self, ty: &Type<Closed>) -> Result<Refinement<Closed>, Type<Closed>> {
-        let mut cx = FactsCx::new(FactsUse::Checked, Some(&self.enums));
-        cx.only = Some(FactKind::ArrayLengths);
-        let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
-        match cx.unsupported {
-            Some(ty) => Err(ty),
-            None => Ok(checks),
-        }
-    }
-
-    /// What gives the value of `term`, of type `ty`, its lengths where no finite formula states them:
-    /// the lengths in the parts of `term` that it computes. A part taken from a variable, of the
-    /// types `params`, has them when its type there is that of the part, with the same lengths.
-    /// `None` when a part is neither taken from a variable nor made of such parts.
+    /// What gives the value of `term`, of type `ty`, all the facts of its type
+    /// ([`chosen_value_checks`]) where no finite formula states them: the facts of the parts of `term`
+    /// that it computes. A part taken from a variable, of the types `params`, has them when its type
+    /// there is that of the part, with the same lengths: a run's values have the facts of their
+    /// types, and a ghost was checked where it was made. `None` when a part is neither taken from a
+    /// variable nor made of such parts, as the value of a logic function.
     pub fn term_checks(
         &self,
         term: &chc::Term<FunctionParamIdx>,
@@ -159,7 +140,7 @@ impl<'a> ArrayLengthFacts<'a> {
         params: &[Option<Type<Closed>>],
     ) -> Option<chc::Formula<FunctionParamIdx>> {
         use chc::{Function, Term};
-        if self.enums.payloads.incomplete {
+        if self.payloads.incomplete {
             // Equal types may have other lengths.
             return None;
         }
@@ -171,13 +152,13 @@ impl<'a> ArrayLengthFacts<'a> {
         if taken_ty.as_ref() == Some(ty) {
             return Some(chc::Formula::top());
         }
-        if let Ok(checks) = self.checks(ty) {
-            let lengths = checks.body.subst_var(|v| match v {
+        if let Ok(checks) = chosen_value_checks(ty, self) {
+            let facts = checks.body.subst_var(|v| match v {
                 RefinedTypeVar::Value => term.clone(),
                 RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
                 RefinedTypeVar::Free(v) => match v {},
             });
-            return Some(lengths.into_formula());
+            return Some(facts.into_formula());
         }
         let all = |parts: Vec<(&Term<FunctionParamIdx>, &Type<Closed>)>| {
             parts
@@ -214,10 +195,10 @@ impl<'a> ArrayLengthFacts<'a> {
                 all(vec![(&**current, &ty.elem.ty), (&**final_, &ty.elem.ty)])
             }
             (Term::DatatypeCtor(_, ctor, parts), Type::Enum(ty)) => {
-                if !self.enums.knows_payloads(ty) {
+                if !self.knows_payloads(ty) {
                     return None;
                 }
-                let variants = ty.variants(&self.enums);
+                let variants = self.variants(ty);
                 let variant = variants.iter().find(|variant| variant.ctor == *ctor)?;
                 all(parts.iter().zip(&variant.field_tys).collect())
             }
@@ -273,8 +254,8 @@ impl<'a> ArrayLengthFacts<'a> {
                 _ => None,
             },
             Term::DatatypeSelector(selector, whole) => match self.ty_of_part(whole, params)? {
-                Type::Enum(ty) if self.enums.knows_payloads(&ty) => {
-                    let variants = ty.variants(&self.enums);
+                Type::Enum(ty) if self.knows_payloads(&ty) => {
+                    let variants = self.variants(&ty);
                     let variant = variants.iter().find(|v| v.ctor == selector.ctor)?;
                     variant.field_tys.get(selector.index).cloned()
                 }

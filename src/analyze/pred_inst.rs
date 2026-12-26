@@ -145,6 +145,16 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let Some(fn_ty) = def_ty.ty.as_function() else {
                 continue;
             };
+            let stop = |reason: String| -> ! {
+                self.tcx
+                    .dcx()
+                    .span_fatal(self.tcx.def_span(law_def_id), format!("thrust: {reason}"))
+            };
+            let types = self.array_length_types(owner_fn_id);
+            let law_args = analyze::law_args(self.tcx, law_def_id, generic_args);
+            let facts_tys = self
+                .facts_tys_of_params(&types, law_def_id, law_args, &fn_ty.params)
+                .unwrap_or_else(|ty| stop(analyze::array_lengths_error(ty)));
             let mut vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = fn_ty
                 .params
                 .iter_enumerated()
@@ -168,20 +178,29 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 fresh: &mut fresh,
             };
             let mut pre = fn_ty.precondition_formula(&args, &mut parts);
-            for (param, arg) in fn_ty.params.iter().zip(&args) {
+            let payloads = types.enum_payloads();
+            let enums = rty::EnumsAtInstance::new(&self.enum_defs, &payloads);
+            for (param_ty, arg) in facts_tys.iter().zip(&args) {
                 let payload = || {
                     let name = format!("law payload of {:?}", law_def_id);
                     self.system.borrow_mut().new_named_user_quantified_var(name)
                 };
-                if let Some((payloads, range)) =
-                    rty::int_range_type_formula(&param.ty, arg.clone(), payload, &self.enum_defs)
-                {
+                let facts = rty::premise_formula(param_ty, None, arg.clone(), payload, &enums)
+                    .unwrap_or_else(|enum_ty| stop(rty::premise_error(param_ty, &enum_ty)));
+                if let Some((payloads, facts)) = facts {
                     vars.extend(payloads);
-                    pre = range.and(pre);
+                    pre = facts.and(pre);
                 }
             }
             let post = fn_ty.postcondition_formula(&args, chc::Term::tuple(vec![]));
             let mut law = chc::Formula::forall(vars, pre.implies(post));
+            // The length of an array that is a const parameter has one value, which is not known
+            // here: the law holds at some length.
+            let lengths = types.unknown_lengths().into_iter();
+            let lengths: Vec<_> = lengths.map(|(_, var)| (var, chc::Sort::int())).collect();
+            if !lengths.is_empty() {
+                law = chc::Formula::exists(lengths, law);
+            }
             law.simplify();
             tracing::debug!(?pred, ?law_def_id, "law stated");
             self.system.borrow_mut().add_law(pred.clone(), law);
@@ -742,23 +761,72 @@ pub fn selected_impl<'tcx>(
     }
 }
 
-/// The associated type `item` at `args` as the impl selected there defines it, not normalized:
-/// `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`.
+/// The impls of the trait `trait_def_id` that rustc's unification matches with the type `self_ty`,
+/// with their arguments. Their bounds are not solved: in a function of an adapter's impl the solver
+/// may meet the bound that it is about to show, which is a fatal error.
+fn impls_unifying_with<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    trait_def_id: DefId,
+    self_ty: mir_ty::Ty<'tcx>,
+) -> Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+    use mir_ty::TypeVisitableExt as _;
+    use rustc_infer::infer::{DefineOpaqueTypes, TyCtxtInferExt as _};
+
+    let mut found = Vec::new();
+    let is_named = !matches!(
+        self_ty.kind(),
+        mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..)
+    );
+    // The parameters of a function pointer's type name its own lifetimes.
+    if !is_named || self_ty.has_escaping_bound_vars() {
+        return found;
+    }
+    let self_ty = tcx.erase_regions(self_ty);
+    let cause = rustc_infer::traits::ObligationCause::dummy();
+    tcx.for_each_relevant_impl(trait_def_id, self_ty, |impl_def_id| {
+        let infcx = tcx
+            .infer_ctxt()
+            .build(mir_ty::TypingMode::non_body_analysis());
+        let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_def_id);
+        let of = tcx.erase_regions(tcx.type_of(impl_def_id).instantiate(tcx, args));
+        let at = infcx.at(&cause, mir_ty::ParamEnv::empty());
+        if at.eq(DefineOpaqueTypes::No, of, self_ty).is_ok() {
+            let args = tcx.erase_regions(infcx.resolve_vars_if_possible(args));
+            found.push((impl_def_id, args));
+        }
+    });
+    found
+}
+
+/// The associated type `item` at `args` as the impl there defines it, over the arguments given with
+/// it and not normalized: `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`. Where
+/// the type alone does not say which impl it is, rustc selects it.
 pub fn assoc_ty_in_impl<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     item: DefId,
     args: mir_ty::GenericArgsRef<'tcx>,
     owner_fn_id: DefId,
-) -> Option<mir_ty::Ty<'tcx>> {
-    let trait_ref = mir_ty::TraitRef::new_from_args(tcx, tcx.trait_of_assoc(item)?, args);
-    let SelectedImpl::Impl(impl_did, impl_args) =
-        selected_impl(tcx, typing_env, trait_ref, owner_fn_id)
-    else {
-        return None;
+) -> Option<(
+    mir_ty::EarlyBinder<'tcx, mir_ty::Ty<'tcx>>,
+    mir_ty::GenericArgsRef<'tcx>,
+)> {
+    use mir_ty::TypeVisitableExt as _;
+
+    let trait_did = tcx.trait_of_assoc(item)?;
+    let impl_ = match impls_unifying_with(tcx, trait_did, args.type_at(0))[..] {
+        [] => return None,
+        [(impl_did, impl_args)] if !impl_args.has_infer() => (impl_did, impl_args),
+        _ => {
+            let trait_ref = mir_ty::TraitRef::new_from_args(tcx, trait_did, args);
+            match selected_impl(tcx, typing_env, trait_ref, owner_fn_id) {
+                SelectedImpl::Impl(impl_did, impl_args) => (impl_did, impl_args),
+                SelectedImpl::WhereClause | SelectedImpl::Unknown => return None,
+            }
+        }
     };
-    let (leaf, args) = item_at_impl(tcx, typing_env, item, args, (impl_did, impl_args))?;
-    Some(tcx.type_of(leaf.item.def_id).instantiate(tcx, args))
+    let (leaf, args) = item_at_impl(tcx, typing_env, item, args, impl_)?;
+    Some((tcx.type_of(leaf.item.def_id), args))
 }
 
 /// Whether the trait item `def_id` stands for no body at `generic_args`, in the parameters of

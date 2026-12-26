@@ -37,7 +37,7 @@ use std::collections::{HashSet, VecDeque};
 use rustc_middle::ty::{self as mir_ty};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze;
+use crate::analyze::{self, annot_fn};
 use crate::chc;
 use crate::rty;
 
@@ -52,6 +52,14 @@ pub struct StatedFunctionPre<'tcx> {
     pub callee_args: mir_ty::GenericArgsRef<'tcx>,
     pub function: DefId,
     pub function_args: mir_ty::GenericArgsRef<'tcx>,
+}
+
+/// Where the parts of a contract ask of a value the facts of what a type parameter stands for
+/// ([`Analyzer::facts_asked_by_contract`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FactsAskedByContract {
+    pub requires: annot_fn::AskedFacts,
+    pub ensures: annot_fn::AskedFacts,
 }
 
 /// What a `requires` reads the precondition of with `pre!`, as its translation records it
@@ -178,6 +186,31 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         }
     }
 
+    /// Where the parts of the contract a call of `def_id` at `args` takes, translated for
+    /// `owner_fn_id`, ask of a value the facts of what a type parameter stands for
+    /// ([`annot_fn::FormulaFn::asked_facts`]).
+    pub fn facts_asked_by_contract(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> FactsAskedByContract {
+        let contract = || {
+            let (contract_def_id, args) = self.contract_of(def_id, args)?;
+            Some(self.contract_formulas_at(contract_def_id.as_local()?, args, owner_fn_id))
+        };
+        let asked = |formulas: &[annot_fn::FormulaFn<'tcx>]| {
+            let asked = formulas.iter().map(annot_fn::FormulaFn::asked_facts);
+            asked.fold(annot_fn::AskedFacts::default(), annot_fn::AskedFacts::or)
+        };
+        contract().map_or_else(FactsAskedByContract::default, |contract| {
+            FactsAskedByContract {
+                requires: asked(&contract.requires),
+                ensures: asked(&contract.ensures),
+            }
+        })
+    }
+
     /// The contract a call of `def_id` at `args` from an analyzed body is checked against when
     /// the function that runs is not analyzed, with that contract's generic arguments: a
     /// trusted crate function's, or the extern spec of a std function. `None` when the function
@@ -224,7 +257,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 return Some((spec, args));
             }
             analyze::DefTy::Deferred(specs) => specs,
-            analyze::DefTy::Generic(_) => return Some((def_id, args)),
+            analyze::DefTy::Generic(generic) => {
+                let spec = generic.local_def_id.to_def_id();
+                return Some((spec, generic.spec_args(self.tcx, args)));
+            }
         };
         specs.iter().find_map(|spec| {
             let spec_def_id = spec.local_def_id.to_def_id();

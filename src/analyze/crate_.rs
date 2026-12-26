@@ -817,10 +817,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         // An impl's own proof is analyzed only here; reading the contract as a call site does
         // would analyze the trait's default body there as well.
         let own = body.to_def_id() != law_def_id;
-        // The parameters a law may have beside its trait's are lifetimes (`register_trait_laws`).
-        let law_args = trait_args.extend_to(self.tcx, law_def_id, |_, _| {
-            self.tcx.lifetimes.re_erased.into()
-        });
+        let law_args = analyze::law_args(self.tcx, law_def_id, trait_args);
         let expected = if own {
             self.ctx.contract_with_args(law_def_id, law_args, owner)
         } else {
