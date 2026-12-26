@@ -64,8 +64,8 @@ impl<T: Take + Model> PartialOrdSpec for Key<T> {
     #[thrust_macros::predicate]
     fn compares(self, other: Self, ord: Option<Ordering>) -> bool {
         (self.0 < other.0 && ord == Some(Ordering::Less))
-            || (self.0 == other.0 && ord == Some(Ordering::Equal))
-            || (self.0 > other.0 && ord == Some(Ordering::Greater))
+        || (self.0 == other.0 && ord == Some(Ordering::Equal))
+        || (self.0 > other.0 && ord == Some(Ordering::Greater))
     }
 
     fn compares_functional(a: &Self, b: &Self, x: Option<Ordering>, y: Option<Ordering>) {}
