@@ -4605,11 +4605,17 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 operand.clone()
             };
             let decl = self.local_decls[lhs.local].clone();
-            let rty = self
+            let mut rty = self
                 .type_builder
                 .for_template(&mut self.ctx)
                 .with_scope(&self.env)
                 .build_refined(decl.ty);
+            if self.in_proof {
+                // A bounds check compares an index with the length, whose range nothing gives here
+                // ([`Self::callee_type`]) and the check does not need. It is a goal where another
+                // block takes the length for a `usize`.
+                rty.ty = rty.ty.without_width();
+            }
             let rty = self.type_call(func, [operand], lhs.local, rty);
             self.bind_local(lhs.local, rty);
             return;

@@ -2039,12 +2039,18 @@ impl<'tcx> TypeBuilder<'tcx> {
         kept.payloads.insert(enum_ty, field_tys);
     }
 
-    /// `X` when `ty` is `<X as Model>::Ty`.
+    /// `X` when `ty` is `<X as Model>::Ty`, and the model where `X` is a trait object, which is opaque
+    /// by itself, also one that has a model.
     fn type_modelled_by(&self, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
         let mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) = ty.kind() else {
             return None;
         };
-        (Some(alias.def_id) == self.def_ids.model_ty()).then(|| alias.self_ty())
+        let modelled = (Some(alias.def_id) == self.def_ids.model_ty()).then(|| alias.self_ty())?;
+        Some(if modelled.is_trait() {
+            self.resolve_model_ty(modelled)
+        } else {
+            modelled
+        })
     }
 
     /// `ty` with `X` in place of each `<X as Model>::Ty` in it.
