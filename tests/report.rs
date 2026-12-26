@@ -458,6 +458,18 @@ fn json_states_columns_facts_and_the_solver_s_limit() {
     assert!(stdout.contains(verdict), "{stdout}");
 }
 
+/// A generic function is analyzed over its type parameters and at each type it is called at. The
+/// report shows it by the first of these in every run.
+#[test]
+fn a_generic_function_is_shown_by_the_same_instance_in_every_run() {
+    for _ in 0..3 {
+        let json = report_with("instances.rs", "all", &[("THRUST_REPORT_FORMAT", "json")]);
+        let stdout = String::from_utf8_lossy(&json.stdout);
+        let block = r#""over":"shape: a0, old(shape): a0","template":"area_of.bb0("#;
+        assert!(stdout.contains(block), "{stdout}");
+    }
+}
+
 /// When `z3` cannot read a query that has sequences or forall sorts, the error says that PCSat
 /// can.
 #[test]
