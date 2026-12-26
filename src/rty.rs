@@ -53,8 +53,8 @@ pub use clause_builder::ClauseBuilderExt;
 
 mod subtyping;
 pub use subtyping::{
-    has_facts_of, relate_refining_function_type, relate_sub_param_types, ClauseScope,
-    ScopedBuilder, Subtyping,
+    has_facts_of, lengths_to_prove, relate_refining_function_type, relate_sub_param_types,
+    states_more_behind_mut, ClauseScope, ScopedBuilder, Subtyping,
 };
 
 mod array_lengths;
@@ -2904,6 +2904,26 @@ impl<T> Type<T> {
 }
 
 impl Type<Closed> {
+    /// This type with the facts that `other`, a type of the same sort, states of the value as well
+    /// ([`has_facts_of`]). Of two ranges of an integer, neither within the other, it keeps its own.
+    pub fn with_facts_of(self, other: &Self) -> Self {
+        if has_facts_of(other, &self, None) {
+            return other.clone();
+        }
+        let mut others = other.children().into_iter();
+        let mut ty = self.map_children(|child| match others.next() {
+            Some(other) => RefinedType {
+                ty: child.ty.with_facts_of(&other.ty),
+                ..child
+            },
+            None => child,
+        });
+        if let (Type::Seq { fixed_len, .. }, Type::Seq { fixed_len: len, .. }) = (&mut ty, other) {
+            *fixed_len = fixed_len.or(*len);
+        }
+        ty
+    }
+
     pub fn vacuous<FV>(self) -> Type<FV> {
         self.map_var(|v| match v {})
     }

@@ -422,6 +422,78 @@ where
     facts
 }
 
+/// The lengths of arrays that `expected` states of a value and `got` does not, at the positions that
+/// [`int_range_facts`] looks at outside sequences and enums. The type of a value read there states no
+/// length, but the lengths in a ghost term (`Analyzer::check_array_lengths`) are proved from those of
+/// its variables, which are assumed inside sequences and enums too (#790). The relation of two types
+/// does not ask for lengths, since the type of an array that was the element of a slice has lost its
+/// length, which the array still has.
+pub fn lengths_to_prove<T, U>(got: &Type<T>, expected: &Type<U>) -> Refinement<U>
+where
+    U: chc::Var,
+{
+    let value = || chc::Term::var(RefinedTypeVar::Value);
+    let mut lengths = Refinement::top();
+    match (got, expected) {
+        (
+            Type::Seq { fixed_len: got, .. },
+            Type::Seq {
+                fixed_len: Some(len),
+                ..
+            },
+        ) if *got != Some(*len) => {
+            lengths.push_conj(super::seq_len_atom(*len, value()).into());
+        }
+        (Type::Tuple(got), Type::Tuple(expected)) => {
+            for (index, (got, expected)) in got.elems.iter().zip(&expected.elems).enumerate() {
+                lengths.push_conj(
+                    lengths_to_prove(&got.ty, &expected.ty)
+                        .subst_value_var(|| value().tuple_proj(index)),
+                );
+            }
+        }
+        (Type::Pointer(got), Type::Pointer(expected)) => {
+            lengths.push_conj(
+                lengths_to_prove(&got.elem.ty, &expected.elem.ty)
+                    .subst_value_var(|| expected.kind.deref_term(value())),
+            );
+        }
+        (
+            Type::Int(_)
+            | Type::UInt(_)
+            | Type::Char
+            | Type::BitVec(_)
+            | Type::Bool
+            | Type::String
+            | Type::Opaque
+            | Type::Never
+            | Type::Param(_)
+            | Type::Alias(_)
+            | Type::Function(_)
+            | Type::Pointer(_)
+            | Type::Tuple(_)
+            | Type::Array(_)
+            | Type::Seq { .. }
+            | Type::Enum(_),
+            _,
+        ) => {}
+    }
+    lengths
+}
+
+/// Whether `expected`, a type of the sort of `got`, states more of what is behind a `&mut` than `got`
+/// does. The facts of a `&mut` type hold of the final value too, and that one is written later, at the
+/// type of the borrow, so it cannot be proved of a value that comes to be an `expected`.
+pub fn states_more_behind_mut(got: &Type<Closed>, expected: &Type<Closed>) -> bool {
+    if let (Type::Pointer(got), Type::Pointer(expected)) = (got, expected) {
+        if expected.is_mut() {
+            return !has_facts_of(&got.elem.ty, &expected.elem.ty, None);
+        }
+    }
+    let mut parts = got.children().into_iter().zip(expected.children());
+    parts.any(|(got, expected)| states_more_behind_mut(&got.ty, &expected.ty))
+}
+
 #[must_use]
 pub fn relate_sub_param_types(
     got: &IndexVec<FunctionParamIdx, RefinedType<FunctionParamIdx>>,
@@ -575,10 +647,13 @@ where
 ///
 /// What depends on a type parameter is no reason for a no here: it is asked at each instance used
 /// (`Analyzer::has_other_model_at_instance`).
+///
+/// An enum is looked into by its definition in `enum_defs`. Two types of one sort need none: the enums
+/// in them are the same and are compared by their arguments.
 pub fn has_facts_of(
     got: &Type<Closed>,
     expected: &Type<Closed>,
-    enum_defs: &dyn EnumDefProvider,
+    enum_defs: Option<&dyn EnumDefProvider>,
 ) -> bool {
     if !holds_facts(expected, enum_defs, &mut Vec::new()) {
         return true;
@@ -634,7 +709,7 @@ pub fn has_facts_of(
 /// again on the way (`visited`) adds only what its arguments do.
 fn holds_facts(
     ty: &Type<Closed>,
-    enum_defs: &dyn EnumDefProvider,
+    enum_defs: Option<&dyn EnumDefProvider>,
     visited: &mut Vec<chc::DatatypeSymbol>,
 ) -> bool {
     match ty {
@@ -659,10 +734,12 @@ fn holds_facts(
             let mut args = ty.args.iter();
             args.any(|arg| holds_facts(&arg.ty, enum_defs, visited))
         }
-        Type::Enum(ty) if !enum_defs.has_enum_def(ty.symbol()) => true,
         Type::Enum(ty) => {
+            let known = enum_defs.filter(|enum_defs| enum_defs.has_enum_def(ty.symbol()));
+            let Some(variants) = known.map(|enum_defs| ty.variants(enum_defs)) else {
+                return true;
+            };
             visited.push(ty.symbol().clone());
-            let variants = ty.variants(enum_defs);
             let mut fields = variants.iter().flat_map(|variant| &variant.field_tys);
             let found = fields.any(|field| holds_facts(field, enum_defs, visited));
             visited.pop();

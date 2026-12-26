@@ -41,7 +41,7 @@ fn needs_id(id: &Id<Number>) {}
 impl<X> Id<X> {
     #[thrust::callable]
     fn put(&mut self, x: X) {
-        self.0 = x;
+        *self = Id(x);
     }
 }
 

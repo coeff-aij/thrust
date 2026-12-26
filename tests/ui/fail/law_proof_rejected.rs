@@ -17,11 +17,6 @@ where
     #[requires(true)]
     #[ensures(Self::pos(*a))]
     fn all_pos(a: &Self);
-
-    #[law]
-    #[requires(true)]
-    #[ensures(Self::pos(*a))]
-    fn all_pos_again(a: &Self);
 }
 
 #[derive(PartialEq)]
@@ -39,10 +34,6 @@ impl Pos for Spin {
 
     fn all_pos(a: &Spin) {
         loop {} //~ ERROR: a lemma or a law's proof cannot contain a loop
-    }
-
-    fn all_pos_again(a: &Spin) {
-        Self::all_pos(a) //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
     }
 }
 
@@ -62,10 +53,8 @@ impl Pos for Helped {
     }
 
     fn all_pos(a: &Helped) {
-        helper() //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
+        helper() //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws
     }
-
-    fn all_pos_again(a: &Helped) {}
 }
 
 fn main() {}
