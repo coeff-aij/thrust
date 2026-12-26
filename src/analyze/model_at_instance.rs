@@ -194,7 +194,7 @@ impl<'tcx> Analyzer<'tcx> {
         type_builder: &TypeBuilder<'tcx>,
     ) -> bool {
         self.register_enum_defs([ty], type_builder.clone());
-        rty::has_facts_of(got, model, &self.enum_defs)
+        rty::has_facts_of(got, model, Some(&self.enum_defs))
     }
 
     /// The types of the parameters and the result of `function`, which gives its result and what it
