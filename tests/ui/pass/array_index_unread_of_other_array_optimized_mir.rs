@@ -5,8 +5,8 @@
 
 // The check of `b[i]` asks for `b`, not for the array of equal length that is read after it.
 
-#[thrust_macros::requires(i < (*b).len() && (!c || i < (*t).0.len()))]
-#[thrust_macros::ensures(!c || result == (*t).0[i])]
+#[thrust_macros::requires(i < (*b).len() && (c ==> i < (*t).0.len()))]
+#[thrust_macros::ensures(c ==> result == (*t).0[i])]
 fn f<const N: usize>(t: &([i64; N], i64), b: &[i64; N], i: usize, c: bool) -> i64 {
     let _ = b[i];
     if c {

@@ -1750,8 +1750,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// of the caller when they name its type parameters ([`Self::record_reused_call`]). A contract
     /// of the trait's that covers only some instances of the impl is checked as where a call takes
     /// it ([`Self::check_contract_read`]). A method with type parameters of its own is recorded
-    /// where std runs it, at the arguments std gives it ([`Self::record_method_std_runs`]). Returns
-    /// whether an instance is new.
+    /// where std or a derived method runs it, at the arguments given there
+    /// ([`Self::record_method_std_runs`]). Returns whether an instance is new.
     fn reuse_impl_methods(
         &self,
         impl_def_id: DefId,
@@ -1775,11 +1775,11 @@ impl<'tcx> Analyzer<'tcx> {
         grew
     }
 
-    /// Records that std code runs `callee`, a method of a crate impl with type parameters of its own
-    /// (`sum::<S>`), as the walk from code Thrust does not analyze finds it
-    /// ([`Self::unanalyzed_entries`]): the function called there rests on the trait's contract of the
-    /// method at these arguments. A closure among them is std's, so the analysis of an
-    /// `FnMut`-bounded method over its type parameters is emitted.
+    /// Records that std code or a derived method (`hash::<H>` of a struct, of its fields) runs
+    /// `callee`, a method of a crate impl with type parameters of its own (`sum::<S>`), as the walk
+    /// from code Thrust does not analyze finds it ([`Self::unanalyzed_entries`]): the function called
+    /// there rests on the trait's contract of the method at these arguments. A closure among them is
+    /// std's, so the analysis of an `FnMut`-bounded method over its type parameters is emitted.
     pub fn record_method_std_runs(&self, callee: mir_ty::Instance<'tcx>) {
         let method = callee.def_id();
         let own_generics = self.tcx.generics_of(method).own_requires_monomorphization();
