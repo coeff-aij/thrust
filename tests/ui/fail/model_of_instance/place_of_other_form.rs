@@ -37,7 +37,11 @@ fn make<X>() -> V<X> {
     V(range(), PhantomData)
 }
 
+#[requires((*v).0.0 >= 0)]
+#[ensures(true)]
+fn needs(v: &V<i64>) {}
+
 fn main() {
     let v = make::<i64>();
-    assert!(v.0.start >= 0);
+    needs(&v);
 }

@@ -28,7 +28,7 @@ trait Take: Sized {
     fn take(id: Id<Self>);
 
     #[thrust::callable]
-    fn copy(id: &Id<Self>) -> Id<Self>;
+    fn next(id: &Id<Self>) -> Id<Self>;
 }
 
 impl Take for Number {
@@ -36,8 +36,8 @@ impl Take for Number {
         needs(&id);
     }
 
-    fn copy(id: &Id<Number>) -> Id<Number> {
-        Id(Number(id.0 .0))
+    fn next(_: &Id<Number>) -> Id<Number> {
+        Id(Number(1))
     }
 }
 
@@ -45,7 +45,7 @@ struct OnDrop<X: Take>(Id<X>);
 
 impl<X: Take> Drop for OnDrop<X> {
     fn drop(&mut self) {
-        X::take(X::copy(&self.0));
+        X::take(X::next(&self.0));
     }
 }
 

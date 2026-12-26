@@ -4,6 +4,7 @@
 
 // A method whose contract is that of its trait is passed as a function.
 
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 struct Number(i64);
@@ -29,9 +30,13 @@ impl<X> Make<X> for Id<X> {
     }
 }
 
+#[requires((*v).0.0 >= 0)]
+#[ensures(true)]
+fn needs(v: &Id<Number>) {}
+
 fn main() {
     let id = Some(Number(-1)).map(<Id<Number> as Make<Number>>::make);
     if let Some(id) = id {
-        assert!(id.0 .0 >= 0);
+        needs(&id);
     }
 }

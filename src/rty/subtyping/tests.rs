@@ -1,5 +1,5 @@
 use super::*;
-use crate::rty::{Closed, PointerType, RefinedTypeVar, Refinement, TupleType};
+use crate::rty::{ArrayLen, Closed, PointerType, RefinedTypeVar, Refinement, TupleType};
 
 fn value() -> chc::Term<RefinedTypeVar<Closed>> {
     chc::Term::var(RefinedTypeVar::Value)
@@ -194,6 +194,60 @@ fn sequence_entering_elements_without_facts_needs_no_check() {
     assert!(int_range_facts(&got, &expected, Some(&NoEnums)).is_top());
 }
 
+fn holds(got: &Type<Closed>, expected: &Type<Closed>) -> bool {
+    has_facts_of(got, expected, None)
+}
+
+fn mut_ref(elem: Type<Closed>) -> Type<Closed> {
+    PointerType::mut_to(elem).into()
+}
+
+#[test]
+fn a_signed_integer_lacks_the_facts_of_an_unsigned_one() {
+    let (int, uint) = (|| Type::Int(Some(64)), || Type::UInt(None));
+    assert!(!holds(&int(), &uint()));
+    assert!(!holds(&mut_ref(int()), &mut_ref(uint())));
+    assert!(!holds(&seq(int()), &seq(uint())));
+    assert!(holds(&Type::<Closed>::UInt(Some(64)), &uint()));
+    assert!(holds(&uint(), &Type::<Closed>::Int(None)));
+}
+
+#[test]
+fn a_vector_lacks_the_length_of_an_array() {
+    let array: Type<Closed> = Type::Seq {
+        elem: Box::new(RefinedType::unrefined(Type::Int(None))),
+        fixed_len: Some(ArrayLen::Known(2)),
+    };
+    let vector = seq(Type::Int(None));
+    assert!(!holds(&vector, &array));
+    assert!(holds(&array, &vector));
+    assert!(holds(&array, &array));
+}
+
+#[test]
+fn a_type_takes_over_the_facts_of_another() {
+    let array = |elem: Type<Closed>| Type::Seq {
+        elem: Box::new(RefinedType::unrefined(elem)),
+        fixed_len: Some(ArrayLen::Known(2)),
+    };
+    let (int, uint) = (|| Type::Int(None), || Type::UInt(None));
+    assert_eq!(seq(uint()).with_facts_of(&array(int())), array(uint()));
+    assert_eq!(array(int()).with_facts_of(&seq(uint())), array(uint()));
+    assert_eq!(
+        mut_ref(seq(int())).with_facts_of(&mut_ref(seq(int()))),
+        mut_ref(seq(int()))
+    );
+}
+
+#[test]
+fn an_integer_lacks_the_facts_of_a_char() {
+    assert!(!holds(
+        &Type::<Closed>::UInt(Some(32)),
+        &Type::<Closed>::Char
+    ));
+    assert!(holds(&Type::<Closed>::Char, &Type::<Closed>::Int(None)));
+}
+
 fn boxed_tuple(elems: Vec<Type<Closed>>) -> Type<Closed> {
     let elems = elems.into_iter().map(|elem| PointerType::own(elem).into());
     TupleType::new(elems.collect()).into()
@@ -202,7 +256,6 @@ fn boxed_tuple(elems: Vec<Type<Closed>>) -> Type<Closed> {
 #[test]
 fn a_model_of_another_form_is_met_when_it_states_nothing() {
     let (int, uint) = (|| Type::Int(None), || Type::UInt(None));
-    let holds = |got: &Type<Closed>, expected: &Type<Closed>| has_facts_of(got, expected, &NoEnums);
     let fields = || boxed_tuple(vec![uint(), uint()]);
     assert!(holds(&fields(), &int()));
     assert!(holds(&fields(), &seq(int())));
