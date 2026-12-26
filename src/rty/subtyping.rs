@@ -7,8 +7,8 @@ use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt;
 
 use super::{
-    ClauseBuilderExt as _, EnumDefProvider, FunctionParamIdx, FunctionType, PointerKind, RefKind,
-    RefinedType, RefinedTypeVar, Refinement, Type,
+    ClauseBuilderExt as _, Closed, EnumDefProvider, FunctionParamIdx, FunctionType, PointerKind,
+    RefKind, RefinedType, RefinedTypeVar, Refinement, TupleType, Type,
 };
 
 #[cfg(test)]
@@ -331,14 +331,7 @@ where
     let mut facts = Refinement::top();
     match (got, expected) {
         (Type::Int(_) | Type::UInt(_), Type::Int(_) | Type::UInt(_)) => {
-            let bounds = super::int_range_bounds(expected, value()).expect("an integer type");
-            // An unsigned value entering an unsigned type is already `>= 0`.
-            let nonnegative = matches!((got, expected), (Type::UInt(_), Type::UInt(_)));
-            let in_range = fits(got, expected);
-            if let Some(atom) = bounds.lower.filter(|_| !in_range && !nonnegative) {
-                facts.push_conj(atom.into());
-            }
-            if let Some(atom) = bounds.upper.filter(|_| !in_range) {
+            for atom in bounds_to_check(got, expected, value()) {
                 facts.push_conj(atom.into());
             }
         }
@@ -554,19 +547,65 @@ pub fn relate_refining_function_type(
     clauses
 }
 
-/// Whether every value of `got` has the facts that are assumed of a value of `expected`: the ranges
-/// of integers, the code points of `char`s and the lengths of arrays, also behind a pointer, for
-/// the final value of a `&mut` as for the current one. Of two types of another form, only the
-/// places both have are compared; what one of them states elsewhere, nothing relates to the other.
+/// The bounds of the integer type `expected` that the value `x` of `got`, an integer type or
+/// `char`, may be outside of.
+fn bounds_to_check<T, U, V>(
+    got: &Type<T>,
+    expected: &Type<U>,
+    x: chc::Term<V>,
+) -> impl Iterator<Item = chc::Atom<V>>
+where
+    V: Clone,
+{
+    let bounds = super::int_range_bounds(expected, x).expect("an integer type");
+    // An unsigned value entering an unsigned type is already `>= 0`, as is a code point.
+    let nonnegative = matches!((got, expected), (Type::UInt(_) | Type::Char, Type::UInt(_)));
+    let in_range = fits(got, expected);
+    let lower = bounds.lower.filter(|_| !nonnegative);
+    lower
+        .into_iter()
+        .chain(bounds.upper)
+        .filter(move |_| !in_range)
+}
+
+/// Whether every value of `got` has the facts that are assumed of a value of `expected` in its
+/// place: the ranges of integers, the code points of `char`s and the lengths of arrays, also behind
+/// a pointer, for the final value of a `&mut` as for the current one.
+///
+/// Where the two have different forms, a fact counts when verified code may read the same part of
+/// the value through both. It reads a field of a struct as the component at its place of a model
+/// that is a tuple, or as the whole model when the field is the only one not of singleton sort and
+/// has the model's sort ([`crate::refine::TypeBuilder::transparent_field`]); and the payloads of an
+/// enum through the same enum. Nothing relates a field to any other model, such as a sequence that
+/// stands for a buffer and an index.
+///
+/// What depends on a type parameter is no reason for a no here: it is asked at each instance used
+/// (`Analyzer::has_other_model_at_instance`).
 pub fn has_facts_of<T, U>(got: &Type<T>, expected: &Type<U>) -> bool {
+    let holds =
+        |got: &RefinedType<T>, expected: &RefinedType<U>| has_facts_of(&got.ty, &expected.ty);
     match (got, expected) {
+        (Type::Param(_) | Type::Alias(_), _) | (_, Type::Param(_) | Type::Alias(_)) => true,
+        // The kinds without facts.
+        (Type::Bool | Type::BitVec(_) | Type::String | Type::Opaque | Type::Never, _) => true,
+        (Type::Tuple(fields), _) => {
+            let has_facts_in_place = match expected {
+                Type::Tuple(expected) => {
+                    let mut elems = fields.elems.iter().zip(&expected.elems);
+                    elems.all(|(got, expected)| holds(got, expected))
+                }
+                _ => true,
+            };
+            let whole =
+                only_live_field(fields).filter(|field| field.to_sort() == expected.to_sort());
+            has_facts_in_place && whole.is_none_or(|field| has_facts_of(field, expected))
+        }
         (Type::Int(_) | Type::UInt(_) | Type::Char, Type::Int(_) | Type::UInt(_)) => {
-            has_range_of(got, expected)
+            let x = chc::Term::var(RefinedTypeVar::<Closed>::Value);
+            bounds_to_check(got, expected, x).next().is_none()
         }
         (Type::Int(_) | Type::UInt(_), Type::Char) => false,
-        (Type::Pointer(got), Type::Pointer(expected)) => {
-            has_facts_of(&got.elem.ty, &expected.elem.ty)
-        }
+        (Type::Pointer(got), Type::Pointer(expected)) => holds(&got.elem, &expected.elem),
         (
             Type::Seq {
                 elem: got,
@@ -576,58 +615,54 @@ pub fn has_facts_of<T, U>(got: &Type<T>, expected: &Type<U>) -> bool {
                 elem: expected,
                 fixed_len: len,
             },
-        ) => (len.is_none() || got_len == len) && has_facts_of(&got.ty, &expected.ty),
+        ) => (len.is_none() || got_len == len) && holds(got, expected),
         (Type::Array(got), Type::Array(expected)) => {
-            has_facts_of(&got.index.ty, &expected.index.ty)
-                && has_facts_of(&got.elem.ty, &expected.elem.ty)
-        }
-        (Type::Tuple(got), Type::Tuple(expected)) => {
-            let mut elems = got.elems.iter().zip(&expected.elems);
-            elems.all(|(got, expected)| has_facts_of(&got.ty, &expected.ty))
+            holds(&got.index, &expected.index) && holds(&got.elem, &expected.elem)
         }
         (Type::Enum(got), Type::Enum(expected)) if got.symbol() == expected.symbol() => {
             let mut args = got.args.iter().zip(&expected.args);
-            args.all(|(got, expected)| has_facts_of(&got.ty, &expected.ty))
+            args.all(|(got, expected)| holds(got, expected))
         }
         (Type::Function(got), Type::Function(expected)) => {
             let mut params = got.params.iter().zip(&expected.params);
             params.all(|(got, expected)| has_facts_of(&expected.ty, &got.ty))
                 && has_facts_of(&got.ret.ty, &expected.ret.ty)
         }
-        // The types without facts, and those of another form than `got`.
+        // Two kinds that no field is read through both of.
         (
-            _,
             Type::Int(_)
             | Type::UInt(_)
             | Type::Char
-            | Type::BitVec(_)
+            | Type::Pointer(_)
+            | Type::Seq { .. }
+            | Type::Array(_)
+            | Type::Enum(_)
+            | Type::Function(_),
+            Type::Int(_)
+            | Type::UInt(_)
+            | Type::Char
             | Type::Bool
+            | Type::BitVec(_)
             | Type::String
             | Type::Opaque
             | Type::Never
-            | Type::Param(_)
-            | Type::Alias(_)
             | Type::Pointer(_)
-            | Type::Function(_)
-            | Type::Tuple(_)
-            | Type::Array(_)
             | Type::Seq { .. }
-            | Type::Enum(_),
+            | Type::Array(_)
+            | Type::Tuple(_)
+            | Type::Enum(_)
+            | Type::Function(_),
         ) => true,
     }
 }
 
-/// Whether a value of `got`, an integer type or `char`, has the bounds in use of the integer type
-/// `expected`.
-fn has_range_of<T, U>(got: &Type<T>, expected: &Type<U>) -> bool {
-    let bounds = super::int_range_bounds(
-        expected,
-        chc::Term::var(RefinedTypeVar::<super::Closed>::Value),
-    )
-    .expect("an integer type");
-    let has_lower = bounds.lower.is_none()
-        || matches!((got, expected), (Type::UInt(_) | Type::Char, Type::UInt(_)));
-    fits(got, expected) || (has_lower && bounds.upper.is_none())
+/// The type of the only component of `tuple` that is not of singleton sort.
+fn only_live_field<T>(tuple: &TupleType<T>) -> Option<&Type<T>> {
+    let mut live = tuple.elems.iter().filter_map(|elem| {
+        let field = &elem.ty.as_pointer().expect("a boxed component").elem.ty;
+        (!field.to_sort().is_singleton()).then_some(field)
+    });
+    live.next().filter(|_| live.next().is_none())
 }
 
 /// Whether every value of the integer type `got` is in the range of the integer type `expected`.

@@ -1164,7 +1164,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// that reuse a generic def's contract for `caller_def_id`. A std function whose specification
     /// rests on the impl runs its methods there, so the assumptions their generic analysis made at
     /// the impl's parameters (total methods, dispatched calls, spec bounds) are checked at these
-    /// arguments, as at a direct call. Returns whether an instance is new.
+    /// arguments, as at a direct call, and at each instance of the caller when they name its type
+    /// parameters ([`Self::record_reused_call`]). Returns whether an instance is new.
     fn reuse_impl_methods(
         &self,
         impl_def_id: DefId,
@@ -1188,6 +1189,7 @@ impl<'tcx> Analyzer<'tcx> {
                 reused.push(reached);
                 grew = true;
             }
+            grew |= self.record_reused_call(method, impl_args, caller_def_id);
         }
         grew
     }

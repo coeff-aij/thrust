@@ -193,3 +193,21 @@ fn sequence_entering_elements_without_facts_needs_no_check() {
     let expected = seq(Type::Int(None));
     assert!(int_range_facts(&got, &expected, Some(&NoEnums)).is_top());
 }
+
+fn boxed_tuple(elems: Vec<Type<Closed>>) -> Type<Closed> {
+    let elems = elems.into_iter().map(|elem| PointerType::own(elem).into());
+    TupleType::new(elems.collect()).into()
+}
+
+#[test]
+fn a_struct_has_the_facts_of_its_one_field() {
+    let (int, uint) = (|| Type::Int(None), || Type::UInt(None));
+    let wrapper = |field| boxed_tuple(vec![field, Type::unit()]);
+    assert!(!has_facts_of(&wrapper(int()), &uint()));
+    assert!(has_facts_of(&wrapper(uint()), &uint()));
+    let pair = |second| boxed_tuple(vec![Type::Bool, second]);
+    assert!(!has_facts_of(&wrapper(pair(int())), &pair(uint())));
+    assert!(has_facts_of(&wrapper(pair(uint())), &pair(uint())));
+    // Nothing reads one of two fields as the whole.
+    assert!(has_facts_of(&boxed_tuple(vec![int(), int()]), &uint()));
+}

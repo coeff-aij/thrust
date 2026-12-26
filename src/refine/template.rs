@@ -271,7 +271,7 @@ fn pre_upvars_term<V>(upvars: chc::Term<V>, closure_kind: mir_ty::ClosureKind) -
 /// The parts of [`TypeBuilder::build_ty_in`] where an unrefined type ([`TypeBuilder::build`]) and
 /// a template ([`TemplateTypeBuilder::build`]) differ: the two that allocate predicate variables
 /// in a template; and those where a type is built for another purpose than to type a value
-/// ([`AtInstance`], [`Supported`]).
+/// ([`AtInstance`]).
 trait TyMode<'tcx> {
     type Var: chc::Var;
     /// The type of a function pointer with the signature `sig`.
@@ -302,21 +302,35 @@ trait TyMode<'tcx> {
         }
     }
     /// The type of `ty`, which the logic has no type for.
-    fn unsupported(&mut self, ty: mir_ty::Ty<'tcx>) -> rty::Type<Self::Var> {
-        if ty.is_adt() {
-            unimplemented!("unsupported ADT: {:?}", ty);
-        }
-        unimplemented!("unsupported type: {:?}", ty.kind())
+    fn unsupported(&mut self, b: &TypeBuilder<'tcx>, ty: mir_ty::Ty<'tcx>) -> rty::Type<Self::Var> {
+        b.stop_at_unsupported(ty)
     }
 }
 
 /// A term over a value, with its sort.
 type ValuePart<V> = (chc::Term<V>, chc::Sort);
 
-struct Unrefined;
+#[derive(Default)]
+struct Unrefined {
+    /// Whether a type that the logic has none for was met, which is then opaque; `None` where such
+    /// a type ends the analysis.
+    met_unsupported: Option<bool>,
+}
 
 impl<'tcx> TyMode<'tcx> for Unrefined {
     type Var = rty::Closed;
+
+    fn unsupported(
+        &mut self,
+        b: &TypeBuilder<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        let Some(met_unsupported) = &mut self.met_unsupported else {
+            b.stop_at_unsupported(ty)
+        };
+        *met_unsupported = true;
+        rty::Type::opaque()
+    }
 
     fn fn_ptr(
         &mut self,
@@ -353,7 +367,7 @@ impl<'tcx> TyMode<'tcx> for Unrefined {
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<rty::Closed> {
-        b.build(ty)
+        b.build_in(self, ty)
     }
 }
 
@@ -459,42 +473,6 @@ impl<'tcx> TyMode<'tcx> for AtInstance<'_, 'tcx> {
     }
 }
 
-/// An unrefined type that is looked at only when the logic has a type for each of its parts.
-struct Supported(bool);
-
-impl<'tcx> TyMode<'tcx> for Supported {
-    type Var = rty::Closed;
-
-    fn fn_ptr(
-        &mut self,
-        b: &TypeBuilder<'tcx>,
-        sig: mir_ty::FnSig<'tcx>,
-    ) -> rty::Type<rty::Closed> {
-        b.unrefined_fn_ptr(self, sig)
-    }
-
-    fn closure(
-        &mut self,
-        _b: &TypeBuilder<'tcx>,
-        _ty: mir_ty::Ty<'tcx>,
-    ) -> Option<rty::Type<rty::Closed>> {
-        None
-    }
-
-    fn enum_arg(
-        &mut self,
-        b: &TypeBuilder<'tcx>,
-        ty: mir_ty::Ty<'tcx>,
-    ) -> rty::RefinedType<rty::Closed> {
-        b.build_in(self, ty)
-    }
-
-    fn unsupported(&mut self, _ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
-        self.0 = false;
-        rty::Type::opaque()
-    }
-}
-
 impl<'tcx> TypeBuilder<'tcx> {
     pub fn new(
         tcx: mir_ty::TyCtxt<'tcx>,
@@ -537,18 +515,6 @@ impl<'tcx> TypeBuilder<'tcx> {
         self.owner_fn_id
     }
 
-    /// The builder of the types of `owner`, over its type parameters.
-    pub fn for_owner(&self, owner: DefId) -> Self {
-        Self::new(
-            self.tcx,
-            self.def_ids.clone(),
-            owner,
-            Rc::clone(&self.type_params),
-            Rc::clone(&self.system),
-            Rc::clone(&self.enum_defs),
-        )
-    }
-
     /// `value`, a type or a constant of another def, at `args`, normalized here.
     pub fn instantiate<T>(&self, value: T, args: mir_ty::GenericArgsRef<'tcx>) -> T
     where
@@ -577,9 +543,28 @@ impl<'tcx> TypeBuilder<'tcx> {
 
     /// The type of `ty`, or `None` when the logic has no type for a part of it.
     pub fn build_if_supported(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
-        let mut supported = Supported(true);
-        let ty = self.build_ty_in(&mut supported, ty);
-        supported.0.then_some(ty)
+        let mut unrefined = Unrefined {
+            met_unsupported: Some(false),
+        };
+        let ty = self.build_ty_in(&mut unrefined, ty);
+        (unrefined.met_unsupported == Some(false)).then_some(ty)
+    }
+
+    /// Ends the analysis at `ty`, which the logic has no type for: a struct that contains itself,
+    /// whose tuple of fields has no finite form (an enum is a datatype and may), a union, or a
+    /// type such as `f64`.
+    fn stop_at_unsupported(&self, ty: mir_ty::Ty<'tcx>) -> ! {
+        match ty.kind() {
+            mir_ty::TyKind::Adt(def, _) if def.is_struct() => self.tcx.dcx().span_fatal(
+                self.tcx.def_span(def.did()),
+                format!(
+                    "thrust: the struct `{ty}` contains itself through its fields, which is not \
+                     supported"
+                ),
+            ),
+            mir_ty::TyKind::Adt(..) => unimplemented!("unsupported ADT: {ty:?}"),
+            kind => unimplemented!("unsupported type: {kind:?}"),
+        }
     }
 
     /// The type of a function pointer with the signature `sig` that states no contract.
@@ -960,6 +945,61 @@ impl<'tcx> TypeBuilder<'tcx> {
             (Some((idx, sort)), None) if sort == model_sort => Some(idx),
             _ => None,
         }
+    }
+
+    /// The type of a value of the struct, enum or tuple `ty` as the types of its fields state it,
+    /// in the form of the value built from them: that of its
+    /// [`transparent_field`](Self::transparent_field), the tuple of all fields, or the enum at the
+    /// models of its type arguments. `None` for another type, and when the logic has no type for a
+    /// field, as no field of such a value can be read.
+    pub fn type_from_fields(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
+        let build = |ty| self.build_if_supported(ty);
+        if let mir_ty::TyKind::Adt(def, args) = ty.kind() {
+            if def.is_enum() {
+                let args = args
+                    .types()
+                    .map(|ty| build(ty).map(rty::RefinedType::unrefined));
+                let symbol = refine::datatype_symbol(self.tcx, def.did());
+                return Some(rty::EnumType::new(symbol, args.collect::<Option<_>>()?).into());
+            }
+        }
+        let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty)?;
+        let mut fields: Vec<_> = field_tys.into_iter().map(build).collect::<Option<_>>()?;
+        if let Some(idx) = self.transparent_field(ty) {
+            return Some(fields.swap_remove(idx));
+        }
+        // elaboration: all fields are boxed
+        let fields = fields
+            .into_iter()
+            .map(|ty| rty::PointerType::own(ty).into());
+        Some(rty::TupleType::new(fields.collect()).into())
+    }
+
+    /// Whether the fields of a value of `ty` have the facts that `model`, the type in the place of
+    /// the value, states where verified code reads them ([`rty::has_facts_of`]).
+    pub fn fields_have_facts_of(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        model: &rty::Type<rty::Closed>,
+    ) -> bool {
+        let Some(from_fields) = self.type_from_fields(ty) else {
+            return true;
+        };
+        if !rty::has_facts_of(&from_fields, model) {
+            return false;
+        }
+        if from_fields.to_sort() == model.to_sort() {
+            return true;
+        }
+        // The fields of a field are read through its place in `model`, whatever its own model is.
+        let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty);
+        let (Some(field_tys), Some(model)) = (field_tys, model.as_tuple()) else {
+            return true;
+        };
+        field_tys.iter().zip(&model.elems).all(|(ty, elem)| {
+            let place = elem.ty.as_pointer().expect("a boxed component");
+            self.fields_have_facts_of(*ty, &place.elem.ty)
+        })
     }
 
     /// The types of the fields of a tuple or a struct, when the logic has its value as a tuple of
@@ -1630,7 +1670,7 @@ impl<'tcx> TypeBuilder<'tcx> {
     }
 
     fn build_ty(&self, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
-        self.build_ty_in(&mut Unrefined, ty)
+        self.build_ty_in(&mut Unrefined::default(), ty)
     }
 
     fn build_in<M: TyMode<'tcx>>(
@@ -1879,16 +1919,9 @@ impl<'tcx> TypeBuilder<'tcx> {
                     }
                     enum_ty.into()
                 } else if def.is_struct() {
-                    // A struct is the tuple of its fields, which has no finite form when the
-                    // struct reaches itself through them. An enum is a datatype and may.
+                    // A struct is the tuple of its fields.
                     if self.structs_in_progress.borrow().contains(&ty) {
-                        self.tcx.dcx().span_fatal(
-                            self.tcx.def_span(def.did()),
-                            format!(
-                                "thrust: the struct `{ty}` contains itself through its fields, \
-                                 which is not supported"
-                            ),
-                        );
+                        return m.unsupported(self, ty);
                     }
                     self.structs_in_progress.borrow_mut().push(ty);
                     let elem_tys = def
@@ -1902,7 +1935,7 @@ impl<'tcx> TypeBuilder<'tcx> {
                     self.structs_in_progress.borrow_mut().pop();
                     rty::TupleType::new(elem_tys).into()
                 } else {
-                    m.unsupported(ty)
+                    m.unsupported(self, ty)
                 }
             }
             mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) => {
@@ -1926,7 +1959,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             }
             // The model of a `char` is itself (`impl Model for char`).
             mir_ty::TyKind::Char => rty::Type::char(),
-            _ => m.unsupported(ty),
+            _ => m.unsupported(self, ty),
         }
     }
 

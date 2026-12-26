@@ -360,6 +360,20 @@ pub fn may_hold_mut_ref<'tcx>(
     })
 }
 
+/// The function that a call of `def_id` at `args` runs at every instance of the type parameters
+/// `typing_env` is of. `None` when the instance chooses it, as for a method of a type parameter,
+/// or the value does, as for one of a trait object.
+pub fn resolved_callee<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    def_id: DefId,
+    args: mir_ty::GenericArgsRef<'tcx>,
+) -> Option<mir_ty::Instance<'tcx>> {
+    let resolved = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args);
+    let resolved = resolved.ok().flatten();
+    resolved.filter(|resolved| !matches!(resolved.def, mir_ty::InstanceKind::Virtual(..)))
+}
+
 /// What [`reaches`] does at a type.
 pub enum Reach<'tcx> {
     Found,

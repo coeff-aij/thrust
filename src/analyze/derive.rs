@@ -12,8 +12,8 @@
 //! - `Hash::hash` and `Default::default` call the same method of each field, whose contracts (no
 //!   panic, nothing more) they then have. The result of `default` is also taken to have what the
 //!   type's model states of every value, which its fields give unless the model states more of one
-//!   of them ([`gives_its_model`]), such as the range of a `u64` for an `i64`. That is proved of
-//!   the body.
+//!   of them, such as the range of a `u64` for an `i64`. That is proved of the body
+//!   ([`gives_its_model`]).
 //! - `Eq::assert_receiver_is_total_eq` only names `AssertParamIsEq<F>` of each field type `F` in
 //!   a `let _:`, a check at type-checking time; its body does nothing at run time, so it has
 //!   std.rs's contract (no panic, nothing more).
@@ -26,12 +26,20 @@
 
 use rustc_middle::ty::{self as mir_ty, TyCtxt, TypeVisitableExt as _};
 use rustc_span::def_id::DefId;
-use rustc_span::sym;
+use rustc_span::{sym, Symbol};
 
 use crate::analyze::{self, model_eq, DefIdCache};
 use crate::chc;
 use crate::refine::{self, TypeBuilder};
-use crate::rty;
+
+/// The trait, by its diagnostic name, whose built-in derive generated the impl that `def_id` is a
+/// method of.
+pub fn derived_trait(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Symbol> {
+    let impl_did = tcx.impl_of_assoc(def_id)?;
+    let is_derived = tcx.is_builtin_derived(impl_did);
+    let trait_did = tcx.trait_id_of_impl(impl_did).filter(|_| is_derived)?;
+    tcx.get_diagnostic_name(trait_did)
+}
 
 /// Whether `def_id` is a method of an impl one of rustc's built-in derives generated whose body
 /// is not analyzed: it has the contract of the trait method.
@@ -41,24 +49,18 @@ pub fn is_trusted<'tcx>(
     type_builder: &TypeBuilder<'tcx>,
     def_id: DefId,
 ) -> bool {
-    let Some(impl_did) = tcx.impl_of_assoc(def_id) else {
+    let Some(derived_trait) = derived_trait(tcx, def_id) else {
         return false;
     };
-    if !tcx.is_builtin_derived(impl_did) {
-        return false;
-    }
-    let Some(trait_did) = tcx.trait_id_of_impl(impl_did) else {
-        return false;
-    };
-    let self_ty = tcx.type_of(impl_did).instantiate_identity();
+    let self_ty = tcx.type_of(tcx.parent(def_id)).instantiate_identity();
     let has_fields_model = || {
         has_structural_model(type_builder, self_ty)
             || has_transparent_model(tcx, def_ids, type_builder, self_ty)
     };
-    match tcx.get_diagnostic_name(trait_did) {
-        Some(sym::Hash | sym::Eq) => true,
-        Some(sym::Default) => gives_its_model(tcx, def_ids, type_builder, self_ty, def_id),
-        Some(sym::PartialEq) => {
+    match derived_trait {
+        sym::Hash | sym::Eq => true,
+        sym::Default => gives_its_model(tcx, type_builder, self_ty, def_id),
+        sym::PartialEq => {
             // Without std.rs's `Model` (THRUST_NO_INJECT_STD) nothing says the fields' `==` is
             // model equality, so the derive is analyzed.
             has_fields_model()
@@ -69,10 +71,8 @@ pub fn is_trusted<'tcx>(
                     )
                 })
         }
-        Some(sym::Clone) => has_fields_model(),
-        Some(sym::PartialOrd | sym::Ord) => {
-            has_generated_compares(tcx, def_ids, type_builder, self_ty)
-        }
+        sym::Clone => has_fields_model(),
+        sym::PartialOrd | sym::Ord => has_generated_compares(tcx, def_ids, type_builder, self_ty),
         _ => false,
     }
 }
@@ -100,16 +100,19 @@ pub fn field_bounds<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Vec<mir_ty::Trait
         .collect()
 }
 
+/// Whether the ADT `ty` has the built-in derive of `Default`.
+pub fn derives_default<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> bool {
+    let default_trait = tcx.get_diagnostic_item(sym::Default);
+    let mut impls = default_trait
+        .into_iter()
+        .flat_map(|default_trait| tcx.non_blanket_impls_for_ty(default_trait, ty));
+    impls.any(|impl_did| tcx.is_builtin_derived(impl_did))
+}
+
 /// Whether `def_id` is the `fmt` of an impl rustc's built-in `Debug` derive generated, which is
 /// taken as `#[thrust::unreachable]`.
 pub fn is_debug_fmt(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-    let Some(impl_did) = tcx.impl_of_assoc(def_id) else {
-        return false;
-    };
-    tcx.is_builtin_derived(impl_did)
-        && tcx
-            .trait_id_of_impl(impl_did)
-            .is_some_and(|trait_did| tcx.is_diagnostic_item(sym::Debug, trait_did))
+    derived_trait(tcx, def_id) == Some(sym::Debug)
 }
 
 /// Whether `clause` is `ty: PartialOrdSpec` for a `ty` whose `compares` is generated.
@@ -202,162 +205,59 @@ fn has_transparent_model<'tcx>(
     type_builder: &TypeBuilder<'tcx>,
     ty: mir_ty::Ty<'tcx>,
 ) -> bool {
-    live_field(tcx, ty).is_some_and(|field_ty| {
-        model_of(def_ids, type_builder, field_ty) == model_of(def_ids, type_builder, ty)
-    })
-}
-
-/// The type of the one field of the struct `ty` that is not a `PhantomData`.
-fn live_field<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>> {
-    ty.ty_adt_def().filter(|adt| adt.is_struct())?;
-    let mut live = field_tys(tcx, ty)
+    if !ty.ty_adt_def().is_some_and(|adt| adt.is_struct()) {
+        return false;
+    }
+    let live: Vec<_> = field_tys(tcx, ty)
         .into_iter()
-        .filter(|field_ty| !is_phantom_data(tcx, *field_ty));
-    live.next().filter(|_| live.next().is_none())
+        .filter(|field_ty| !is_phantom_data(tcx, *field_ty))
+        .collect();
+    let [field_ty] = live[..] else {
+        return false;
+    };
+    model_of(def_ids, type_builder, field_ty) == model_of(def_ids, type_builder, ty)
 }
 
-/// Whether the derived `Default::default` `def_id` of the ADT `ty` gives what each `Model` impl of
-/// it states of a value, also one for some of its type arguments only: whether the fields do. A
-/// type without an impl has their model.
-fn gives_its_model<'tcx>(
+/// Whether the derived `Default::default` `def_id` of the ADT `ty` gives what the `Model` of `ty`
+/// states of a value where verified code reads it: whether the fields do
+/// ([`TypeBuilder::fields_have_facts_of`]). What depends on a type parameter in `ty` is asked at
+/// each instance ([`analyze::Analyzer::has_other_model_at_instance`]). When the fields do not, the
+/// body is to be checked, which stops here if it cannot be, as they build no value of the model.
+pub fn gives_its_model<'tcx>(
     tcx: TyCtxt<'tcx>,
-    def_ids: &DefIdCache<'tcx>,
     type_builder: &TypeBuilder<'tcx>,
     ty: mir_ty::Ty<'tcx>,
     def_id: DefId,
 ) -> bool {
-    let Some(model_ty) = def_ids.model_ty() else {
+    if type_builder.resolve_model_ty(ty) == ty {
+        return true;
+    }
+    // No verified code has a value of a type that the logic has none for.
+    let Some(model) = type_builder.build_if_supported(ty) else {
         return true;
     };
-    tcx.non_blanket_impls_for_ty(tcx.parent(model_ty), ty)
-        .all(|impl_did| {
-            has_model_of_fields(tcx, model_ty, impl_did)
-                || SharedParts::new(tcx, &type_builder.for_owner(impl_did), impl_did)
-                    .fields_have_facts(tcx, def_id)
-        })
-}
-
-/// Whether the `Model` impl `impl_did` gives its ADT the model of the fields: the ADT at the models
-/// of its type arguments, or the model of its one field besides `PhantomData`s.
-fn has_model_of_fields<'tcx>(tcx: TyCtxt<'tcx>, model_ty: DefId, impl_did: DefId) -> bool {
-    let typing_env = mir_ty::TypingEnv::post_analysis(tcx, impl_did);
-    let model_of = |ty| {
-        let model = mir_ty::Ty::new_projection(tcx, model_ty, [ty]);
-        analyze::normalize(tcx, typing_env, model)
-    };
-    let is_model_of = |model, ty| model == ty || model == model_of(ty);
-    let ty = tcx.type_of(impl_did).instantiate_identity();
-    let ty = analyze::normalize(tcx, typing_env, ty);
-    let model = model_of(ty);
-    if let (mir_ty::TyKind::Adt(model, model_args), mir_ty::TyKind::Adt(adt, args)) =
-        (model.kind(), ty.kind())
-    {
-        if model == adt {
-            let mut args = model_args.iter().zip(args.iter());
-            return args.all(|(model, arg)| match (model.as_type(), arg.as_type()) {
-                (Some(model), Some(arg)) => is_model_of(model, arg),
-                _ => model == arg,
-            });
-        }
+    if type_builder.fields_have_facts_of(ty, &model) {
+        return true;
     }
-    live_field(tcx, ty)
-        .is_some_and(|field_ty| is_model_of(model, analyze::normalize(tcx, typing_env, field_ty)))
-}
-
-/// The parts of the value of an ADT that both its fields and its written model have, each with its
-/// type as a field, `None` where the logic has none, and as a part of the model.
-///
-/// Verified code reads each field of a struct as the component at its place of a model that is a
-/// tuple, and the one field that is not of singleton sort as the whole model; and the payloads of
-/// an enum as those of the same enum at the type arguments of its model. It relates no field to any
-/// other model (a sequence that stands for a buffer and an index, an `Option` that stands for an
-/// enum of its own), so no field has to give what such a model states.
-#[derive(Default)]
-struct SharedParts {
-    parts: Vec<(Option<rty::Type<rty::Closed>>, rty::Type<rty::Closed>)>,
-    /// Whether the fields and the model have no other part, so that the model is a value built of
-    /// the fields.
-    are_all: bool,
-}
-
-impl SharedParts {
-    fn new<'tcx>(tcx: TyCtxt<'tcx>, type_builder: &TypeBuilder<'tcx>, impl_did: DefId) -> Self {
-        let ty = tcx.type_of(impl_did).instantiate_identity();
-        let mir_ty::TyKind::Adt(adt, args) = ty.kind() else {
-            unreachable!("a `Model` impl of an ADT: {ty:?}")
-        };
-        let built = |tys: Vec<mir_ty::Ty<'tcx>>| -> Vec<_> {
-            let tys = tys.into_iter();
-            tys.map(|ty| type_builder.build_if_supported(ty)).collect()
-        };
-        let model = type_builder.build(ty).ty;
-        if adt.is_enum() {
-            let symbol = refine::datatype_symbol(tcx, adt.did());
-            let Some(model) = model.as_enum().filter(|model| model.symbol() == &symbol) else {
-                return Self::default();
-            };
-            let args = built(args.types().collect());
-            let model_args = model.args.iter().map(|arg| arg.ty.clone());
-            return SharedParts {
-                parts: args.into_iter().zip(model_args).collect(),
-                are_all: true,
-            };
-        }
-        let fields = built(field_tys(tcx, ty));
-        if fields.iter().all(Option::is_some) {
-            if let Some(live) = type_builder.transparent_field(ty) {
-                return SharedParts {
-                    parts: vec![(fields[live].clone(), model)],
-                    are_all: true,
-                };
-            }
-        }
-        let Some(model) = model.as_tuple() else {
-            return Self::default();
-        };
-        let components = model.elems.iter().map(|elem| {
-            let field = elem.ty.as_pointer().expect("a boxed component");
-            field.elem.ty.clone()
-        });
-        SharedParts {
-            are_all: fields.len() == model.elems.len(),
-            parts: fields.into_iter().zip(components).collect(),
-        }
+    let from_fields = type_builder.type_from_fields(ty);
+    if from_fields.is_some_and(|from_fields| from_fields.to_sort() == model.to_sort()) {
+        return false;
     }
-
-    /// Whether the fields have the facts the model states of them. When they do not, the body of
-    /// the derived method `def_id` is to be checked, which stops here if it cannot be: a value of a
-    /// model of another form is built of no fields.
-    fn fields_have_facts(&self, tcx: TyCtxt<'_>, def_id: DefId) -> bool {
-        let has_facts = self.parts.iter().all(|(field, model)| match field {
-            Some(field) => rty::has_facts_of(field, model),
-            None => model.to_sort().is_singleton(),
-        });
-        let has_form_of_fields = self.are_all
-            && self.parts.iter().all(|(field, model)| {
-                let field = field.as_ref();
-                field.is_some_and(|field| field.to_sort() == model.to_sort())
-            });
-        if has_facts || has_form_of_fields {
-            return has_facts;
-        }
-        let impl_did = tcx.parent(def_id);
-        let ty = tcx.type_of(impl_did).instantiate_identity();
-        tcx.dcx()
-            .struct_span_fatal(
-                tcx.def_span(impl_did),
-                format!(
-                    "the `Model` of `{ty}` states more of a field than the field's type gives, and \
-                     has another form than the fields, so the derived `Default` cannot be checked \
-                     to give it"
-                ),
-            )
-            .with_help(format!(
-                "write `impl Default for {ty}` with a contract and `#[thrust::trusted]`, or let the \
-                 `Model` have the model of each field in its place"
-            ))
-            .emit()
-    }
+    let impl_did = tcx.parent(def_id);
+    let impl_ty = tcx.type_of(impl_did).instantiate_identity();
+    tcx.dcx()
+        .struct_span_fatal(
+            tcx.def_span(impl_did),
+            format!(
+                "the `Model` of `{ty}` states more of a field than the field's type gives, and has \
+                 another form than the fields, so the derived `Default` cannot be checked to give it"
+            ),
+        )
+        .with_help(format!(
+            "write `impl Default for {impl_ty}` with a contract and `#[thrust::trusted]`, or let the \
+             `Model` have the model of each field in its place"
+        ))
+        .emit()
 }
 
 /// The model of `ty`, with a `<X as Model>::Ty` left unresolved taken as the model of `X`, as

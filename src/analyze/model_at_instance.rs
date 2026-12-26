@@ -9,6 +9,7 @@ use rustc_hir::lang_items::LangItem;
 use rustc_middle::mir::{self, visit::Visitor};
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::DefId;
+use rustc_span::sym;
 
 use crate::analyze::{derive, Analyzer, DefTy, Reach};
 use crate::rty;
@@ -22,6 +23,8 @@ struct PassedTy<'tcx> {
     /// Whether the body gives the value, so that it owes the facts the code takes of it. A value
     /// it only takes has at least the facts the body knows.
     is_given: bool,
+    /// Whether a formula there may speak of the value.
+    is_spoken_of: bool,
 }
 
 /// Whether `ty` holds or refers to a value of one of `adts`, or a function pointer that takes or
@@ -115,14 +118,15 @@ impl<'tcx> Analyzer<'tcx> {
     /// cover its use at `generic_args`, because a value that passes between the body and code of
     /// the instance has a type with another model there. That code is
     /// - a user of its contract, which has the values of its signature;
-    /// - a function or a destructor whose bounds name a type parameter, a method of a trait object,
-    ///   or a function pointer, which may run an impl or a closure of the instance, with the values
-    ///   of the call ([`Self::tys_passed_in_calls`]).
+    /// - what a call in the body may run that the instance chooses, with the values of the call
+    ///   ([`Self::tys_passed_in_calls`]).
     ///
     /// The types are compared as the logic has them
     /// ([`crate::refine::TypeBuilder::build_at_instance`]). A value the body gives must have the
     /// facts it is taken to have ([`rty::has_facts_of`]). A value of a model of another form is
     /// covered only when no formula speaks of it, as nothing relates it to the value the body made.
+    /// A generic function that the body calls is asked itself at its instance
+    /// ([`Self::is_checked_at_instance`]), and so is the trust in a derived `Default`.
     pub(super) fn has_other_model_at_instance(
         &self,
         def_id: DefId,
@@ -134,32 +138,43 @@ impl<'tcx> Analyzer<'tcx> {
         if adts.is_empty() || !def_id.is_local() || !tcx.is_mir_available(def_id) {
             return false;
         }
-        let checked_at = self.type_builder(self.def_ids(), def_id);
         let used_at = self.type_builder(self.def_ids(), caller_def_id);
+        let derived_trait = derive::derived_trait(tcx, def_id);
+        if derived_trait == Some(sym::Default) {
+            let ty = tcx.type_of(tcx.parent(def_id)).skip_binder();
+            let ty = used_at.instantiate(ty, generic_args);
+            return !derive::gives_its_model(tcx, &used_at, ty, def_id);
+        }
+        let checked_at = self.type_builder(self.def_ids(), def_id);
         let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
-        let is_other = |passed: &PassedTy<'tcx>, has_formula: bool| {
+        let is_other = |passed: &PassedTy<'tcx>| {
             if !holds_adt(tcx, typing_env, passed.ty, adts) {
                 return false;
             }
             let checked = checked_at.build_at_instance(passed.ty, generic_args, &used_at);
             let used = used_at.build(used_at.instantiate(passed.ty, generic_args));
             (passed.is_given && !rty::has_facts_of(&checked, &used.ty))
-                || (has_formula && checked.to_sort() != used.ty.to_sort())
+                || (passed.is_spoken_of && checked.to_sort() != used.ty.to_sort())
         };
 
+        let is_trusted = derive::is_trusted(tcx, &self.def_ids(), &checked_at, def_id);
+        // The fields of a derived clone equal those of the original, so the two have the same model
+        // at every instance, and the clone has its facts.
+        if is_trusted && derived_trait == Some(sym::Clone) {
+            return false;
+        }
         let identity = mir_ty::GenericArgs::identity_for_item(tcx, def_id);
-        let has_formula = self.contract_has_formula(def_id);
         let signature = self.tys_of_signature((def_id, identity), typing_env);
-        if signature.iter().any(|passed| is_other(passed, has_formula)) {
+        if signature.iter().any(is_other) {
             return true;
         }
         // A derived method calls the method of its trait of each field, which is checked at the
         // field's type (`local_def::Analyzer::check_derived_field_impls`).
-        if derive::is_trusted(tcx, &self.def_ids(), &checked_at, def_id) {
+        if is_trusted {
             return false;
         }
         let passed = self.tys_passed_in_calls((def_id, identity), typing_env);
-        passed.iter().any(|passed| is_other(passed, true))
+        passed.iter().any(is_other)
     }
 
     /// The types of the parameters and the result of `function`, which gives its result and what it
@@ -169,6 +184,7 @@ impl<'tcx> Analyzer<'tcx> {
         (def_id, args): FnAt<'tcx>,
         typing_env: mir_ty::TypingEnv<'tcx>,
     ) -> Vec<PassedTy<'tcx>> {
+        let is_spoken_of = self.contract_has_formula(def_id);
         let body = self.tcx.optimized_mir(def_id);
         let locals = body.local_decls.iter_enumerated().take(body.arg_count + 1);
         let passed = locals.map(|(local, decl)| {
@@ -176,7 +192,11 @@ impl<'tcx> Analyzer<'tcx> {
             let ty = super::normalize(self.tcx, typing_env, ty);
             let is_given =
                 local == mir::RETURN_PLACE || may_be_written_through(self.tcx, typing_env, ty);
-            PassedTy { ty, is_given }
+            PassedTy {
+                ty,
+                is_given,
+                is_spoken_of,
+            }
         });
         passed.collect()
     }
@@ -184,7 +204,8 @@ impl<'tcx> Analyzer<'tcx> {
     /// The types, over the parameters `typing_env` is of, of the values that `function` passes in
     /// calls to code the instance may choose, also in the closures and the functions without a
     /// contract that are analyzed as a part of it. A closure or a function used as a value gives
-    /// its result to such code.
+    /// its result to such code. A value moved into any function may be dropped there, which runs
+    /// its destructors.
     fn tys_passed_in_calls(
         &self,
         function: FnAt<'tcx>,
@@ -212,29 +233,29 @@ impl<'tcx> Analyzer<'tcx> {
             for (def_id, value_args) in FnValues::of(body) {
                 let value_args = mir_ty::EarlyBinder::bind(value_args).instantiate(tcx, args);
                 let value_args = super::normalize(tcx, typing_env, value_args);
-                let value = self.resolved_at_params((def_id, value_args), typing_env);
-                if self.is_analyzed_in_caller(value.0) {
+                if let Some(value) = self.callee_in_body((def_id, value_args), typing_env) {
                     passed.extend(self.tys_of_signature(value, typing_env));
                     visit(value);
                 }
             }
             // A callee analyzed as a part of the body is looked into, and passes its values itself.
             let mut may_run_code_of_instance = |callee: FnAt<'tcx>| {
-                if self.is_analyzed_in_caller(callee.0) {
+                if let Some(callee) = self.callee_in_body(callee, typing_env) {
                     visit(callee);
                     return false;
                 }
-                self.has_bound_besides_model(callee.0, callee.1)
+                self.has_bound_besides_model(callee.0, callee.1) || self.takes_code(callee)
+            };
+            let given = |ty, callee: Option<DefId>| PassedTy {
+                ty,
+                is_given: true,
+                // A function pointer that is a value of the body states no contract.
+                is_spoken_of: callee.is_some_and(|callee| self.contract_has_formula(callee)),
             };
             for block in body.basic_blocks.iter() {
-                match &block.terminator().kind {
+                let (taken, call) = match &block.terminator().kind {
                     mir::TerminatorKind::Drop { place, .. } => {
-                        let ty = at_args(place.ty(body, tcx).ty);
-                        for destructor in self.destructors_run(ty, typing_env) {
-                            if may_run_code_of_instance(destructor) {
-                                passed.push(PassedTy { ty, is_given: true });
-                            }
-                        }
+                        (vec![at_args(place.ty(body, tcx).ty)], None)
                     }
                     mir::TerminatorKind::Call {
                         func,
@@ -242,61 +263,95 @@ impl<'tcx> Analyzer<'tcx> {
                         destination,
                         ..
                     } => {
-                        let func_ty = at_args(func.ty(body, tcx));
-                        if let mir_ty::TyKind::FnDef(def_id, args) = *func_ty.kind() {
-                            let callee = self.resolved_at_params((def_id, args), typing_env);
-                            if !may_run_code_of_instance(callee) {
-                                continue;
-                            }
-                        }
-                        passed.extend(args.iter().map(|arg| PassedTy {
-                            ty: at_args(arg.node.ty(body, tcx)),
-                            is_given: true,
-                        }));
-                        let ty = at_args(destination.ty(body, tcx).ty);
-                        passed.push(PassedTy {
-                            ty,
-                            is_given: may_be_written_through(tcx, typing_env, ty),
-                        });
+                        let args = args.iter().map(|arg| at_args(arg.node.ty(body, tcx)));
+                        (args.collect(), Some((func, destination)))
                     }
-                    _ => {}
+                    _ => continue,
+                };
+                for ty in &taken {
+                    for destructor in self.destructors_run(*ty, typing_env) {
+                        if may_run_code_of_instance(destructor) {
+                            passed.push(given(*ty, Some(destructor.0)));
+                        }
+                    }
                 }
+                let Some((func, destination)) = call else {
+                    continue;
+                };
+                let callee = match *at_args(func.ty(body, tcx)).kind() {
+                    mir_ty::TyKind::FnDef(def_id, args) => Some((def_id, args)),
+                    _ => None,
+                };
+                if callee.is_some_and(|callee| !may_run_code_of_instance(callee)) {
+                    continue;
+                }
+                let callee = callee.map(|(def_id, _)| def_id);
+                passed.extend(taken.into_iter().map(|ty| given(ty, callee)));
+                let ty = at_args(destination.ty(body, tcx).ty);
+                passed.push(PassedTy {
+                    is_given: may_be_written_through(tcx, typing_env, ty),
+                    ..given(ty, callee)
+                });
             }
         }
         passed
     }
 
-    /// The destructors of the crate that dropping a value of `ty` may run.
+    /// The destructors of the crate that a function which takes or drops a value of `ty` may run.
+    /// One that borrows a value drops it only where it writes another in its place.
     fn destructors_run(
         &self,
         ty: mir_ty::Ty<'tcx>,
         typing_env: mir_ty::TypingEnv<'tcx>,
     ) -> Vec<FnAt<'tcx>> {
         let mut destructors = Vec::new();
-        super::reaches(self.tcx, typing_env, ty, |ty| {
-            // A `Drop` impl has the generics of its ADT, so the ADT's arguments instantiate it.
-            if let mir_ty::TyKind::Adt(_, args) = ty.kind() {
-                destructors.extend(super::local_destructor(self.tcx, ty).map(|dtor| (dtor, *args)));
+        super::reaches(self.tcx, typing_env, ty, |ty| match ty.kind() {
+            mir_ty::TyKind::Ref(_, lent, mir_ty::Mutability::Not)
+                if !may_be_written_through(self.tcx, typing_env, *lent) =>
+            {
+                Reach::Stop
             }
-            Reach::Parts
+            // A `Drop` impl has the generics of its ADT, so the ADT's arguments instantiate it.
+            mir_ty::TyKind::Adt(_, args) => {
+                destructors.extend(super::local_destructor(self.tcx, ty).map(|dtor| (dtor, *args)));
+                Reach::Parts
+            }
+            _ => Reach::Parts,
         });
         destructors
     }
 
-    /// The function or closure that a call of `function` runs whatever the instance is, or
-    /// `function` itself when the instance chooses it.
-    fn resolved_at_params(
+    /// The function or closure that a call of `function` runs at every instance, when its body is
+    /// analyzed as a part of the functions that call it. The body of a trait method that the
+    /// instance may override is none.
+    fn callee_in_body(
         &self,
         (def_id, args): FnAt<'tcx>,
         typing_env: mir_ty::TypingEnv<'tcx>,
-    ) -> FnAt<'tcx> {
-        let resolved = mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args);
-        match resolved.ok().flatten() {
-            Some(instance) if matches!(instance.def, mir_ty::InstanceKind::Item(_)) => {
-                (instance.def_id(), instance.args)
-            }
-            _ => (def_id, args),
-        }
+    ) -> Option<FnAt<'tcx>> {
+        let callee = super::resolved_callee(self.tcx, typing_env, def_id, args)?;
+        let callee = (callee.def_id(), callee.args);
+        self.is_analyzed_in_caller(callee.0).then_some(callee)
+    }
+
+    /// Whether `function` takes a function pointer or a trait object that may run code of the
+    /// instance on values of the type parameters: one that names a parameter of the function.
+    fn takes_code(&self, (def_id, args): FnAt<'tcx>) -> bool {
+        use mir_ty::TypeVisitableExt as _;
+
+        let tcx = self.tcx;
+        let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
+        let sig = tcx.fn_sig(def_id).instantiate_identity();
+        let sig = tcx.instantiate_bound_regions_with_erased(sig);
+        args.has_param()
+            && sig.inputs().iter().any(|ty| {
+                super::reaches(tcx, typing_env, *ty, |ty| match ty.kind() {
+                    mir_ty::TyKind::FnPtr(..) | mir_ty::TyKind::Dynamic(..) if ty.has_param() => {
+                        Reach::Found
+                    }
+                    _ => Reach::Parts,
+                })
+            })
     }
 
     /// Whether the body of `def_id` is analyzed as a part of the functions that call it: a closure,
@@ -318,10 +373,12 @@ impl<'tcx> Analyzer<'tcx> {
         }
     }
 
-    /// Whether the contract of the generic `def_id` over its type parameters states anything.
+    /// Whether the contract of `def_id` over its type parameters states anything. That of a method
+    /// without a body is known only where it is `#[thrust::callable]`.
     fn contract_has_formula(&self, def_id: DefId) -> bool {
         let Some(rty) = self.concrete_def_ty(def_id) else {
-            return true;
+            let callable = super::annot::callable_path();
+            return !super::annot::has_thrust_attr(self.tcx, def_id, &callable);
         };
         let ty = rty.ty.as_function().expect("a function type");
         ty.ret.has_refinement() || ty.params.iter().any(rty::RefinedType::has_refinement)
@@ -358,10 +415,13 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// The structs and enums with a `Model` impl that a body over their type parameters may not
     /// know of: its type arguments are not distinct parameters, or it has a bound besides that a
-    /// parameter has a `Model`. The impls of std.rs hold of every instance: their bounds are `Model`, and those of `Vec`,
-    /// `Box` and `vec::IntoIter` name the allocator only because no other one has a specification.
+    /// parameter has a `Model`; and the generic ones with a `Model` impl and a derived `Default`,
+    /// as whether that gives what the model states may depend on the type arguments. The impls of
+    /// std.rs hold of every instance: their bounds are `Model`, and those of `Vec`, `Box` and
+    /// `vec::IntoIter` name the allocator only because no other one has a specification.
     pub(super) fn adts_with_model_of_some_instances(&self) -> &HashSet<DefId> {
         use mir_ty::util::CheckRegions;
+        use mir_ty::TypeVisitableExt as _;
 
         let tcx = self.tcx;
         let model_trait = self.model_trait();
@@ -369,7 +429,12 @@ impl<'tcx> Analyzer<'tcx> {
             let is_of_std = impl_def_id
                 .as_local()
                 .is_some_and(|impl_def_id| super::is_injected_std(tcx, impl_def_id));
+            // The impl may name its type by an associated type (`impl Model for <A as To>::Out`).
+            let typing_env = mir_ty::TypingEnv::post_analysis(tcx, impl_def_id);
             let ty = tcx.type_of(impl_def_id).instantiate_identity();
+            let ty = super::normalize(tcx, typing_env, ty);
+            // Every type of another kind has the impl of std.rs, or no model of its own in the
+            // logic (a trait object).
             let mir_ty::TyKind::Adt(adt, args) = ty.kind() else {
                 return None;
             };
@@ -390,6 +455,7 @@ impl<'tcx> Analyzer<'tcx> {
             });
             let is_of_some = !at_params
                 || has_model_of_other_ty
+                || (ty.has_param() && derive::derives_default(tcx, ty))
                 || self.has_bound_besides_model(impl_def_id, identity);
             (!is_of_std && is_of_some).then(|| adt.did())
         };
