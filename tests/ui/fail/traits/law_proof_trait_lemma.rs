@@ -51,9 +51,9 @@ impl Helper for X {
 }
 
 #[context]
-impl<T: Base + Model> Tagged for T {
+impl<T: Base + Model> Tagged for T { //~ ERROR: a law may be proved by itself
     fn all_small(a: &T, b: &T) {
-        <X as Helper>::h::<T>(a, b) //~ ERROR: a law's proof uses a law only at a type parameter strictly inside the impl's self type
+        <X as Helper>::h::<T>(a, b)
     }
 }
 
