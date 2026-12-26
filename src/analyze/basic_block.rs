@@ -1951,90 +1951,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     seq,
                 )
             }
-            Rvalue::Cast(
-                mir::CastKind::PointerCoercion(
-                    mir_ty::adjustment::PointerCoercion::ReifyFnPointer,
-                    _,
-                ),
-                operand,
-                _ty,
-            ) => {
-                let func_ty = match operand.const_fn_def() {
-                    Some((def_id, args)) => {
-                        self.reject_ghost_fn_item(def_id, args);
-                        self.record_called_fn(def_id, args);
-                        self.callable_ty(def_id, args)
-                    }
-                    None => unreachable!("rejected by `reject_unsupported_fn_pointer_cast`"),
-                };
-                PlaceType::with_ty_and_term(func_ty.vacuous(), chc::Term::null())
-            }
-            Rvalue::Cast(
-                mir::CastKind::PointerCoercion(mir_ty::adjustment::PointerCoercion::Unsize, _),
-                operand,
-                ty,
-            ) => {
-                if let Some(dyn_ty) = trait_object::dyn_pointee(ty) {
-                    return self.unsize_to_dyn(operand, ty, dyn_ty);
-                }
-                let source_ty = operand.ty(&self.local_decls, self.tcx);
-                self.check_other_unsize(source_ty, ty);
-                // Only treat unsizing as identity when both sides resolve to the same model.
-                let mut op_pty = self.operand_type(operand);
-                let expected_ty = self.type_builder.build(ty).vacuous().ty;
-                if op_pty.ty.to_sort() != expected_ty.to_sort() {
-                    unimplemented!("unsize cast: {:?} -> {:?}", op_pty.ty, expected_ty);
-                }
-                op_pty.ty = expected_ty;
-                self.with_unsized_array_len(op_pty, source_ty)
-            }
-            // `unsafe` is not part of the refinement type of a function pointer.
-            Rvalue::Cast(
-                mir::CastKind::PointerCoercion(
-                    mir_ty::adjustment::PointerCoercion::UnsafeFnPointer,
-                    _,
-                ),
-                operand,
-                _ty,
-            ) => self.operand_type(operand),
-            Rvalue::Cast(mir::CastKind::IntToInt, operand, ty) => {
-                let op_ty = operand.ty(&self.body.local_decls, self.tcx);
-                let target_ty = self.type_builder.build(ty).vacuous().ty;
-                if op_ty.is_bool() && ty.is_integral() {
-                    let mut builder = PlaceTypeBuilder::default();
-                    let (_, op_term) = builder.subsume(self.operand_type(operand));
-                    let term = chc::Term::ite(op_term, chc::Term::int(1), chc::Term::int(0));
-                    return builder.build(target_ty, term);
-                }
-                let is_int = |ty: mir_ty::Ty<'tcx>| ty.is_integral() || ty.is_char();
-                if !is_int(op_ty) || !is_int(ty) {
-                    unimplemented!("int cast: {:?} -> {:?}", op_ty, ty);
-                }
-                // A `char` is its code point. The only cast to it is from `u8`, whose values are
-                // scalar values; the result keeps the operand's term, of which that is assumed, as
-                // of every `char` (`rty::Type::Char`): without `THRUST_CHECK_OVERFLOW` the operand's
-                // own upper bound is not.
-                if ty.is_char() {
-                    let mut builder = PlaceTypeBuilder::default();
-                    let (_, op_term) = builder.subsume(self.operand_type(operand));
-                    let is_char = rty::char_code_point_term(op_term.clone());
-                    self.check_in_proof(builder.clone(), is_char);
-                    builder.push_formula(rty::char_code_point_formula(op_term.clone()));
-                    return builder.build(target_ty, op_term);
-                }
-                // The result has the target's type, so that the operations on it are typed and
-                // checked at the target's width: a widening keeps the operand's term, which is in
-                // the target's range, and a narrowing wraps it into that range.
-                let mut op_pty = self.operand_type(operand);
-                if int_ty_includes(self.tcx, ty, op_ty) {
-                    op_pty.ty = target_ty;
-                    op_pty
-                } else {
-                    let mut builder = PlaceTypeBuilder::default();
-                    let (_, op_term) = builder.subsume(op_pty);
-                    builder.build(target_ty, wrap_int_term(self.tcx, op_term, ty))
-                }
-            }
+            Rvalue::Cast(kind, operand, ty) => self.cast_type(kind, operand, ty),
             Rvalue::Discriminant(place) => {
                 // The discriminant is one the enum declares, so it is in the range of its type,
                 // which is assumed without an obligation.
@@ -2074,6 +1991,116 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 rvalue,
                 std::mem::discriminant(&rvalue)
             ),
+        }
+    }
+
+    /// The type and term of `operand` cast to `ty`. Every kind of cast is listed, so that none is
+    /// taken without a decision on the contracts it hands out: a function item made a function
+    /// pointer takes the contract that covers it, and a value or a trait object made another trait
+    /// object takes the trait's (`extern_spec::ContractRead`).
+    fn cast_type(
+        &mut self,
+        kind: mir::CastKind,
+        operand: Operand<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> PlaceType {
+        use mir_ty::adjustment::PointerCoercion;
+
+        match kind {
+            mir::CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer, _) => {
+                let func_ty = match operand.const_fn_def() {
+                    Some((def_id, args)) => {
+                        self.reject_ghost_fn_item(def_id, args);
+                        self.record_called_fn(def_id, args);
+                        self.callable_ty(def_id, args)
+                    }
+                    None => unreachable!("rejected by `reject_unsupported_fn_pointer_cast`"),
+                };
+                PlaceType::with_ty_and_term(func_ty.vacuous(), chc::Term::null())
+            }
+            mir::CastKind::PointerCoercion(PointerCoercion::Unsize, _) => {
+                self.unsize_type(operand, ty)
+            }
+            // `unsafe` is not part of the refinement type of a function pointer.
+            mir::CastKind::PointerCoercion(PointerCoercion::UnsafeFnPointer, _) => {
+                self.operand_type(operand)
+            }
+            mir::CastKind::IntToInt => self.int_cast_type(operand, ty),
+            mir::CastKind::PointerCoercion(
+                PointerCoercion::ClosureFnPointer(_)
+                | PointerCoercion::MutToConstPointer
+                | PointerCoercion::ArrayToPointer,
+                _,
+            )
+            | mir::CastKind::PointerExposeProvenance
+            | mir::CastKind::PointerWithExposedProvenance
+            | mir::CastKind::FloatToInt
+            | mir::CastKind::FloatToFloat
+            | mir::CastKind::IntToFloat
+            | mir::CastKind::PtrToPtr
+            | mir::CastKind::FnPtrToPtr
+            | mir::CastKind::Transmute => self.tcx.dcx().fatal(format!(
+                "a cast from `{}` to `{ty}` ({kind:?}) in `{}` is not supported",
+                operand.ty(&self.local_decls, self.tcx),
+                self.tcx.def_path_str(self.type_builder.owner_fn_id()),
+            )),
+        }
+    }
+
+    /// The type and term of `operand` unsized to `ty`: a trait object, or the same model.
+    fn unsize_type(&mut self, operand: Operand<'tcx>, ty: mir_ty::Ty<'tcx>) -> PlaceType {
+        if let Some(dyn_ty) = trait_object::dyn_pointee(ty) {
+            return self.unsize_to_dyn(operand, ty, dyn_ty);
+        }
+        let source_ty = operand.ty(&self.local_decls, self.tcx);
+        self.check_other_unsize(source_ty, ty);
+        // Only treat unsizing as identity when both sides resolve to the same model.
+        let mut op_pty = self.operand_type(operand);
+        let expected_ty = self.type_builder.build(ty).vacuous().ty;
+        if op_pty.ty.to_sort() != expected_ty.to_sort() {
+            unimplemented!("unsize cast: {:?} -> {:?}", op_pty.ty, expected_ty);
+        }
+        op_pty.ty = expected_ty;
+        self.with_unsized_array_len(op_pty, source_ty)
+    }
+
+    /// The type and term of the integer, `bool` or `char` `operand` cast to `ty`.
+    fn int_cast_type(&mut self, operand: Operand<'tcx>, ty: mir_ty::Ty<'tcx>) -> PlaceType {
+        let op_ty = operand.ty(&self.body.local_decls, self.tcx);
+        let target_ty = self.type_builder.build(ty).vacuous().ty;
+        if op_ty.is_bool() && ty.is_integral() {
+            let mut builder = PlaceTypeBuilder::default();
+            let (_, op_term) = builder.subsume(self.operand_type(operand));
+            let term = chc::Term::ite(op_term, chc::Term::int(1), chc::Term::int(0));
+            return builder.build(target_ty, term);
+        }
+        let is_int = |ty: mir_ty::Ty<'tcx>| ty.is_integral() || ty.is_char();
+        if !is_int(op_ty) || !is_int(ty) {
+            unimplemented!("int cast: {:?} -> {:?}", op_ty, ty);
+        }
+        // A `char` is its code point. The only cast to it is from `u8`, whose values are
+        // scalar values; the result keeps the operand's term, of which that is assumed, as
+        // of every `char` (`rty::Type::Char`): without `THRUST_CHECK_OVERFLOW` the operand's
+        // own upper bound is not.
+        if ty.is_char() {
+            let mut builder = PlaceTypeBuilder::default();
+            let (_, op_term) = builder.subsume(self.operand_type(operand));
+            let is_char = rty::char_code_point_term(op_term.clone());
+            self.check_in_proof(builder.clone(), is_char);
+            builder.push_formula(rty::char_code_point_formula(op_term.clone()));
+            return builder.build(target_ty, op_term);
+        }
+        // The result has the target's type, so that the operations on it are typed and
+        // checked at the target's width: a widening keeps the operand's term, which is in
+        // the target's range, and a narrowing wraps it into that range.
+        let mut op_pty = self.operand_type(operand);
+        if int_ty_includes(self.tcx, ty, op_ty) {
+            op_pty.ty = target_ty;
+            op_pty
+        } else {
+            let mut builder = PlaceTypeBuilder::default();
+            let (_, op_term) = builder.subsume(op_pty);
+            builder.build(target_ty, wrap_int_term(self.tcx, op_term, ty))
         }
     }
 
@@ -2584,6 +2611,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             args,
                         );
                         self.ctx.record_dispatched_fn_mut_impls(def_id);
+                        // The spec leaves to the impls what the method does, so the call gives
+                        // the relation that `post!` names. An impl's contract says it of the
+                        // arguments it accepts, which are to be all of them.
+                        if self.ctx.trait_specs_leave_contract_to_impls(def_id) {
+                            return self.abstract_callable_ty(def_id, args);
+                        }
                         def_ty.ty
                     }
                     None => {
@@ -2604,7 +2637,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 // The impl the call resolves to is the one that runs, so its spec is used when it
                 // has one: an extern spec of a std impl, or a local impl method's own contract,
-                // which refines the trait's. A trait-level spec may hold only by assuming a bound
+                // where the trait writes none. A trait-level spec may hold only by assuming a bound
                 // of its own (`I: IntoIteratorSpec` of `IntoIterator::into_iter`), which the
                 // resolved impl does not need (the blanket `impl<I: Iterator> IntoIterator for I`).
                 // A local impl method without a contract of its own takes the trait's, when the
@@ -2637,11 +2670,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 if let Some(def_ty) = def_ty {
                     // otherwise nothing asks for a deferred impl method's type and its body goes unchecked
                     if resolved_def_id != def_id {
-                        let _ = self.ctx.def_ty_with_args(
+                        let resolved_ty = self.ctx.def_ty_with_args(
                             resolved_def_id,
                             resolved_args,
                             caller_def_id,
                         );
+                        // The body is checked against the trait's contract at the arguments the
+                        // impl gives the trait. Where that is not the contract handed out here, the
+                        // body is checked against this one too.
+                        let is_checked_here = resolved_ty.is_some()
+                            && !self.ctx.typed_by_another_contract(
+                                (def_id, args),
+                                (resolved_def_id, resolved_args),
+                                caller_def_id,
+                            );
+                        if resolved_def_id.is_local() && !is_checked_here {
+                            self.ctx.record_dispatched_call(caller_def_id, def_id, args);
+                        }
                     }
                     return def_ty.ty;
                 }

@@ -292,6 +292,33 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .is_empty()
     }
 
+    /// Stops at `#[thrust::callable]` with a `requires` or an `ensures`, which would be read by
+    /// nothing. A def whose contract is built is checked there ([`Self::expected_ty`]); an extern
+    /// spec's is built only where a call takes it.
+    pub fn reject_callable_with_contract(&self) {
+        let written = [
+            analyze::annot::requires_path_path(),
+            analyze::annot::ensures_path_path(),
+        ]
+        .iter()
+        .any(|path| {
+            self.ctx
+                .extract_path_with_attr(self.local_def_id, path)
+                .is_some()
+        });
+        if self.is_annotated_as_callable() && written {
+            self.fatal_callable_with_contract();
+        }
+    }
+
+    fn fatal_callable_with_contract(&self) -> ! {
+        self.tcx.dcx().span_fatal(
+            self.tcx.def_span(self.local_def_id),
+            "`#[thrust::callable]` is a whole contract, `requires(true)` with `ensures(true)`: it \
+             takes no `requires` or `ensures`, of its own or of the trait method it implements",
+        )
+    }
+
     pub fn is_annotated_as_extern_spec_fn(&self) -> bool {
         is_annotated_as_extern_spec_fn_impl(&self.tcx, &self.local_def_id)
     }
@@ -378,7 +405,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// The generic arguments the implemented trait method takes for the instantiation
     /// being analyzed.
     pub fn trait_item_args(&self) -> Option<mir_ty::GenericArgsRef<'tcx>> {
-        analyze::trait_item_args(self.tcx, self.local_def_id.to_def_id(), self.generic_args)
+        analyze::trait_item_args(
+            self.tcx,
+            self.local_def_id.to_def_id(),
+            self.generic_args,
+            self.owner_fn_id,
+        )
     }
 
     pub fn trait_item_ty(&mut self) -> Option<rty::RefinedType> {
@@ -533,7 +565,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
         let model_ty = self.ctx.def_ids().model_ty();
         let typing_env = analyze::predicate_typing_env(self.tcx, self.owner_fn_id, model_ty);
+        let formula_env = analyze::const_param_typing_env(self.tcx, self.owner_fn_id);
         for (def_id, args) in named {
+            // As the translation normalizes the types of a formula (`annot_fn`'s `expr_ty`), which
+            // then finds the contract at the same arguments.
+            let args = self
+                .tcx
+                .try_normalize_erasing_regions(formula_env, args)
+                .unwrap_or(args);
             let Ok(Some(instance)) =
                 mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
             else {
@@ -543,7 +582,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 continue;
             };
-            for (source, source_args) in self.ctx.named_contract_sources(def_id, args, instance) {
+            // Each source is analyzed, whichever the clause reads.
+            for (source, source_args) in self
+                .ctx
+                .named_contract_sources(def_id, args, instance, true)
+            {
                 if source != self.local_def_id.to_def_id() {
                     let _ = self
                         .ctx
@@ -591,8 +634,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .extract_ensure_annot(self.local_def_id, self.generic_args, self.owner_fn_id);
 
-        // An unreachable impl method has a contract of its own, which refines the trait's
-        // (`check_impl_refinements` in [`analyze::crate_`]).
+        // An unreachable impl method has a contract of its own, an error where the trait writes one
+        // too (`check_impl_contracts` in [`analyze::crate_`]).
         let own_contract = self.is_taken_as_unreachable();
         if let Some((trait_item_id, trait_item_args)) = self
             .local_trait_item_id()
@@ -647,7 +690,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             );
         }
         if self.is_annotated_as_callable() {
-            assert!(require_annot.is_none() && ensure_annot.is_none());
+            if require_annot.is_some() || ensure_annot.is_some() {
+                self.fatal_callable_with_contract();
+            }
             require_annot = Some(chc::Formula::top());
             ensure_annot = Some(chc::Formula::top());
         }
