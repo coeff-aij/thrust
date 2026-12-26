@@ -273,6 +273,8 @@ fn guarded_array<'tcx>(
         // The elements of a place are checked from the outside in, so the last of these checks,
         // `check` or one after it, is of the innermost. `check` is thus the array's own, which comes
         // after the test for a variant or for an element of a slice pattern that the array is in.
+        // This relies on rustc to keep the check of every element, also where an earlier check has
+        // asserted the same condition.
         let later_checks = between.iter().filter(is_same_check).count() - 1;
         let from_inside = element.place.iter_projections().rev();
         let (array, _) = from_inside
@@ -299,7 +301,8 @@ fn is_same_len<'tcx>(len: mir::Const<'tcx>, other: mir::Const<'tcx>) -> bool {
 /// index in it, and the place copied when all they assign of these is a local that becomes a copy.
 ///
 /// An assignment to a part of the array, or to another field of what holds it, leaves the array
-/// there.
+/// there. An array in a variant of an enum, or in an element that a slice pattern takes, is there
+/// only after the test for it, which is not looked for: `locations` have to start after that test.
 fn place_before<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,

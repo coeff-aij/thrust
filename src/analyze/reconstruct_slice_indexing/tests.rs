@@ -3,11 +3,13 @@ use std::sync::Mutex;
 
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::Compiler;
-use rustc_middle::mir::{BasicBlock, Body, Location, Operand, Rvalue, TerminatorKind};
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::mir::{
+    self, AssertMessage, BasicBlock, Body, Location, Operand, Rvalue, TerminatorKind,
+};
+use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::source_map::Spanned;
 
-use super::{lang_item_method, place_before, reconstruct};
+use super::{array_check, guarded_arrays, lang_item_method, place_before, reconstruct};
 
 type MirInspector = dyn for<'tcx> FnOnce(TyCtxt<'tcx>, Body<'tcx>) + Send;
 
@@ -58,6 +60,7 @@ fn with_optimized_mir(
         "--crate-type=lib".to_owned(),
         "--edition=2021".to_owned(),
         "-Cdebug-assertions=off".to_owned(),
+        "-Copt-level=2".to_owned(),
     ];
     let mut callbacks = TestCallbacks {
         function_name,
@@ -205,7 +208,7 @@ fn reconstructs_shared_indexing_through_mutable_slice() {
 }
 
 // No source program is known whose check would take another array without this refusal: the check of
-// the element's own array lies in between. It keeps `place_before` right by itself.
+// the element's own array lies in between, and `guarded_array` counts it.
 #[test]
 fn place_before_stops_at_an_index_assigned_in_between() {
     with_optimized_mir(
@@ -240,4 +243,47 @@ fn place_before_stops_at_an_index_assigned_in_between() {
             assert_eq!(place_before(tcx, &body, &others, array), Some(array));
         },
     );
+}
+
+/// The array in the variant is not there yet at the check of `a[i]`.
+const CHECK_BEFORE_MATCH: &str =
+    "pub fn test(a: &[i32; 2], o: &Option<[i32; 2]>, i: usize, c: bool) -> i32 {
+        let _ = a[i];
+        match o { Some(x) => match x[i] { _ if c => 0, v => v }, None => 0 }
+    }";
+
+// What tells the check of `a[i]` from that of `x[i]` is that `x[i]` has one of its own after it. If
+// rustc drops that one, since the first has asserted its condition, `guarded_array` needs another way
+// to see that the array comes after a test.
+#[test]
+fn check_before_a_match_does_not_take_the_array_in_the_variant() {
+    with_optimized_mir(CHECK_BEFORE_MATCH, "test", |tcx, body| {
+        let blocks = body.basic_blocks.indices();
+        let checks = blocks.filter(|block| array_check(&body, *block).is_some());
+        assert_eq!(checks.count(), 2, "rustc has dropped a repeated check");
+        assert_eq!(guarded_arrays(tcx, &body), []);
+    });
+}
+
+#[test]
+fn check_is_counted_whatever_form_its_length_has() {
+    with_optimized_mir(CHECK_BEFORE_MATCH, "test", |tcx, mut body| {
+        let mut blocks = body.basic_blocks.indices();
+        let block = blocks.find(|block| array_check(&body, *block).is_some());
+        let terminator = body.basic_blocks.as_mut()[block.unwrap()].terminator_mut();
+        let TerminatorKind::Assert { msg, .. } = &mut terminator.kind else {
+            unreachable!();
+        };
+        let AssertMessage::BoundsCheck {
+            len: Operand::Constant(len),
+            ..
+        } = &mut **msg
+        else {
+            unreachable!();
+        };
+        let other_form = mir::Const::Ty(tcx.types.usize, ty::Const::from_target_usize(tcx, 2));
+        assert_ne!(len.const_, other_form);
+        len.const_ = other_form;
+        assert_eq!(guarded_arrays(tcx, &body), []);
+    });
 }
