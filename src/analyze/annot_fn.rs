@@ -205,7 +205,7 @@ fn value_refinement(
 }
 
 /// `expr` past the blocks and the temporaries scopes around it.
-fn peel_wrappers<'tcx>(mut expr: &'tcx rustc_hir::Expr<'tcx>) -> &'tcx rustc_hir::Expr<'tcx> {
+pub fn peel_wrappers<'tcx>(mut expr: &'tcx rustc_hir::Expr<'tcx>) -> &'tcx rustc_hir::Expr<'tcx> {
     loop {
         match expr.kind {
             rustc_hir::ExprKind::Block(block, _) if block.stmts.is_empty() => match block.expr {
@@ -409,9 +409,9 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     env: HashMap<HirId, chc::Term<rty::FunctionParamIdx>>,
     /// [`FormulaFn::pre_receivers`], shared with the translators of quantifier bodies.
     pre_receivers: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
-    /// The generic parameter indices of the const parameters taken as ghost arguments by the
-    /// function this formula is the `requires` or `ensures` of: the formula's parameters are
-    /// followed by them, in this order.
+    /// The formula function's own generic parameter indices of the const parameters taken as ghost
+    /// arguments by the function this formula is the `requires` or `ensures` of: the formula's
+    /// parameters are followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
     /// The functions, at their generic arguments, whose formulas expand the inline predicate this
     /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
@@ -441,7 +441,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             def_ids.clone(),
             owner_fn_id,
             analyzer.type_params.clone(),
-            analyzer.closure_type_params.clone(),
             analyzer.system.clone(),
             analyzer.enum_defs.clone(),
         );
@@ -485,11 +484,16 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// Makes this the translation of the `requires` or `ensures` of `contract_of`, whose formula
-    /// parameters its ghost const arguments follow.
-    pub fn for_contract(mut self, contract_of: DefId) -> Self {
+    /// parameters its ghost const arguments follow; `path_args` are the generic arguments
+    /// `contract_of` names this formula function with.
+    pub fn for_contract(
+        mut self,
+        contract_of: DefId,
+        path_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Self {
         self.ghost_consts = analyze::ghost_const::ghost_consts(self.analyzer, contract_of)
             .iter()
-            .map(|ghost| ghost.param_index)
+            .map(|ghost| analyze::ghost_const::param_passed(path_args, ghost.param_index?))
             .collect();
         self
     }
@@ -501,9 +505,29 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .generics_of(self.local_def_id)
             .param_def_id_to_index(self.tcx, param_did)?;
         let position = self.ghost_consts.iter().position(|&i| i == Some(index))?;
-        Some(chc::Term::var(rty::FunctionParamIdx::from(
+        Some(self.ghost_const_term_at(position))
+    }
+
+    fn ghost_const_term_at(&self, position: usize) -> chc::Term<rty::FunctionParamIdx> {
+        chc::Term::var(rty::FunctionParamIdx::from(
             self.body.params.len() + position,
-        )))
+        ))
+    }
+
+    /// The const argument `ct` of type `ty` of a function the formula names: a value, or the ghost
+    /// argument for a const parameter of the function this formula is the contract of.
+    fn const_arg_term(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        ct: mir_ty::Const<'tcx>,
+    ) -> Option<chc::Term<rty::FunctionParamIdx>> {
+        if let Some(value) = analyze::ghost_const::const_value_term(self.tcx, ty, ct) {
+            return Some(value);
+        }
+        let position = self.ghost_consts.iter().position(|index| {
+            index.is_some_and(|index| self.generic_args[index as usize].as_const() == Some(ct))
+        })?;
+        Some(self.ghost_const_term_at(position))
     }
 
     pub fn with_def_id_cache(mut self, def_ids: DefIdCache<'tcx>) -> Self {
@@ -1462,19 +1486,12 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ///
     /// `self.generic_args` is empty only when the owner has no generics, so the callee's own
     /// args are already concrete and there is nothing to instantiate. In both cases
-    /// `Instance::try_resolve` decides the routing: it resolves a call on a concrete type to the
-    /// impl's function, and returns `None` for a call that still depends on the owner's type
-    /// parameters (an `ImplSource::Param`).
+    /// [`analyze::Analyzer::resolve_formula_fn`] decides the routing.
     fn resolve_spec_fn_call(
         &self,
         def_id: DefId,
         func_expr: &'tcx rustc_hir::Expr<'tcx>,
     ) -> (mir_ty::GenericArgsRef<'tcx>, Option<mir_ty::Instance<'tcx>>) {
-        let typing_env = analyze::predicate_typing_env(
-            self.tcx,
-            self.type_builder.owner_fn_id(),
-            self.def_ids.model_ty(),
-        );
         let generic_args = self.spec_fn_call_args(func_expr);
         tracing::debug!(
             lhs = ?def_id,
@@ -1483,8 +1500,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             outer_generic_args = ?self.generic_args,
             "resolving spec function call in formula"
         );
-        let instance =
-            mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, generic_args).unwrap();
+        let owner_fn_id = self.type_builder.owner_fn_id();
+        let instance = self
+            .analyzer
+            .resolve_formula_fn(def_id, generic_args, owner_fn_id);
         (generic_args, instance)
     }
 
@@ -1785,41 +1804,19 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
-    /// Where the `Fn` bound of a receiver's closure type parameter is stated, `refs` shared
-    /// references in: behind a reference, the parameter is the analyzed function's (`G = &H`),
-    /// whose own predicates state `H: Fn(..)`; otherwise it is the annotated function's.
-    fn closure_bound_owner(&self, refs: usize) -> (LocalDefId, mir_ty::GenericArgsRef<'tcx>) {
-        match self.type_builder.owner_fn_id().as_local() {
-            Some(owner) if refs > 0 => (owner, mir_ty::GenericArgs::empty()),
-            _ => (self.local_def_id, self.generic_args),
-        }
-    }
-
     /// Resolves the [`rty::FunctionType`] of the closure contract referred to by the receiver.
     ///
     /// The receiver type is instantiated to the actual closure type in the formula function; its
     /// `DefId` is used to look up the contract collected by the analyzer.
     fn receiver_closure_fn_type(&self, receiver_ty: mir_ty::Ty<'tcx>) -> Option<rty::FunctionType> {
-        let (closure_ty, refs) = self.receiver_closure_behind_refs(receiver_ty)?;
+        let (closure_ty, _) = self.receiver_closure_behind_refs(receiver_ty)?;
         let mir_ty::TyKind::Closure(def_id, args) = closure_ty.kind() else {
             if let mir_ty::TyKind::Param(ty) = closure_ty.kind() {
                 tracing::debug!("ParamTy is found: {ty:?}");
-                let (bound_owner, bound_args) = self.closure_bound_owner(refs);
-                let closure_fun_ty =
-                    self.type_builder
-                        .build_closure_type_for_param(*ty, bound_owner, bound_args);
+                let closure_fun_ty = self.type_builder.closure_param_contract(*ty);
                 tracing::debug!(
                     "the obtained FunctionType for the closure {ty:?}: {closure_fun_ty:#?}"
                 );
-                if let Some(closure_fun_ty) = closure_fun_ty.clone() {
-                    self.type_builder.register_closure_type_param(
-                        analyze::TypeParam::GenericType {
-                            param_def_id: self.type_builder.param_def_id(ty),
-                            local_idx: self.type_builder.param_local_idx(ty),
-                        },
-                        closure_fun_ty,
-                    );
-                };
                 return closure_fun_ty;
             }
             return None;
@@ -1924,6 +1921,41 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             self.check_spec_value_type(spec, expr, *input, "the callee takes");
         }
         exprs.into_iter().map(|e| self.to_term(e)).collect()
+    }
+
+    /// [`Self::spec_args`] for the function item `def_id` at `generic_args`, whose type has its
+    /// ghost const arguments ([`analyze::ghost_const`]) as parameters after its own, and a unit
+    /// parameter when it takes neither. A closure's type has its captures as a parameter, and none
+    /// for the arguments it does not take.
+    fn fn_spec_args(
+        &self,
+        spec: &str,
+        args: &'tcx rustc_hir::Expr<'tcx>,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Vec<chc::Term<rty::FunctionParamIdx>> {
+        let span = args.span;
+        let mut args = self.spec_args(spec, args, &self.fn_def_sig(def_id, generic_args));
+        for ghost in analyze::ghost_const::ghost_consts(self.analyzer, def_id) {
+            let index = ghost
+                .param_index
+                .expect("a callee's ghost argument is a parameter");
+            let ct = generic_args[index as usize].expect_const();
+            args.push(self.const_arg_term(ghost.ty, ct).unwrap_or_else(|| {
+                self.tcx.dcx().span_fatal(
+                    span,
+                    format!(
+                        "`{spec}` of `{}` passes the const argument `{ct}`, which is neither a \
+                         value nor a const parameter this formula can name",
+                        self.tcx.def_path_str(def_id)
+                    ),
+                )
+            }));
+        }
+        if args.is_empty() {
+            return vec![chc::Term::tuple(vec![])];
+        }
+        args
     }
 
     /// The result term of a `post!`, which stops unless it has the model type of what the callee of
@@ -2052,12 +2084,15 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         }
     }
 
-    /// The Rust signature of the function a receiver names by its path.
-    fn receiver_fn_def_sig(&self, receiver: &'tcx rustc_hir::Expr<'tcx>) -> CalleeSig<'tcx> {
+    /// The function a receiver names by its path, with its generic arguments.
+    fn receiver_fn_def(
+        &self,
+        receiver: &'tcx rustc_hir::Expr<'tcx>,
+    ) -> (DefId, mir_ty::GenericArgsRef<'tcx>) {
         let mir_ty::TyKind::FnDef(def_id, generic_args) = *self.expr_ty(receiver).kind() else {
             panic!("a receiver named by its path is a function item");
         };
-        self.fn_def_sig(def_id, generic_args)
+        (def_id, generic_args)
     }
 
     /// The Rust signature of the function item `def_id` at `generic_args`, which are stated in the
@@ -2080,7 +2115,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     /// [`Self::receiver_closure_fn_type`] finds it. It is read after that function has found the
     /// closure's contract, so the receiver is a closure and a type parameter has its bound.
     fn closure_sig(&self, receiver_ty: mir_ty::Ty<'tcx>) -> CalleeSig<'tcx> {
-        let (closure_ty, refs) = self
+        let (closure_ty, _) = self
             .receiver_closure_behind_refs(receiver_ty)
             .expect("the receiver of a closure contract is a closure");
         match *closure_ty.kind() {
@@ -2094,10 +2129,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 }
             }
             mir_ty::TyKind::Param(param) => {
-                let (bound_owner, bound_args) = self.closure_bound_owner(refs);
                 let (call, output) = self
                     .type_builder
-                    .closure_param_bound(param, bound_owner, bound_args)
+                    .closure_param_bound(param)
                     .expect("a closure type parameter has an `Fn` bound");
                 let call = self.tcx.instantiate_bound_regions_with_erased(call);
                 let output = self.tcx.instantiate_bound_regions_with_erased(output);
@@ -2210,7 +2244,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, true) {
             self.record_pre_receiver(self.expr_ty(receiver));
-            let args = self.spec_args("pre!", args, &self.receiver_fn_def_sig(receiver));
+            let (def_id, generic_args) = self.receiver_fn_def(receiver);
+            let args = self.fn_spec_args("pre!", args, def_id, generic_args);
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
         }
         let receiver_ty = self.expr_ty(receiver);
@@ -2219,7 +2254,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             // the `pre!` names.
             self.record_pre_receiver(fn_item_ty);
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, true);
-            let args = self.spec_args("pre!", args, &self.fn_def_sig(def_id, generic_args));
+            let args = self.fn_spec_args("pre!", args, def_id, generic_args);
             return FormulaOrTerm::Formula(self.precondition_at(&fn_ty, &args));
         }
         let fn_ty = self
@@ -2257,8 +2292,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         result: &'tcx rustc_hir::Expr<'tcx>,
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         if let Some(fn_ty) = self.fn_item_contract(receiver, false) {
-            let sig = self.receiver_fn_def_sig(receiver);
-            let args = self.spec_args("post!", args, &sig);
+            let (def_id, generic_args) = self.receiver_fn_def(receiver);
+            let sig = self.fn_def_sig(def_id, generic_args);
+            let args = self.fn_spec_args("post!", args, def_id, generic_args);
             let result = self.post_result(result, &sig);
             return FormulaOrTerm::Formula(fn_ty.postcondition_formula(&args, result));
         }
@@ -2266,7 +2302,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         if let Some((_, def_id, generic_args)) = self.receiver_fn_item(receiver_ty) {
             let fn_ty = self.fn_def_contract(receiver.span, def_id, generic_args, false);
             let sig = self.fn_def_sig(def_id, generic_args);
-            let args = self.spec_args("post!", args, &sig);
+            let args = self.fn_spec_args("post!", args, def_id, generic_args);
             let result = self.post_result(result, &sig);
             return FormulaOrTerm::Formula(fn_ty.postcondition_formula(&args, result));
         }
@@ -2332,7 +2368,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     &[],
                     &mut parts,
                 );
-                match self.explicit_final_state_relation(receiver, receiver_ty) {
+                match self.explicit_final_state_relation(receiver, receiver_ty, &fn_ty) {
                     Some(relation) => post.and(relation),
                     None => post,
                 }
@@ -2374,23 +2410,34 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         self.type_builder.unresolved_by_drop(closure_ty)
     }
 
-    /// The relation `post!(Mut::new(from, to)(..))` at a concrete closure states between its
-    /// states, when the receiver names the final state `to` itself.
+    /// The relation `post!(Mut::new(from, to)(..))` states between the states of a closure whose
+    /// contract is `fn_ty`, when the receiver names the final state `to` itself.
     ///
     /// Creusot's `postcondition_mut_hist_inv` (`creusot-std/src/std/ops.rs`) gives
     /// `postcondition_mut(self, args, to, res) ==> hist_inv(self, to)`, and for `Fn` the
     /// postcondition is that of `postcondition_mut` with `self == to`. Without it a body that
-    /// takes the closure by `&` leaves `to` unconstrained.
+    /// takes the closure by `&` leaves `to` unconstrained. At a closure type parameter the
+    /// first is a law of its `hist_inv!` relation, and only the second is stated here.
     fn explicit_final_state_relation(
         &self,
         receiver: &'tcx rustc_hir::Expr<'tcx>,
         receiver_ty: mir_ty::Ty<'tcx>,
+        fn_ty: &rty::FunctionType,
     ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
         match receiver_ty.kind() {
             mir_ty::TyKind::Adt(adt, _) if Some(adt.did()) == self.def_ids.mut_model() => {}
             _ => return None,
         }
         let pair = self.to_term(receiver);
+        let (closure_ty, refs) = self.receiver_closure_behind_refs(receiver_ty)?;
+        if let (mir_ty::TyKind::Param(_), 0) = (closure_ty.kind(), refs) {
+            let received_as = fn_ty.params[rty::FunctionParamIdx::from_usize(0)]
+                .ty
+                .as_pointer()
+                .map(|ty| ty.kind);
+            return (received_as == Some(rty::PointerKind::Ref(rty::RefKind::Immut)))
+                .then(|| pair.clone().mut_current().equal_to(pair.mut_final()).into());
+        }
         self.concrete_closure_final_relation(
             receiver_ty,
             pair.clone().mut_current(),
@@ -2482,8 +2529,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         FormulaOrTerm::Formula(formula)
     }
 
-    /// The relation of the closure type parameter `param_ty`, one symbol per parameter as its
-    /// contract is, with its laws.
+    /// The relation of the closure type parameter `param_ty`, one symbol per parameter and
+    /// function as its contract is, with its laws.
     fn closure_hist_inv_pred(
         &self,
         param_ty: mir_ty::ParamTy,
@@ -2498,19 +2545,20 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let pred = refine::closure_hist_inv_forall_pred(
             self.tcx,
             param_def_id,
+            self.type_builder.owner_fn_id(),
             self.type_builder
                 .generic_args_symbol(self.tcx.mk_args(&[param.into()])),
             vec![sort.clone()],
             vec![sort.clone(), sort],
         );
         self.register_forall_pred(pred.clone());
+        self.analyzer.record_hist_inv_param(param_def_id);
         let mut system = self.analyzer.system.borrow_mut();
         if system.laws_of(&pred).is_empty() {
             for law in analyze::closure_hist_inv::laws(
                 &mut system,
                 &pred,
                 &contract,
-                analyze::closure_hist_inv::fn_bounded_where_declared(self.tcx, param_def_id),
                 &self.analyzer.enum_defs,
             ) {
                 system.add_law(pred.clone(), law);
@@ -2995,6 +3043,27 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         rustc_data_structures::stack::ensure_sufficient_stack(|| self.to_formula_or_term_inner(hir))
     }
 
+    /// A formula is a term of the logic, so it runs nothing before its value: a lemma use is a
+    /// step of the program, which checks the lemma's `requires` where it is written.
+    fn reject_statement(&self, stmt: &'tcx rustc_hir::Stmt<'tcx>) -> ! {
+        let help = match stmt.kind {
+            rustc_hir::StmtKind::Let(_) => {
+                "write the value where the variable is used, or bind it with \
+                 `match value { name => .. }`"
+            }
+            _ if !stmt.span.from_expansion() => "a formula is a single expression",
+            _ => {
+                "write `use_lemma!(..);` as a statement of the program, before the \
+                 `proof_assert!` or the call that needs the lemma"
+            }
+        };
+        self.tcx
+            .dcx()
+            .struct_span_fatal(stmt.span.source_callsite(), "a formula has no statements")
+            .with_help(help)
+            .emit()
+    }
+
     fn to_formula_or_term_inner(
         &self,
         hir: &'tcx rustc_hir::Expr<'tcx>,
@@ -3015,11 +3084,10 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 }
             }
             ExprKind::Block(block, _) => {
-                if block.stmts.is_empty() {
-                    self.to_formula_or_term(block.expr.expect("expected an expression in block"))
-                } else {
-                    unimplemented!("unsupported block in formula: {:?}", block);
+                if let Some(stmt) = block.stmts.first() {
+                    self.reject_statement(stmt);
                 }
+                self.to_formula_or_term(block.expr.expect("expected an expression in block"))
             }
             ExprKind::Call(func_expr, args) => self.translate_call(hir, func_expr, args),
             ExprKind::MethodCall(method, receiver, args, _) => {
@@ -3160,6 +3228,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     Some(adt) if Some(adt.did()) == self.def_ids.mut_model() => {
                         let operand = self.to_term(operand);
                         FormulaOrTerm::Term(operand.mut_final())
+                    }
+                    Some(adt) if Some(adt.did()) == self.def_ids.final_model() => {
+                        FormulaOrTerm::Term(self.to_term(operand))
                     }
                     Some(adt) if Some(adt.did()) == self.def_ids.bit_vec_model() => {
                         let operand = self.to_term(operand);

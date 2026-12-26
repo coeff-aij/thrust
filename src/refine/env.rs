@@ -902,6 +902,22 @@ where
         }
     }
 
+    /// The template scope of the immutable locals that `keep` accepts.
+    pub fn scope_of_immutable_locals(
+        &self,
+        keep: impl Fn(Local) -> bool,
+    ) -> rty::TemplateBuilder<Var> {
+        let mut builder = rty::TemplateBuilder::default();
+        for (&local, rty) in &self.locals {
+            if keep(local) {
+                let var = Var::Local(local);
+                let described = self.described(var, &HashMap::new());
+                builder.add_described_dependency(var, rty.ty.to_sort(), described);
+            }
+        }
+        builder
+    }
+
     /// Binds a temporary to the value parameter `local` had on entry.
     pub fn bind_entry_value(&mut self, local: Local, rty: rty::RefinedType<Var>) -> Var {
         let var = self.immut_bind_tmp(rty);

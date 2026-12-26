@@ -416,33 +416,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .try_normalize_erasing_regions(typing_env, *input_ty)
                 .unwrap_or(*input_ty);
 
-            // Eagerly register closure type parameters (e.g. `F: Fn(...)` declared on
-            // this function) so that basic-block analysis can look up the contract
-            // when it later sees `<F as Fn<...>>::call(...)`.
-            let param_ty = match inst.kind() {
-                mir_ty::TyKind::Param(p) => Some(*p),
-                mir_ty::TyKind::Ref(_, inner, _) => {
-                    if let mir_ty::TyKind::Param(p) = inner.kind() {
-                        Some(*p)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            // No resolution here: `sig` comes from the body, which `Self::generic_args`
-            // has already instantiated, so `param_ty` is a parameter of the caller
-            // already -- applying the arguments a second time would be out of range.
-            // The bound is read from this def's predicates at those same arguments, so
-            // that it is stated over the caller's parameters as `param_ty` is.
-            if let Some(param_ty) = param_ty {
-                self.type_builder.closure_param_contract(
-                    param_ty,
-                    self.local_def_id,
-                    self.generic_args,
-                );
-            }
-
             // A callable passed by reference (`g: &mut G` at a closure) is looked up the same way.
             let callable = match inst.kind() {
                 mir_ty::TyKind::Ref(_, inner, _) => *inner,
@@ -461,16 +434,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let _ = self
                 .ctx
                 .def_ty_with_args(fn_def_id, fn_args, self.owner_fn_id);
-        }
-
-        let parent_def_id = self.tcx.parent(self.local_def_id.to_def_id());
-        if matches!(
-            self.tcx.def_kind(parent_def_id),
-            rustc_hir::def::DefKind::Impl { .. }
-        ) {
-            if let Some(impl_local_def_id) = parent_def_id.as_local() {
-                self.precompute_impl_closure_type_params(impl_local_def_id);
-            }
         }
     }
 
@@ -494,17 +457,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             let Some(formula_fn) = formula_fn.as_local() else {
                 continue;
             };
-            // A closure's contract is written at the enclosing function's parameters, in the
-            // order the formula function declares them (as `extract_require_annot` reads it).
-            let args = if self.tcx.is_closure_like(self.local_def_id.to_def_id()) {
-                self.ctx.closure_spec_args(
-                    path_args,
-                    self.local_def_id.to_def_id(),
-                    self.generic_args,
-                )
-            } else {
-                self.generic_args
-            };
+            let args = self
+                .ctx
+                .marker_path_args(self.local_def_id, path_args, self.generic_args);
             self.precompute_contracts_named_in(formula_fn, args, &mut walk);
         }
     }
@@ -606,60 +561,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
     ) -> Option<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)> {
-        let model_ty = self.ctx.def_ids().model_ty();
-        let typing_env = analyze::predicate_typing_env(self.tcx, self.owner_fn_id, model_ty);
-        let Ok(Some(instance)) = mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
-        else {
-            return None;
-        };
+        let instance = self
+            .ctx
+            .resolve_formula_fn(def_id, args, self.owner_fn_id)?;
         let local = instance.def_id().as_local()?;
         self.ctx
             .is_formula_fn(local)
             .then_some((local, instance.args))
-    }
-
-    /// Walks `impl_local_def_id`'s `predicates_of` and registers any
-    /// `Fn`/`FnMut`/`FnOnce` type parameters declared on the impl.
-    fn precompute_impl_closure_type_params(&mut self, impl_local_def_id: LocalDefId) {
-        for (clause, _) in self
-            .tcx
-            .predicates_of(impl_local_def_id.to_def_id())
-            .predicates
-            .iter()
-        {
-            let Some(trait_clause) = clause.as_trait_clause() else {
-                continue;
-            };
-            let trait_ref = trait_clause.skip_binder();
-            if self
-                .tcx
-                .fn_trait_kind_from_def_id(trait_ref.def_id())
-                .is_none()
-            {
-                continue;
-            }
-            let mir_ty::TyKind::Param(p) = trait_ref.self_ty().kind() else {
-                continue;
-            };
-            // `p` is declared by the impl block. Only the parameter this analysis's
-            // arguments map it to lives in the index space `param_local_idx` reads.
-            let Some(p) = self.type_builder.resolve_param_ty(*p, self.generic_args) else {
-                continue;
-            };
-            if let Some(fun_ty) = self.type_builder.build_closure_type_for_param(
-                p,
-                impl_local_def_id,
-                self.generic_args,
-            ) {
-                self.type_builder.register_closure_type_param(
-                    analyze::TypeParam::GenericType {
-                        param_def_id: self.type_builder.param_def_id(&p),
-                        local_idx: self.type_builder.param_local_idx(&p),
-                    },
-                    fun_ty,
-                );
-            }
-        }
     }
 
     // Note that we do not expect predicate variables to be generated here
@@ -1422,16 +1330,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             };
             let location = body.terminator_loc(block);
-            let idents = self.tcx.fn_arg_idents(formula_def_id.to_def_id());
-            for ident in idents.iter().skip(first_named_param).flatten() {
-                let name = analyze::annot_fn::lifted_param_source_name(*ident);
-                let scope = terminator.source_info.scope;
-                for info in analyze::basic_block::bindings_in_scope(self.tcx, body, name, scope) {
-                    if let mir::VarDebugInfoContents::Place(place) = info.value {
-                        reads.push((place.local, location, name.name));
-                    }
-                }
-            }
+            let named = analyze::basic_block::places_named(
+                self.tcx,
+                body,
+                formula_def_id.to_def_id(),
+                first_named_param,
+                terminator.source_info.scope,
+            );
+            reads.extend(
+                named
+                    .into_iter()
+                    .map(|(name, place)| (place.local, location, name.name)),
+            );
         }
         reads
     }
@@ -1656,9 +1566,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         self.locals.insert(place.local);
                     }
                 }
-                // calling an FnMut closure via FnOnce::call_once resolves to the closure
-                // function taking &mut {closure}, so RustCallVisitor mutably borrows the
-                // closure argument; see analyze::basic_block::visitor
+                // calling an FnMut closure, or a closure type parameter bounded by FnMut, via
+                // FnOnce::call_once takes the contract of a call through &mut {closure}, so
+                // RustCallVisitor mutably borrows the closure argument; see
+                // analyze::basic_block::visitor
                 if let mir::TerminatorKind::Call { func, args, .. } = &terminator.kind {
                     if let Some((def_id, generic_args)) = func.const_fn_def() {
                         let trait_did = self
@@ -1667,13 +1578,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             .and_then(|item| item.trait_container(self.tcx));
                         if trait_did.is_some() && trait_did == self.tcx.lang_items().fn_once_trait()
                         {
-                            if let mir_ty::TyKind::Closure(_, closure_args) =
-                                generic_args.type_at(0).kind()
-                            {
-                                if closure_args.as_closure().kind() == mir_ty::ClosureKind::FnMut {
-                                    if let Some(place) = args[0].node.place() {
-                                        self.locals.insert(place.local);
-                                    }
+                            let kind = analyze::closure_contract_kind(
+                                self.tcx,
+                                self.typing_env.param_env,
+                                generic_args.type_at(0),
+                            );
+                            if kind == Some(mir_ty::ClosureKind::FnMut) {
+                                if let Some(place) = args[0].node.place() {
+                                    self.locals.insert(place.local);
                                 }
                             }
                         }
@@ -2181,7 +2093,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     .unwrap_or_else(|| {
                         spec_param_compared_ty(self.ctx, self.local_def_id, written_ty).to_string()
                     });
-                let input_ty = self.lifted_param_ty(formula_def_id, *input_ty);
+                let input_ty = self.lifted_param_ty(*input_ty);
                 tracing::debug!(?ident, ?input_ty, "resolving");
                 self.written_precondition_param(
                     site,
@@ -2279,51 +2191,86 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         bty.param_of_local(local).unwrap()
     }
 
-    /// The body with each marker call of a formula over live variables (`ghost!`,
-    /// `proof_assert!`, `assume!`, and a written loop invariant) also using, as an operand, the
-    /// locals its formula reads, so that its liveness is the runtime liveness extended to the
-    /// ghost reads; `None` when the body has no such call. A loop invariant's marker sits at the
-    /// start of the loop body, so a local only the invariant reads is live at the loop header,
-    /// as a ghost local Creusot's invariants read is.
+    /// The body with each call that reads locals the MIR does not name at it
+    /// ([`Self::ghost_reads`]) also using them, as operands, so that its liveness is the runtime
+    /// liveness extended to the ghost reads; `None` when the body has no such call. A loop
+    /// invariant's marker sits at the start of the loop body, so a local only the invariant reads
+    /// is live at the loop header, as a ghost local Creusot's invariants read is.
     fn body_with_ghost_reads(&self) -> Option<Body<'tcx>> {
-        let has_ghost_term = self.body.basic_blocks.iter().any(|data| {
-            matches!(&data.terminator().kind, mir::TerminatorKind::Call { func, args, .. }
-                if self.formula_read_call(func, args).is_some())
-        });
-        if !has_ghost_term {
+        let reads: Vec<_> = self
+            .body
+            .basic_blocks
+            .iter_enumerated()
+            .map(|(bb, data)| (bb, self.ghost_reads(data.terminator())))
+            .filter(|(_, places)| !places.is_empty())
+            .collect();
+        if reads.is_empty() {
             return None;
         }
         let mut body = self.body.clone();
-        for data in body.basic_blocks.as_mut() {
-            let terminator = data.terminator_mut();
-            let scope = terminator.source_info.scope;
+        for (bb, places) in reads {
+            let terminator = body.basic_blocks.as_mut()[bb].terminator_mut();
             let span = terminator.source_info.span;
-            let mir::TerminatorKind::Call { func, args, .. } = &mut terminator.kind else {
-                continue;
+            let mir::TerminatorKind::Call { args, .. } = &mut terminator.kind else {
+                unreachable!("only a call has ghost reads");
             };
-            let Some(names) = self.ghost_term_reads(func, args, scope, span) else {
-                continue;
-            };
-            let mut operands = args.to_vec();
-            for name in names {
-                let bindings =
-                    analyze::basic_block::bindings_in_scope(self.tcx, &self.body, name, scope);
-                let places = bindings.into_iter().filter_map(|vdi| match &vdi.value {
-                    mir::VarDebugInfoContents::Place(place) => Some(*place),
-                    _ => None,
-                });
-                for place in places {
-                    let place = self
-                        .window_reads
-                        .read_by_formula(self.tcx, &self.body, span, place);
-                    let node = mir::Operand::Copy(place);
-                    let span = operands[0].span;
-                    operands.push(rustc_span::source_map::Spanned { node, span });
-                }
-            }
-            *args = operands.into_boxed_slice();
+            let reads = places.into_iter().map(|place| {
+                let node = mir::Operand::Copy(place);
+                rustc_span::source_map::Spanned { node, span }
+            });
+            *args = args.iter().cloned().chain(reads).collect();
         }
         Some(body)
+    }
+
+    /// The places a call reads that its operands do not name: the variables of a formula
+    /// (`ghost!`, `proof_assert!`, `assume!`, and a written loop invariant), and the ghost
+    /// arguments of this body that a call passes on as const arguments
+    /// ([`analyze::ghost_const`]).
+    fn ghost_reads(&self, terminator: &mir::Terminator<'tcx>) -> Vec<mir::Place<'tcx>> {
+        let mir::TerminatorKind::Call { func, args, .. } = &terminator.kind else {
+            return Vec::new();
+        };
+        let mir::SourceInfo { span, scope } = terminator.source_info;
+        let Some(names) = self.ghost_term_reads(func, args, scope, span) else {
+            return self.ghost_consts_passed_by(func);
+        };
+        names
+            .into_iter()
+            .flat_map(|name| {
+                analyze::basic_block::bindings_in_scope(self.tcx, &self.body, name, scope)
+            })
+            .filter_map(|vdi| match &vdi.value {
+                mir::VarDebugInfoContents::Place(place) => Some(*place),
+                _ => None,
+            })
+            .map(|place| {
+                self.window_reads
+                    .read_by_formula(self.tcx, &self.body, span, place)
+            })
+            .collect()
+    }
+
+    /// The locals of the ghost const arguments of this body that a call of `func`, or the lemma
+    /// call a `use_lemma!(forall(..))` marker `func` quantifies, passes on.
+    fn ghost_consts_passed_by(&self, func: &mir::Operand<'tcx>) -> Vec<mir::Place<'tcx>> {
+        let forall_marker = self.ctx.def_ids().lemma_forall_marker();
+        let callee = match analyze::lemma::quantified_use_closure(func, forall_marker) {
+            Some((closure, closure_args)) => {
+                let typing_env = self.analysis_key().typing_env(self.tcx);
+                analyze::lemma::quantified_use(self.tcx, typing_env, closure, closure_args)
+                    .ok()
+                    .map(|quantified| (quantified.lemma, quantified.generic_args))
+            }
+            None => func.const_fn_def(),
+        };
+        let Some((callee, args)) = callee else {
+            return Vec::new();
+        };
+        analyze::ghost_const::ghost_locals_passed(self.ctx, self.analysis_key(), callee, args)
+            .into_iter()
+            .map(mir::Place::from)
+            .collect()
     }
 
     /// The formula function of a call whose formula reads live variables by name, with its
@@ -2357,17 +2304,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         Some((formula_def_id, generic_args, 0))
     }
 
-    /// A formula parameter's type as the invariant reads it: the lifted projection
-    /// `<T as Model>::Ty`, normalized and expanded (so `FnParam<_>` shows as itself).
-    fn lifted_param_ty(
-        &self,
-        formula_def_id: LocalDefId,
-        ty: mir_ty::Ty<'tcx>,
-    ) -> mir_ty::Ty<'tcx> {
-        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, formula_def_id.to_def_id());
+    /// The type `ty` of a formula's parameter as the invariant reads it: the lifted projection
+    /// `<T as Model>::Ty`, normalized and expanded (so `FnParam<_>` shows as itself). `ty` is at
+    /// the generic arguments the body names the formula function with, so it is normalized where
+    /// the body is analyzed: the formula function numbers its parameters itself.
+    fn lifted_param_ty(&self, ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
         let ty = self
             .tcx
-            .try_normalize_erasing_regions(typing_env, ty)
+            .try_normalize_erasing_regions(self.analysis_key().typing_env(self.tcx), ty)
             .unwrap_or(ty);
         self.expand_model_projection(ty)
     }
@@ -2425,7 +2369,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .iter()
             .zip(inputs)
             .skip(first_named_param)
-            .filter(|(_, ty)| !self.is_fn_param_wrapper(self.lifted_param_ty(formula_def_id, **ty)))
+            .filter(|(_, ty)| !self.is_fn_param_wrapper(self.lifted_param_ty(**ty)))
             .map(|(ident, _)| ident.expect("formula parameters must be named"))
             .filter(|ident| analyze::annot_fn::entry_value_param_name(*ident).is_none())
             .map(analyze::annot_fn::lifted_param_source_name)
@@ -2758,6 +2702,37 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
+    /// Adds to `fn_ty`, whose last parameters are the ghost const arguments, that an array
+    /// parameter `[T; N]`, or one behind a reference or in a box, is as long as the argument for
+    /// `N`. The type of the parameter gives this, as it gives the length where that is a value
+    /// ([`rty::Type::Seq`]'s `fixed_len`), so the body assumes it and no caller has to show it.
+    fn assume_ghost_array_lengths(&self, fn_ty: &mut rty::FunctionType) {
+        let ghosts = analyze::ghost_const::ghost_consts(self.ctx, self.local_def_id.to_def_id());
+        if ghosts.is_empty() {
+            return;
+        }
+        // The declared types name `N` also where the body is analyzed at an instance.
+        let sig = self.tcx.fn_sig(self.local_def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, self.local_def_id);
+        let param_tys = analyze::normalize(self.tcx, typing_env, sig.inputs().to_vec());
+        let first = param_tys.len();
+        for (idx, ty) in param_tys.into_iter().enumerate() {
+            let param = rty::FunctionParamIdx::from_usize(idx);
+            let value = chc::Term::var(rty::RefinedTypeVar::Free(param));
+            let mut arrays = Vec::new();
+            arrays_in(ty, value, &mut arrays);
+            for (len, array) in arrays {
+                let Some(position) = analyze::ghost_const::position_of(&ghosts, len) else {
+                    continue;
+                };
+                let ghost = rty::FunctionParamIdx::from_usize(first + position);
+                let ghost_value = chc::Term::var(rty::RefinedTypeVar::Value);
+                fn_ty.params[ghost].extend_refinement(array.seq_len().equal_to(ghost_value).into());
+            }
+        }
+    }
+
     fn assert_entry(&mut self, expected: &rty::RefinedType) {
         let mut entry_ty = self
             .ctx
@@ -2765,6 +2740,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .clone();
         tracing::debug!(expected = %expected.display(), entry = %entry_ty.display(), "assert_entry before");
         let mut expected = expected.ty.as_function().cloned().unwrap();
+        self.assume_ghost_array_lengths(&mut expected);
         self.elaborate_mut_params(&mut expected);
 
         entry_ty.truncate_outer_fn_params();
@@ -3008,6 +2984,31 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
+    /// Stops if a ghost in a parameter or the result may keep a value whose type holds itself
+    /// through a `&mut`, for a trusted function, whose body is not checked.
+    pub fn reject_ghost_of_own_borrow_in_signature(&self) {
+        let signature = self.body.local_decls.iter().take(1 + self.body.arg_count);
+        self.ctx
+            .reject_ghost_of_own_borrow(signature, &self.type_builder);
+    }
+
+    /// Removes the ghosts of each `for` loop with no written invariant over a type that no ghost
+    /// may keep, one that holds itself through a `&mut`: the program has no such ghost of its own.
+    fn erase_for_loop_ghosts_of_own_borrow(&mut self) {
+        // Without std.rs (THRUST_NO_INJECT_STD) there are no markers.
+        let Some(history_marker) = self.ctx.def_ids().for_loop_history_marker() else {
+            return;
+        };
+        let (tcx, type_builder) = (self.tcx, &self.type_builder);
+        erase_for_loop_ghosts(self.ctx, &mut self.body, |iter_ty| {
+            let sig = tcx
+                .fn_sig(history_marker)
+                .instantiate(tcx, &[iter_ty.into()]);
+            let mut ghosts = sig.skip_binder().inputs().iter();
+            ghosts.any(|ghost| type_builder.may_hold_ghost_of_own_borrow(*ghost))
+        });
+    }
+
     pub fn run(&mut self, expected: &rty::RefinedType) {
         let span = tracing::info_span!(
             "def",
@@ -3036,6 +3037,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         analyze::moves_only::check(self.tcx, typing_env, &self.body);
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
+        self.erase_for_loop_ghosts_of_own_borrow();
+        self.ctx
+            .reject_ghost_of_own_borrow(&self.body.local_decls, &self.type_builder);
         self.window_reads =
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);
@@ -3051,6 +3055,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.hand_over_loop_heads(expected);
         }
         self.ctx.exit_body();
+    }
+}
+
+/// The arrays `value` of type `ty` is or refers to, each with its length: of a `&mut` both the
+/// current and the final one.
+fn arrays_in<'tcx, V: Clone>(
+    ty: mir_ty::Ty<'tcx>,
+    value: chc::Term<V>,
+    arrays: &mut Vec<(mir_ty::Const<'tcx>, chc::Term<V>)>,
+) {
+    match ty.kind() {
+        mir_ty::TyKind::Array(_, len) => arrays.push((*len, value)),
+        mir_ty::TyKind::Ref(_, elem, mir_ty::Mutability::Not) => {
+            arrays_in(*elem, value.box_current(), arrays)
+        }
+        mir_ty::TyKind::Ref(_, elem, mir_ty::Mutability::Mut) => {
+            arrays_in(*elem, value.clone().mut_current(), arrays);
+            arrays_in(*elem, value.mut_final(), arrays);
+        }
+        _ if ty.is_box() => arrays_in(ty.expect_boxed_ty(), value.box_current(), arrays),
+        _ => {}
     }
 }
 
@@ -3100,45 +3125,61 @@ fn with_uses_through_copies<'tcx>(
 }
 
 /// Removes the ghost state of each `for` loop whose iterator type does not implement
-/// `IteratorSpec` (`iter_old`, `produced` and the history marker of
-/// `thrust-macros/src/for_loop.rs`), so that the loop is analyzed as without it. A loop whose
-/// iterator implements `IteratorSpec` keeps them.
+/// `IteratorSpec`, so that the loop is analyzed as without it. A loop whose iterator implements
+/// `IteratorSpec` keeps it.
 fn erase_for_loop_ghosts_without_iterator_spec<'tcx>(
     ctx: &analyze::Analyzer<'tcx>,
     body: &mut Body<'tcx>,
     local_def_id: LocalDefId,
 ) {
-    let ghost_locals = rewrite_ghost_markers_without_iterator_spec(ctx, body, local_def_id);
-    remove_statements_defining(body, &ghost_locals);
-}
-
-/// Turns each `for` loop ghost marker call at an iterator type with no `IteratorSpec` into a goto
-/// to its target, and returns the locals the call wrote or read: the ghost locals and the
-/// temporaries that carried the arguments. The call's unwind edge goes with it, so the control
-/// flow graph is changed.
-fn rewrite_ghost_markers_without_iterator_spec<'tcx>(
-    ctx: &analyze::Analyzer<'tcx>,
-    body: &mut Body<'tcx>,
-    local_def_id: LocalDefId,
-) -> std::collections::HashSet<mir::Local> {
     use rustc_infer::infer::TyCtxtInferExt as _;
     use rustc_trait_selection::infer::InferCtxtExt as _;
 
-    let tcx = ctx.tcx;
+    // Without std.rs (THRUST_NO_INJECT_STD) there are no markers.
+    let Some(iterator_spec) = ctx.def_ids().iterator_spec() else {
+        return;
+    };
+    let typing_env = mir_ty::TypingEnv::post_analysis(ctx.tcx, local_def_id.to_def_id());
+    let (infcx, param_env) = ctx.tcx.infer_ctxt().build_with_typing_env(typing_env);
+    erase_for_loop_ghosts(ctx, body, |iter_ty| {
+        !infcx
+            .type_implements_trait(iterator_spec, [iter_ty], param_env)
+            .must_apply_modulo_regions()
+    });
+}
+
+/// Removes the ghost state of each `for` loop at whose iterator type `is_erased` holds (`iter_old`,
+/// `produced` and the history marker of `thrust-macros/src/for_loop.rs`). The locals left behind
+/// get the type `()`, so that no check of the body's types finds the ghosts.
+fn erase_for_loop_ghosts<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    body: &mut Body<'tcx>,
+    is_erased: impl Fn(mir_ty::Ty<'tcx>) -> bool,
+) {
+    let ghost_locals = rewrite_for_loop_ghost_markers(ctx, body, is_erased);
+    remove_statements_defining(body, &ghost_locals);
+    for local in ghost_locals {
+        body.local_decls[local].ty = ctx.tcx.types.unit;
+    }
+}
+
+/// Turns each `for` loop ghost marker call at an iterator type at which `is_erased` holds into a
+/// goto to its target, and returns the locals the call wrote or read: the ghost locals and the
+/// temporaries that carried the arguments. The call's unwind edge goes with it, so the control
+/// flow graph is changed.
+fn rewrite_for_loop_ghost_markers<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    body: &mut Body<'tcx>,
+    is_erased: impl Fn(mir_ty::Ty<'tcx>) -> bool,
+) -> std::collections::HashSet<mir::Local> {
     let def_ids = ctx.def_ids();
     let mut ghost_locals = std::collections::HashSet::new();
-    // Without std.rs (THRUST_NO_INJECT_STD) there are no markers.
-    let Some(iterator_spec) = def_ids.iterator_spec() else {
-        return ghost_locals;
-    };
     let markers = [
         def_ids.for_loop_iter_old_marker(),
         def_ids.for_loop_produced_marker(),
         def_ids.for_loop_produced_push_marker(),
         def_ids.for_loop_history_marker(),
     ];
-    let typing_env = mir_ty::TypingEnv::post_analysis(tcx, local_def_id.to_def_id());
-    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
     for data in body.basic_blocks_mut().iter_mut() {
         let Some(term) = &mut data.terminator else {
             continue;
@@ -3156,13 +3197,7 @@ fn rewrite_ghost_markers_without_iterator_spec<'tcx>(
         let Some((def_id, marker_args)) = func.const_fn_def() else {
             continue;
         };
-        if !markers.contains(&Some(def_id)) {
-            continue;
-        }
-        let has_iterator_spec = infcx
-            .type_implements_trait(iterator_spec, [marker_args.type_at(0)], param_env)
-            .must_apply_modulo_regions();
-        if has_iterator_spec {
+        if !markers.contains(&Some(def_id)) || !is_erased(marker_args.type_at(0)) {
             continue;
         }
         ghost_locals.insert(destination.local);
