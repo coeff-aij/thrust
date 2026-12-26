@@ -14,6 +14,7 @@
 //!   `forall(|x: T::Ty| result == Some(x) ==> ..)`, is in the range by that, and its atom goes.
 //! - The statements go where no clause has the range in a goal among those that share an unknown with
 //!   theirs. An unknown carries what is said of the values in a range from one clause to another.
+//! - A statement goes where the clause states the facts from which the law of the range gives it.
 
 use super::visit::{walk_formula, VisitMut};
 use super::*;
@@ -165,6 +166,40 @@ impl System {
                 let formula = &mut self.clauses[id].body.formula;
                 replace.visit_statements(formula, &self.type_ranges);
             }
+        }
+    }
+
+    /// Drops what the clauses state of the values of their variables ([`states_ranges_only`]) where the
+    /// law of the range gives it from the facts that the clause states.
+    pub(super) fn drop_ranges_given_by_laws(&mut self) {
+        let laws = LawsOfRanges {
+            ranges: &self.type_ranges,
+            laws: &self.laws,
+        };
+        if !laws
+            .ranges
+            .iter()
+            .any(|range| laws.laws.contains_key(range))
+        {
+            return;
+        }
+        for clause in self.clauses.iter_mut() {
+            let Body { atoms, formula } = &mut clause.body;
+            let (statements, others): (Vec<_>, Vec<_>) = conjuncts(formula)
+                .into_iter()
+                .partition(|part| states_ranges_only(part, laws.ranges));
+            if statements.is_empty() {
+                continue;
+            }
+            let scope = Scope::default();
+            let mut facts = HashSet::new();
+            for part in others {
+                scope.collect_facts(part, &mut facts);
+            }
+            for atom in atoms {
+                scope.collect_facts(&Formula::Atom(atom.clone()), &mut facts);
+            }
+            laws.drop_statements(formula, &facts);
         }
     }
 }
@@ -336,6 +371,127 @@ impl VisitMut<TermVarIdx> for DischargePayloads {
             | Formula::Exists(..)
             | Formula::Forall(..) => {}
         }
+    }
+}
+
+/// What a formula says under its quantifiers and premises: a subformula with the sorts of the
+/// variables and the premises around it. The variables are named by position ([`Scope`]), so that
+/// facts that differ only in the names of their variables are equal.
+type Fact = (Vec<Sort>, Vec<Formula>, Formula);
+
+/// The quantifiers and the premises around a subformula.
+#[derive(Clone, Default)]
+struct Scope {
+    /// The term that stands for each variable in a [`Fact`].
+    terms: HashMap<UserQuantifiedVarId, Term>,
+    sorts: Vec<Sort>,
+    premises: Vec<Formula>,
+}
+
+impl Scope {
+    fn under_vars(&self, vars: &[(UserQuantifiedVarId, Sort)]) -> Self {
+        let mut scope = self.clone();
+        for (var, sort) in vars {
+            // An identifier that no formula has: a fact is only compared with others.
+            let name = UserQuantifiedVarId::from_usize(0xFFFD_0000 + scope.sorts.len());
+            let term = Term::UserQuantifiedVar(sort.clone(), name);
+            scope.terms.insert(*var, term);
+            scope.sorts.push(sort.clone());
+        }
+        scope
+    }
+
+    fn under_premise(&self, premise: &Formula) -> Self {
+        let mut scope = self.clone();
+        scope.premises.push(self.named(premise));
+        scope
+    }
+
+    fn named(&self, formula: &Formula) -> Formula {
+        formula.clone().subst_quantified(&self.terms)
+    }
+
+    /// Adds what `formula` says to `facts`.
+    fn collect_facts(&self, formula: &Formula, facts: &mut HashSet<Fact>) {
+        match formula {
+            Formula::And(parts) => {
+                for part in parts {
+                    self.collect_facts(part, facts);
+                }
+            }
+            Formula::Implies(premise, conclusion) => {
+                self.under_premise(premise).collect_facts(conclusion, facts);
+            }
+            Formula::Forall(vars, body) => self.under_vars(vars).collect_facts(body, facts),
+            Formula::Atom(_) | Formula::Not(_) | Formula::Or(_) | Formula::Exists(..) => {
+                let said = self.named(formula);
+                facts.insert((self.sorts.clone(), self.premises.clone(), said));
+            }
+        }
+    }
+}
+
+/// The laws of a system with those of its type ranges among them.
+struct LawsOfRanges<'a> {
+    ranges: &'a BTreeSet<ForallPred>,
+    laws: &'a BTreeMap<ForallPred, Vec<Formula>>,
+}
+
+impl LawsOfRanges<'_> {
+    /// Drops the atoms that follow from `facts` in the conjuncts of `formula` that say only which
+    /// ranges values are in.
+    fn drop_statements(&self, formula: &mut Formula, facts: &HashSet<Fact>) {
+        if states_ranges_only(formula, self.ranges) {
+            self.drop_given(formula, &Scope::default(), facts);
+        } else if let Formula::And(parts) = formula {
+            for part in parts {
+                self.drop_statements(part, facts);
+            }
+            simplify_constants(formula);
+        }
+    }
+
+    fn drop_given(&self, statement: &mut Formula, scope: &Scope, facts: &HashSet<Fact>) {
+        match statement {
+            Formula::And(parts) => {
+                for part in parts {
+                    self.drop_given(part, scope, facts);
+                }
+            }
+            Formula::Implies(premise, conclusion) => {
+                self.drop_given(conclusion, &scope.under_premise(premise), facts);
+            }
+            Formula::Forall(vars, body) => self.drop_given(body, &scope.under_vars(vars), facts),
+            Formula::Atom(_) if self.give(&scope.named(statement), scope, facts) => {
+                *statement = Formula::top();
+            }
+            Formula::Atom(_) | Formula::Not(_) | Formula::Or(_) | Formula::Exists(..) => return,
+        }
+        simplify_constants(statement);
+    }
+
+    /// Whether a law `forall x. premise(x) => in(x)` gives the atom `said`, met in `scope`, from
+    /// `facts`.
+    fn give(&self, said: &Formula, scope: &Scope, facts: &HashSet<Fact>) -> bool {
+        let Formula::Atom(atom) = said else {
+            return false;
+        };
+        let laws = type_range(atom, self.ranges).and_then(|range| self.laws.get(range));
+        laws.into_iter().flatten().any(|law| {
+            let Formula::Forall(vars, law) = law else {
+                return false;
+            };
+            let ([(var, _)], Formula::Implies(premise, _), [value]) =
+                (&vars[..], &**law, &atom.args[..])
+            else {
+                return false;
+            };
+            let mut scope = scope.clone();
+            scope.terms.insert(*var, value.clone());
+            let mut needed = HashSet::new();
+            scope.collect_facts(premise, &mut needed);
+            needed.is_subset(facts)
+        })
     }
 }
 
@@ -529,6 +685,45 @@ mod tests {
         let settled = forall(1, is_some(7, 1).implies(equal(1)));
         assert_eq!(discharged(asked(7)), stated.clone().and(settled));
         assert_eq!(discharged(asked(8)), stated.clone().and(asked(8)));
+    }
+
+    #[test]
+    fn range_follows_from_the_facts_its_law_asks_for() {
+        let var = |id: u32| Term::UserQuantifiedVar(Sort::int(), id.into());
+        let forall = |id: u32, body| Formula::forall(vec![(id.into(), Sort::int())], body);
+        let is = |term: Term, value| Formula::Atom(term.equal_to(Term::int(value)));
+        let in_range = |term| Formula::Atom(Atom::new(range().into(), vec![term]));
+        // ∀x. x = 1 ∧ (∀y. y = 2 ⇒ x = 3) ⇒ in(x)
+        let facts = |x: Term, y: u32| {
+            let of_every = forall(y, is(var(y), 2).implies(is(x.clone(), 3)));
+            is(x, 1).and(of_every)
+        };
+        let law = forall(0, facts(var(0), 1).implies(in_range(var(0))));
+        let stated = |facts: Formula, statement: Formula| {
+            let mut system = System::default();
+            system.register_type_range(range(), Some(law.clone()));
+            let body = Body::new(vec![], facts.and(statement));
+            system.clauses.push(clause(Atom::bottom(), body));
+            system.drop_ranges_given_by_laws();
+            system.clauses[ClauseId::from_u32(0)].body.formula.clone()
+        };
+        // Of 7, whatever the name of the variable; under a quantifier that has the law's name.
+        let of_seven = facts(Term::int(7), 5);
+        let of_every = |id, said: Formula| forall(id, is(var(id), 4).implies(said));
+        for (facts, statement) in [
+            (of_seven.clone(), in_range(Term::int(7))),
+            (of_every(8, facts(var(8), 9)), of_every(1, in_range(var(1)))),
+        ] {
+            assert_eq!(stated(facts.clone(), statement), facts);
+        }
+        // Of 7 where one fact is missing, and of another value.
+        for (facts, statement) in [
+            (is(Term::int(7), 1), in_range(Term::int(7))),
+            (of_seven, in_range(Term::int(8))),
+        ] {
+            let both = facts.clone().and(statement.clone());
+            assert_eq!(stated(facts, statement), both);
+        }
     }
 
     #[test]

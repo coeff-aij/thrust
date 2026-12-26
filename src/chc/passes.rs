@@ -162,10 +162,12 @@ pub fn add_candidate_atoms(system: &mut System, heads: Vec<LoopHead>, options: &
 }
 
 /// Settles in the clauses of `system`, the analysis's, the type ranges that they state themselves of
-/// the values asked for, and drops the statements where no goal can need them ([`type_ranges`]).
+/// the values asked for, and drops the statements that no goal can need and those that a law gives
+/// from what the clause states ([`type_ranges`]).
 pub fn settle_type_ranges(system: &mut System) {
     system.discharge_ranges_of_payloads();
     system.drop_ranges_of_values_in_no_goal();
+    system.drop_ranges_given_by_laws();
 }
 
 /// What the parts of a split run are.
