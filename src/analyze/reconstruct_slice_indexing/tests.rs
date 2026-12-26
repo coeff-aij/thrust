@@ -6,7 +6,7 @@ use rustc_interface::interface::Compiler;
 use rustc_middle::mir::{
     self, AssertMessage, BasicBlock, Body, Location, Operand, Rvalue, TerminatorKind,
 };
-use rustc_middle::ty::{self, TyCtxt};
+use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::Spanned;
 
 use super::{array_check, guarded_arrays, lang_item_method, place_before, reconstruct};
@@ -281,7 +281,7 @@ fn check_is_counted_whatever_form_its_length_has() {
         else {
             unreachable!();
         };
-        let other_form = mir::Const::Ty(tcx.types.usize, ty::Const::from_target_usize(tcx, 2));
+        let other_form = mir::Const::from_usize(tcx, 2);
         assert_ne!(len.const_, other_form);
         len.const_ = other_form;
         assert_eq!(guarded_arrays(tcx, &body), []);
