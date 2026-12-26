@@ -17,8 +17,6 @@ struct X;
 
 impl Helper for X {
     #[lemma]
-    #[thrust_macros::requires(x == 0)]
-    #[thrust_macros::ensures(x == 0)]
     fn h(x: i64) {}
 }
 
