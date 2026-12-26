@@ -238,10 +238,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     }
 
     /// What the code in the body of `run` is. A body is analyzed when `analyzed` says so of its
-    /// def and, for a generic def, when it was analyzed at that instance; drop glue or a shim that
-    /// forwards a call (to a function pointer, a closure, a vtable entry) runs its callees on
-    /// behalf of whoever runs it. The `clone` of a tuple or an array is a shim that Thrust does not
-    /// analyze.
+    /// def and, for a generic def, when it was analyzed at that instance; at another instance it is
+    /// not analyzed, whoever runs it. Drop glue or a shim that forwards a call (to a function
+    /// pointer, a closure, a vtable entry) runs its callees on behalf of whoever runs it. The
+    /// `clone` of a tuple or an array is a shim that Thrust does not analyze.
     fn body_run_by(
         &self,
         run: Run<'tcx>,
@@ -254,8 +254,14 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         }
         if let mir_ty::InstanceKind::Item(def_id) = instance.def {
             let is_generic = self.is_generic(instance);
-            if analyzed(def_id) && (!is_generic || analyzed_at.contains(&instance)) {
-                return RunBy::Analyzed;
+            if analyzed(def_id) {
+                // One checked only over its type parameters is not analyzed at this instance, but
+                // its body is not a trusted author's either.
+                return if !is_generic || analyzed_at.contains(&instance) {
+                    RunBy::Analyzed
+                } else {
+                    RunBy::Unanalyzed
+                };
             }
             if !is_generic && self.is_trusted_body(def_id) {
                 return RunBy::Trusted;
@@ -355,10 +361,11 @@ pub(super) struct Run<'tcx> {
 pub(super) enum RunBy {
     /// Code Thrust analyzes.
     Analyzed,
-    /// Code Thrust does not analyze: std's, or a generic function's at an instance.
+    /// Code Thrust does not analyze: std's, a generic trusted function's, or a function's that
+    /// Thrust analyzes, at an instance it does not analyze it at, also when trusted code runs it.
     Unanalyzed,
-    /// A `#[thrust::trusted]` function of the crate at the types its author wrote, or what it
-    /// runs that Thrust does not analyze.
+    /// A `#[thrust::trusted]` function of the crate at the types its author wrote, or code that
+    /// it runs and that Thrust analyzes at no instance: std's or a generic trusted function's.
     Trusted,
 }
 
