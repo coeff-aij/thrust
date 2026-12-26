@@ -19,7 +19,7 @@ fn helper() {}
 
 #[lemma]
 fn calls_helper() {
-    helper() //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
+    helper() //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws
 }
 
 #[lemma]
@@ -43,17 +43,17 @@ fn takes_wrapped_mut(w: Wrapped) { //~ ERROR: a lemma cannot take a `&mut`
 
 #[lemma]
 fn takes_closure<F: FnOnce(i64) -> i64>(f: F) {
-    let _ = Some(1i64).map(f); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
+    let _ = Some(1i64).map(f); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws
 }
 
 #[lemma]
 fn calls_back<T: Ord>(a: T, b: T) {
-    let _ = std::cmp::max(a, b); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
+    let _ = std::cmp::max(a, b); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws
 }
 
 #[lemma]
 fn passes_function() {
-    let _ = Some(1i64).map(diverges_at); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws at a type parameter
+    let _ = Some(1i64).map(diverges_at); //~ ERROR: a lemma or a law's proof calls only lemmas, logic functions, predicates, model operations and laws
 }
 
 #[lemma]

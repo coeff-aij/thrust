@@ -2626,6 +2626,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                             args,
                         );
                         self.ctx.record_dispatched_fn_mut_impls(def_id);
+                        // The spec leaves to the impls what the method does, so the call gives
+                        // the relation that `post!` names. An impl's contract says it of the
+                        // arguments it accepts, which are to be all of them.
+                        if self.ctx.trait_specs_leave_contract_to_impls(def_id) {
+                            return self.abstract_callable_ty(def_id, args);
+                        }
                         def_ty.ty
                     }
                     None => {
