@@ -14,7 +14,8 @@
 //!   which has none). A clone acts on the model of every type, as std.rs's spec states; an impl
 //!   written for a field's type is checked against that spec.
 //! - `Hash::hash` and `Default::default` call the same method of each field, whose contracts (no
-//!   panic, nothing more) they then have. The result of `default` is also taken to have what the
+//!   panic, nothing more) they then have. An impl of the crate is checked to have it at the
+//!   field's type, that of `hash` at the hashers it runs with. The result of `default` is also taken to have what the
 //!   type's model states of every value, such as the range of a `u64`, which the value its fields
 //!   build must have ([`gives_its_model`]).
 //! - `Eq::assert_receiver_is_total_eq` only names `AssertParamIsEq<F>` of each field type `F` in
