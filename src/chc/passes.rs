@@ -7,7 +7,8 @@
 //!
 //! 1. [`add_candidate_atoms`], at the start of the analysis's solving: the loop heads' candidate
 //!    atoms (`THRUST_CANDIDATE_ATOMS`), added to the system as built, so that the parts and the
-//!    report see them ([`System::components`] keeps a candidate atom with its unknown).
+//!    report see them ([`System::components`] keeps a candidate atom with its unknown). Then
+//!    [`drop_unasked_type_ranges`], likewise on the system as built.
 //! 2. [`split`], with `THRUST_SPLIT`: the parts, the classes of clauses that share an unknown
 //!    ([`components`]) or the cones of the goals ([`cones`], `THRUST_SPLIT_GOALS`). Each part is
 //!    a copy of the system with the other clauses made empty ([`System::part`]).
@@ -158,6 +159,12 @@ pub fn add_candidate_atoms(system: &mut System, heads: Vec<LoopHead>, options: &
         return;
     }
     candidate_atoms::add_loop_head_atoms(system, heads);
+}
+
+/// Drops from the clauses of `system`, the analysis's, the type ranges they state of the values of
+/// their variables where no goal can need it ([`type_ranges`]).
+pub fn drop_unasked_type_ranges(system: &mut System) {
+    system.drop_ranges_of_values_in_no_goal();
 }
 
 /// What the parts of a split run are.

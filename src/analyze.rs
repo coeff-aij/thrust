@@ -3447,6 +3447,7 @@ impl<'tcx> Analyzer<'tcx> {
         }
         self.system.borrow_mut().type_params_reverse = reverse;
         self.mark_opaque_predicates();
+        chc::passes::drop_unasked_type_ranges(&mut self.system.borrow_mut());
         self.check_split_goals_attributes();
         let config = crate::report::Config::from_env(self.tcx);
         match options.split_jobs {

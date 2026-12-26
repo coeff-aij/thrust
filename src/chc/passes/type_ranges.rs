@@ -8,7 +8,9 @@
 //! - A range in goals only that no law puts a value in may be empty: its atoms are false.
 //!
 //! Every clause states itself which ranges the values of its variables are in
-//! ([`crate::rty::ValuesOfRun`]). Where no goal of the clause has the range, that goes first.
+//! ([`crate::rty::ValuesOfRun`]). That goes first, on the system as built, so that the parts do not
+//! copy it: where no clause has the range in a goal among those that share an unknown with it. An
+//! unknown carries what is said of the values in a range from one clause to another.
 
 use super::visit::{walk_formula, VisitMut};
 use super::*;
@@ -21,13 +23,29 @@ struct RangesByPosition {
     assumptions: BTreeSet<ForallPred>,
 }
 
+impl RangesByPosition {
+    fn add(&mut self, range: Option<&ForallPred>, position: Position) {
+        let at_position = match position {
+            Position::Head => &mut self.goals,
+            Position::Body => &mut self.assumptions,
+        };
+        at_position.extend(range.cloned());
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.goals.extend(other.goals);
+        self.assumptions.extend(other.assumptions);
+    }
+}
+
 impl System {
     pub(super) fn simplify_type_ranges(&mut self) {
         if self.type_ranges.is_empty() {
             return;
         }
-        self.drop_ranges_of_values_in_no_goal();
-        let used = self.type_ranges_of(&self.formula_bodies(), &self.clauses.raw);
+        let bodies = self.formula_bodies();
+        let mut used = self.type_ranges_of(&bodies, &self.clauses);
+        used.extend(self.type_ranges_of_laws(&bodies));
         let mut values = BTreeMap::new();
         for range in &self.type_ranges {
             if !used.goals.contains(range) {
@@ -64,30 +82,35 @@ impl System {
     fn type_ranges_of<'a>(
         &'a self,
         bodies: &HashMap<&'a UserDefinedPred, &'a Formula>,
-        clauses: &'a [Clause],
+        clauses: impl IntoIterator<Item = &'a Clause>,
     ) -> RangesByPosition {
         let mut ranges = RangesByPosition::default();
-        let mut walk = AtomsThroughDefinitions::new(bodies, |atom: &Atom, position| {
-            let Some(range) = self.type_range(atom) else {
-                return;
-            };
-            let at_position = match position {
-                Position::Head => &mut ranges.goals,
-                Position::Body => &mut ranges.assumptions,
-            };
-            at_position.insert(range.clone());
-        });
+        let on_atom = |atom: &Atom, position| ranges.add(self.type_range(atom), position);
+        let mut walk = AtomsThroughDefinitions::new(bodies, on_atom);
         for clause in clauses {
             walk.clause(clause);
         }
-        for (pred, laws) in &self.laws {
-            // What a range's own law puts in it is in the set of all values, and an empty range has
-            // no law.
-            if !self.type_ranges.contains(pred) {
-                for law in laws {
-                    walk.formula(law, Position::Body);
-                }
-            }
+        ranges
+    }
+
+    /// The type ranges of the laws, which a query states with every clause.
+    fn type_ranges_of_laws<'a>(
+        &'a self,
+        bodies: &HashMap<&'a UserDefinedPred, &'a Formula>,
+    ) -> RangesByPosition {
+        let mut ranges = RangesByPosition::default();
+        let on_atom = |atom: &Atom, position| ranges.add(self.type_range(atom), position);
+        let mut walk = AtomsThroughDefinitions::new(bodies, on_atom);
+        // What a range's own law puts in it is in the set of all values, and an empty range has no
+        // law.
+        let of_others = |(pred, _): &(&ForallPred, _)| !self.type_ranges.contains(*pred);
+        for law in self
+            .laws
+            .iter()
+            .filter(of_others)
+            .flat_map(|(_, laws)| laws)
+        {
+            walk.formula(law, Position::Body);
         }
         ranges
     }
@@ -97,29 +120,29 @@ impl System {
     }
 
     /// Drops what the clauses state of the values of their variables ([`states_ranges_only`]) for the
-    /// ranges that no goal of the clause has.
-    fn drop_ranges_of_values_in_no_goal(&mut self) {
+    /// ranges that are in no goal of the clauses they share an unknown with.
+    pub(super) fn drop_ranges_of_values_in_no_goal(&mut self) {
+        if self.type_ranges.is_empty() {
+            return;
+        }
         let bodies = self.formula_bodies();
-        let clauses = self.clauses.iter_enumerated();
-        let of_no_goal: Vec<_> = clauses
-            .filter(|(_, clause)| {
-                let mut atoms = clause.body.formula.iter_atoms();
-                atoms.any(|atom| self.type_range(atom).is_some())
-            })
-            .map(|(id, clause)| {
-                let used = self.type_ranges_of(&bodies, std::slice::from_ref(clause));
-                let ranges = self.type_ranges.difference(&used.goals);
-                (
-                    id,
-                    ranges
-                        .map(|range| (range.clone(), Formula::top()))
-                        .collect(),
-                )
-            })
-            .collect();
-        for (id, values) in of_no_goal {
-            let formula = &mut self.clauses[id].body.formula;
-            ReplaceRanges::new(values).visit_statements(formula, &self.type_ranges);
+        let of_laws = self.type_ranges_of_laws(&bodies);
+        let mut dropped = Vec::new();
+        for class in self.components() {
+            let clauses = class.iter().map(|id| &self.clauses[*id]);
+            let used = self.type_ranges_of(&bodies, clauses);
+            let in_goal =
+                |range: &&ForallPred| used.goals.contains(*range) || of_laws.goals.contains(*range);
+            let in_no_goal = self.type_ranges.iter().filter(|range| !in_goal(range));
+            let values = in_no_goal.map(|range| (range.clone(), Formula::top()));
+            dropped.push((class, values.collect()));
+        }
+        for (class, values) in dropped {
+            let mut replace = ReplaceRanges::new(values);
+            for id in class {
+                let formula = &mut self.clauses[id].body.formula;
+                replace.visit_statements(formula, &self.type_ranges);
+            }
         }
     }
 }
@@ -251,17 +274,10 @@ mod tests {
     fn simplified(body: Formula, law: Option<Formula>) -> (Formula, bool) {
         let mut system = System::default();
         system.register_type_range(range(), law.clone());
-        system.clauses.push(Clause {
-            origin: debug::origin::ClauseOrigin {
-                environment: vec![],
-                body: vec![],
-                head: debug::origin::Entry::described(String::new()),
-            },
-            vars: IndexVec::new(),
-            head: Atom::bottom(),
-            body: Body::new(vec![], body),
-            debug_info: DebugInfo::default(),
-        });
+        system
+            .clauses
+            .push(clause(Atom::bottom(), Body::new(vec![], body)));
+        system.drop_ranges_of_values_in_no_goal();
         system.simplify_type_ranges();
         let is_kept = system.forall_preds().count() == 1;
         let laws = system.laws_of(&range()).len();
@@ -270,6 +286,20 @@ mod tests {
             system.clauses[ClauseId::from_u32(0)].body.formula.clone(),
             is_kept,
         )
+    }
+
+    fn clause(head: Atom, body: Body) -> Clause {
+        Clause {
+            origin: debug::origin::ClauseOrigin {
+                environment: vec![],
+                body: vec![],
+                head: debug::origin::Entry::described(String::new()),
+            },
+            vars: IndexVec::new(),
+            head,
+            body,
+            debug_info: DebugInfo::default(),
+        }
     }
 
     fn equal(value: i64) -> Formula {
@@ -295,5 +325,28 @@ mod tests {
     fn range_in_a_goal_and_an_assumption_is_kept() {
         let body = in_range(1).and(in_range(2).not());
         assert_eq!(simplified(body.clone(), None), (body, true));
+    }
+
+    #[test]
+    fn range_is_stated_where_an_unknown_carries_a_goal_for_it() {
+        // (in(1) ⇒ 0 = 1) ⇒ p;  p ∧ in(1) ⇒ ⊥;  in(1) ⇒ ⊥
+        let mut system = System::default();
+        system.register_type_range(range(), None);
+        let p = system.new_pred_var(vec![], DebugInfo::default());
+        let p = Atom::new(p.into(), vec![]);
+        let guarded = in_range(1).implies(equal(1));
+        for clause in [
+            clause(p.clone(), Body::new(vec![], guarded.clone())),
+            clause(Atom::bottom(), Body::new(vec![p], in_range(1))),
+            clause(Atom::bottom(), Body::new(vec![], in_range(1))),
+        ] {
+            system.clauses.push(clause);
+        }
+        system.drop_ranges_of_values_in_no_goal();
+        let left = system.clauses.iter().map(|c| c.body.formula.clone());
+        assert_eq!(
+            left.collect::<Vec<_>>(),
+            [guarded, in_range(1), Formula::top()]
+        );
     }
 }
