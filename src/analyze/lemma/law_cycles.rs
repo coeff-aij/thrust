@@ -20,6 +20,10 @@
 //! `vir/src/recursive_types.rs`); Creusot too has an edge for each bound of a function called
 //! (`validate/terminates.rs`).
 //!
+//! The laws are those of the traits of every crate, since a proof here may call each. The nodes are the
+//! impls and lemmas of this crate: a proof of another crate was checked there, and what it takes from
+//! an impl of this one comes by a where-clause, which the evidence names.
+//!
 //! That needs the laws of an impl in the evidence to be those of the impl an instance selects, which
 //! may specialize it, and no law to come in that nothing names: hence the three other errors.
 
