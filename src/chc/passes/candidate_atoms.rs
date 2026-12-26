@@ -328,7 +328,7 @@ where
             .get(&Slot::Bound(var))
             .cloned()
             .unwrap_or(Term::UserQuantifiedVar(sort, var)),
-        t => simplify_term(t),
+        t => t.reduce_projection(),
     });
     formula.simplify();
     formula
@@ -351,35 +351,13 @@ pub(super) fn rewrite_atoms(
                 Term::Null
             })
         });
-        let mut atom = map_formula_terms(atom, &mut simplify_term);
+        let mut atom = map_formula_terms(atom, &mut Term::reduce_projection);
         atom.simplify();
         if complete && !is_trivial(&atom) && !rewritten.contains(&atom) {
             rewritten.push(atom);
         }
     }
     rewritten
-}
-
-fn simplify_term(term: Term) -> Term {
-    match term {
-        Term::MutCurrent(t) => match *t {
-            Term::Mut(current, _) => *current,
-            t => Term::MutCurrent(Box::new(t)),
-        },
-        Term::MutFinal(t) => match *t {
-            Term::Mut(_, final_) => *final_,
-            t => Term::MutFinal(Box::new(t)),
-        },
-        Term::BoxCurrent(t) => match *t {
-            Term::Box(inner) => *inner,
-            t => Term::BoxCurrent(Box::new(t)),
-        },
-        Term::TupleProj(t, i) => match *t {
-            Term::Tuple(mut ts) => ts.swap_remove(i),
-            t => Term::TupleProj(Box::new(t), i),
-        },
-        t => t,
-    }
 }
 
 impl System {
@@ -560,7 +538,7 @@ fn entry_atoms_from(facts: Vec<Formula>, head: Vec<Term>) -> Vec<Formula> {
         };
         if fact.fv().all(|v| mapping.contains_key(v)) {
             let fact = fact.subst_var(|v| mapping[&v].clone());
-            out.push(map_formula_terms(fact, &mut simplify_term));
+            out.push(map_formula_terms(fact, &mut Term::reduce_projection));
         }
     }
     out
@@ -604,7 +582,7 @@ impl Definitions {
         if failed {
             return None;
         }
-        Some(simplify_term(term))
+        Some(term.reduce_projection())
     }
 
     fn resolve_formula(&self, f: &Formula) -> Option<Formula> {
@@ -618,7 +596,7 @@ impl Definitions {
         if failed {
             return None;
         }
-        Some(map_formula_terms(resolved, &mut simplify_term))
+        Some(map_formula_terms(resolved, &mut Term::reduce_projection))
     }
 }
 

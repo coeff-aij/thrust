@@ -60,6 +60,11 @@ struct FinalValueRead {
 }
 
 impl<'tcx> analyze::Analyzer<'tcx> {
+    /// The term of a `ghost!`, or the formula of a `choose!`, as written, given its formula function.
+    pub fn written_ghost_term(&self, formula_fn: LocalDefId) -> &'tcx Expr<'tcx> {
+        written_term(self.tcx.hir_body_owned_by(formula_fn).value)
+    }
+
     /// Stops if the term of a `ghost!`, or the formula of a `choose!`, reads the final value of a
     /// `&mut`, itself or in a predicate or logic function it calls. `formula_fn` is the formula
     /// function of the marker call, at `generic_args`, in the body of `owner`.
@@ -70,7 +75,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         generic_args: mir_ty::GenericArgsRef<'tcx>,
         owner: DefId,
     ) {
-        let term = written_term(self.tcx.hir_body_owned_by(formula_fn).value);
+        let term = self.written_ghost_term(formula_fn);
         let Some(read) = self.final_value_read(SpecFnInstance {
             def_id: formula_fn.to_def_id(),
             generic_args,
@@ -160,10 +165,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         };
         let typing_env =
             analyze::predicate_typing_env(tcx, caller.owner, self.def_ids().model_ty());
-        let resolved = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, generic_args)
-            .ok()
-            .flatten()
-            .filter(|resolved| !matches!(resolved.def, mir_ty::InstanceKind::Virtual(..)));
+        let resolved = analyze::resolved_callee(tcx, typing_env, def_id, generic_args);
         if let Some(resolved) = resolved {
             return vec![instance(resolved.def_id(), resolved.args, caller.owner)];
         }

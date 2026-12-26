@@ -57,6 +57,9 @@ pub use subtyping::{
     ClauseScope, ScopedBuilder, Subtyping,
 };
 
+mod array_lengths;
+pub use array_lengths::{ArrayLen, ArrayLengthFacts, EnumPayloads};
+
 mod params;
 pub use params::{RefinedTypeArgs, TypeParamIdx, TypeParamSubst};
 
@@ -946,6 +949,16 @@ pub trait EnumDefProvider {
 
     /// Whether the definition of the enum `name` is registered, so that [`Self::enum_def`] has it.
     fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool;
+
+    /// The variants of the enum type `ty`, with the types of their fields at its arguments.
+    fn variants(&self, ty: &EnumType<Closed>) -> Vec<EnumVariant> {
+        ty.variants_of(self.enum_def(&ty.symbol))
+    }
+
+    /// Whether [`Self::variants`] has the types of the fields of `ty` with the facts of each.
+    fn knows_payloads(&self, _ty: &EnumType<Closed>) -> bool {
+        true
+    }
 }
 
 impl<T: EnumDefProvider> EnumDefProvider for &T {
@@ -955,6 +968,14 @@ impl<T: EnumDefProvider> EnumDefProvider for &T {
 
     fn has_enum_def(&self, name: &chc::DatatypeSymbol) -> bool {
         <T as EnumDefProvider>::has_enum_def(self, name)
+    }
+
+    fn variants(&self, ty: &EnumType<Closed>) -> Vec<EnumVariant> {
+        <T as EnumDefProvider>::variants(self, ty)
+    }
+
+    fn knows_payloads(&self, ty: &EnumType<Closed>) -> bool {
+        <T as EnumDefProvider>::knows_payloads(self, ty)
     }
 }
 
@@ -969,8 +990,12 @@ pub struct EnumVariant {
 
 impl EnumType<Closed> {
     pub fn variants(&self, defs: &dyn EnumDefProvider) -> Vec<EnumVariant> {
-        defs.enum_def(&self.symbol)
-            .variants
+        defs.variants(self)
+    }
+
+    /// The variants of this type, whose definition is `def`.
+    fn variants_of(&self, def: EnumDatatypeDef) -> Vec<EnumVariant> {
+        def.variants
             .into_iter()
             .map(|variant| EnumVariant {
                 ctor: variant.name,
@@ -996,6 +1021,10 @@ impl EnumType<Closed> {
 pub struct EnumType<T> {
     pub symbol: chc::DatatypeSymbol,
     pub args: IndexVec<TypeParamIdx, RefinedType<T>>,
+    /// The names of the const arguments, which the sort does not have. Only a type that keeps the
+    /// lengths of its arrays has them ([`crate::refine::ArrayLengthTypes`]): elsewhere nothing
+    /// depends on them.
+    const_args: Vec<String>,
 }
 
 impl<'a, D, V> Pretty<'a, D, termcolor::ColorSpec> for &EnumType<V>
@@ -1022,7 +1051,15 @@ where
 
 impl<T> EnumType<T> {
     pub fn new(symbol: chc::DatatypeSymbol, args: RefinedTypeArgs<T>) -> Self {
-        EnumType { symbol, args }
+        EnumType {
+            symbol,
+            args,
+            const_args: Vec::new(),
+        }
+    }
+
+    pub fn with_const_args(self, const_args: Vec<String>) -> Self {
+        EnumType { const_args, ..self }
     }
 
     pub fn symbol(&self) -> &chc::DatatypeSymbol {
@@ -1479,6 +1516,15 @@ where
     Ok(facts)
 }
 
+/// A kind of facts that a traversal may state alone ([`FactsCx::only`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FactKind {
+    /// The code points of `char`s.
+    CharCodePoints,
+    /// The lengths of arrays, also of those in the elements of sequences and of model `Array`s.
+    ArrayLengths,
+}
+
 /// Whether a value of `ty` holds a `char`, through tuples, pointers, sequences and the payloads of
 /// enums whose definitions are registered.
 fn holds_char(
@@ -1536,7 +1582,7 @@ where
     }
     // The refinements inside `ty` are the place's own, not facts of its type.
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.chars_only = true;
+    cx.only = Some(FactKind::CharCodePoints);
     let facts = RefinedType::unrefined(ty.clone().strip_refinement()).facts(&mut cx);
     (!facts.is_top()).then(|| facts.map_free_var(|v| match v {}))
 }
@@ -1620,8 +1666,8 @@ fn seq_elem_var(depth: usize) -> chc::UserQuantifiedVarId {
 }
 
 /// `len(seq) == len`, the length an array type fixes.
-pub fn seq_len_atom<V>(len: u64, seq: chc::Term<V>) -> chc::Atom<V> {
-    seq.seq_len().equal_to(chc::Term::int(len))
+pub fn seq_len_atom<V>(len: ArrayLen, seq: chc::Term<V>) -> chc::Atom<V> {
+    seq.seq_len().equal_to(len.to_term())
 }
 
 /// `forall i. 0 <= i < len(v) => facts(v[i])` of a sequence `v`, the value, whose elements have
@@ -1654,6 +1700,22 @@ where
     chc::Formula::forall(vec![(var, chc::Sort::int())], in_bounds.implies(elem)).into()
 }
 
+/// `forall i. facts(v[i])` of a model `Array` `v`, the value, over `index`, as [`seq_elem_facts`].
+fn array_elem_facts(
+    facts: Refinement<Closed>,
+    index: chc::Sort,
+    depth: usize,
+) -> Refinement<Closed> {
+    if facts.is_top() {
+        return Refinement::top();
+    }
+    let var = seq_elem_var(depth);
+    let i = chc::Term::UserQuantifiedVar(index.clone(), var);
+    let elem = chc::Term::var(RefinedTypeVar::Value).select(i);
+    let facts = facts.subst_value_var(|| elem.clone()).body.into_formula();
+    chc::Formula::forall(vec![(var, index)], facts).into()
+}
+
 /// Whether facts of a type are stated of a value as an assumption (in a clause body) or as an
 /// obligation (in a clause head).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1673,7 +1735,7 @@ enum SeqElems {
 
 /// An enum type nested in this many others, through their payloads, or more is not followed: the
 /// bound of a type whose definition recurses at other arguments (`enum N<T> { A(Box<N<(T, T)>>) }`).
-const ENUM_NESTING_LIMIT: usize = 8;
+pub const ENUM_NESTING_LIMIT: usize = 8;
 
 /// Whether what is stated of the parts of a value stops at the enum type `ty`, met in the payloads
 /// of the enum types `enclosing`: at a type met again, which no finite formula follows, and at one
@@ -1690,10 +1752,13 @@ struct FactsCx<'a> {
     defs: Option<&'a dyn EnumDefProvider>,
     enclosing: Vec<EnumType<Closed>>,
     seq_depth: usize,
-    /// Whether only the facts of `char`s are stated, of no integer.
-    chars_only: bool,
+    /// The kind of facts that alone are stated; none when all are.
+    only: Option<FactKind>,
     /// Which facts are stated, of the elements of sequences and of the rest.
     seq_elems: SeqElems,
+    /// With [`FactKind::ArrayLengths`], the enum types met again in their own payloads: whether the
+    /// payloads hold an array is known when they are stated.
+    recurring: Vec<EnumType<Closed>>,
     /// A checked enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
 }
@@ -1705,8 +1770,9 @@ impl<'a> FactsCx<'a> {
             defs,
             enclosing: Vec::new(),
             seq_depth: 0,
-            chars_only: false,
+            only: None,
             seq_elems: SeqElems::With,
+            recurring: Vec::new(),
             unsupported: None,
         }
     }
@@ -1719,9 +1785,20 @@ impl<'a> FactsCx<'a> {
 
     /// Whether the facts of the integers at the position are stated: everywhere when
     /// [`check_overflow_mode`] is on, and outside enum payloads when it is off, unless only those of
-    /// `char`s are. Those of a `char` are stated everywhere.
+    /// another kind are. Those of a `char` are stated everywhere.
     fn states_int_facts(&self) -> bool {
-        !self.chars_only && (check_overflow_mode() != IntRange::Off || self.enclosing.is_empty())
+        self.only.is_none() && (check_overflow_mode() != IntRange::Off || self.enclosing.is_empty())
+    }
+
+    /// Whether the length of an array at the position is stated. Among all the facts it is only
+    /// outside the elements of sequences: inside them it is left out, which only weakens what is
+    /// assumed.
+    fn states_array_length(&self) -> bool {
+        match self.only {
+            Some(FactKind::ArrayLengths) => true,
+            Some(FactKind::CharCodePoints) => false,
+            None => !self.skips_outside_elems() && self.seq_depth == 0,
+        }
     }
 }
 
@@ -1811,12 +1888,11 @@ pub fn fact_check_clauses<FV>(
     builder: &mut chc::ClauseBuilder,
     ty: &Type<Closed>,
     value: Refinement<FV>,
-    checks: Refinement<Closed>,
+    checks: Refinement<FV>,
 ) -> Vec<chc::Clause>
 where
     FV: chc::Var,
 {
-    let checks: Refinement<FV> = checks.map_free_var(|v| match v {});
     builder.with_value_var(ty).add_body(value).head(checks)
 }
 
@@ -1879,7 +1955,7 @@ where
         Type::Seq {
             fixed_len: Some(len),
             ..
-        } => Some(value.seq_len().eq(chc::Term::int(*len))),
+        } => Some(value.seq_len().eq(len.to_term())),
         _ => None,
     }
 }
@@ -1970,7 +2046,7 @@ fn fact_witness_within<V: Clone>(
         }
         Type::Seq {
             elem,
-            fixed_len: Some(len),
+            fixed_len: Some(ArrayLen::Known(len)),
         } => {
             let elem_value = fact_witness_within::<V>(&elem.ty, None, defs, enclosing)?;
             let empty = chc::Term::seq_empty(elem.ty.to_sort());
@@ -2051,6 +2127,9 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     let Some(defs) = cx.defs else {
         return Refinement::top();
     };
+    if cx.only == Some(FactKind::ArrayLengths) {
+        return array_lengths_of_payloads(ty, defs, cx);
+    }
     let enum_ty = Type::Enum(ty.clone());
     if check_overflow_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
         return Refinement::top();
@@ -2061,6 +2140,36 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
         }
         return Refinement::top();
     }
+    facts_of_payloads(ty, defs, cx)
+}
+
+/// [`enum_payload_facts`] of the lengths of arrays alone. A checked enum that they cannot be stated of
+/// is an error, as there; one met again in its own payloads only when these hold an array.
+fn array_lengths_of_payloads(
+    ty: &EnumType<Closed>,
+    defs: &dyn EnumDefProvider,
+    cx: &mut FactsCx,
+) -> Refinement<Closed> {
+    if cx.enclosing.contains(ty) {
+        cx.recurring.push(ty.clone());
+        return Refinement::top();
+    }
+    if !defs.has_enum_def(&ty.symbol) || !defs.knows_payloads(ty) {
+        cx.unsupported.get_or_insert(Type::Enum(ty.clone()));
+        return Refinement::top();
+    }
+    let facts = facts_of_payloads(ty, defs, cx);
+    if !facts.is_top() && cx.recurring.contains(ty) {
+        cx.unsupported.get_or_insert(Type::Enum(ty.clone()));
+    }
+    facts
+}
+
+fn facts_of_payloads(
+    ty: &EnumType<Closed>,
+    defs: &dyn EnumDefProvider,
+    cx: &mut FactsCx,
+) -> Refinement<Closed> {
     cx.enclosing.push(ty.clone());
     let mut facts = Refinement::top();
     for variant in ty.variants(defs) {
@@ -2279,7 +2388,7 @@ pub enum Type<T> {
         elem: Box<RefinedType<T>>,
         /// The length every value of the type has: `N` of an array `[T; N]`, `None` of a slice, a
         /// `Vec` or a model sequence.
-        fixed_len: Option<u64>,
+        fixed_len: Option<ArrayLen>,
     },
     Enum(EnumType<T>),
 }
@@ -2758,6 +2867,7 @@ impl<T> Type<T> {
             Type::Enum(ty) => Type::Enum(EnumType {
                 symbol: ty.symbol,
                 args: ty.args.into_iter().map(f).collect(),
+                const_args: ty.const_args,
             }),
         }
     }
@@ -2791,14 +2901,13 @@ impl<T> Type<T> {
     pub fn strip_refinement(self) -> Type<Closed> {
         self.map_children(|child| RefinedType::unrefined(child.strip_refinement()))
     }
+}
 
+impl Type<Closed> {
     /// This type with the facts that `other`, a type of the same sort, states of the value as well
     /// ([`has_facts_of`]). Of two ranges of an integer, neither within the other, it keeps its own.
-    pub fn with_facts_of(self, other: &Type<T>) -> Type<T>
-    where
-        T: Clone,
-    {
-        if has_facts_of(other, &self) {
+    pub fn with_facts_of(self, other: &Self) -> Self {
+        if has_facts_of(other, &self, None) {
             return other.clone();
         }
         let mut others = other.children().into_iter();
@@ -2814,9 +2923,7 @@ impl<T> Type<T> {
         }
         ty
     }
-}
 
-impl Type<Closed> {
     pub fn vacuous<FV>(self) -> Type<FV> {
         self.map_var(|v| match v {})
     }
@@ -3353,18 +3460,14 @@ impl<FV> RefinedType<FV> {
                     formula.push_conj(atom.into());
                 }
             }
-            Type::Char if cx.skips_outside_elems() => {}
+            Type::Char if cx.skips_outside_elems() || cx.only == Some(FactKind::ArrayLengths) => {}
             Type::Char => {
                 formula.push_conj(
                     char_code_point_formula(chc::Term::var(RefinedTypeVar::Value)).into(),
                 );
             }
             Type::Seq { elem, fixed_len } => {
-                // An array's length is stated outside the elements of sequences only: inside them
-                // it is left out, which only weakens what is assumed.
-                if let Some(len) = fixed_len
-                    .filter(|_| !cx.chars_only && !cx.skips_outside_elems() && cx.seq_depth == 0)
-                {
+                if let Some(len) = fixed_len.filter(|_| cx.states_array_length()) {
                     formula
                         .push_conj(seq_len_atom(len, chc::Term::var(RefinedTypeVar::Value)).into());
                 }
@@ -3384,6 +3487,16 @@ impl<FV> RefinedType<FV> {
                     elem_facts.map_free_var(|v| match v {}),
                     cx.seq_depth,
                 ));
+            }
+            Type::Array(ty) if cx.only == Some(FactKind::ArrayLengths) => {
+                let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
+                cx.seq_depth += 1;
+                let elem_facts =
+                    RefinedType::unrefined(ty.elem.ty.clone().strip_refinement()).facts(cx);
+                cx.seq_depth -= 1;
+                cx.use_ = use_;
+                let elems = array_elem_facts(elem_facts, ty.index.ty.to_sort(), cx.seq_depth);
+                formula.push_conj(elems.map_free_var(|v| match v {}));
             }
             Type::Tuple(ty) => {
                 for (index, elem) in ty.elems.iter().enumerate() {

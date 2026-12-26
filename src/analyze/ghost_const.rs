@@ -144,6 +144,12 @@ fn const_param_index(ct: mir_ty::Const<'_>) -> Option<u32> {
     }
 }
 
+/// The position in `ghosts` of the argument for the const parameter `ct` is, if it is one of them.
+pub fn position_of(ghosts: &[GhostConst<'_>], ct: mir_ty::Const<'_>) -> Option<usize> {
+    let index = const_param_index(ct)?;
+    ghosts.iter().position(|g| g.param_index == Some(index))
+}
+
 /// The index of the parameter that `args` passes the const parameter `param_index` of the caller
 /// as, if it passes it.
 pub fn param_passed(args: mir_ty::GenericArgsRef<'_>, param_index: u32) -> Option<u32> {
@@ -193,6 +199,24 @@ pub fn ghost_locals_passed<'tcx>(
         .iter()
         .filter_map(|ghost| ghost_local(ctx, key, args[ghost.param_index? as usize].expect_const()))
         .collect()
+}
+
+/// The locals of the ghost arguments of the body analyzed at `key` that `tys` name.
+pub fn ghost_locals_named<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    key: analyze::AnalysisKey<'tcx>,
+    tys: Vec<mir_ty::Ty<'tcx>>,
+) -> Vec<Local> {
+    let mut locals = Vec::new();
+    for ty in analyze::normalize(ctx.tcx(), key.typing_env(ctx.tcx()), tys) {
+        let consts = ty.walk().filter_map(|arg| arg.as_const());
+        for local in consts.filter_map(|ct| ghost_local(ctx, key, ct)) {
+            if !locals.contains(&local) {
+                locals.push(local);
+            }
+        }
+    }
+    locals
 }
 
 /// The local of the `position`th ghost argument of `def_id`: after the arguments the source

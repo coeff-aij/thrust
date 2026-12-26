@@ -1526,6 +1526,29 @@ impl<V> Term<V> {
         Term::MutFinal(Box::new(self))
     }
 
+    /// This term with a projection of a constructor at its top replaced by what it selects.
+    fn reduce_projection(self) -> Self {
+        match self {
+            Term::MutCurrent(t) => match *t {
+                Term::Mut(current, _) => *current,
+                t => Term::MutCurrent(Box::new(t)),
+            },
+            Term::MutFinal(t) => match *t {
+                Term::Mut(_, final_) => *final_,
+                t => Term::MutFinal(Box::new(t)),
+            },
+            Term::BoxCurrent(t) => match *t {
+                Term::Box(inner) => *inner,
+                t => Term::BoxCurrent(Box::new(t)),
+            },
+            Term::TupleProj(t, i) => match *t {
+                Term::Tuple(mut ts) => ts.swap_remove(i),
+                t => Term::TupleProj(Box::new(t), i),
+            },
+            t => t,
+        }
+    }
+
     pub fn add(self, other: Self) -> Self {
         Term::App(Function::ADD, vec![self, other])
     }
@@ -3102,6 +3125,24 @@ impl<V> Body<V> {
 
     pub fn iter_atoms(&self) -> impl Iterator<Item = &Atom<V>> {
         self.formula.iter_atoms().chain(&self.atoms)
+    }
+
+    /// The variables this body depends on: those left when every projection of a constructor is
+    /// replaced by what it selects.
+    pub fn relevant_vars(self) -> HashSet<V>
+    where
+        V: Eq + Hash + Clone,
+    {
+        let Body { atoms, formula } = self;
+        let formula = atoms
+            .into_iter()
+            .map(Formula::Atom)
+            .fold(formula, Formula::and);
+        let formula = passes::unbox_formula(formula);
+        map_formula_terms(formula, &mut Term::reduce_projection)
+            .fv()
+            .cloned()
+            .collect()
     }
 }
 

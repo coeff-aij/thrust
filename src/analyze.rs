@@ -42,8 +42,10 @@ mod invariant_args;
 mod lemma;
 mod local_def;
 mod mem_drop;
+mod model_at_instance;
 mod model_eq;
 mod pred_inst;
+pub(crate) use pred_inst::assoc_ty_in_impl;
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
@@ -359,6 +361,20 @@ pub fn may_hold_mut_ref<'tcx>(
     })
 }
 
+/// The function that a call of `def_id` at `args` runs at every instance of the type parameters
+/// `typing_env` is of. `None` when the instance chooses it, as for a method of a type parameter,
+/// or the value does, as for one of a trait object.
+pub fn resolved_callee<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    def_id: DefId,
+    args: mir_ty::GenericArgsRef<'tcx>,
+) -> Option<mir_ty::Instance<'tcx>> {
+    let resolved = mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args);
+    let resolved = resolved.ok().flatten();
+    resolved.filter(|resolved| !matches!(resolved.def, mir_ty::InstanceKind::Virtual(..)))
+}
+
 /// What [`reaches`] does at a type.
 pub enum Reach<'tcx> {
     Found,
@@ -424,7 +440,7 @@ fn is_normalizable<'tcx>(
 /// The types of the values a value of `ty` holds or refers to: the fields of every variant of an
 /// ADT and its type arguments, the components of a tuple, an array or a closure, and the pointee
 /// of a reference or a pointer. Field types are normalized, so an associated type names the type
-/// it stands for.
+/// it stands for. The parameters and the result of a function pointer are no values it holds.
 pub fn held_tys<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
@@ -440,7 +456,30 @@ pub fn held_tys<'tcx>(
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
-        _ => Vec::new(),
+        mir_ty::TyKind::Pat(base, _) => vec![*base],
+        mir_ty::TyKind::Bool
+        | mir_ty::TyKind::Char
+        | mir_ty::TyKind::Int(_)
+        | mir_ty::TyKind::Uint(_)
+        | mir_ty::TyKind::Float(_)
+        | mir_ty::TyKind::Str
+        | mir_ty::TyKind::Never
+        | mir_ty::TyKind::FnDef(..)
+        | mir_ty::TyKind::FnPtr(..) => Vec::new(),
+        // What these stand for is not known here; a caller that must not miss it asks for them.
+        mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..) => {
+            Vec::new()
+        }
+        // The logic has no value of these (`TypeBuilder::build`).
+        mir_ty::TyKind::Foreign(_)
+        | mir_ty::TyKind::UnsafeBinder(_)
+        | mir_ty::TyKind::CoroutineClosure(..)
+        | mir_ty::TyKind::Coroutine(..)
+        | mir_ty::TyKind::CoroutineWitness(..)
+        | mir_ty::TyKind::Bound(..)
+        | mir_ty::TyKind::Placeholder(_)
+        | mir_ty::TyKind::Infer(_)
+        | mir_ty::TyKind::Error(_) => Vec::new(),
     }
 }
 
@@ -944,6 +983,8 @@ pub struct Analyzer<'tcx> {
     /// The instances `(def, generic args, caller)` that use a generic def's contract as
     /// instantiated; see [`Analyzer::check_reused_spec_bounds`].
     reused_generic_instances: RefCell<Vec<(DefId, mir_ty::GenericArgsRef<'tcx>, DefId)>>,
+    /// See [`Analyzer::adts_with_model_of_some_instances`].
+    adts_with_model_of_some_instances: std::cell::OnceCell<HashSet<DefId>>,
     /// The instances of `FnMut`-bounded defs whose bodies are being analyzed, innermost last.
     fn_mut_instances_in_analysis: RefCell<Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>,
     /// See [`Analyzer::contract_written`].
@@ -1284,6 +1325,7 @@ impl<'tcx> Analyzer<'tcx> {
             fn_mut_reuse: Default::default(),
             spec_assumptions: Default::default(),
             reused_generic_instances: Default::default(),
+            adts_with_model_of_some_instances: Default::default(),
             fn_mut_instances_in_analysis: Default::default(),
             contract_written: Default::default(),
             per_instance_too: Default::default(),
@@ -2339,6 +2381,7 @@ impl<'tcx> Analyzer<'tcx> {
         let mut clauses = Vec::new();
         if !checks.is_top() {
             let mut builder = builder.clone();
+            let checks = checks.map_free_var(|v| match v {});
             clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), checks);
         }
         if !elem_checks.is_top() {
@@ -2353,7 +2396,7 @@ impl<'tcx> Analyzer<'tcx> {
                 &mut builder,
                 ret,
                 value,
-                elem_checks,
+                elem_checks.map_free_var(|v| match v {}),
             ));
         }
 
@@ -2799,25 +2842,31 @@ impl<'tcx> Analyzer<'tcx> {
         // unknown contract, possibly reached through a predicate's definition), and when the
         // instance is not faithful to the generic check: an `FnMut` closure among the type
         // arguments, whose by-value receiver the instantiated `pre!` reads at a final state equal
-        // to the current one; and when the contract at the instance is a trait method's spec that
+        // to the current one; when the contract at the instance is a trait method's spec that
         // does not cover the def's own type parameters, which the generic check did not use
-        // (`Iterator::sum`'s at `S = usize`). An `FnMut`-bounded def whose contract does not
+        // (`Iterator::sum`'s at `S = usize`); and when a value of the body has another `Model`
+        // there (`is_checked_at_instance`). An `FnMut`-bounded def whose contract does not
         // relate the closure's states by `hist_inv!` is analyzed at every instance, whatever its
         // type arguments (a function item, an `Fn` closure, a type parameter of the caller): its
         // generic analysis is emitted only while no concrete instance has analyzed its body
         // (D34), so an instance that used its contract as instantiated would rely on an analysis
         // that may never be emitted. Otherwise the contract is used as instantiated.
         let fn_mut_bounded = !fn_mut_bounded_params(self.tcx, def_id).is_empty();
-        let narrower_spec = may_analyze
+        let other_contract = may_analyze
             && is_generic
-            && self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id);
+            && self.is_checked_at_instance(def_id, generic_args, caller_def_id);
         let may_analyze_body =
             may_analyze && deferred_ty_mode.is_some_and(|mode| mode.should_analyze());
-        if narrower_spec && !may_analyze_body {
+        if other_contract && !may_analyze_body {
+            let other = if self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id) {
+                "takes there a spec of the trait method that does not cover its own type \
+                 parameters; its body cannot be checked against that spec"
+            } else {
+                "has there a value of a type with another `Model` than over its own type \
+                 parameters; its body cannot be checked at that model"
+            };
             self.tcx.dcx().fatal(format!(
-                "`{}` calls `{}`, which takes there a spec of the trait method that does not \
-                 cover its own type parameters; its body cannot be checked against that spec \
-                 inside its own analysis, which is not supported",
+                "`{}` calls `{}`, which {other} inside its own analysis, which is not supported",
                 self.tcx.def_path_str(caller_def_id),
                 self.tcx.def_path_str_with_args(def_id, generic_args),
             ));
@@ -2832,11 +2881,12 @@ impl<'tcx> Analyzer<'tcx> {
                     caller_def_id,
                     fn_mut_bounded,
                 )
-                || narrower_spec);
+                || other_contract);
         if is_generic && !analyze_body {
             self.reused_generic_instances
                 .borrow_mut()
                 .push((def_id, generic_args, caller_def_id));
+            self.record_reused_call(def_id, generic_args, caller_def_id);
             // An instance of an `FnMut`-bounded def that is not analyzed here stands on the def's
             // analysis over its type parameters, so that analysis is emitted whatever concrete
             // instances analyze its body (D34).
