@@ -695,7 +695,7 @@ fn item_at_impl<'tcx>(
 }
 
 /// What gives the items of a trait at a trait reference.
-enum SelectedImpl<'tcx> {
+pub enum SelectedImpl<'tcx> {
     /// This impl, at these arguments.
     Impl(DefId, mir_ty::GenericArgsRef<'tcx>),
     /// A where-clause: whichever impl the caller's type has.
@@ -709,7 +709,7 @@ enum SelectedImpl<'tcx> {
 /// In a function of an impl, or an impl a law is checked at, the impl's own trait reference is given
 /// by that impl. rustc prefers a where-clause, and a bound of the impl can imply the reference
 /// (`impl<T: M> L for T` where `M: L`): the items would have the laws that are being proved.
-fn selected_impl<'tcx>(
+pub fn selected_impl<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     trait_ref: mir_ty::TraitRef<'tcx>,
@@ -740,6 +740,25 @@ fn selected_impl<'tcx>(
         Ok(ImplSource::Param(_)) => SelectedImpl::WhereClause,
         _ => SelectedImpl::Unknown,
     }
+}
+
+/// The associated type `item` at `args` as the impl selected there defines it, not normalized:
+/// `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`.
+pub fn assoc_ty_in_impl<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    item: DefId,
+    args: mir_ty::GenericArgsRef<'tcx>,
+    owner_fn_id: DefId,
+) -> Option<mir_ty::Ty<'tcx>> {
+    let trait_ref = mir_ty::TraitRef::new_from_args(tcx, tcx.trait_of_assoc(item)?, args);
+    let SelectedImpl::Impl(impl_did, impl_args) =
+        selected_impl(tcx, typing_env, trait_ref, owner_fn_id)
+    else {
+        return None;
+    };
+    let (leaf, args) = item_at_impl(tcx, typing_env, item, args, (impl_did, impl_args))?;
+    Some(tcx.type_of(leaf.item.def_id).instantiate(tcx, args))
 }
 
 /// Whether the trait item `def_id` stands for no body at `generic_args`, in the parameters of
