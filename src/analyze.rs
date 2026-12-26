@@ -947,7 +947,11 @@ pub struct Analyzer<'tcx> {
     /// Resulting CHC system.
     system: Rc<RefCell<chc::System>>,
 
-    basic_blocks: HashMap<AnalysisKey<'tcx>, HashMap<BasicBlock, BasicBlockDef>>,
+    /// In the order of the analysis: the report shows a generic function by its first instance.
+    basic_blocks: rustc_data_structures::fx::FxIndexMap<
+        AnalysisKey<'tcx>,
+        HashMap<BasicBlock, BasicBlockDef>,
+    >,
     def_ids: did_cache::DefIdCache<'tcx>,
 
     enum_defs: Rc<RefCell<EnumDefs>>,
