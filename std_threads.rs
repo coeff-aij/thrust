@@ -245,8 +245,10 @@ fn _extern_spec_mutex_lock<T>(
 
 // What a `MutexGuard` guards when it is released has to satisfy the invariant of its mutex: the
 // obligation stands where the guard is dropped (`analyze::mutex`), so the value may break it while
-// the mutex is locked.
+// the mutex is locked. For the same reason `deref` and `deref_mut` do not promise the type
+// invariant of the value: what the guard holds has it where the mutex's invariant says so.
 #[thrust::extern_spec_fn]
+#[thrust::open_inv_result]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(*result == *(*guard).1)]
 fn _extern_spec_mutex_guard_deref<'a, 'b, T>(guard: &'a std::sync::MutexGuard<'b, T>) -> &'a T
@@ -256,6 +258,7 @@ fn _extern_spec_mutex_guard_deref<'a, 'b, T>(guard: &'a std::sync::MutexGuard<'b
 }
 
 #[thrust::extern_spec_fn]
+#[thrust::open_inv_result]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
     *result == *(*guard).1 && !result == *(!guard).1 && (!guard).0 == (*guard).0

@@ -406,6 +406,8 @@ impl LockInvariant for Range {
 }
 ```
 
+The value behind a guard need not satisfy its type invariant (`Invariant`) while the mutex is locked. A function given the value requires it as usual, and the inferred invariant of the mutex carries it from one lock to the next.
+
 The invariant is one of the value alone, so that the two threads above leave exactly 3 is not verified. `lock` returns `Ok`, as `join` does. A deadlock is not reported, nor is a second `lock` by the thread that holds the mutex: if it panics, the mutex is poisoned and keeps a value that may break its invariant. A function outside `THRUST_VERIFY_ONLY` that uses a mutex whose invariant is inferred is analyzed in every run.
 
 What is assumed: the contract of a function that Thrust does not analyze states what its body needs, and what the body runs is its author's responsibility, as everywhere in Thrust. A function that Thrust does not analyze (`#[thrust::trusted]` or an extern spec), generic or not, has to require `lock_invariant` of what it leaves in a mutex that it locks itself; a trusted function that is not generic has to require it also of what is behind a guard that it is given and releases or leaks. Thrust does not report one that does not.
