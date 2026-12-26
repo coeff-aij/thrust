@@ -1,6 +1,7 @@
 //@check-pass
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
+//@rustc-env: THRUST_SOLVER_TIMEOUT_SECS=60
 
 // A branch and a call lie between the check of `i` and the use.
 
