@@ -45,7 +45,7 @@ mod mem_drop;
 mod model_at_instance;
 mod model_eq;
 mod pred_inst;
-pub(crate) use pred_inst::assoc_ty_in_impl;
+pub(crate) use pred_inst::{assoc_ty_in_impl, impl_may_apply};
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
