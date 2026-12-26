@@ -497,6 +497,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             }
             None => analyze::predicate_typing_env(tcx, owner_fn_id, self.def_ids().model_ty()),
         };
+        // `<U as P>::Assoc` where only a model gives `U: P`: `try_resolve` would panic.
+        tcx.try_normalize_erasing_regions(typing_env, tcx.erase_regions(args))
+            .ok()?;
         mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()?
     }
 
@@ -535,8 +538,14 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 .unwrap_or(projected)
                 == tcx.erase_regions(projection.term)
         };
+        let named = |typing_env| {
+            let trait_ref = tcx.erase_regions(trait_ref);
+            tcx.try_normalize_erasing_regions(typing_env, trait_ref)
+                .unwrap_or(trait_ref)
+        };
         let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, impl_args);
-        if !where_clauses.predicates.into_iter().all(holds)
+        if named(owner_env) != named(assuming_model)
+            || !where_clauses.predicates.into_iter().all(holds)
             || other_impl_may_apply(tcx, trait_ref, impl_def_id)
         {
             return (owner_env, SelectedImpl::Unknown);
@@ -807,74 +816,51 @@ pub fn selected_impl<'tcx>(
 }
 
 /// Whether an impl of the trait other than `selected` may be the one of an instance of `trait_ref`,
-/// whatever types its parameters and projections stand for.
-///
-/// An impl is ruled out only if its header does not unify, or if a bound it has by a trait of this
-/// crate has no impl that may apply in turn: `impl<I: IteratorSpec> IntoIteratorSpec for I` is none for
-/// `Vec<T>`, which no impl of `IteratorSpec` covers. What is not compared counts as holding: the other
-/// bounds, a type with a binder, and the bounds of a bound past `BOUND_DEPTH`.
+/// whatever types its parameters and projections stand for: its header unifies, and rustc rules out
+/// none of its bounds, as in the coherence check.
 fn other_impl_may_apply<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     trait_ref: mir_ty::TraitRef<'tcx>,
     selected: DefId,
 ) -> bool {
-    use rustc_infer::infer::TyCtxtInferExt as _;
+    use rustc_infer::infer::{DefineOpaqueTypes, TyCtxtInferExt as _};
+    use rustc_infer::traits::{Obligation, ObligationCause};
+    use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
 
-    const BOUND_DEPTH: usize = 4;
     let infcx = tcx
         .infer_ctxt()
         .build(mir_ty::TypingMode::non_body_analysis());
+    let (cause, env) = (ObligationCause::dummy(), mir_ty::ParamEnv::empty());
     let trait_ref = open_types(&infcx, trait_ref);
-    tcx.all_impls(trait_ref.def_id)
-        .filter(|&impl_def_id| impl_def_id != selected)
-        .any(|impl_def_id| impl_may_apply(&infcx, trait_ref, impl_def_id, BOUND_DEPTH))
-}
-
-fn impl_may_apply<'tcx>(
-    infcx: &rustc_infer::infer::InferCtxt<'tcx>,
-    trait_ref: mir_ty::TraitRef<'tcx>,
-    impl_def_id: DefId,
-    depth: usize,
-) -> bool {
-    use rustc_infer::infer::DefineOpaqueTypes;
-
-    let tcx = infcx.tcx;
-    let bound_may_hold = |clause: mir_ty::Clause<'tcx>| {
-        let Some(bound) = clause.as_trait_clause() else {
-            return true;
-        };
-        let bound = tcx.instantiate_bound_regions_with_erased(bound).trait_ref;
-        let bound = open_types(infcx, infcx.resolve_vars_if_possible(bound));
-        let by_impls = bound.def_id.is_local() && !tcx.trait_is_auto(bound.def_id);
-        depth == 0
-            || !by_impls
-            || bound.self_ty().is_ty_var()
-            || tcx
-                .all_impls(bound.def_id)
-                .any(|impl_def_id| impl_may_apply(infcx, bound, impl_def_id, depth - 1))
-    };
-    infcx.probe(|_| {
+    let may_apply = |impl_def_id: DefId| {
         let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_def_id);
         let header = tcx.impl_trait_ref(impl_def_id).unwrap();
-        let header = open_types(infcx, header.instantiate(tcx, args));
-        let cause = rustc_infer::traits::ObligationCause::dummy();
-        let at = infcx.at(&cause, mir_ty::ParamEnv::empty());
-        let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, args);
-        at.eq(DefineOpaqueTypes::No, trait_ref, header).is_ok()
-            && where_clauses.predicates.into_iter().all(bound_may_hold)
-    })
+        let header = open_types(&infcx, header.instantiate(tcx, args));
+        let unified = infcx
+            .at(&cause, env)
+            .eq(DefineOpaqueTypes::No, trait_ref, header);
+        let bounds = tcx.predicates_of(impl_def_id).instantiate(tcx, args);
+        unified.is_ok()
+            && bounds.predicates.into_iter().all(|bound| {
+                let bound = open_types(&infcx, bound);
+                infcx.predicate_may_hold(&Obligation::new(tcx, cause.clone(), env, bound))
+            })
+    };
+    tcx.all_impls(trait_ref.def_id)
+        .filter(|&impl_def_id| impl_def_id != selected)
+        .any(|impl_def_id| infcx.probe(|_| may_apply(impl_def_id)))
 }
 
-/// `trait_ref` with an inference variable for each type and constant in it that says nothing of its
+/// `value` with an inference variable for each type and constant in it that says nothing of its
 /// instances (a parameter, a projection) or that has a binder.
-fn open_types<'tcx>(
+fn open_types<'tcx, T: mir_ty::TypeFoldable<mir_ty::TyCtxt<'tcx>>>(
     infcx: &rustc_infer::infer::InferCtxt<'tcx>,
-    trait_ref: mir_ty::TraitRef<'tcx>,
-) -> mir_ty::TraitRef<'tcx> {
-    use mir_ty::{ConstKind, TyKind, TypeFoldable as _};
+    value: T,
+) -> T {
+    use mir_ty::{ConstKind, TyKind};
 
     let tcx = infcx.tcx;
-    tcx.erase_regions(trait_ref)
+    tcx.erase_regions(value)
         .fold_with(&mut mir_ty::BottomUpFolder {
             tcx,
             ty_op: |ty| match ty.kind() {
@@ -920,8 +906,10 @@ pub fn assoc_ty_in_impl<'tcx>(
 /// is to show. Where a where-clause is selected, the item stands for every impl, as at a type
 /// parameter, and takes the laws each impl proves.
 ///
-/// For an item some impl marks `default`, an outcome of selection other than these two (an
-/// ambiguity, an error) also takes no laws, which only leaves out facts.
+/// For an item some impl marks `default`, and in a lemma or a law's proof for every item, an outcome
+/// of selection other than these two (an ambiguity, an impl that may need a model the parameter
+/// lacks) also takes no laws. A proof that took them would rest on the law of an impl that nothing
+/// it calls or bounds names, which [`analyze::lemma::check_law_cycles`] could not follow.
 fn opaque_by_specialization<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     def_id: DefId,
@@ -931,7 +919,11 @@ fn opaque_by_specialization<'tcx>(
     let Some(trait_def_id) = tcx.trait_of_assoc(def_id) else {
         return false;
     };
-    if !marked_default_in_some_impl(tcx, trait_def_id, def_id) {
+    let owner = tcx.typeck_root_def_id(owner_fn_id);
+    // A law's proof that an impl inherits is checked in the impl itself.
+    let of_impl = matches!(tcx.def_kind(owner), rustc_hir::def::DefKind::Impl { .. });
+    let in_proof = of_impl || analyze::lemma::is_proof(tcx, owner);
+    if !in_proof && !marked_default_in_some_impl(tcx, trait_def_id, def_id) {
         return false;
     }
     let trait_args = generic_args.truncate_to(tcx, tcx.generics_of(trait_def_id));
