@@ -39,7 +39,7 @@ mod fn_mut_reuse;
 mod ghost_const;
 mod ghost_final_value;
 mod invariant_args;
-mod lemma;
+pub(crate) mod lemma;
 mod local_def;
 mod mem_drop;
 mod model_at_instance;
@@ -53,6 +53,7 @@ mod two_phase_borrow;
 pub mod unanalyzed_entry;
 
 // TODO: organize structure and remove cross dependency between refine
+pub(crate) use basic_block::needs_own_precondition;
 pub use did_cache::DefIdCache;
 
 // Also the paths siblings use: analyze::{predicate_typing_env, trait_bounds, trait_item_args,

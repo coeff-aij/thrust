@@ -8,6 +8,7 @@ use rustc_span::def_id::LocalDefId;
 use crate::chc;
 
 use super::formula::{OneLine, Term};
+use super::outcome::{Outcome, Refutation, StepReader};
 use super::proof::{self, Fact};
 use super::sites::{Names, Owner, PredInfo};
 
@@ -46,6 +47,8 @@ pub struct Failure {
     /// Whether the goal is only known as the one the solver does not decide, the others being
     /// satisfied.
     pub by_elimination: bool,
+    /// What the refutation shows of the program, when it is asked for and there is one.
+    pub outcome: Option<Outcome>,
 }
 
 impl Failure {
@@ -249,8 +252,14 @@ pub fn refuted_goal(
     })
 }
 
-/// The failure of `refuted`, the goal of `answer`, with the run its refutation gives.
-pub fn read(answer: &chc::Answer, names: &Names, refuted: &RefutedGoal) -> Failure {
+/// The failure of `refuted`, the goal of `answer`, with the run its refutation gives, and with
+/// `steps` what the refutation shows.
+pub fn read(
+    answer: &chc::Answer,
+    names: &Names,
+    refuted: &RefutedGoal,
+    steps: Option<&StepReader<'_, '_>>,
+) -> Failure {
     let preds = names
         .preds
         .iter()
@@ -277,7 +286,23 @@ pub fn read(answer: &chc::Answer, names: &Names, refuted: &RefutedGoal) -> Failu
             reader.walk(premise, 0);
         }
     }
+    let outcome = steps.zip(marker).map(|(steps, marker)| {
+        let is_tag = |p: &&Fact| reader.tags.contains_key(&p.pred);
+        let pred_vars = &steps.input.system.pred_vars;
+        let by_name: HashMap<String, chc::PredVarId> =
+            pred_vars.indices().map(|p| (p.to_string(), p)).collect();
+        steps.outcome(&Refutation {
+            goal: refuted.goal,
+            marker,
+            via: &|fact| {
+                let tags = fact.premises.iter().filter(is_tag).count();
+                reader.via(fact).filter(|_| tags == 1)
+            },
+            pred: &|fact| by_name.get(&fact.pred).copied(),
+        })
+    });
     Failure {
+        outcome,
         goal: refuted.goal,
         run: reader.run,
         truncated: reader.truncated,

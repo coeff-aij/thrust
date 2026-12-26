@@ -129,7 +129,7 @@ pub enum Annotation {
 
 /// Whether `def_id` is one of the functions a panic calls: the panic language items (those of
 /// `assert!`, `panic!`, a failed bounds or overflow check) and `std::rt::begin_panic`.
-fn is_panic(tcx: TyCtxt<'_>, def_id: rustc_span::def_id::DefId) -> bool {
+pub fn is_panic(tcx: TyCtxt<'_>, def_id: rustc_span::def_id::DefId) -> bool {
     use rustc_hir::LangItem;
     let lang_item = tcx.as_lang_item(def_id);
     let panics = matches!(
@@ -311,7 +311,8 @@ fn kind(
     }
 }
 
-fn runtime_check(msg: &mir::AssertMessage<'_>) -> String {
+/// What an assertion of rustc's checks.
+pub fn runtime_check(msg: &mir::AssertMessage<'_>) -> String {
     match msg {
         mir::AssertKind::BoundsCheck { .. } => "bounds check".to_owned(),
         mir::AssertKind::Overflow(op, ..) => format!("overflow check of {op:?}"),
