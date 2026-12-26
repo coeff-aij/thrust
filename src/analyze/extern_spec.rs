@@ -1612,6 +1612,23 @@ impl<'tcx> Analyzer<'tcx> {
         true
     }
 
+    /// Records that `caller_def_id` uses the contract of the generic def `def_id` as instantiated at
+    /// `generic_args`, where its body is not analyzed. An `FnMut`-bounded def stands there on its
+    /// analysis over its type parameters, so that analysis is emitted whatever concrete instances
+    /// analyze its body.
+    pub fn reuse_generic_contract(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) {
+        self.reuse_instance((def_id, generic_args, caller_def_id));
+        self.record_reused_call(def_id, generic_args, caller_def_id);
+        if !fn_mut_bounded_params(self.tcx, def_id).is_empty() {
+            self.record_fn_mut_generic_reused(def_id);
+        }
+    }
+
     /// Follows `bounds`, which a call of a std function or a trusted derive in `owner_fn_id`
     /// relies on, to the crate impls they select, whose methods at the selected arguments become
     /// reused instances ([`Self::reuse_impl_methods`]), and records for `owner_fn_id` the bounds

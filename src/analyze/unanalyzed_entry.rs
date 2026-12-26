@@ -1,4 +1,4 @@
-//! Items whose contract Thrust infers, entered from code Thrust does not analyze.
+//! Items of the crate entered from code Thrust does not analyze.
 //!
 //! The precondition of an item without a written contract is inferred from the calls Thrust
 //! analyzes. Code Thrust does not analyze (a trusted body, a function outside
@@ -6,7 +6,9 @@
 //! calls add nothing to that precondition. At each such entry the precondition is fixed instead,
 //! as Creusot, Verus, Prusti and Dafny fix an omitted `requires` and Flux an unrefined `Fn` bound:
 //! to the `pre!` the entering contract states of the item, and otherwise to `true` for every
-//! argument.
+//! argument. An item with a written contract keeps its precondition, and the entry uses the contract
+//! at the item's type arguments, as a call in analyzed code does
+//! (`crate_::Analyzer::use_written_contract`).
 //!
 //! - A function or method run by name or through a bound has only its parameters as state; its
 //!   entry is an edge of the walk below, answered by a clause that its precondition holds of every
@@ -664,13 +666,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         &mut self,
         instance: mir_ty::Instance<'tcx>,
     ) -> Option<rty::FunctionType> {
-        let template = self
-            .concrete_def_ty(instance.def_id())
-            .and_then(|def_ty| def_ty.ty.as_function().cloned());
-        if template
-            .as_ref()
-            .is_some_and(|fn_ty| !self.infers_precondition(fn_ty))
-        {
+        if self.states_precondition(instance.def_id()) {
             return None;
         }
         self.entered_fn_ty(instance)
@@ -678,7 +674,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     }
 
     /// The contract of the function `instance` runs, at its generic arguments, written or
-    /// inferred.
+    /// inferred, as a call in analyzed code takes it: a generic function is analyzed at the
+    /// instance, or the instance is one that its analysis over its type parameters is checked at
+    /// ([`Self::check_reused_instances`]).
     pub fn entered_fn_ty(&mut self, instance: mir_ty::Instance<'tcx>) -> Option<rty::FunctionType> {
         let def_id = instance.def_id();
         let generic = self
@@ -692,6 +690,14 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let def_ty = self.concrete_def_ty(def_id)?;
             def_ty.ty.as_function().cloned()
         }
+    }
+
+    /// Whether the precondition of `def_id` is known to be written, over its type parameters if it
+    /// has any.
+    pub fn states_precondition(&self, def_id: DefId) -> bool {
+        self.concrete_def_ty(def_id)
+            .and_then(|def_ty| def_ty.ty.as_function())
+            .is_some_and(|fn_ty| !self.infers_precondition(fn_ty))
     }
 
     /// Whether the precondition of `fn_ty` is inferred: a parameter's refinement names an

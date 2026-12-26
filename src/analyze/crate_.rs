@@ -1686,7 +1686,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// does not analyze can run ([`analyze::unanalyzed_entry`]): a function or method entered
     /// so is checked under its precondition holding of every argument, unless the entering
     /// contract names it with `pre!`. A closure is not fixed: the entering contract states its
-    /// `pre!`, which the analyzed call discharges.
+    /// `pre!`, which the analyzed call discharges. A written contract is used at the type arguments
+    /// of the entry ([`Self::use_written_contract`]).
     fn fix_entered_preconditions(&mut self) {
         let entries = self.unanalyzed_entries();
         for (callee, from, ty) in &entries.escaping_fn_ptrs {
@@ -1705,11 +1706,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 continue;
             }
             self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
-            self.stop_unanalyzed_closure_arg(*callee, *from);
             // A call through the trait object takes the trait's contract, which states nothing
             // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted
             // one). The method refines it, so a `requires` of its own must hold of every
             // argument as well.
+            let written = self.ctx.states_precondition(callee.def_id());
+            if written && !through_vtable {
+                tracing::debug!(%callee, %from, "written contract used by code Thrust does not analyze");
+                self.use_written_contract(*callee);
+                continue;
+            }
+            if !written {
+                self.stop_unanalyzed_closure_arg(*callee, *from);
+            }
             let fn_ty = if through_vtable {
                 self.ctx.entered_fn_ty(*callee)
             } else {
@@ -1766,37 +1775,53 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         );
     }
 
-    /// Stops at `callee`, entered from `from`, which Thrust does not analyze, at a closure of a
-    /// body Thrust does not analyze either: such a closure has no contract to check `callee`'s
-    /// body against.
+    /// Uses the contract that `callee` writes at its generic arguments, as a call in analyzed code
+    /// does: the analysis of a generic function over its type parameters assumes what only the
+    /// instance decides, such as that a trait method without a contract accepts every argument.
+    /// The precondition is not checked: the code that calls `callee` is not analyzed. A closure
+    /// of such code, or of std, has no contract to analyze the body of `callee` at, which
+    /// therefore stands on the analysis over the type parameters there.
+    fn use_written_contract(&mut self, callee: mir_ty::Instance<'tcx>) {
+        if self.unanalyzed_closure_arg(callee).is_some() {
+            self.ctx
+                .reuse_generic_contract(callee.def_id(), callee.args, callee.def_id());
+        } else {
+            self.ctx.entered_fn_ty(callee);
+        }
+    }
+
+    /// A closure among the type arguments of `callee` whose body Thrust does not analyze: one of a
+    /// trusted function, or of another crate.
+    fn unanalyzed_closure_arg(
+        &self,
+        callee: mir_ty::Instance<'tcx>,
+    ) -> Option<rustc_span::def_id::DefId> {
+        callee
+            .args
+            .types()
+            .flat_map(|ty| ty.walk())
+            .find_map(|arg| match arg.as_type().map(|ty| *ty.kind()) {
+                Some(mir_ty::TyKind::Closure(def_id, _)) if !self.is_analyzed(def_id) => {
+                    Some(def_id)
+                }
+                _ => None,
+            })
+    }
+
+    /// Stops at `callee`, whose precondition is inferred, entered from `from`, which Thrust does
+    /// not analyze, at a closure of a body Thrust does not analyze either: such a closure has no
+    /// contract to check `callee`'s body against.
     fn stop_unanalyzed_closure_arg(
         &self,
         callee: mir_ty::Instance<'tcx>,
         from: mir_ty::Instance<'tcx>,
     ) {
-        let closure = callee
-            .args
-            .types()
-            .flat_map(|ty| ty.walk())
-            .find_map(|arg| match arg.as_type().map(|ty| *ty.kind()) {
-                Some(mir_ty::TyKind::Closure(def_id, _))
-                    if def_id.is_local() && !self.is_analyzed(def_id) =>
-                {
-                    Some(def_id)
-                }
-                _ => None,
-            });
-        let Some(closure) = closure else {
+        let Some(closure) = self
+            .unanalyzed_closure_arg(callee)
+            .filter(|def_id| def_id.is_local())
+        else {
             return;
         };
-        let written = self
-            .ctx
-            .concrete_def_ty(callee.def_id())
-            .and_then(|def_ty| def_ty.ty.as_function())
-            .is_some_and(|fn_ty| !self.ctx.infers_precondition(fn_ty));
-        if written {
-            return;
-        }
         self.tcx.dcx().span_fatal(
             self.tcx.def_span(callee.def_id()),
             format!(
