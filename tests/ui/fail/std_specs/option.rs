@@ -221,6 +221,19 @@ mod std_transcriptions {
         }
     }
 
+    // library/core/src/result.rs, `impl<T, E> Result<T, E>`, `fn unwrap_or_else<F>(self, op: F) -> T where F: [const] FnOnce(E) -> T + [const] Destruct,`
+    pub fn result_unwrap_or_else<T, E, F>(res: Result<T, E>, op: F) -> T
+    where
+        T: Model,
+        E: Model,
+        F: FnOnce(E) -> T,
+    {
+        match res {
+            Ok(t) => t,
+            Err(e) => op(e),
+        }
+    }
+
     // The transcriptions of `Iterator`'s methods are methods of a trait impl, where
     // `#[thrust_macros::context]` adds no `<T as Model>::Ty: PartialEq` bounds, which the specs
     // that call them do not have.

@@ -1839,6 +1839,27 @@ fn _extern_spec_result_unwrap_err<T: std::fmt::Debug, E>(res: Result<T, E>) -> E
 }
 
 #[thrust::extern_spec_fn]
+#[thrust_macros::requires(
+    thrust_models::exists(|x| res == Ok(x))
+    || thrust_models::exists(|e| res == Err(e) && thrust_macros::pre!(op(e)))
+)]
+#[thrust_macros::ensures(
+    Ok(result) == res
+    || thrust_models::exists(|e| res == Err(e) && thrust_macros::post!(op(e), result))
+)]
+fn _extern_spec_result_unwrap_or_else<T, E, F>(res: Result<T, E>, op: F) -> T
+where
+    T: thrust_models::Model,
+    E: thrust_models::Model,
+    F: FnOnce(E) -> T,
+{
+    thrust_std_target!(
+        Result::unwrap_or_else(res, op),
+        crate::std_transcriptions::result_unwrap_or_else(res, op)
+    )
+}
+
+#[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
     thrust_models::exists(|x| res == Ok(x) && result == Some(x))
