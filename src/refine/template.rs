@@ -649,7 +649,12 @@ impl<'tcx> TypeBuilder<'tcx> {
             return self.build_ty(modeled);
         }
 
-        let args: Vec<rty::Type<rty::Closed>> = ty.args.types().map(|t| self.build_ty(t)).collect();
+        // The sort of a projection is one, whichever lengths and widths the type it is in keeps.
+        let plain = TypeBuilder {
+            kept_lengths: None,
+            ..self.clone()
+        };
+        let args: Vec<_> = ty.args.types().map(|t| plain.build_ty(t)).collect();
         // The arguments' sorts do not tell two projections apart (`<(T, A) as Tr>::Out` and
         // `<(T, B) as Tr>::Out` for two structs of one sort); their Rust types do.
         let args_symbol = self.generic_args_symbol(ty.args);
