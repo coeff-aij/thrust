@@ -2,8 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// An array keeps its length inside another type: a variable over `(T::Ty, Int)` at `[i64; 2]`, and one
-// over `T::Ty` at `([i64; 2], i64)`, range over the values whose arrays have length 2.
+// An array keeps its length inside another type: a `forall` over `(T::Ty, Int)` at `[i64; 2]`, and one
+// over `T::Ty` at `([i64; 2], i64)`, are known of the values whose arrays have length 2.
 
 use thrust_macros::{context, ensures, law, lemma, predicate, requires, use_lemma};
 use thrust_models::{forall, model::Int, Model};

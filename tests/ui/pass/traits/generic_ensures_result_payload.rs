@@ -2,8 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The `ensures` of `wrap` speaks at `usize` of the payloads `>= 0`, and the result of a run has one:
-// the call says so, and `at_usize` need not read the payload.
+// The `ensures` of `wrap` is known at `usize` of the payloads `>= 0`, and the result of a run has one:
+// `at_usize` need not read the payload.
 
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::{forall, Model};

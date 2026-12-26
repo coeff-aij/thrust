@@ -3,8 +3,9 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `pass/traits/trusted_forall_recursive_enum.rs`: at `usize` the contract asks that every
-// value `x` ranges over is good, which `-1` is not. Were `x` to range over the values `>= 0` and `t` over
-// every tree, the contract would say of `Leaf(-1)` what it asks of the values `>= 0` only.
+// value `x` ranges over is good, and the range may hold `-1`, which is not. Were `x` to range over the
+// values `>= 0` and `t` over every tree, the contract would say of `Leaf(-1)` what it asks of the values
+// `>= 0` only.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};

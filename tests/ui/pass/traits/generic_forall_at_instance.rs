@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `every`, `every_some` and `every_first` are proved for a type parameter from its law. At `usize` their
-// `forall`s range over the values `>= 0`, in the payload and in the elements too, of which the law of
+// `forall`s are known of the values `>= 0`, in the payload and in the elements too, of which the law of
 // `usize` holds.
 
 use thrust_macros::{context, ensures, law, predicate, requires};

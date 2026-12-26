@@ -2,8 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The specs of these adapters quantify over the elements through predicates. Nothing here proves the
-// specs, so they hold of an enum that recurs in its own payload as they are written.
+// The specs of these adapters quantify over the elements through predicates. No finite formula states
+// the values of an enum that recurs in its own payload and holds a `u64`: the elements of `v` are known
+// to be some.
 
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;

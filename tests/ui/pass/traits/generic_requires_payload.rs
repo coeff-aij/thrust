@@ -2,9 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The payload of an argument has the facts of its type where the precondition is checked: the variable
-// of the `exists`, written in the precondition or in a predicate it calls, ranges over the values that
-// have them.
+// The variable of the `exists`, written in the precondition or in a predicate it calls, stands for the
+// payload of the argument: a value that a run computed is in its range.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{exists, Model};

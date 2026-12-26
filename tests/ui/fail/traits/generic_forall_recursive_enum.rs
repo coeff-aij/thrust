@@ -2,9 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The twin of `pass/traits/generic_forall_recursive_enum.rs`: at `usize` the variable `t` ranges only
-// over the values of `Tree<usize>`, which no finite formula states. Were it to range over every tree,
-// `Leaf(-1, 0)` would be good, and the wrong assertion would verify.
+// The twin of `pass/traits/generic_forall_recursive_enum.rs`: at `usize` the `forall` over `t` is known
+// only of the values of `Tree<usize>` that the program has. Were it known of every tree, `Leaf(-1, 0)`
+// would be good, and the wrong assertion would verify.
 
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::{forall, Model};

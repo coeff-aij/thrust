@@ -3,7 +3,7 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `fail/traits/extern_spec_forall_fixed_array.rs`: with a predicate that every sequence
-// has, the spec holds at `[i64; 2]` as it is written.
+// has, the `requires` holds whatever its variable ranges over.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};

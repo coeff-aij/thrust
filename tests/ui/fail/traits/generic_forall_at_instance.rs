@@ -2,8 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `every` is proved for a type parameter from its law. At `usize` its `forall` ranges over the values
-// `>= 0` only, as the law does: over every integer it would be false.
+// `every` is proved for a type parameter from its law. At `usize` its `forall` is known only of the
+// values `>= 0`, as the law is: over every integer it would be false.
 
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::{forall, Model};

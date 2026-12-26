@@ -8,9 +8,12 @@
 //! - A range in goals only that no law puts a value in may be empty: its atoms are false.
 //!
 //! Every clause states itself which ranges the values of its variables are in
-//! ([`crate::rty::ValuesOfRun`]). That goes first, on the system as built, so that the parts do not
-//! copy it: where no clause has the range in a goal among those that share an unknown with it. An
-//! unknown carries what is said of the values in a range from one clause to another.
+//! ([`crate::rty::ValuesOfRun`]). On the system as built, before the parts copy it:
+//!
+//! - A variable that a formula of the clause equates with a payload of such a value, as `x` in
+//!   `forall(|x: T::Ty| result == Some(x) ==> ..)`, is in the range by that, and its atom goes.
+//! - The statements go where no clause has the range in a goal among those that share an unknown with
+//!   theirs. An unknown carries what is said of the values in a range from one clause to another.
 
 use super::visit::{walk_formula, VisitMut};
 use super::*;
@@ -119,6 +122,25 @@ impl System {
         type_range(atom, &self.type_ranges)
     }
 
+    /// Drops the atoms of ranges that hold in their clause by what it states of payloads.
+    pub(super) fn discharge_ranges_of_payloads(&mut self) {
+        if self.type_ranges.is_empty() {
+            return;
+        }
+        for clause in self.clauses.iter_mut() {
+            let formula = &mut clause.body.formula;
+            let mut stated = Vec::new();
+            for statement in conjuncts(formula) {
+                if states_ranges_only(statement, &self.type_ranges) {
+                    stated.extend(PayloadInRange::of(statement));
+                }
+            }
+            if !stated.is_empty() {
+                DischargePayloads { stated }.visit_formula(formula);
+            }
+        }
+    }
+
     /// Drops what the clauses state of the values of their variables ([`states_ranges_only`]) for the
     /// ranges that are in no goal of the clauses they share an unknown with.
     pub(super) fn drop_ranges_of_values_in_no_goal(&mut self) {
@@ -163,6 +185,157 @@ fn states_ranges_only(formula: &Formula, ranges: &BTreeSet<ForallPred>) -> bool 
             states_ranges_only(formula, ranges)
         }
         Formula::Not(_) | Formula::Or(_) | Formula::Exists(..) => false,
+    }
+}
+
+/// The conjuncts of `formula`, itself where it is no conjunction.
+fn conjuncts(formula: &Formula) -> Vec<&Formula> {
+    match formula {
+        Formula::And(parts) => parts.iter().flat_map(conjuncts).collect(),
+        _ => vec![formula],
+    }
+}
+
+/// The value, the constructor and the payload where `atom` says `value = C(payload)`, on either side.
+fn built_value(atom: &Atom) -> Option<(&Term, &DatatypeSymbol, &[Term])> {
+    if atom.guard.is_some() || atom.pred != KnownPred::EQUAL.into() {
+        return None;
+    }
+    let [lhs, rhs] = &atom.args[..] else {
+        return None;
+    };
+    match (lhs, rhs) {
+        (value, Term::DatatypeCtor(_, ctor, payload))
+        | (Term::DatatypeCtor(_, ctor, payload), value) => Some((value, ctor, payload)),
+        _ => None,
+    }
+}
+
+/// That a payload of `value` is in `range`, where the value is built by `ctor`.
+struct PayloadInRange {
+    value: Term,
+    ctor: DatatypeSymbol,
+    index: usize,
+    range: Pred,
+}
+
+impl PayloadInRange {
+    /// What `forall p. value = C(p) => in(p)` says.
+    fn of(statement: &Formula) -> Vec<Self> {
+        let Formula::Forall(_, body) = statement else {
+            return Vec::new();
+        };
+        let Formula::Implies(premise, in_ranges) = &**body else {
+            return Vec::new();
+        };
+        let Formula::Atom(premise) = &**premise else {
+            return Vec::new();
+        };
+        let Some((value, ctor, payload)) = built_value(premise) else {
+            return Vec::new();
+        };
+        let mut stated = Vec::new();
+        for formula in conjuncts(in_ranges) {
+            let Formula::Atom(Atom { pred, args, .. }) = formula else {
+                continue;
+            };
+            let index = payload.iter().position(|field| args[..] == [field.clone()]);
+            stated.extend(index.map(|index| PayloadInRange {
+                value: value.clone(),
+                ctor: ctor.clone(),
+                index,
+                range: pred.clone(),
+            }));
+        }
+        stated
+    }
+
+    /// Whether `atom` follows from this where one of `equations` holds.
+    fn gives(&self, atom: &Atom, equations: &[Atom]) -> bool {
+        atom.pred == self.range
+            && atom.guard.is_none()
+            && equations
+                .iter()
+                .filter_map(built_value)
+                .any(|(value, ctor, payload)| {
+                    *value == self.value
+                        && *ctor == self.ctor
+                        && atom.args[..] == payload[self.index..=self.index]
+                })
+    }
+}
+
+/// Drops the atoms that `stated` gives, by the equations that hold where they are: in the premises of
+/// the same implication, or in the same conjunction.
+struct DischargePayloads {
+    stated: Vec<PayloadInRange>,
+}
+
+impl DischargePayloads {
+    /// Drops the atoms among the conjuncts of `formula` that follow where `equations` hold.
+    fn discharge(&self, formula: &mut Formula, equations: &[Atom]) {
+        match formula {
+            Formula::And(parts) => {
+                for part in parts {
+                    self.discharge(part, equations);
+                }
+                simplify_constants(formula);
+            }
+            Formula::Atom(atom)
+                if self
+                    .stated
+                    .iter()
+                    .any(|stated| stated.gives(atom, equations)) =>
+            {
+                *formula = Formula::top();
+            }
+            _ => {}
+        }
+    }
+
+    /// [`Self::discharge`] of each premise of the implication `formula`.
+    fn discharge_premises(&self, formula: &mut Formula, equations: &[Atom]) {
+        if let Formula::Implies(premise, conclusion) = formula {
+            self.discharge(premise, equations);
+            self.discharge_premises(conclusion, equations);
+            simplify_constants(formula);
+        }
+    }
+}
+
+/// The equations among the conjuncts of `formula` that say how a value is built.
+fn equations_in(formula: &Formula) -> impl Iterator<Item = Atom> + '_ {
+    conjuncts(formula)
+        .into_iter()
+        .filter_map(|part| match part {
+            Formula::Atom(atom) => built_value(atom).map(|_| atom.clone()),
+            _ => None,
+        })
+}
+
+impl VisitMut<TermVarIdx> for DischargePayloads {
+    fn visit_formula(&mut self, formula: &mut Formula) {
+        walk_formula(self, formula);
+        match formula {
+            Formula::Implies(..) => {
+                let mut equations = Vec::new();
+                let mut rest = &*formula;
+                while let Formula::Implies(premise, conclusion) = rest {
+                    equations.extend(equations_in(premise));
+                    rest = conclusion;
+                }
+                self.discharge_premises(formula, &equations);
+            }
+            Formula::And(_) => {
+                let equations: Vec<_> = equations_in(formula).collect();
+                self.discharge(formula, &equations);
+            }
+            Formula::Atom(_)
+            | Formula::Not(_)
+            | Formula::Or(_)
+            | Formula::Exists(..)
+            | Formula::Forall(..) => {}
+        }
     }
 }
 
@@ -325,6 +498,37 @@ mod tests {
     fn range_in_a_goal_and_an_assumption_is_kept() {
         let body = in_range(1).and(in_range(2).not());
         assert_eq!(simplified(body.clone(), None), (body, true));
+    }
+
+    #[test]
+    fn range_of_a_payload_follows_from_the_range_of_the_value() {
+        let sort = DatatypeSort {
+            symbol: DatatypeSymbol::new("Option".into()),
+            args: vec![Sort::int()],
+        };
+        let var = |id: u32| Term::UserQuantifiedVar(Sort::int(), id.into());
+        let is_some = |value: i64, id| {
+            let some = DatatypeSymbol::new("Some".into());
+            let some = Term::DatatypeCtor(sort.clone(), some, vec![var(id)]);
+            Formula::Atom(Term::int(value).equal_to(some))
+        };
+        let in_range = |id| Formula::Atom(Atom::new(range().into(), vec![var(id)]));
+        let forall = |id: u32, body| Formula::forall(vec![(id.into(), Sort::int())], body);
+        // ∀p. 7 = Some(p) ⇒ in(p)
+        let stated = forall(0, is_some(7, 0).implies(in_range(0)));
+        let discharged = |formula: Formula| {
+            let mut system = System::default();
+            system.register_type_range(range(), None);
+            let body = Body::new(vec![], stated.clone().and(formula));
+            system.clauses.push(clause(Atom::bottom(), body));
+            system.discharge_ranges_of_payloads();
+            system.clauses[ClauseId::from_u32(0)].body.formula.clone()
+        };
+        // ∀x. in(x) ⇒ 7 = Some(x) ⇒ 0 = 1, and the same of another value.
+        let asked = |value| forall(1, in_range(1).implies(is_some(value, 1).implies(equal(1))));
+        let settled = forall(1, is_some(7, 1).implies(equal(1)));
+        assert_eq!(discharged(asked(7)), stated.clone().and(settled));
+        assert_eq!(discharged(asked(8)), stated.clone().and(asked(8)));
     }
 
     #[test]

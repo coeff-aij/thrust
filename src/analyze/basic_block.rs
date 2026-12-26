@@ -2839,6 +2839,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         &mut self,
         func: Operand<'tcx>,
         args: I,
+        destination: Local,
         mut expected_ret: rty::RefinedType<Var>,
     ) -> rty::RefinedType<Var>
     where
@@ -2866,7 +2867,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             None => {}
         }
 
-        let (func_ty, expected_args) = self.callee_type(func, args);
+        let (mut func_ty, expected_args) = self.callee_type(func, args);
+        // The contract may ask of its variables what the result has as a value of a run.
+        let ret_sort = func_ty.ret.ty.to_sort();
+        if let Some(in_ranges) = self.env.result_in_type_ranges(destination, &ret_sort) {
+            let in_ranges = rty::Refinement::<rty::Closed>::from(in_ranges);
+            let in_ranges = in_ranges.map_free_var(|v| match v {});
+            func_ty.ret.refinement.push_conj(in_ranges);
+        }
         let mut arguments = HashMap::new();
         expected_ret
             .ty
@@ -4239,7 +4247,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .for_template(&mut self.ctx)
             .with_scope(&self.env)
             .build_refined(unit);
-        let ret = self.type_call(func, [Operand::Move(arg.into())], ret);
+        let ret = self.type_call(func, [Operand::Move(arg.into())], ret_local, ret);
         self.bind_local(ret_local, ret);
     }
 
@@ -4355,7 +4363,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .for_template(&mut self.ctx)
                 .with_scope(&self.env)
                 .build_refined(decl.ty);
-            let rty = self.type_call(func, [operand], rty);
+            let rty = self.type_call(func, [operand], lhs.local, rty);
             self.bind_local(lhs.local, rty);
             return;
         }
@@ -4642,6 +4650,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 rty = self.type_call(
                     func.clone(),
                     args.clone().iter().map(|a| a.node.clone()),
+                    destination,
                     rty,
                 );
             }

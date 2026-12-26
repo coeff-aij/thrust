@@ -2,8 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A variable over the model `T::Ty` ranges at `[i64; 2]` over the models of arrays, sequences of
-// length 2, in a `forall` and in an `exists`.
+// At `[i64; 2]` a `forall` over the model `T::Ty` is known of the models of arrays, sequences of length
+// 2, and an `exists` is proved by one.
 
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::{exists, forall, Model};

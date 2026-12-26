@@ -827,6 +827,18 @@ where
         self.values_of_run = Some(values);
     }
 
+    /// That the value of a result of the sort `sort` which a call gives `local` is in the ranges of
+    /// variables over type parameters ([`rty::ValuesOfRun`]).
+    pub fn result_in_type_ranges(
+        &self,
+        local: Local,
+        sort: &chc::Sort,
+    ) -> Option<chc::Formula<rty::RefinedTypeVar<rty::Closed>>> {
+        let values = self.values_of_run.as_ref()?;
+        let (of_sort, in_ranges) = values.in_ranges(local, &self.enum_defs)?;
+        (of_sort == *sort).then_some(in_ranges)
+    }
+
     /// The assumptions that the values of the locals, and those that the parameters had on entry, are
     /// in the ranges of variables over type parameters ([`rty::ValuesOfRun`]).
     fn in_type_ranges(&self) -> Vec<Assumption> {

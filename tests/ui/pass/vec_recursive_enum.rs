@@ -3,8 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // `std.rs`'s specs quantify over the elements of a `Vec`, here values of an enum that recurs in its own
-// payload and holds integers. No finite formula states the facts of those, and a spec that nothing
-// here proves needs none.
+// payload and holds integers. No finite formula states the values of such an enum: the elements of the
+// vector are known to be some.
 
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;

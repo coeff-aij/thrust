@@ -2,9 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// At `([i64; M], [i64; M])` the variable of the contract ranges over pairs of arrays of the length `M`,
-// which nothing states: were it to range over pairs of any two lengths, the contract would be false, and
-// the wrong assertion would verify.
+// At `([i64; M], [i64; M])` the contract is known only of pairs of arrays that the program has, as no
+// formula states their length here: of pairs of any two lengths the contract would be false, and the
+// wrong assertion would verify.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};

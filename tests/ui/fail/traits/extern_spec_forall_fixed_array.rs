@@ -2,9 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The extern spec binds a recursive enum over `T`, so at `[i64; 2]` it is read as it is written, and as a
-// whole: its `requires` asks of every sequence what its `ensures` says of every leaf. With the length
-// of `[i64; 2]` in the `requires` alone it would say of any sequence that it has length 2.
+// At `[i64; 2]` the variable of the `requires` ranges over a set that holds the sequences of length 2
+// and may hold more. Did the `requires` ask of those of length 2 only what the `ensures` says of every
+// leaf, the call would give a contradiction.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
