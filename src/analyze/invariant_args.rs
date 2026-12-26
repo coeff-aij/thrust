@@ -204,10 +204,133 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         generic_roots: Vec<DefId>,
         analyzed: impl Fn(DefId) -> bool,
     ) -> Runs<'tcx> {
-        let analyzed_at = self.analyzed_instance_set();
+        let roots = self.walk_roots(roots, generic_roots, |_| true);
+        self.runs_from(&roots, &analyzed, &self.analyzed_instance_set())
+    }
+
+    /// [`Self::runs`], where a body is analyzed at an instance only if that covers every run of the
+    /// instance. The analysis of a function with an inferred precondition covers the calls it was
+    /// made for. A function analyzed only over its type parameters makes its calls over these, so
+    /// they are not among them. A closure is covered where the function it is written in is.
+    pub(super) fn runs_covered_by_analysis(
+        &self,
+        roots: Vec<mir_ty::Instance<'tcx>>,
+        generic_roots: Vec<DefId>,
+        analyzed: impl Fn(DefId) -> bool,
+    ) -> Runs<'tcx> {
+        let roots = self.walk_roots(roots, generic_roots, |_| true);
+        let mut analyzed_at = self.analyzed_instance_set();
+        loop {
+            let runs = self.runs_from(&roots, &analyzed, &analyzed_at);
+            let before = analyzed_at.len();
+            self.retain_covered(&mut analyzed_at, &runs, &analyzed);
+            if analyzed_at.len() == before {
+                return runs;
+            }
+        }
+    }
+
+    /// Removes from `analyzed_at` what a function that `runs` has analyzed only over its type
+    /// parameters runs beyond its own analysis: the functions with an inferred precondition that it
+    /// names over them, and the closures written in it.
+    fn retain_covered(
+        &self,
+        analyzed_at: &mut HashSet<mir_ty::Instance<'tcx>>,
+        runs: &Runs<'tcx>,
+        analyzed: &impl Fn(DefId) -> bool,
+    ) {
+        let over_parameters: HashSet<_> = runs
+            .bodies
+            .iter()
+            .filter(|(run, by)| {
+                *by != RunBy::Analyzed
+                    && matches!(run.instance.def, mir_ty::InstanceKind::Item(def_id) if analyzed(def_id))
+            })
+            .map(|(run, _)| run.instance)
+            .collect();
+        let named: HashSet<_> = over_parameters
+            .iter()
+            .flat_map(|instance| self.named_over_parameters(*instance))
+            .collect();
+        analyzed_at.retain(|instance| {
+            let def_id = instance.def_id();
+            if self.tcx.is_closure_like(def_id) {
+                return !over_parameters.contains(&self.enclosing_instance(*instance));
+            }
+            self.states_precondition(def_id) || !named.contains(instance)
+        });
+    }
+
+    /// What the body of `instance` runs by a name that mentions its type parameters: the callees
+    /// and the drop glue, what a shim among them forwards to, and the functions among their generic
+    /// arguments, which they may run.
+    fn named_over_parameters(
+        &self,
+        instance: mir_ty::Instance<'tcx>,
+    ) -> HashSet<mir_ty::Instance<'tcx>> {
+        use mir_ty::TypeVisitableExt as _;
+        use rustc_middle::mir::MentionedItem;
+
+        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
+        let resolve = |ty: mir_ty::Ty<'tcx>| {
+            let mir_ty::TyKind::FnDef(def_id, args) = *ty.kind() else {
+                return None;
+            };
+            mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
+                .ok()
+                .flatten()
+        };
+        let at_instance = |ty: mir_ty::Ty<'tcx>| {
+            instance.instantiate_mir_and_normalize_erasing_regions(
+                self.tcx,
+                typing_env,
+                mir_ty::EarlyBinder::bind(ty),
+            )
+        };
+        let body = self.tcx.instance_mir(instance.def);
+        let mentioned = body.mentioned_items().iter();
+        let mut pending: Vec<_> = mentioned
+            .filter_map(|item| match item.node {
+                MentionedItem::Fn(ty) if ty.has_param() => resolve(at_instance(ty)),
+                MentionedItem::Drop(ty) if ty.has_param() => Some(
+                    mir_ty::Instance::resolve_drop_in_place(self.tcx, at_instance(ty)),
+                ),
+                _ => None,
+            })
+            .collect();
+        let mut named = HashSet::new();
+        while let Some(callee) = pending.pop() {
+            if !named.insert(callee) {
+                continue;
+            }
+            if forwards(callee) {
+                pending.extend(self.callees(callee));
+            }
+            let given = callee.args.iter().flat_map(|arg| arg.walk());
+            pending.extend(given.filter_map(|arg| resolve(arg.as_type()?)));
+        }
+        named
+    }
+
+    /// The instance of the function that the closure `instance` is written in.
+    fn enclosing_instance(&self, instance: mir_ty::Instance<'tcx>) -> mir_ty::Instance<'tcx> {
+        let enclosing = self.tcx.typeck_root_def_id(instance.def_id());
+        let count = self.tcx.generics_of(enclosing).count();
+        let args = self.tcx.mk_args(&instance.args[..count]);
+        mir_ty::Instance::new_raw(enclosing, args)
+    }
+
+    /// The walk of [`Self::runs`] from the instances `roots`. `analyzed_at` are the instances of
+    /// generic defs that count as analyzed.
+    fn runs_from(
+        &self,
+        roots: &[mir_ty::Instance<'tcx>],
+        analyzed: &impl Fn(DefId) -> bool,
+        analyzed_at: &HashSet<mir_ty::Instance<'tcx>>,
+    ) -> Runs<'tcx> {
         let mut runs = Runs::default();
         let mut pending = std::collections::VecDeque::new();
-        for instance in self.walk_roots(roots, generic_roots, |_| true) {
+        for &instance in roots {
             let root = Run {
                 instance,
                 by: RunBy::Analyzed,
@@ -221,7 +344,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             if !self.runs_body(run.instance) {
                 continue;
             }
-            let by = self.body_run_by(run, &analyzed, &analyzed_at);
+            let by = self.body_run_by(run, analyzed, analyzed_at);
             for callee in self.callees(run.instance) {
                 let next = Run {
                     instance: callee,
@@ -238,7 +361,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     }
 
     /// What the code in the body of `run` is. A body is analyzed when `analyzed` says so of its
-    /// def and, for a generic def, when it was analyzed at that instance; at another instance it is
+    /// def and, for a generic def, when the instance is in `analyzed_at`; at another instance it is
     /// not analyzed, whoever runs it. Drop glue or a shim that forwards a call (to a function
     /// pointer, a closure, a vtable entry) runs its callees on behalf of whoever runs it. The
     /// `clone` of a tuple or an array is a shim that Thrust does not analyze.

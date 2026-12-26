@@ -1813,12 +1813,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let Some(closure) = closure else {
             return;
         };
-        let written = self
-            .ctx
-            .concrete_def_ty(callee.def_id())
-            .and_then(|def_ty| def_ty.ty.as_function())
-            .is_some_and(|fn_ty| !self.ctx.infers_precondition(fn_ty));
-        if written {
+        if self.ctx.states_precondition(callee.def_id()) {
             return;
         }
         self.tcx.dcx().span_fatal(

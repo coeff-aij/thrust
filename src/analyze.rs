@@ -613,6 +613,14 @@ struct InstantiationKey<'tcx> {
     contract_of: Option<DefId>,
 }
 
+/// A type that the analysis has of a function at the type arguments `args`, for the calls that the
+/// body of `analyzed_for` makes.
+pub struct AnalyzedFnTy<'tcx> {
+    pub args: mir_ty::GenericArgsRef<'tcx>,
+    pub analyzed_for: DefId,
+    pub ty: rty::FunctionType,
+}
+
 /// Identifies one instance of a predicate with a Rust body: the predicate, its generic
 /// arguments, and the calling function when those arguments mention its type parameters.
 type PredicateInstanceKey<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>, Option<DefId>);
@@ -2041,9 +2049,15 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
-    /// The types that the functions analyzed so far have of the closure `instance`: one for each
-    /// function its body was analyzed for.
-    pub fn closure_tys_at(&self, instance: mir_ty::Instance<'tcx>) -> Vec<rty::FunctionType> {
+    /// Whether the calls of `def_id` at all its instances share one type: a function that is not
+    /// generic, or one whose signature and bounds do not depend on its type parameters.
+    pub fn has_one_type(&self, def_id: DefId) -> bool {
+        matches!(self.defs.get(&def_id), Some(DefTy::Concrete(..)))
+    }
+
+    /// The types that the functions analyzed so far have of the function or closure `instance`: one
+    /// for each function its body was analyzed for.
+    pub fn fn_tys_at(&self, instance: mir_ty::Instance<'tcx>) -> Vec<AnalyzedFnTy<'tcx>> {
         let typing_env = mir_ty::TypingEnv::fully_monomorphized();
         let is_at_instance = |key: &InstantiationKey<'tcx>| {
             let args = body_args(self.tcx, instance.def_id(), key.generic_args);
@@ -2057,12 +2071,14 @@ impl<'tcx> Analyzer<'tcx> {
                 .collect();
             tys.sort_by_key(|(key, _)| self.tcx.def_path_hash(key.caller_def_id));
             tys.into_iter()
-                .map(|(_, ty)| ty.clone())
+                .map(|(key, ty)| (key.generic_args, key.caller_def_id, ty.clone()))
                 .collect::<Vec<_>>()
         };
         let tys = match self.defs.get(&instance.def_id()) {
             None => Vec::new(),
-            Some(DefTy::Concrete(ty, _)) => vec![ty.clone()],
+            Some(DefTy::Concrete(ty, _)) => {
+                vec![(instance.args, instance.def_id(), ty.clone())]
+            }
             Some(DefTy::Generic(generic)) => at_instance(&generic.cache),
             Some(DefTy::Deferred(specs)) => specs
                 .iter()
@@ -2070,7 +2086,14 @@ impl<'tcx> Analyzer<'tcx> {
                 .collect(),
         };
         tys.into_iter()
-            .filter_map(|ty| ty.ty.as_function().cloned())
+            .filter_map(|(args, analyzed_for, ty)| {
+                let ty = ty.ty.as_function()?.clone();
+                Some(AnalyzedFnTy {
+                    args,
+                    analyzed_for,
+                    ty,
+                })
+            })
             .collect()
     }
 

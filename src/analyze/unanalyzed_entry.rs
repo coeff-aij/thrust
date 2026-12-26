@@ -664,13 +664,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         &mut self,
         instance: mir_ty::Instance<'tcx>,
     ) -> Option<rty::FunctionType> {
-        let template = self
-            .concrete_def_ty(instance.def_id())
-            .and_then(|def_ty| def_ty.ty.as_function().cloned());
-        if template
-            .as_ref()
-            .is_some_and(|fn_ty| !self.infers_precondition(fn_ty))
-        {
+        if self.states_precondition(instance.def_id()) {
             return None;
         }
         self.entered_fn_ty(instance)
@@ -692,6 +686,14 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let def_ty = self.concrete_def_ty(def_id)?;
             def_ty.ty.as_function().cloned()
         }
+    }
+
+    /// Whether the precondition of `def_id` is known to be written, over its type parameters if it
+    /// has any.
+    pub fn states_precondition(&self, def_id: DefId) -> bool {
+        self.concrete_def_ty(def_id)
+            .and_then(|def_ty| def_ty.ty.as_function())
+            .is_some_and(|fn_ty| !self.infers_precondition(fn_ty))
     }
 
     /// Whether the precondition of `fn_ty` is inferred: a parameter's refinement names an

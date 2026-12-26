@@ -6,9 +6,11 @@
 //! releases keeps it, if no function it runs breaks it. [`Analyzer::check_unanalyzed_locks`] checks
 //! that of each function it can run, as [`Analyzer::runs`] finds them:
 //!
-//! - a function or a closure of the crate keeps the invariant of each guard it gives back, in its
-//!   type at the instance that runs or, for a closure of a function analyzed only over its type
-//!   parameters, in its type over them; without such a type it is an error;
+//! - a function or a closure of the crate keeps the invariant of each guard it gives back, in every
+//!   type the analysis has of it at the instance that runs. Where that does not cover the run
+//!   ([`Analyzer::runs_covered_by_analysis`]), a closure keeps it also in its type over the type
+//!   parameters of the function it is written in. A function whose signature does not show the guard
+//!   only moves it, so its body tells. What has no written contract to check is an error;
 //! - a function that Thrust does not see called, through a function pointer or a trait object, is
 //!   given no guard to change;
 //! - the value a guard guards is not written by code that does not know the guard.
@@ -28,7 +30,7 @@ use rustc_span::def_id::DefId;
 
 use super::{GuardTypes, LockDefs};
 use crate::analyze::invariant_args::{reached_through, Run, RunBy, Runs};
-use crate::analyze::{self, Analyzer};
+use crate::analyze::{self, AnalyzedFnTy, Analyzer};
 use crate::rty;
 
 /// The parameter and result types of an instance.
@@ -46,39 +48,46 @@ impl<'tcx> InstanceSignature<'tcx> {
     }
 }
 
+/// A type of a function that was checked to keep guards: the function, and the `args` and the
+/// `analyzed_for` of the type ([`AnalyzedFnTy`]).
+pub type CheckedType<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>, DefId);
+
 impl<'tcx> Analyzer<'tcx> {
     /// Checks that code Thrust does not analyze keeps the invariants of mutexes, in what the crate
-    /// can run ([`Self::runs`]). `checked` are the instances whose guards have been checked, which
-    /// are not checked again.
+    /// can run ([`Self::runs_covered_by_analysis`]). `checked` are the types that have been checked
+    /// to keep the guards they are given, which are not checked again.
     pub fn check_unanalyzed_locks(
         &mut self,
         roots: Vec<mir_ty::Instance<'tcx>>,
         generic_roots: Vec<DefId>,
         analyzed: impl Fn(DefId) -> bool,
-        checked: &mut HashSet<mir_ty::Instance<'tcx>>,
+        checked: &mut HashSet<CheckedType<'tcx>>,
     ) {
         let typing_env = mir_ty::TypingEnv::fully_monomorphized();
         let (Some(locks), Some(guard_types)) = (self.lock_defs(), self.guard_types(typing_env))
         else {
             return;
         };
-        let runs = self.runs(roots, generic_roots, analyzed);
+        let runs = self.runs_covered_by_analysis(roots, generic_roots, &analyzed);
         for &(run, by) in &runs.bodies {
             if by == RunBy::Unanalyzed {
                 self.check_unanalyzed_body(run, &locks, &guard_types, &runs);
             }
         }
-        for &(run, _) in &runs.bodies {
+        for &(run, by) in &runs.bodies {
             let instance = run.instance;
             let of_crate = matches!(instance.def, mir_ty::InstanceKind::Item(def_id)
                 if def_id.is_local() && self.tcx.def_kind(def_id).is_fn_like());
-            if run.by != RunBy::Unanalyzed || !of_crate || checked.contains(&instance) {
+            if run.by != RunBy::Unanalyzed || !of_crate {
                 continue;
             }
             let sig = self.instance_signature(instance, typing_env);
             if sig.gives_guard(&guard_types) {
-                checked.insert(instance);
-                self.require_kept_guards(run, &sig, &guard_types, &runs);
+                // The contract of a function that is not analyzed is written.
+                let def_id = instance.def_id();
+                let covered =
+                    by == RunBy::Analyzed || !analyzed(def_id) || self.has_one_type(def_id);
+                self.require_kept_guards(run, covered, &sig, &guard_types, &runs, checked);
             }
         }
     }
@@ -106,15 +115,18 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Requires that the function of the crate `run` runs, given guards that keep the invariants of
-    /// their mutexes, gives back such guards. `sig` is its signature. Stops if the analysis has no
-    /// type of it to require that of, unless it is a closure in a trusted function, whose author
-    /// answers for it.
+    /// their mutexes, gives back such guards, in each of its types that is not in `checked`, which
+    /// they are added to. `covered` is whether the analysis of the function at the instance covers
+    /// the run, and `sig` its signature. Stops if no type of it holds in the run, unless it is a
+    /// closure in a trusted function, whose author answers for it.
     fn require_kept_guards(
         &mut self,
         run: Run<'tcx>,
+        covered: bool,
         sig: &InstanceSignature<'tcx>,
         guard_types: &GuardTypes<'tcx>,
         runs: &Runs<'tcx>,
+        checked: &mut HashSet<CheckedType<'tcx>>,
     ) {
         let instance = run.instance;
         if guard_types.may_give_loan(&sig.inputs, sig.output) {
@@ -123,19 +135,36 @@ impl<'tcx> Analyzer<'tcx> {
         }
         let def_id = instance.def_id();
         let is_closure = self.tcx.is_closure_like(def_id);
-        let fn_tys: Vec<_> = if is_closure {
-            self.closure_tys_at(instance)
+        let written = !is_closure && self.states_precondition(def_id);
+        let entered = if is_closure {
+            None
         } else {
-            self.entered_fn_ty(instance).into_iter().collect()
+            self.entered_fn_ty(instance)
         };
-        if !fn_tys.is_empty() {
-            for fn_ty in fn_tys {
-                self.relate_to_kept_guards(&fn_ty, sig, def_id);
+        let entered = entered.map(|ty| AnalyzedFnTy {
+            args: instance.args,
+            analyzed_for: def_id,
+            ty,
+        });
+        let mut fn_tys: Vec<_> = entered.into_iter().collect();
+        if !written {
+            fn_tys.extend(self.fn_tys_at(instance));
+        }
+        for fn_ty in &fn_tys {
+            if checked.insert((def_id, fn_ty.args, fn_ty.analyzed_for)) {
+                self.relate_to_kept_guards(&fn_ty.ty, sig, def_id);
             }
+        }
+        if !fn_tys.is_empty() && (covered || written) {
             return;
         }
         let enclosing = self.tcx.typeck_root_def_id(def_id);
         if is_closure && self.is_trusted_body(enclosing) {
+            return;
+        }
+        // A function that does not know the guard moves it as a `T`, and what its body runs is
+        // checked at the instance.
+        if !is_closure && !self.shows_guard_given(def_id) {
             return;
         }
         let over_parameters = if is_closure && !self.has_hidden_guard(instance, guard_types) {
@@ -147,7 +176,10 @@ impl<'tcx> Analyzer<'tcx> {
             let what = "gives a `MutexGuard`, and has no contract to check it against, to";
             self.stop_at_unanalyzed_lock(run, what, runs);
         };
-        self.relate_to_kept_guards(&fn_ty, &sig, enclosing);
+        let params = mir_ty::GenericArgs::identity_for_item(self.tcx, enclosing);
+        if checked.insert((def_id, params, enclosing)) {
+            self.relate_to_kept_guards(&fn_ty, &sig, enclosing);
+        }
     }
 
     /// Requires that a function of type `fn_ty` and signature `sig`, given guards that keep the
@@ -194,14 +226,22 @@ impl<'tcx> Analyzer<'tcx> {
         if !analyze::fn_mut_bounded_params(self.tcx, enclosing).is_empty() {
             self.record_fn_mut_generic_reused(enclosing);
         }
-        let args = analyze::body_args(self.tcx, def_id, params);
         let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, enclosing);
-        let sig = self.instance_signature(mir_ty::Instance::new_raw(def_id, args), typing_env);
+        let sig = self.signature_over_parameters(def_id, enclosing);
         // Where an associated type is not known, what it stands for may lend a guard.
         let may_give_loan = self
             .guard_types(typing_env)?
             .may_give_loan(&sig.inputs, sig.output);
         (!may_give_loan).then_some((fn_ty, sig))
+    }
+
+    /// Whether the signature of `def_id` over its type parameters shows a guard that it gives to its
+    /// caller.
+    fn shows_guard_given(&self, def_id: DefId) -> bool {
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, def_id);
+        let sig = self.signature_over_parameters(def_id, def_id);
+        self.guard_types(typing_env)
+            .is_some_and(|guard_types| sig.gives_guard(&guard_types))
     }
 
     /// Whether the closure `instance` is given or gives a guard that its signature does not show:
@@ -328,6 +368,20 @@ impl<'tcx> Analyzer<'tcx> {
                 .output()
                 .skip_binder()
                 .is_mutable_ptr()
+    }
+
+    /// The types of `def_id`, as its body has them over the type parameters of `enclosing`: itself,
+    /// or the function that the closure `def_id` is written in.
+    fn signature_over_parameters(
+        &self,
+        def_id: DefId,
+        enclosing: DefId,
+    ) -> InstanceSignature<'tcx> {
+        let params = mir_ty::GenericArgs::identity_for_item(self.tcx, enclosing);
+        let params = self.tcx.erase_regions(params);
+        let args = analyze::body_args(self.tcx, def_id, params);
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, enclosing);
+        self.instance_signature(mir_ty::Instance::new_raw(def_id, args), typing_env)
     }
 
     /// The types of `instance`, a function of the crate, as its body has them.
