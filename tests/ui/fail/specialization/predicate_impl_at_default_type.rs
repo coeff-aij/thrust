@@ -37,8 +37,6 @@ impl Z for Yes {
         true
     }
 
-    #[requires(true)]
-    #[ensures(true)]
     fn run(x: i64) {}
 }
 

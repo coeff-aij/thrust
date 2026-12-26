@@ -5,8 +5,7 @@
 // `post!` of a method names the contract of the impl that a call runs: that of the impl for types with a
 // model only where a bound gives one.
 
-#![feature(specialization)]
-#![allow(incomplete_features)]
+#![allow(unused_variables)]
 
 use thrust_macros::{context, ensures, post, requires};
 use thrust_models::Model;
@@ -17,16 +16,10 @@ impl Model for S {
     type Ty = S;
 }
 
-trait R<T> {
-    #[requires(true)]
-    #[ensures(result == 1 || result == 2)]
-    fn m(x: i64) -> i64;
-}
+struct NoModel(i64);
 
-impl<T> R<T> for S {
-    default fn m(x: i64) -> i64 {
-        1
-    }
+trait R<T> {
+    fn m(x: i64) -> i64;
 }
 
 #[context]
@@ -38,11 +31,17 @@ impl<T: Model> R<T> for S {
     }
 }
 
+impl R<NoModel> for S {
+    #[requires(true)]
+    #[ensures(result == 1)]
+    fn m(x: i64) -> i64 {
+        1
+    }
+}
+
 #[requires(post!(<S as R<U>>::m(x), r))]
 #[ensures(r == 2)]
 fn g<U>(x: i64, r: i64) {}
-
-struct NoModel(i64);
 
 fn main() {
     let y = <S as R<NoModel>>::m(0);

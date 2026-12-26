@@ -857,8 +857,9 @@ where
 /// Whether an impl of the trait other than `selected` may be the one of an instance of `trait_ref`,
 /// whose parameters are those of `owner_fn_id`. This is rustc's question of two impls in its coherence
 /// check (`overlap` in `rustc_trait_selection::traits::coherence`), asked in the same mode of its
-/// solver: a projection, an opaque type, a `default` type and an impl that a crate using this one may
-/// add count as unknown, under a binder too.
+/// solver. The types go in as they are, so there is no form of type to know here: a projection, an
+/// opaque type and a `default` type count as unknown, under a binder too, and so does a bound that
+/// another crate may come to meet, as a later std may with `[i64; K]: Display`.
 fn other_impl_may_apply<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     trait_ref: mir_ty::TraitRef<'tcx>,
