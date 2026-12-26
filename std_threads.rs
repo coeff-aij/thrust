@@ -26,6 +26,17 @@ mod thrust_threads {
         }
     }
 
+    /// Whether a `Mutex<T>` whose model is `mutex` may hold `value` while nobody has it locked:
+    /// the predicate `T`'s `LockInvariant` impl writes, or one that Thrust infers for all
+    /// mutexes of `T`.
+    #[thrust::def::lock_invariant]
+    #[thrust::def::model_operation]
+    pub fn lock_invariant<T: Model>(_mutex: impl Model<Ty: model::Integer>, _value: T::Ty) -> bool
+        where T::Ty: Sized
+    {
+        unimplemented!()
+    }
+
     impl<T: ?Sized> Model for std::sync::Arc<T> where T: Model {
         type Ty = Shared<<T as Model>::Ty>;
     }
@@ -54,6 +65,23 @@ mod thrust_threads {
     // contract may compare the `Result`, as `Result::unwrap`'s does.
     impl Model for dyn std::any::Any + Send {
         type Ty = ();
+    }
+
+    // The number of the place in the program that made the mutex, 0 if it is not known. What the
+    // mutex holds is not part of the model: `lock_invariant` says what it may be.
+    impl<T: ?Sized> Model for std::sync::Mutex<T> {
+        type Ty = model::Int;
+    }
+
+    // The mutex, and the value it holds while it is locked. A `Shared`, since the release of the
+    // guard leaves the value in the mutex: the final value of a `&mut` in it is not known yet.
+    #[thrust::def::lock_guard_model]
+    impl<'a, T: ?Sized> Model for std::sync::MutexGuard<'a, T> where T: Model {
+        type Ty = (model::Int, Shared<<T as Model>::Ty>);
+    }
+
+    impl<T> Model for std::sync::PoisonError<T> where T: Model {
+        type Ty = <T as Model>::Ty;
     }
 }
 
@@ -166,4 +194,117 @@ fn _extern_spec_scoped_join_handle_join<'scope, T>(
     where T: thrust_models::Model
 {
     std::thread::ScopedJoinHandle::join(handle)
+}
+
+// What a `Mutex` of the type holds while nobody has it locked, as RustHornBelt's invariant of a
+// mutex and Verus's `RwLockPredicate`: `Mutex::new` and the release of a `MutexGuard` require it,
+// and `lock` gives it. Without an impl, Thrust infers an invariant for each place that makes a
+// mutex.
+#[thrust_macros::context]
+#[thrust::def::written_lock_invariant]
+trait LockInvariant: thrust_models::Model {
+    #[thrust_macros::predicate]
+    fn lock_invariant(self) -> bool;
+}
+
+// `Mutex::new(value)`, which Thrust reads as a call of this with a number of its own for each
+// place that calls it.
+#[allow(dead_code)]
+#[thrust::def::mutex_new_at]
+#[thrust::trusted]
+#[thrust_macros::requires(thrust_threads::lock_invariant::<T>(place, value))]
+#[thrust_macros::ensures(result == place)]
+fn mutex_new_at<T>(value: T, place: i64) -> std::sync::Mutex<T>
+    where T: thrust_models::Model
+{
+    let _ = place;
+    std::sync::Mutex::new(value)
+}
+
+// Trusted: a mutex is poisoned only by a panic while it is locked, which verified code does not
+// do (as `join` assumes), so `lock`, `into_inner` and `get_mut` return `Ok`. The value is any that
+// the invariant allows, since another thread may have had the lock before.
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(
+    thrust_models::exists(|guard: (
+        thrust_models::model::Int,
+        thrust_threads::Shared<<T as thrust_models::Model>::Ty>,
+    )|
+        result == Ok(guard)
+            && guard.0 == *mutex
+            && thrust_threads::lock_invariant::<T>(guard.0, *guard.1))
+)]
+fn _extern_spec_mutex_lock<T>(
+    mutex: &std::sync::Mutex<T>,
+) -> std::sync::LockResult<std::sync::MutexGuard<'_, T>>
+    where T: thrust_models::Model
+{
+    std::sync::Mutex::lock(mutex)
+}
+
+// What a `MutexGuard` guards when it is released has to satisfy the invariant of its mutex: the
+// obligation stands where the guard is dropped (`analyze::mutex`), so the value may break it while
+// the mutex is locked.
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(*result == *(*guard).1)]
+fn _extern_spec_mutex_guard_deref<'a, 'b, T>(guard: &'a std::sync::MutexGuard<'b, T>) -> &'a T
+    where T: thrust_models::Model
+{
+    <std::sync::MutexGuard<'b, T> as std::ops::Deref>::deref(guard)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(
+    *result == *(*guard).1 && !result == *(!guard).1 && (!guard).0 == (*guard).0
+)]
+fn _extern_spec_mutex_guard_deref_mut<'a, 'b, T>(
+    guard: &'a mut std::sync::MutexGuard<'b, T>,
+) -> &'a mut T
+    where T: thrust_models::Model
+{
+    <std::sync::MutexGuard<'b, T> as std::ops::DerefMut>::deref_mut(guard)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(
+    thrust_models::exists(|value: <T as thrust_models::Model>::Ty|
+        result == Ok(value) && thrust_threads::lock_invariant::<T>(mutex, value))
+)]
+fn _extern_spec_mutex_into_inner<T>(mutex: std::sync::Mutex<T>) -> std::sync::LockResult<T>
+    where T: thrust_models::Model
+{
+    std::sync::Mutex::into_inner(mutex)
+}
+
+// Nothing checks what is written through the `&mut`, so the mutex has the number 0 afterwards,
+// whose invariant has to hold of every value.
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(
+    thrust_models::forall(|value: <T as thrust_models::Model>::Ty|
+        thrust_threads::lock_invariant::<T>(
+            thrust_models::model::int_lit::<thrust_models::model::Int>(0), value))
+)]
+#[thrust_macros::ensures(
+    thrust_models::exists(|value: thrust_models::model::Mut<<T as thrust_models::Model>::Ty>|
+        result == Ok(value)
+            && thrust_threads::lock_invariant::<T>(*mutex, *value)
+            && !mutex == 0)
+)]
+fn _extern_spec_mutex_get_mut<T>(mutex: &mut std::sync::Mutex<T>) -> std::sync::LockResult<&mut T>
+    where T: thrust_models::Model
+{
+    std::sync::Mutex::get_mut(mutex)
+}
+
+#[thrust::extern_spec_fn]
+#[thrust_macros::requires(true)]
+#[thrust_macros::ensures(result == error)]
+fn _extern_spec_poison_error_into_inner<T>(error: std::sync::PoisonError<T>) -> T
+    where T: thrust_models::Model
+{
+    std::sync::PoisonError::into_inner(error)
 }

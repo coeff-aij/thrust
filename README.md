@@ -370,7 +370,7 @@ A `for` loop runs over any type implementing `IteratorSpec`: `into_iter` of an i
 
 ### Threads
 
-With `THRUST_THREADS=1`, `thread::spawn`, `thread::scope`, `Scope::spawn`, `join` and `Arc` have specifications (`std_threads.rs`), so a program that uses them often needs no annotation of its own. The support is experimental and off by default. rustc's `Send`, `Sync` and borrow checks exclude data races, so a thread is verified as a call whose result arrives later. Thrust does not prove this itself, and it does not check an `unsafe impl Send` or `Sync`. Code that Thrust analyzes cannot use a raw pointer or an `UnsafeCell`, so such a race can only be in trusted code.
+With `THRUST_THREADS=1`, `thread::spawn`, `thread::scope`, `Scope::spawn`, `join`, `Arc` and `Mutex` have specifications (`std_threads.rs`), so a program that uses them often needs no annotation of its own. The support is experimental and off by default. rustc's `Send`, `Sync` and borrow checks exclude data races, so a thread is verified as a call whose result arrives later. Thrust does not prove this itself, and it does not check an `unsafe impl Send` or `Sync`. Code that Thrust analyzes cannot use a raw pointer or an `UnsafeCell`, so such a race can only be in trusted code.
 
 The model of a `JoinHandle<T>` or `ScopedJoinHandle<T>` is a `Final<Option<_>>`: what the thread is going to return, `None` if it never returns. As with the final value of a `&mut`, a contract may read it (`!handle`) and a `ghost!` may not; a written `Model` of a type that keeps a handle has to show a `Final` for the same reason (the check of this does not end on a type that is polymorphically recursive behind a reference, such as `struct Nest<T: 'static>(T, Option<&'static Nest<(T, T)>>)`). `spawn` requires the closure's precondition and gives its postcondition only of a result, since the postcondition of a thread that never returns holds of nothing; after `join` the result is known. The model of a `Scope` is a `Final<bool>`, whether the call of `scope` returns. Once it has, every thread of the scope has returned, so the values the threads borrowed are known without a `join`:
 
@@ -380,7 +380,43 @@ thread::scope(|s| { s.spawn(|| x += 1); });
 assert!(x == 1);
 ```
 
-`join` returns `Ok`, since a panic in verified code is an error. This rests on the panics that Thrust does not report: a stack overflow, an allocation failure, an arithmetic overflow unless `THRUST_CHECK_OVERFLOW` checks it, and a panic of `#[thrust::trusted]` code. `spawn` itself panics when the system cannot make a thread, which Thrust does not consider either. An `Arc<T>` is modelled as a shared reference to its value; `Arc::get_mut` and `Arc::try_unwrap` may give the value or not, since the model does not count the owners. A final value of a `&mut` inside an `Arc` is known only if the borrow is taken out again. Locks, channels, atomics and `thread::Builder` have no contract.
+`join` returns `Ok`, since a panic in verified code is an error. This rests on the panics that Thrust does not report: a stack overflow, an allocation failure, an arithmetic overflow unless `THRUST_CHECK_OVERFLOW` checks it, and a panic of `#[thrust::trusted]` code, and a second `lock` of a mutex by the thread that holds it, which std says might panic or deadlock. `spawn` itself panics when the system cannot make a thread, which Thrust does not consider either. An `Arc<T>` is modelled as a shared reference to its value; `Arc::get_mut` and `Arc::try_unwrap` may give the value or not, since the model does not count the owners. A final value of a `&mut` inside an `Arc` is known only if the borrow is taken out again. `RwLock`, `Condvar`, channels, atomics and `thread::Builder` have no contract.
+
+What a `Mutex` holds while nobody has it locked satisfies an invariant, which Thrust infers as it does a loop invariant, so a program with locks often needs no annotation either:
+
+```rust
+let count = Mutex::new(0);
+thread::scope(|s| {
+    s.spawn(|| *count.lock().unwrap() += 1);
+    s.spawn(|| *count.lock().unwrap() += 2);
+});
+assert!(*count.lock().unwrap() >= 0);
+```
+
+`Mutex::new` requires the invariant, `lock` gives it, and the release of the `MutexGuard` requires it again; while the mutex is locked the value may break it. The model of a `Mutex` is the number of the place in the program that made it, and each place has an invariant of its own, so two mutexes of one type may keep different ones. A function with a written contract knows of a mutex it is given only what the contract says, such as `requires(forall(|v: Int| lock_invariant::<i64>(*slot, v) ==> v > 0))` with `lock_invariant` from `thrust_threads`, and nothing is known of any mutex after `get_mut`. A generic function that writes a `Mutex<T>` requires the invariant of what it writes, `requires(lock_invariant::<T>(*slot, value))`. An invariant that is not found is written once for the type the mutex holds, and is then the one of all its mutexes:
+
+```rust
+impl Model for Range {
+    type Ty = Self;
+}
+
+impl LockInvariant for Range {
+    #[thrust_macros::predicate]
+    fn lock_invariant(self) -> bool { self.low <= self.high }
+}
+```
+
+The invariant is one of the value alone, so that the two threads above leave exactly 3 is not verified. `lock` returns `Ok`, as `join` does. A deadlock is not reported, nor is a second `lock` by the thread that holds the mutex: if it panics, the mutex is poisoned and keeps a value that may break its invariant. A function outside `THRUST_VERIFY_ONLY` that uses a mutex whose invariant is inferred is analyzed in every run.
+
+What is assumed: the contract of a function that Thrust does not analyze states what its body needs, and what the body runs is its author's responsibility, as everywhere in Thrust. A function that Thrust does not analyze (`#[thrust::trusted]` or an extern spec), generic or not, has to require `lock_invariant` of what it leaves in a mutex that it locks itself; a trusted function that is not generic has to require it also of what is behind a guard that it is given and releases or leaks. Thrust does not report one that does not.
+
+What is an error, since Thrust would not see the release of a guard or a change of what it guards:
+
+- a guard elsewhere than in a variable, a tuple, a closure, a `Box`, or a struct or an enum that has itself as its model and is not recursive, such as in a `Vec`, a trait object or the payload of another mutex;
+- a guard given away as a `&mut`, as `Box::leak` does, or written through a `DerefMut` bound of a trusted function;
+- a mutex in a constant or a static, a mutex of an unsized type, and `Mutex::default()` of a type with a written invariant, which nothing proves of the default value (write `Mutex::new(P::default())`).
+
+A generic function given a guard as a `T` may release it without knowing of it. So in a crate with a `Mutex` every generic function is verified at each instance a call reaches, besides once over its type parameters if it has a written contract. A written contract over `T` says nothing of the guard; there the function requires the invariant of each guard it is given and ensures that of each it returns or leaves behind a `&mut`, also when it is called as an `F: FnOnce(..)`, through a function pointer or named in `pre!`. The contract of an analyzed function whose signature shows the `MutexGuard`, and an inferred one, get nothing added. A function that Thrust does not analyze (an extern spec of the crate, a trusted generic function) requires the invariant of every guard it is given, whether its contract shows the guard or not, and each function of the crate that it runs has to leave the guards so.
 
 ### Closure contracts
 
@@ -476,7 +512,7 @@ Several environment variables are used by Thrust to configure its behavior:
 - `THRUST_NO_INJECT_STD`: When set to `1`, Thrust does not inject `std.rs` into the analyzed crate.
 - `THRUST_OPTIMIZED_MIR`: When set to `1`, Thrust analyzes the MIR of the optimization level the command line asks for, without inlining, instead of the MIR of `-C opt-level=0`; see [Using Thrust with Cargo](#using-thrust-with-cargo). It is a second analysis target, kept sound and tested by the ui tests that set it, for comparing the size of the queries; the default is the target the soundness argument is about.
 - `THRUST_TRY_SPECS`: When set to `1`, Thrust enables `feature(try_trait_v2)` in the analyzed crate and injects `std_try.rs`, the specifications of `Try::branch` and `FromResidual::from_residual` for `Option` and `Result` that `?` needs. On a `Result` the error is converted by `From::from`: the specification requires its precondition at the error (`pre!`) and gives its postcondition (`post!`), so a conversion between two error types takes the impl's contract, and one through an impl of another crate needs that impl specified.
-- `THRUST_THREADS`: When set to `1`, Thrust injects `std_threads.rs`, the specifications of `std::thread` and `Arc` (see [Threads](#threads)). Without it, a call of one of them has no specification, which is an error.
+- `THRUST_THREADS`: When set to `1`, Thrust injects `std_threads.rs`, the specifications of `std::thread`, `Arc` and `Mutex` (see [Threads](#threads)). Without it, a call of one of them has no specification, which is an error.
 - `THRUST_CANDIDATE_ATOMS`: When set to `1`, the unknown of each loop head gets candidate atoms, declared as `(set-info :candidates ...)` and never asserted: every conjunct of the enclosing function's requires and ensures, and the conjuncts over reference parameters of the contracts of the functions the loop calls, instantiated at the terms over the loop head's arguments of the matching sorts (an outermost `exists` also opened at them), and `^x = ^y` for every two `&mut` terms of one sort. When set to `2`, the loop head also gets the facts that hold where the loop is entered: the concrete conjuncts of the clauses that enter it (with the unknowns of a single defining clause unfolded), read back onto the head's arguments, an integer equality also as its two inequalities, and the facts of the head's own type (`x >= 0` of an unsigned `x`). Only a dependency-aware solver (not `z3`) is given them; PCSat reads them as qualifiers and, with its validator's `houdini_declared_atoms`, as the start of a Houdini-style check.
 - `THRUST_FLAT_PRED_ARGS`: When set, a tuple, `Box` or `Mut` argument of a loop head's unknown (an unknown in the head and the body of one clause) is passed as its components, `current x` and `final x` for a `Mut`, recursively. The loop head's candidate atoms move onto the components.
 - `THRUST_DEDUP_PRED_ARGS`: When set, an argument of a loop head's unknown that every clause defining it makes equal to a lower argument is removed, and each use of the unknown keeps the equality in its body; the equalities are those among the top-level conjuncts of the clause bodies and of the cases of a top-level disjunction, closed under congruence. A candidate atom reads a removed argument as the argument it equals. With `THRUST_FLAT_PRED_ARGS`, the components are compared after flattening.

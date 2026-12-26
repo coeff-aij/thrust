@@ -172,13 +172,8 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     /// `Option::<C>::clone` running `C::clone`, a derived `PartialEq` of a struct running its field's
     /// `eq`, a trusted function calling one), or a generic destructor, checked once over its type
     /// parameters, at an instance that holds a type with an invariant (std's `unwrap_or` dropping a
-    /// `W<C>`), whose calls at a type parameter run impls that assume it. From the roots
-    /// ([`Self::walk_roots`]) it follows the calls, trait methods, vtables, drop glue, function
-    /// pointers and closures each instance uses, as rustc's monomorphization collector does
-    /// (`items_of_instance`), static initializers excepted: a body is analyzed when `analyzed`
-    /// says so of its def and, for a generic def, when it was analyzed at that instance; drop glue or a shim that forwards a call (to a function pointer, a
-    /// closure, a vtable entry) runs its callees on behalf of whoever entered it. The `clone` of a
-    /// tuple or an array is a shim that Thrust does not analyze.
+    /// `W<C>`), whose calls at a type parameter run impls that assume it. `roots`,
+    /// `generic_roots` and `analyzed` are those of [`Self::runs`].
     pub fn stop_invariant_assumed_unanalyzed(
         &mut self,
         roots: Vec<mir_ty::Instance<'tcx>>,
@@ -188,40 +183,87 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         if self.crate_type_invariant().is_none() {
             return;
         }
-        let analyzed_at = self.analyzed_instance_set();
-        type Node<'tcx> = (mir_ty::Instance<'tcx>, bool);
-        let mut parent: HashMap<Node<'tcx>, Option<Node<'tcx>>> = HashMap::new();
-        let mut pending = std::collections::VecDeque::new();
-        for root in self.walk_roots(roots, generic_roots, |_| true) {
-            let node = (root, false);
-            if parent.insert(node, None).is_none() {
-                pending.push_back(node);
-            }
-        }
-        while let Some(node @ (instance, entered_unanalyzed)) = pending.pop_front() {
-            if entered_unanalyzed {
-                if let Some(message) = self.assumed_invariant(instance) {
-                    self.stop_with_path(instance, &message, node, &parent);
-                }
-            }
-            if !self.runs_body(instance) {
+        let runs = self.runs(roots, generic_roots, analyzed);
+        for &run in &runs.found {
+            if run.by == RunBy::Analyzed {
                 continue;
             }
-            let body_unanalyzed = match instance.def {
-                mir_ty::InstanceKind::Item(def_id) => {
-                    !analyzed(def_id)
-                        || (self.is_generic(instance) && !analyzed_at.contains(&instance))
-                }
-                _ if forwards(instance) => entered_unanalyzed,
-                _ => true,
+            if let Some(message) = self.assumed_invariant(run.instance) {
+                self.stop_with_path(run, &message, &runs);
+            }
+        }
+    }
+
+    /// What the crate can run, and what runs it. From the roots ([`Self::walk_roots`]) it follows
+    /// the calls, trait methods, vtables, drop glue, function pointers and closures each instance
+    /// uses, as rustc's monomorphization collector does (`items_of_instance`), static initializers
+    /// excepted.
+    pub(super) fn runs(
+        &self,
+        roots: Vec<mir_ty::Instance<'tcx>>,
+        generic_roots: Vec<DefId>,
+        analyzed: impl Fn(DefId) -> bool,
+    ) -> Runs<'tcx> {
+        let analyzed_at = self.analyzed_instance_set();
+        let mut runs = Runs::default();
+        let mut pending = std::collections::VecDeque::new();
+        for instance in self.walk_roots(roots, generic_roots, |_| true) {
+            let root = Run {
+                instance,
+                by: RunBy::Analyzed,
             };
-            for callee in self.callees(instance) {
-                let next = (callee, body_unanalyzed);
-                if let std::collections::hash_map::Entry::Vacant(entry) = parent.entry(next) {
-                    entry.insert(Some(node));
+            if runs.caller.insert(root, None).is_none() {
+                pending.push_back(root);
+            }
+        }
+        while let Some(run) = pending.pop_front() {
+            runs.found.push(run);
+            if !self.runs_body(run.instance) {
+                continue;
+            }
+            let by = self.body_run_by(run, &analyzed, &analyzed_at);
+            for callee in self.callees(run.instance) {
+                let next = Run {
+                    instance: callee,
+                    by,
+                };
+                if let std::collections::hash_map::Entry::Vacant(entry) = runs.caller.entry(next) {
+                    entry.insert(Some(run));
                     pending.push_back(next);
                 }
             }
+            runs.bodies.push((run, by));
+        }
+        runs
+    }
+
+    /// What the code in the body of `run` is. A body is analyzed when `analyzed` says so of its
+    /// def and, for a generic def, when it was analyzed at that instance; drop glue or a shim that
+    /// forwards a call (to a function pointer, a closure, a vtable entry) runs its callees on
+    /// behalf of whoever runs it. The `clone` of a tuple or an array is a shim that Thrust does not
+    /// analyze.
+    fn body_run_by(
+        &self,
+        run: Run<'tcx>,
+        analyzed: &impl Fn(DefId) -> bool,
+        analyzed_at: &HashSet<mir_ty::Instance<'tcx>>,
+    ) -> RunBy {
+        let instance = run.instance;
+        if forwards(instance) {
+            return run.by;
+        }
+        if let mir_ty::InstanceKind::Item(def_id) = instance.def {
+            let is_generic = self.is_generic(instance);
+            if analyzed(def_id) && (!is_generic || analyzed_at.contains(&instance)) {
+                return RunBy::Analyzed;
+            }
+            if !is_generic && self.is_trusted_body(def_id) {
+                return RunBy::Trusted;
+            }
+        }
+        match run.by {
+            RunBy::Trusted => RunBy::Trusted,
+            RunBy::Analyzed | RunBy::Unanalyzed => RunBy::Unanalyzed,
         }
     }
 
@@ -269,32 +311,17 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         Some(format!("`{instance}` assumes the invariant of `{ty}`"))
     }
 
-    fn stop_with_path(
-        &self,
-        instance: mir_ty::Instance<'tcx>,
-        message: &str,
-        node: (mir_ty::Instance<'tcx>, bool),
-        parent: &HashMap<(mir_ty::Instance<'tcx>, bool), Option<(mir_ty::Instance<'tcx>, bool)>>,
-    ) -> ! {
-        let mut path = Vec::new();
-        let mut cursor = Some(node);
-        while let Some(current) = cursor {
-            path.push(current);
-            cursor = parent.get(&current).copied().flatten();
-        }
-        path.reverse();
+    fn stop_with_path(&self, run: Run<'tcx>, message: &str, runs: &Runs<'tcx>) -> ! {
+        let instance = run.instance;
+        let path = runs.path_to(run);
         let caller = path
             .iter()
             .rev()
             .skip(1)
-            .find(|(instance, _)| !forwards(*instance))
-            .map(|(instance, _)| *instance);
+            .copied()
+            .find(|instance| !forwards(*instance));
         let packing = caller.and_then(|caller| packing_coercion(self.tcx, caller, instance));
         let caller = caller.map(|caller| caller.to_string()).unwrap_or_default();
-        let path: Vec<_> = path
-            .iter()
-            .map(|(instance, _)| instance.to_string())
-            .collect();
         let reason = match packing {
             Some((source, target)) => format!(
                 "`{caller}`, which Thrust does not analyze, coerces `{source}` to `{target}`, \
@@ -311,9 +338,58 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 self.tcx.def_span(instance.def_id()),
                 format!("{message}, but {reason}"),
             )
-            .with_note(format!("reached through {}", path.join(" -> ")))
+            .with_note(reached_through(&path))
             .emit()
     }
+}
+
+/// An instance the crate can run, and what runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Run<'tcx> {
+    pub instance: mir_ty::Instance<'tcx>,
+    pub by: RunBy,
+}
+
+/// The code that runs an instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum RunBy {
+    /// Code Thrust analyzes.
+    Analyzed,
+    /// Code Thrust does not analyze: std's, or a generic function's at an instance.
+    Unanalyzed,
+    /// A `#[thrust::trusted]` function of the crate at the types its author wrote, or what it
+    /// runs that Thrust does not analyze.
+    Trusted,
+}
+
+/// What the crate can run ([`analyze::Analyzer::runs`]).
+#[derive(Default)]
+pub(super) struct Runs<'tcx> {
+    /// Each run, a caller before what it runs.
+    pub found: Vec<Run<'tcx>>,
+    /// The runs whose bodies are followed, with what the code in each is.
+    pub bodies: Vec<(Run<'tcx>, RunBy)>,
+    caller: HashMap<Run<'tcx>, Option<Run<'tcx>>>,
+}
+
+impl<'tcx> Runs<'tcx> {
+    /// The instances from a root to `run`.
+    pub fn path_to(&self, run: Run<'tcx>) -> Vec<mir_ty::Instance<'tcx>> {
+        let mut path = Vec::new();
+        let mut cursor = Some(run);
+        while let Some(current) = cursor {
+            path.push(current.instance);
+            cursor = self.caller.get(&current).copied().flatten();
+        }
+        path.reverse();
+        path
+    }
+}
+
+/// The note that names the instances on `path`.
+pub(super) fn reached_through(path: &[mir_ty::Instance<'_>]) -> String {
+    let path: Vec<_> = path.iter().map(|instance| instance.to_string()).collect();
+    format!("reached through {}", path.join(" -> "))
 }
 
 /// Whether `instance` is drop glue or a shim that forwards a call (to a function pointer, a

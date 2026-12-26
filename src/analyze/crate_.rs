@@ -187,7 +187,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         // Nor is the body of a target outside `THRUST_VERIFY_ONLY`, whose contract the spec writes.
         for local_target_def_id in local_spec_targets {
-            if self.is_outside_selection(local_target_def_id) {
+            if self.is_outside_selection(local_target_def_id)
+                && !self.ctx.uses_inferred_lock_invariant(local_target_def_id)
+            {
                 self.skip_analysis.insert(local_target_def_id);
                 self.trusted.insert(local_target_def_id);
                 self.body_checks.record(
@@ -285,7 +287,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .covering_trait_contract(local_def_id.to_def_id())
                 .is_some();
         let outside_selection = self.is_outside_selection(local_def_id);
+        let decides_lock_invariant =
+            outside_selection && self.ctx.uses_inferred_lock_invariant(local_def_id);
         let per_instance_requested = self.ctx.per_instance_generics();
+        let locks_mutexes = self.ctx.crate_locks_mutexes();
         let mut analyzer = self.ctx.local_def_analyzer(local_def_id);
         // A function a `block_contract!` block is copied into has one call, at the block: its
         // block-declared generic parameters stand for the closure types the outer variables
@@ -395,11 +400,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
         // Outside `THRUST_VERIFY_ONLY`, a function whose contract leaves nothing to infer from its
         // body is trusted, as `#[thrust::trusted]` is; one with a predicate variable in its
-        // contract is analyzed, because its callers use the contract inferred from its body.
+        // contract is analyzed, because its callers use the contract inferred from its body, and
+        // so is one that uses a mutex whose invariant is inferred.
         let mut expected = None;
         if outside_selection && !self.skip_analysis.contains(&local_def_id) {
             let ty = analyzer.expected_ty();
-            if !ty.has_pred_var() {
+            if !ty.has_pred_var() && !decides_lock_invariant {
                 tracing::debug!("trusted outside THRUST_VERIFY_ONLY");
                 self.skip_analysis.insert(local_def_id);
                 self.trusted.insert(local_def_id);
@@ -504,8 +510,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             } else {
                 // In a crate analyzed per instance for its type invariants, a written contract is
                 // also verified once over the type parameters, as in any other crate, so that a
-                // generic function no call reaches is still checked against it.
-                let too = per_instance_too && !analyzer.is_crate_destructor();
+                // generic function no call reaches is still checked against it. So is a
+                // destructor in a crate with locks, where it may release a guard at an instance.
+                let too = per_instance_too && (locks_mutexes || !analyzer.is_crate_destructor());
                 // An extern spec's contract is the target's, stated over the target's parameters.
                 let expected =
                     expected.unwrap_or_else(|| analyzer.read_at_target_params().expected_ty());
@@ -1320,7 +1327,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         let per_instance = self.analyze_local_defs();
         self.fix_entered_preconditions();
-        // Std may have been found to run some of them at closures of its own.
+        self.check_locks_in_unanalyzed_code();
+        // Std, or the check of locks, may have been found to run some of them at closures of
+        // its own.
         let per_instance = self.analyze_reused_fn_mut_defs(per_instance);
         // The compatibility mode with Creusot, Verus and Prusti, which check every function.
         if std::env::var_os("THRUST_CHECK_UNCALLED_FNS").is_some() {
@@ -1592,15 +1601,29 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// invariant ([`analyze::Analyzer::stop_invariant_assumed_unanalyzed`]).
     fn check_invariants_not_assumed_unanalyzed(&mut self) {
         let (roots, generic) = self.walk_roots();
-        let tcx = self.tcx;
-        let skip = &self.skip_analysis;
+        let is_analyzed = analyzed_fns(self.tcx, &self.skip_analysis);
         self.ctx
-            .stop_invariant_assumed_unanalyzed(roots, generic, |def_id| {
-                def_id
-                    .as_local()
-                    .is_some_and(|local| !skip.contains(&local))
-                    && tcx.def_kind(def_id).is_fn_like()
-            });
+            .stop_invariant_assumed_unanalyzed(roots, generic, is_analyzed);
+    }
+
+    /// Checks that code Thrust does not analyze keeps the invariants of mutexes
+    /// ([`analyze::Analyzer::check_unanalyzed_locks`]). The check may analyze a generic function
+    /// at another instance, which may run more such code.
+    fn check_locks_in_unanalyzed_code(&mut self) {
+        if !self.ctx.crate_locks_mutexes() {
+            return;
+        }
+        let mut checked = HashSet::new();
+        loop {
+            let before = checked.len();
+            let (roots, generic) = self.walk_roots();
+            let is_analyzed = analyzed_fns(self.tcx, &self.skip_analysis);
+            self.ctx
+                .check_unanalyzed_locks(roots, generic, is_analyzed, &mut checked);
+            if checked.len() == before {
+                return;
+            }
+        }
     }
 
     /// The roots of the walks over what the crate can run: the fn-like defs whose bodies are
@@ -1677,9 +1700,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Whether `def_id` is a fn-like def of the crate whose body Thrust analyzes.
     fn is_analyzed(&self, def_id: rustc_span::def_id::DefId) -> bool {
-        def_id.as_local().is_some_and(|local| {
-            self.tcx.def_kind(def_id).is_fn_like() && !self.skip_analysis.contains(&local)
-        })
+        analyzed_fns(self.tcx, &self.skip_analysis)(def_id)
     }
 
     /// Fixes the precondition of each crate function with an inferred contract that code Thrust
@@ -1726,7 +1747,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     let receiver_idx = rty::FunctionParamIdx::from_usize(0);
                     (receiver_idx, receiver.map_free_var(|var| match var {}))
                 });
-            let assumed: Vec<_> = receiver.into_iter().collect();
+            let mut assumed: Vec<_> = receiver.into_iter().collect();
+            if !through_vtable {
+                assumed.extend(self.ctx.guards_given_by_unanalyzed_code(*callee));
+            }
             let clauses = analyze::Analyzer::accepts_every_argument(&fn_ty, &assumed);
             self.ctx.extend_clauses(clauses);
         }
@@ -1989,6 +2013,19 @@ fn check_destructor_annotations<'tcx>(
 /// The error for a written contract on a `Drop::drop`; `thrust_macros::context` gives the same.
 const DESTRUCTOR_CONTRACT_ERROR: &str = "a `Drop::drop` takes no `requires` or `ensures`: Rust runs \
      it wherever a value is dropped, so Thrust checks it under `requires(true)` and infers its effect";
+
+/// Whether a def is a fn-like def of the crate whose body Thrust analyzes, all but those `skipped`.
+fn analyzed_fns<'a, 'tcx>(
+    tcx: TyCtxt<'tcx>,
+    skipped: &'a HashSet<LocalDefId>,
+) -> impl Fn(DefId) -> bool + use<'a, 'tcx> {
+    move |def_id| {
+        def_id
+            .as_local()
+            .is_some_and(|local| !skipped.contains(&local))
+            && tcx.def_kind(def_id).is_fn_like()
+    }
+}
 
 /// Whether `THRUST_PER_INSTANCE_GENERICS=1` asks for each generic def with a body to be verified
 /// at each instance rather than once over its type parameters.

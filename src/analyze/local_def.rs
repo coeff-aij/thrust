@@ -720,6 +720,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let is_fully_annotated = self.is_fully_annotated();
         let is_callable = self.is_annotated_as_callable();
 
+        let refines_param = |position: &rty::TypePosition| {
+            matches!(
+                position.steps().first(),
+                Some(rty::TypePositionStep::Param(_))
+            )
+        };
+        let written = WrittenParts {
+            requires: require_annot.is_some()
+                || refinement_annots.iter().any(|(at, ..)| refines_param(at)),
+            ensures: ensure_annot.is_some()
+                || refinement_annots.iter().any(|(at, ..)| !refines_param(at)),
+        };
+
         let mut builder = self.type_builder.for_function_template(&mut self.ctx, sig);
         if let Some(require) = require_annot {
             let formula = require.map_var(|idx| {
@@ -749,6 +762,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.require_ghost_const_premises(sig, &mut fn_ty);
         self.conjoin_fn_mut_hist_inv(&mut fn_ty);
         self.conjoin_type_invariants(sig, &mut fn_ty);
+        self.conjoin_guard_invariants(sig, annotated, written, &mut fn_ty);
         rty::RefinedType::unrefined(fn_ty.into())
     }
 
@@ -820,6 +834,95 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         for formula in ensures {
             fn_ty.ret.extend_refinement(formula);
+        }
+    }
+
+    /// Conjoins the invariants of the `MutexGuard`s that the signature of this contract, that of
+    /// `annotated`, does not show to the parts of the contract that are `written`
+    /// ([`analyze::mutex`]). A destructor, which takes no written precondition, requires those of
+    /// all its guards: whoever drops the value has let go of it. So does a function that Thrust
+    /// does not analyze, whatever its signature shows, except the specifications Thrust ships and a
+    /// trusted function without generic parameters, whose author states what its body needs. The
+    /// contract of a function of another crate is not extended at its exit: nothing would check it.
+    fn conjoin_guard_invariants(
+        &self,
+        sig: mir_ty::FnSig<'tcx>,
+        annotated: DefId,
+        written: WrittenParts,
+        fn_ty: &mut rty::FunctionType,
+    ) {
+        if !self.ctx.crate_locks_mutexes() || self.tcx.is_closure_like(annotated) {
+            return;
+        }
+        let contract = self.contract_signature();
+        let takes_no_contract = self.is_crate_destructor();
+        let hidden = |position| {
+            takes_no_contract || self.ctx.hides_guard(contract, self.owner_fn_id, position)
+        };
+        let (inputs, output) = (sig.inputs(), sig.output());
+        let of_crate = annotated
+            .as_local()
+            .is_some_and(|local| !analyze::is_injected_std(self.tcx, local));
+        let trusted =
+            self.ctx.is_trusted_body(annotated) || analyze::is_trusted(self.tcx, annotated);
+        let analyzed = of_crate && !trusted;
+        let is_generic = self
+            .tcx
+            .generics_of(annotated)
+            .requires_monomorphization(self.tcx);
+        let vouched_for = self.is_injected_std() || (of_crate && trusted && !is_generic);
+        let requires_every_guard = !analyzed && !vouched_for;
+        if !analyzed
+            && (0..inputs.len()).any(|idx| hidden(analyze::mutex::SignaturePosition::Param(idx)))
+        {
+            self.ctx
+                .reject_leaked_guard(annotated, inputs, output, self.owner_fn_id);
+        }
+        if written.requires {
+            let last = rty::FunctionParamIdx::from_usize(inputs.len().saturating_sub(1));
+            let covers = |position| requires_every_guard || hidden(position);
+            let kept = self
+                .ctx
+                .guards_kept_at_entry(&self.type_builder, inputs, covers);
+            for invariant in kept {
+                fn_ty.params[last].extend_refinement(invariant);
+            }
+        }
+        if written.ensures && of_crate {
+            let kept = self
+                .ctx
+                .guards_kept_at_exit(&self.type_builder, inputs, output, hidden);
+            for invariant in kept {
+                fn_ty.ret.extend_refinement(invariant);
+            }
+        }
+    }
+
+    /// The signature the contract of this def is written for: the trait's for a method of an
+    /// impl of the crate, whose contract, which may be an extern spec, refines the trait's.
+    fn contract_signature(&self) -> analyze::mutex::ContractSignature<'tcx> {
+        let own = self.local_def_id.to_def_id();
+        let (method, args) = match self.owner_fn_id_args {
+            Some(target_args) => (
+                self.extern_spec_fn_target_def_id(),
+                mir_ty::EarlyBinder::bind(target_args).instantiate(self.tcx, self.generic_args),
+            ),
+            None => (own, self.generic_args),
+        };
+        let trait_method = method
+            .as_local()
+            .and_then(|method| self.tcx.opt_associated_item(method.to_def_id()))
+            .and_then(|item| item.trait_item_def_id)
+            .zip(analyze::trait_item_args(
+                self.tcx,
+                method,
+                args,
+                self.owner_fn_id,
+            ));
+        let (def_id, generic_args) = trait_method.unwrap_or((own, self.generic_args));
+        analyze::mutex::ContractSignature {
+            def_id,
+            generic_args,
         }
     }
 
@@ -3112,9 +3215,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.unelaborate_derefs();
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
+        self.ctx.number_mutex_new_calls(&mut self.body);
         self.erase_for_loop_ghosts_of_own_borrow();
         self.ctx
             .reject_ghost_of_own_borrow(&self.body.local_decls, &self.type_builder);
+        self.ctx
+            .reject_unfollowed_guards(&self.body.local_decls, &self.type_builder);
+        self.ctx.reject_split_guards(&self.body);
         self.window_reads =
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);
@@ -3475,6 +3582,13 @@ impl WrittenPreconditionKind {
             }
         }
     }
+}
+
+/// The parts of a contract that are written; Thrust infers the others.
+#[derive(Debug, Clone, Copy)]
+struct WrittenParts {
+    requires: bool,
+    ensures: bool,
 }
 
 /// A place of a signature where a contract has a type's invariant.

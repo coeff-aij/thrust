@@ -380,6 +380,7 @@ impl<'a, 'tcx> BodySearch<'a, 'tcx> {
                     def_ids.closure_precondition(),
                     def_ids.closure_postcondition(),
                     def_ids.closure_hist_inv(),
+                    def_ids.lock_invariant(),
                 ];
                 let callee = self.callee(func)?;
                 if !reads_operands.contains(&Some(callee)) || self.followed(expr).is_some() {

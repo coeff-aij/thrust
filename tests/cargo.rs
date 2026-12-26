@@ -63,6 +63,24 @@ fn cargo_check_trusts_contracts_outside_verify_only() {
     );
 }
 
+/// The locks are in the dependency's types only: the crate checked names no `Mutex`.
+#[test]
+fn cargo_check_finds_locks_in_a_dependency() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let check = |bin| {
+        let args = ["--bin", bin];
+        let envs = [("THRUST_THREADS", "1")];
+        cargo_check_in("locks_in_dependency", target_dir.path(), &args, &envs)
+    };
+    let keeps = check("keeps_invariant");
+    let stderr = String::from_utf8_lossy(&keeps.stderr);
+    assert!(keeps.status.success(), "{stderr}");
+    let breaks = check("breaks_invariant");
+    let stderr = String::from_utf8_lossy(&breaks.stderr);
+    assert!(!breaks.status.success(), "{stderr}");
+    assert!(stderr.contains("verification error: Unsat"), "{stderr}");
+}
+
 /// `cargo check` of `workspace` into `target_dir`, with cargo's messages as JSON.
 fn check_workspace(target_dir: &std::path::Path, envs: &[(&str, &str)]) -> Output {
     let args = ["--workspace", "--message-format=json"];
