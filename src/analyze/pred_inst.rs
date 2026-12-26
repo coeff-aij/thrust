@@ -465,6 +465,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         owner_fn_id: DefId,
     ) -> Option<mir_ty::Instance<'tcx>> {
         let tcx = self.tcx();
+        if self.assumed_model_decides(args, owner_fn_id) {
+            return None;
+        }
         if let Some(instance) = self.resolve_named_fn(def_id, args, owner_fn_id) {
             return Some(instance);
         }
@@ -489,6 +492,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         owner_fn_id: DefId,
     ) -> Option<mir_ty::Instance<'tcx>> {
         let tcx = self.tcx();
+        if self.assumed_model_decides(args, owner_fn_id) {
+            return None;
+        }
         let typing_env = match tcx.trait_of_assoc(def_id) {
             Some(trait_def_id) => {
                 let args = tcx.erase_regions(args);
@@ -501,6 +507,20 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         tcx.try_normalize_erasing_regions(typing_env, tcx.erase_regions(args))
             .ok()?;
         mir_ty::Instance::try_resolve(tcx, typing_env, def_id, args).ok()?
+    }
+
+    /// Whether a type in `args` depends on the models assumed in a formula of `owner_fn_id`.
+    fn assumed_model_decides(
+        &self,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        owner_fn_id: DefId,
+    ) -> bool {
+        let tcx = self.tcx();
+        let owner_env = mir_ty::TypingEnv::post_analysis(tcx, owner_fn_id);
+        let model_ty = self.def_ids().model_ty();
+        let assuming_model = analyze::predicate_typing_env(tcx, owner_fn_id, model_ty);
+        args.iter()
+            .any(|arg| normalizes_differently(tcx, arg, owner_env, assuming_model))
     }
 
     /// What gives the items of `trait_ref` in a formula of `owner_fn_id`, with the environment it is
@@ -538,14 +558,8 @@ impl<'tcx> analyze::Analyzer<'tcx> {
                 .unwrap_or(projected)
                 == tcx.erase_regions(projection.term)
         };
-        let named = |typing_env| {
-            let trait_ref = tcx.erase_regions(trait_ref);
-            tcx.try_normalize_erasing_regions(typing_env, trait_ref)
-                .unwrap_or(trait_ref)
-        };
         let where_clauses = tcx.predicates_of(impl_def_id).instantiate(tcx, impl_args);
-        if named(owner_env) != named(assuming_model)
-            || !where_clauses.predicates.into_iter().all(holds)
+        if !where_clauses.predicates.into_iter().all(holds)
             || other_impl_may_apply(tcx, trait_ref, impl_def_id)
         {
             return (owner_env, SelectedImpl::Unknown);
@@ -815,9 +829,33 @@ pub fn selected_impl<'tcx>(
     }
 }
 
+/// Whether a projection in `arg` is another type in one environment than in the other: `<U as P>::Assoc`
+/// where one has a model of `U` and `P` an impl for the types with a model. A type without one may have
+/// another impl of `P`.
+fn normalizes_differently<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    arg: mir_ty::GenericArg<'tcx>,
+    one: mir_ty::TypingEnv<'tcx>,
+    other: mir_ty::TypingEnv<'tcx>,
+) -> bool {
+    use mir_ty::TypeVisitableExt as _;
+
+    let projections = arg.walk().filter_map(|part| part.as_type()).filter(|ty| {
+        matches!(ty.kind(), mir_ty::TyKind::Alias(..)) && !ty.has_escaping_bound_vars()
+    });
+    projections.map(|ty| tcx.erase_regions(ty)).any(|ty| {
+        let normalized = |typing_env| {
+            tcx.try_normalize_erasing_regions(typing_env, ty)
+                .unwrap_or(ty)
+        };
+        normalized(one) != normalized(other)
+    })
+}
+
 /// Whether an impl of the trait other than `selected` may be the one of an instance of `trait_ref`,
 /// whatever types its parameters and projections stand for: its header unifies, and rustc rules out
-/// none of its bounds, as in the coherence check.
+/// none of its bounds, as in the coherence check. rustc rules out too much where a type is `default`:
+/// it is kept apart from its value until the types are concrete.
 fn other_impl_may_apply<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     trait_ref: mir_ty::TraitRef<'tcx>,
@@ -844,11 +882,22 @@ fn other_impl_may_apply<'tcx>(
             && bounds.predicates.into_iter().all(|bound| {
                 let bound = open_types(&infcx, bound);
                 infcx.predicate_may_hold(&Obligation::new(tcx, cause.clone(), env, bound))
+                    || has_default_type(tcx)
             })
     };
     tcx.all_impls(trait_ref.def_id)
         .filter(|&impl_def_id| impl_def_id != selected)
         .any(|impl_def_id| infcx.probe(|_| may_apply(impl_def_id)))
+}
+
+/// Whether an impl of the crate marks an associated type `default` (`specialization`).
+fn has_default_type(tcx: mir_ty::TyCtxt<'_>) -> bool {
+    let mut impls = tcx.all_local_trait_impls(()).values().flatten();
+    impls.any(|impl_did| {
+        let default_impl = tcx.defaultness(*impl_did).is_default();
+        let mut items = tcx.associated_items(*impl_did).in_definition_order();
+        items.any(|item| item.is_type() && (default_impl || item.defaultness(tcx).is_default()))
+    })
 }
 
 /// `value` with an inference variable for each type and constant in it that says nothing of its
