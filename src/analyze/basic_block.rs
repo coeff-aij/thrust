@@ -1107,21 +1107,42 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// nowhere a `ty` is expected.
     fn as_value_of(&mut self, value: PlaceType, ty: mir_ty::Ty<'tcx>) -> PlaceType {
         let model = self.type_builder.build(ty).ty;
-        if value.ty.to_sort() != model.to_sort()
-            || rty::has_facts_of(&value.ty.clone().strip_refinement(), &model, None)
-        {
+        if value.ty.to_sort() != model.to_sort() {
+            return value;
+        }
+        let lengths = self.lengths_to_prove(ty, |types| types.type_from_fields(ty));
+        let has_facts = rty::has_facts_of(&value.ty.clone().strip_refinement(), &model, None);
+        if has_facts && lengths.is_top() {
             return value;
         }
         let mut model = rty::RefinedType::unrefined(model).vacuous();
-        if let Some(from_fields) = self.type_builder.type_from_fields(ty) {
-            let lengths = rty::lengths_to_prove(&from_fields, &model.ty);
-            model.refinement.push_conj(lengths);
-        }
+        model.refinement.push_conj(lengths);
         self.check_enters(&value, &model);
         PlaceType {
             ty: model.ty,
             ..value
         }
+    }
+
+    /// The lengths of arrays that the model of `ty` states and `got` does not, to be proved of a
+    /// value. One that is a const parameter is the value of the parameter, or any where the body does
+    /// not take it.
+    fn lengths_to_prove(
+        &mut self,
+        ty: mir_ty::Ty<'tcx>,
+        got: impl FnOnce(&TypeBuilder<'tcx>) -> Option<rty::Type<rty::Closed>>,
+    ) -> rty::Refinement<Var> {
+        let types = self.type_builder.with_unknown_lengths();
+        let model = types.build(ty).ty.vacuous();
+        let lengths = got(&types).map(|got| rty::lengths_to_prove(&got, &model));
+        let Some(lengths) = lengths.filter(|lengths| !lengths.is_top()) else {
+            return rty::Refinement::top();
+        };
+        let values = types.unknown_lengths().into_iter().map(|(ct, var)| {
+            let len = self.array_length_var(ct);
+            (var, chc::Term::var(rty::RefinedTypeVar::Free(len)))
+        });
+        with_lengths(lengths, &values.collect())
     }
 
     /// The value of the struct `ty` built from its `fields`: that of the one field that the struct
@@ -1150,8 +1171,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return source.ref_mutability() == Some(mir_ty::Mutability::Not)
                 || self.may_be_lent_as(pointee, target);
         }
-        let model = self.type_builder.build(source).ty;
-        let lent = self.type_builder.build(target).ty;
+        let types = self.type_builder.with_unknown_lengths();
+        let (model, lent) = (types.build(source).ty, types.build(target).ty);
         if rty::has_facts_of(&lent, &model, None) {
             return true;
         }
@@ -1163,7 +1184,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if !fields.all(|(field, target)| self.may_be_lent_as(field, target)) {
             return false;
         }
-        self.type_builder
+        types
             .type_from_fields(source)
             .filter(|from_fields| from_fields.to_sort() == lent.to_sort())
             .is_some_and(|from_fields| {
@@ -2082,12 +2103,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 let value = self.operand_type(operand);
                 // The type of a value says more than its model does when it holds a function pointer
                 // with a precondition.
-                let has_model = value.ty == source.clone().vacuous()
+                let lengths = self.lengths_to_prove(ty, |types| Some(types.build(source_ty).ty));
+                let has_model = lengths.is_top()
+                    && value.ty == source.clone().vacuous()
                     && source.to_sort() == expected.to_sort()
                     && rty::has_facts_of(&source, &expected, None);
                 let mut expected = rty::RefinedType::unrefined(expected).vacuous();
                 if !has_model {
-                    let lengths = rty::lengths_to_prove(&source, &expected.ty);
                     expected.refinement.push_conj(lengths);
                     self.check_enters(&value, &expected);
                 }
@@ -3652,6 +3674,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// A variable of the value of `ct`, the length of an array: the function's ghost argument for a
+    /// const parameter ([`analyze::ghost_const`]), or any where there is none.
+    fn array_length_var(&mut self, ct: mir_ty::Const<'tcx>) -> Var {
+        let ghost_arg = analyze::ghost_const::ghost_local(self.ctx(), self.analysis_key, ct)
+            .filter(|local| self.is_defined(*local));
+        let len = match ghost_arg {
+            Some(local) => self.place_type(&mir::Place::from(local)),
+            None => self.unknown_value_ty(self.tcx.types.usize),
+        };
+        self.env.immut_bind_tmp(len.into())
+    }
+
     /// The goals that a ghost term's or a chosen value, stated by `term` over `args`, has
     /// the length of each array in the type `ghost_ty` it is made at. Its model has no lengths, and
     /// what is proved of a value of that type, by a law of `T` at `[X; N]` for instance, may rest on
@@ -3727,15 +3761,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .map(|ty| ty.as_ref().map(|ty| facts.assumed(ty)));
         let arg_facts: Vec<_> = arg_facts.collect();
         for (ct, var) in unknown {
-            let usize_ty = self.tcx.types.usize;
-            let uint = self.type_builder.build(usize_ty).ty;
-            let ghost_arg = analyze::ghost_const::ghost_local(self.ctx(), self.analysis_key, ct)
-                .filter(|local| self.is_defined(*local));
-            let len = match ghost_arg {
-                Some(local) => self.place_type(&mir::Place::from(local)),
-                None => self.unknown_value_ty(usize_ty),
-            };
-            let len = self.env.immut_bind_tmp(len.into());
+            let uint = self.type_builder.build(self.tcx.types.usize).ty;
+            let len = self.array_length_var(ct);
             let equals_len = chc::Term::var(rty::RefinedTypeVar::Value)
                 .equal_to(chc::Term::var(rty::RefinedTypeVar::Free(len)));
             args.push(rty::RefinedType::new(

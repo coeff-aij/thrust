@@ -170,15 +170,18 @@ pub struct TypeBuilder<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
     /// The structs whose fields are being built, outermost first.
     structs_in_progress: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
+    /// In a builder that keeps them ([`Self::with_unknown_lengths`]), the lengths of arrays without a
+    /// value here in the types built so far, each with the variable that stands for it.
+    unknown_lengths: Option<Rc<RefCell<UnknownLengths<'tcx>>>>,
     /// Set in the builder of [`ArrayLengthTypes`].
     kept_lengths: Option<Rc<RefCell<KeptLengths<'tcx>>>>,
 }
 
+type UnknownLengths<'tcx> = Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)>;
+
 /// What the building of types with the lengths of all their arrays collects.
 #[derive(Default)]
 struct KeptLengths<'tcx> {
-    /// The variable that stands for each length without a value here.
-    unknown: Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)>,
     payloads: rty::EnumPayloads,
     /// The enums whose payloads were built or are being built.
     enums: HashSet<mir_ty::Ty<'tcx>>,
@@ -209,7 +212,7 @@ pub struct ArrayLengthTypes<'tcx> {
 impl<'tcx> ArrayLengthTypes<'tcx> {
     pub fn new(builder: &TypeBuilder<'tcx>) -> Self {
         let kept = Rc::new(RefCell::new(KeptLengths::default()));
-        let mut with_lengths = builder.clone();
+        let mut with_lengths = builder.with_unknown_lengths();
         with_lengths.kept_lengths = Some(Rc::clone(&kept));
         ArrayLengthTypes {
             model: builder.clone(),
@@ -227,10 +230,10 @@ impl<'tcx> ArrayLengthTypes<'tcx> {
         (with_lengths.to_sort() == self.model.build_ty(ty).to_sort()).then_some(with_lengths)
     }
 
-    /// The lengths without a value here in the types built so far, each with the variable that stands
-    /// for it.
-    pub fn unknown_lengths(&self) -> Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)> {
-        self.kept.borrow().unknown.clone()
+    /// The lengths without a value here in the types built so far
+    /// ([`TypeBuilder::unknown_lengths`]).
+    pub fn unknown_lengths(&self) -> UnknownLengths<'tcx> {
+        self.with_lengths.unknown_lengths()
     }
 
     /// The payloads of the enums in the types built so far.
@@ -514,8 +517,27 @@ impl<'tcx> TypeBuilder<'tcx> {
             system,
             enum_defs,
             structs_in_progress: Default::default(),
+            unknown_lengths: None,
             kept_lengths: None,
         }
+    }
+
+    /// This builder, but the length of an array that has no value here, a const parameter, is a
+    /// variable, the same one for the same const. [`build`](Self::build) leaves it out, and at an
+    /// instance of the parameter, where the type states it, it is assumed of every value: so the
+    /// model of a struct is compared with the types of its fields by the types built here.
+    pub fn with_unknown_lengths(&self) -> Self {
+        TypeBuilder {
+            unknown_lengths: Some(Default::default()),
+            ..self.clone()
+        }
+    }
+
+    /// The lengths without a value here in the types built so far, each with the variable that stands
+    /// for it, of a builder that keeps them.
+    pub fn unknown_lengths(&self) -> UnknownLengths<'tcx> {
+        let lengths = self.unknown_lengths.as_ref();
+        lengths.map_or_else(Vec::new, |lengths| lengths.borrow().clone())
     }
 
     pub fn owner_fn_id(&self) -> DefId {
@@ -937,7 +959,7 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// and the struct is traversed after all, the fields really are projections and this says
     /// so. The other fields are inert, so the identity does not drop anything the model carries.
     pub fn transparent_field(&self, ty: mir_ty::Ty<'tcx>) -> Option<usize> {
-        self.only_field(ty, holds)
+        self.with_unknown_lengths().only_field(ty, holds)
     }
 
     /// The field whose value is that of a struct `ty` built from its fields: as
@@ -951,11 +973,25 @@ impl<'tcx> TypeBuilder<'tcx> {
     /// and states more of it than their types do, so that verified code may build `ty` but not
     /// use its fields ([`models_field`](Self::models_field)).
     pub fn is_model_narrower_than_fields(&self, ty: mir_ty::Ty<'tcx>) -> bool {
-        let Some(from_fields) = self.type_from_fields(ty) else {
+        let types = self.with_unknown_lengths();
+        let Some(from_fields) = types.type_from_fields(ty) else {
             return false;
         };
-        let model = self.build(ty).ty;
+        let model = types.build(ty).ty;
         from_fields.to_sort() == model.to_sort() && !rty::has_facts_of(&from_fields, &model, None)
+    }
+
+    /// Whether the model of the struct or enum `ty` states the length of an array that is a const
+    /// parameter here and that the types of the fields do not state.
+    pub fn is_unknown_length_to_prove(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let types = self.with_unknown_lengths();
+        let model = types.build(ty).ty;
+        if types.unknown_lengths().is_empty() {
+            return false;
+        }
+        types.type_from_fields(ty).is_some_and(|from_fields| {
+            !rty::lengths_to_prove::<_, rty::Closed>(&from_fields, &model).is_top()
+        })
     }
 
     /// The field of the struct `ty` when it is the only one not of singleton sort and
@@ -995,9 +1031,10 @@ impl<'tcx> TypeBuilder<'tcx> {
         if self.transparent_field(ty).is_some() {
             return true;
         }
-        let model = self.build(ty).ty;
+        let types = self.with_unknown_lengths();
+        let model = types.build(ty).ty;
         if ty.is_enum() {
-            let from_fields = self.type_from_fields(ty);
+            let from_fields = types.type_from_fields(ty);
             return from_fields.is_some_and(|from_fields| holds(&model, &from_fields));
         }
         let Some(tuple) = model.as_tuple() else {
@@ -1008,7 +1045,7 @@ impl<'tcx> TypeBuilder<'tcx> {
             .elems
             .get(idx.as_usize())
             .and_then(|elem| elem.ty.as_pointer());
-        component.is_none_or(|component| holds(&component.elem.ty, &self.build(field_ty).ty))
+        component.is_none_or(|component| holds(&component.elem.ty, &types.build(field_ty).ty))
     }
 
     /// The type of a value of the struct, enum or tuple `ty` as the types of its fields state it,
@@ -1720,14 +1757,14 @@ impl<'tcx> TypeBuilder<'tcx> {
 
     /// The length `len` of an array type.
     fn array_len(&self, len: mir_ty::Const<'tcx>) -> Option<rty::ArrayLen> {
-        let Some(kept) = &self.kept_lengths else {
+        let Some(unknown) = &self.unknown_lengths else {
             return len.try_to_target_usize(self.tcx).map(rty::ArrayLen::Known);
         };
         let len = analyze::normalize(self.tcx, self.typing_env, len);
         if let Some(len) = len.try_to_target_usize(self.tcx) {
             return Some(rty::ArrayLen::Known(len));
         }
-        let unknown = &mut kept.borrow_mut().unknown;
+        let mut unknown = unknown.borrow_mut();
         let var = match unknown.iter().find(|(known, _)| *known == len) {
             Some((_, var)) => *var,
             None => {

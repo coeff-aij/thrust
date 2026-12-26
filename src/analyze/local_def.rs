@@ -2205,8 +2205,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// The body with each call that reads locals the MIR does not name at it
-    /// ([`Self::ghost_reads`]) also using them, as operands, so that its liveness is the runtime
-    /// liveness extended to the ghost reads; `None` when the body has no such call. A loop
+    /// ([`Self::ghost_reads`]) also using them, as operands, and each block that builds a value whose
+    /// length is a ghost argument mentioning it, so that its liveness is the runtime
+    /// liveness extended to the ghost reads; `None` when the body has neither. A loop
     /// invariant's marker sits at the start of the loop body, so a local only the invariant reads
     /// is live at the loop header, as a ghost local Creusot's invariants read is.
     fn body_with_ghost_reads(&self) -> Option<Body<'tcx>> {
@@ -2217,10 +2218,26 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .map(|(bb, data)| (bb, self.ghost_reads(data.terminator())))
             .filter(|(_, places)| !places.is_empty())
             .collect();
-        if reads.is_empty() {
+        let lengths: Vec<_> = self
+            .body
+            .basic_blocks
+            .iter_enumerated()
+            .map(|(bb, data)| (bb, self.ghost_lengths_of_built(data)))
+            .filter(|(_, locals)| !locals.is_empty())
+            .collect();
+        if reads.is_empty() && lengths.is_empty() {
             return None;
         }
         let mut body = self.body.clone();
+        for (bb, locals) in lengths {
+            let block = &mut body.basic_blocks.as_mut()[bb];
+            let source_info = block.terminator().source_info;
+            let reads = locals.into_iter().map(|local| {
+                let place = Box::new(mir::Place::from(local));
+                mir::Statement::new(source_info, mir::StatementKind::PlaceMention(place))
+            });
+            block.statements.splice(0..0, reads);
+        }
         for (bb, places) in reads {
             let terminator = body.basic_blocks.as_mut()[bb].terminator_mut();
             let span = terminator.source_info.span;
@@ -2234,6 +2251,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             *args = args.iter().cloned().chain(reads).collect();
         }
         Some(body)
+    }
+
+    /// The ghost arguments of this body ([`analyze::ghost_const`]) that are lengths to prove of the
+    /// structs and enums built in the block `data`.
+    fn ghost_lengths_of_built(&self, data: &mir::BasicBlockData<'tcx>) -> Vec<Local> {
+        let built = data.statements.iter().filter_map(|stmt| match &stmt.kind {
+            mir::StatementKind::Assign(assign) => match &assign.1 {
+                mir::Rvalue::Aggregate(kind, _) => match **kind {
+                    mir::AggregateKind::Adt(did, _, args, _, _) => {
+                        Some(mir_ty::Ty::new_adt(self.tcx, self.tcx.adt_def(did), args))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        });
+        let tys = built
+            .filter(|ty| self.type_builder.is_unknown_length_to_prove(*ty))
+            .collect();
+        analyze::ghost_const::ghost_locals_named(self.ctx, self.analysis_key(), tys)
     }
 
     /// The places a call reads that its operands do not name: the variables of a formula
