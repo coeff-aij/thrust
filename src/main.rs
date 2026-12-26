@@ -62,6 +62,9 @@ impl Callbacks for CompilerCalls {
             config.opts.unstable_opts.mir_opt_level = None;
             config.opts.unstable_opts.mir_enable_passes.clear();
         }
+        // On either target: `-Z unsound-mir-opts` runs, at any level, passes that rustc leaves off
+        // as unsound or not well understood (`RenameReturnPlace`, `EnumSizeOpt`).
+        config.opts.unstable_opts.unsound_mir_opts = false;
 
         // Refinements live on MIR locals, and `RemoveZsts` rewrites reads of zero-sized
         // locals into constants, losing the refinement of every value whose type carries
