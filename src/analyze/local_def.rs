@@ -1199,12 +1199,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Replaces each temporary that copies a pointer for a deref (`CopyForDeref`, and the
-    /// transmuted pointer of a `Box`) with the place it copies, unless that place may change
-    /// between the copy and a use of the temporary. Optimizations make that possible: a
-    /// reborrow `q = &mut *_k` becomes `q = copy _k` and `q` is merged into `_k`. A formula
-    /// that names the variable a temporary holds (`let k: &T = c;` of a capture `c`) uses it
-    /// at its marker, so the variable is read at the place only where the place holds the
-    /// copied value there, and at the kept temporary otherwise.
+    /// transmuted pointer of a `Box`) with the place it copies. rustc's `Derefer` and
+    /// `ElaborateBoxDerefs` write such a copy just before the statement or terminator that reads
+    /// it. A temporary is not replaced where it is defined more than once, where its place goes
+    /// through a raw pointer, or where the place, or an index it is read at, may be written
+    /// before a use. A formula's marker call counts as a use of the variable it names.
     fn unelaborate_derefs(&mut self) {
         let original = self.body.clone();
         let replaced = self.replace_deref_temps(&HashSet::new());
