@@ -168,7 +168,8 @@ impl<'tcx> Analyzer<'tcx> {
             let checked = checked_at.build_at_instance(ty, generic_args, &used_at);
             let ty = used_at.instantiate(ty, generic_args);
             let is_same_form = checked.to_sort() == used_at.build(ty).ty.to_sort();
-            return !is_same_form && !derive::clone_copies(tcx, ty);
+            let typing_env = mir_ty::TypingEnv::post_analysis(tcx, caller_def_id);
+            return !is_same_form && !derive::clone_copies(tcx, typing_env, ty);
         }
         let identity = mir_ty::GenericArgs::identity_for_item(tcx, def_id);
         let signature = self.tys_of_signature((def_id, identity), typing_env);
@@ -474,7 +475,7 @@ impl<'tcx> Analyzer<'tcx> {
             });
             let is_of_some = !at_params
                 || has_model_of_other_ty
-                || (ty.has_param() && derive::derives(tcx, ty, sym::Default))
+                || (ty.has_param() && derive::derives_default(tcx, ty))
                 || self.has_bound_besides_model(impl_def_id, identity);
             (!is_of_std && is_of_some).then(|| adt.did())
         };

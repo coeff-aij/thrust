@@ -100,23 +100,49 @@ pub fn field_bounds<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Vec<mir_ty::Trait
         .collect()
 }
 
-/// Whether the ADT `ty` has the built-in derive of the trait with the diagnostic name `derived`.
-pub fn derives<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>, derived: Symbol) -> bool {
-    let derived = tcx.get_diagnostic_item(derived);
-    let mut impls = derived
+/// Whether the ADT `ty` has the built-in derive of `Default`.
+pub fn derives_default<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> bool {
+    let default_trait = tcx.get_diagnostic_item(sym::Default);
+    let mut impls = default_trait
         .into_iter()
-        .flat_map(|derived| tcx.non_blanket_impls_for_ty(derived, ty));
+        .flat_map(|default_trait| tcx.non_blanket_impls_for_ty(default_trait, ty));
     impls.any(|impl_did| tcx.is_builtin_derived(impl_did))
 }
 
 /// Whether `clone` of `ty` copies the bits of the value, so that the clone is the original in
 /// whatever a model may depend on. That of a `Vec` does not: it may have another capacity, which
 /// the model of a `Vec` leaves out.
-pub fn clone_copies<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> bool {
-    let mut fields = field_tys(tcx, ty).into_iter();
-    ty.is_trivially_pure_clone_copy()
-        || is_phantom_data(tcx, ty)
-        || (derives(tcx, ty, sym::Clone) && fields.all(|field| clone_copies(tcx, field)))
+pub fn clone_copies<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+) -> bool {
+    if ty.is_trivially_pure_clone_copy() || is_phantom_data(tcx, ty) {
+        return true;
+    }
+    let parts = match ty.kind() {
+        mir_ty::TyKind::Tuple(tys) => tys.to_vec(),
+        mir_ty::TyKind::Array(elem, _) => vec![*elem],
+        mir_ty::TyKind::Adt(adt, args) if has_derived_clone(tcx, typing_env, ty) => {
+            analyze::adt_field_tys(tcx, typing_env, *adt, args)
+        }
+        _ => return false,
+    };
+    let mut parts = parts.into_iter();
+    parts.all(|part| clone_copies(tcx, typing_env, part))
+}
+
+/// Whether the `clone` that runs for a value of `ty` is that of the built-in derive. The ADT may
+/// have another impl of `Clone`, written by hand for other type arguments.
+fn has_derived_clone<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+) -> bool {
+    let clone = tcx.lang_items().clone_fn().and_then(|clone| {
+        analyze::resolved_callee(tcx, typing_env, clone, tcx.mk_args(&[ty.into()]))
+    });
+    clone.is_some_and(|clone| derived_trait(tcx, clone.def_id()) == Some(sym::Clone))
 }
 
 /// Whether `def_id` is the `fmt` of an impl rustc's built-in `Debug` derive generated, which is
@@ -229,10 +255,10 @@ fn has_transparent_model<'tcx>(
 }
 
 /// Whether the derived `Default::default` `def_id` of the ADT `ty` gives what the `Model` of `ty`
-/// states of every value: whether the value its fields build does ([`rty::has_facts_of`]). What
-/// depends on a type parameter in `ty` is asked at each instance
-/// ([`analyze::Analyzer::has_other_model_at_instance`]). When it does not, the body is to be
-/// checked, which stops here if it cannot be, as the fields build no value of the model.
+/// states of every value: whether the value its fields build does ([`rty::has_facts_of`]). When it
+/// does not, the body is to be checked, which stops here if it cannot be, as the fields build no
+/// value of the model. What depends on a type parameter in `ty`, such as whether they do, is asked
+/// at each instance ([`analyze::Analyzer::has_other_model_at_instance`]).
 pub fn gives_its_model<'tcx>(
     analyzer: &analyze::Analyzer<'tcx>,
     type_builder: &TypeBuilder<'tcx>,
@@ -254,6 +280,9 @@ pub fn gives_its_model<'tcx>(
     }
     if from_fields.to_sort() == model.to_sort() {
         return false;
+    }
+    if ty.has_param() {
+        return true;
     }
     let tcx = analyzer.tcx();
     let impl_did = tcx.parent(def_id);
