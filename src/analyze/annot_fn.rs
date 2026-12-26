@@ -880,7 +880,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             ty = match ty.kind() {
                 mir_ty::TyKind::Ref(_, inner, rustc_hir::Mutability::Not) => *inner,
                 mir_ty::TyKind::Adt(adt, args)
-                    if ty.is_box() || Some(adt.did()) == self.def_ids.box_model() =>
+                    if ty.is_box()
+                        || Some(adt.did()) == self.def_ids.box_model()
+                        || Some(adt.did()) == self.def_ids.shared_model() =>
                 {
                     args.type_at(0)
                 }
@@ -1788,10 +1790,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         (rhs_ty, rhs): (mir_ty::Ty<'tcx>, chc::Term<rty::FunctionParamIdx>),
     ) -> FormulaOrTerm<rty::FunctionParamIdx> {
         for ty in [lhs_ty, rhs_ty] {
-            let modelless = self.def_ids.model_ty().and_then(|model_ty| {
-                analyze::model_eq::modelless_part(self.tcx, self.tcx.parent(model_ty), ty)
-            });
-            if let Some(part) = modelless {
+            if let Some(part) = analyze::model_eq::modelless_part(self.tcx, &self.def_ids, ty) {
                 self.tcx.dcx().span_fatal(
                     span,
                     format!(
@@ -2174,6 +2173,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 _ if ty.is_box() => ty.expect_boxed_ty(),
                 TyKind::Adt(adt, args)
                     if Some(adt.did()) == self.def_ids.box_model()
+                        || Some(adt.did()) == self.def_ids.shared_model()
                         || Some(adt.did()) == self.def_ids.closure_model() =>
                 {
                     args.type_at(0)
@@ -3414,7 +3414,9 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                     .expect("deref operand must be a model type");
                 if Some(adt.did()) == self.def_ids.mut_model() {
                     FormulaOrTerm::Term(term.mut_current())
-                } else if Some(adt.did()) == self.def_ids.box_model() {
+                } else if Some(adt.did()) == self.def_ids.box_model()
+                    || Some(adt.did()) == self.def_ids.shared_model()
+                {
                     FormulaOrTerm::Term(term.box_current())
                 } else if Some(adt.did()) == self.def_ids.ghost_model() {
                     FormulaOrTerm::Term(term)

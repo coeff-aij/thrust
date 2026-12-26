@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 
 use rustc_hir::lang_items::LangItem;
-use rustc_middle::ty::{self as mir_ty, TyCtxt};
+use rustc_middle::ty::{self as mir_ty, TyCtxt, TypeFoldable as _, TypeVisitableExt as _};
 use rustc_span::def_id::DefId;
 
-use crate::analyze;
+use crate::analyze::{self, DefIdCache};
 
 /// How a spec's bound stands at the arguments it was bound to, in a caller's environment.
 pub(super) enum SpecBound {
@@ -78,12 +78,19 @@ pub(super) fn model_eq<'tcx>(
 /// raw or function pointer, a trait object (all of the null sort) or std.rs's `NoModel`, the
 /// formula type of a parameter whose type has no model. A specification may not compare a value
 /// holding one, and a `Model` impl may not make one part of a model: `==` would hold of any two
-/// values and `!=` of none. `model_trait` is `thrust_models::Model`.
+/// values and `!=` of none.
 pub(super) fn modelless_part<'tcx>(
     tcx: TyCtxt<'tcx>,
-    model_trait: DefId,
+    def_ids: &DefIdCache<'tcx>,
     ty: mir_ty::Ty<'tcx>,
 ) -> Option<mir_ty::Ty<'tcx>> {
+    let model_trait = tcx.parent(def_ids.model_ty()?);
+    // Only the specifications of threads give a trait object a model, that of a thread's panic.
+    let ty = if def_ids.has_thread_specs() {
+        normalize_models(tcx, model_trait, ty)
+    } else {
+        ty
+    };
     compared_tys(tcx, Some(model_trait), ty)
         .into_iter()
         .find(|ty| match ty.kind() {
@@ -96,6 +103,30 @@ pub(super) fn modelless_part<'tcx>(
             }
             _ => false,
         })
+}
+
+/// `ty` with the models of the types in it that have no type parameter normalized. As a whole, a
+/// type with the model of a type parameter in it does not normalize outside the parameter's
+/// function.
+fn normalize_models<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    model_trait: DefId,
+    ty: mir_ty::Ty<'tcx>,
+) -> mir_ty::Ty<'tcx> {
+    ty.fold_with(&mut mir_ty::BottomUpFolder {
+        tcx,
+        ty_op: |ty| match ty.kind() {
+            mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias)
+                if alias.trait_def_id(tcx) == model_trait && !ty.has_param() =>
+            {
+                tcx.try_normalize_erasing_regions(mir_ty::TypingEnv::fully_monomorphized(), ty)
+                    .unwrap_or(ty)
+            }
+            _ => ty,
+        },
+        lt_op: |lt| lt,
+        ct_op: |ct| ct,
+    })
 }
 
 /// Whether `==` on values of `ty` compares a `Ghost`, as [`model_eq`] looks into `ty`.
