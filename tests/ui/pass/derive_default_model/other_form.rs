@@ -1,11 +1,13 @@
 //@check-pass
 //@compile-flags: -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
-// The models have another form than the fields: a part of the fields, or an abstraction of them. No
-// verified code reads a field through such a model, so what it states is not asked of the fields.
-// The type of a field may be one the logic does not have (`f64`).
+// The models have another form than the fields and state no range, `char` or length: a value of
+// the model may be any. What a trusted function returns of it has the range of its own type. The
+// type of a field may be one the logic does not have (`f64`).
 
 use std::collections::HashMap;
+use thrust_macros::{ensures, requires};
 use thrust_models::{
     model::{Int, Seq},
     Model,
@@ -18,7 +20,7 @@ struct Counter {
 }
 
 impl Model for Counter {
-    type Ty = <usize as Model>::Ty;
+    type Ty = Int;
 }
 
 #[derive(Default)]
@@ -49,7 +51,7 @@ struct Table {
 }
 
 impl Model for Table {
-    type Ty = <u32 as Model>::Ty;
+    type Ty = Int;
 }
 
 #[derive(Default)]
@@ -60,7 +62,7 @@ enum Mode {
 }
 
 impl Model for Mode {
-    type Ty = Option<<u32 as Model>::Ty>;
+    type Ty = Option<Int>;
 }
 
 #[derive(Default)]
@@ -70,7 +72,14 @@ struct Scaled {
 }
 
 impl Model for Scaled {
-    type Ty = <u32 as Model>::Ty;
+    type Ty = Int;
+}
+
+#[thrust::trusted]
+#[requires(true)]
+#[ensures(result == *counter)]
+fn count(counter: &Counter) -> usize {
+    counter.n
 }
 
 #[thrust::callable]
@@ -78,6 +87,7 @@ fn take(_: &Counter, _: &Ring, _: &Mode) {}
 
 fn main() {
     take(&Counter::default(), &Ring::default(), &Mode::default());
+    assert!(count(&Counter::default()) >= 0);
     Table::default();
     Scaled::default();
 }

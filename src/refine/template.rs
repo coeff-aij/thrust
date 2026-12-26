@@ -975,33 +975,6 @@ impl<'tcx> TypeBuilder<'tcx> {
         Some(rty::TupleType::new(fields.collect()).into())
     }
 
-    /// Whether the fields of a value of `ty` have the facts that `model`, the type in the place of
-    /// the value, states where verified code reads them ([`rty::has_facts_of`]).
-    pub fn fields_have_facts_of(
-        &self,
-        ty: mir_ty::Ty<'tcx>,
-        model: &rty::Type<rty::Closed>,
-    ) -> bool {
-        let Some(from_fields) = self.type_from_fields(ty) else {
-            return true;
-        };
-        if !rty::has_facts_of(&from_fields, model) {
-            return false;
-        }
-        if from_fields.to_sort() == model.to_sort() {
-            return true;
-        }
-        // The fields of a field are read through its place in `model`, whatever its own model is.
-        let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty);
-        let (Some(field_tys), Some(model)) = (field_tys, model.as_tuple()) else {
-            return true;
-        };
-        field_tys.iter().zip(&model.elems).all(|(ty, elem)| {
-            let place = elem.ty.as_pointer().expect("a boxed component");
-            self.fields_have_facts_of(*ty, &place.elem.ty)
-        })
-    }
-
     /// The types of the fields of a tuple or a struct, when the logic has its value as a tuple of
     /// them.
     pub fn tuple_fields(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {

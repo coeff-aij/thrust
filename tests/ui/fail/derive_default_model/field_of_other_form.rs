@@ -28,7 +28,7 @@ impl Model for Ring {
     type Ty = <Vec<i64> as Model>::Ty;
 }
 
-#[derive(Default)] //~ ERROR: states more of a field than the field's type gives
+#[derive(Default)] //~ ERROR: has another form than the fields
 struct V(Ring, bool);
 
 impl Model for V {

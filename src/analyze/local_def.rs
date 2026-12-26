@@ -313,12 +313,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     pub fn is_trusted_derive(&self) -> bool {
-        analyze::derive::is_trusted(
-            self.tcx,
-            &self.ctx.def_ids(),
-            &self.type_builder,
-            self.local_def_id.to_def_id(),
-        )
+        let def_id = self.local_def_id.to_def_id();
+        analyze::derive::is_trusted(self.ctx, &self.type_builder, def_id)
     }
 
     /// A trusted derive's contract holds only where the impls of its trait at the fields' types

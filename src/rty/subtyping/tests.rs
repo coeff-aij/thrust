@@ -200,14 +200,21 @@ fn boxed_tuple(elems: Vec<Type<Closed>>) -> Type<Closed> {
 }
 
 #[test]
-fn a_struct_has_the_facts_of_its_one_field() {
+fn a_model_of_another_form_is_met_when_it_states_nothing() {
     let (int, uint) = (|| Type::Int(None), || Type::UInt(None));
-    let wrapper = |field| boxed_tuple(vec![field, Type::unit()]);
-    assert!(!has_facts_of(&wrapper(int()), &uint()));
-    assert!(has_facts_of(&wrapper(uint()), &uint()));
-    let pair = |second| boxed_tuple(vec![Type::Bool, second]);
-    assert!(!has_facts_of(&wrapper(pair(int())), &pair(uint())));
-    assert!(has_facts_of(&wrapper(pair(uint())), &pair(uint())));
-    // Nothing reads one of two fields as the whole.
-    assert!(has_facts_of(&boxed_tuple(vec![int(), int()]), &uint()));
+    let holds = |got: &Type<Closed>, expected: &Type<Closed>| has_facts_of(got, expected, &NoEnums);
+    let fields = || boxed_tuple(vec![uint(), uint()]);
+    assert!(holds(&fields(), &int()));
+    assert!(holds(&fields(), &seq(int())));
+    assert!(!holds(&fields(), &uint()));
+    assert!(!holds(&fields(), &seq(uint())));
+    // At any depth.
+    assert!(!holds(
+        &boxed_tuple(vec![int()]),
+        &boxed_tuple(vec![fields()])
+    ));
+    assert!(!holds(&boxed_tuple(vec![uint()]), &uint()));
+    // Of the same form, place by place.
+    assert!(holds(&fields(), &boxed_tuple(vec![int(), uint()])));
+    assert!(!holds(&boxed_tuple(vec![uint(), int()]), &fields()));
 }

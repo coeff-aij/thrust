@@ -1,7 +1,7 @@
 //@compile-flags: -C debug-assertions=off
 
-// The model has a component more than the fields, and its first states of `v.0` that it holds no negative
-// number, which verified code would read of it.
+// The model has a component more than the fields, and its first states that `v.0` holds no negative
+// number.
 
 use thrust_models::Model;
 
@@ -18,7 +18,7 @@ impl Default for Number {
     }
 }
 
-#[derive(Default)] //~ ERROR: states more of a field than the field's type gives
+#[derive(Default)] //~ ERROR: has another form than the fields
 struct V(Number, i64);
 
 impl Model for V {

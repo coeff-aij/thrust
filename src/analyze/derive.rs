@@ -11,9 +11,8 @@
 //!   on the model of every type, as std.rs's spec states.
 //! - `Hash::hash` and `Default::default` call the same method of each field, whose contracts (no
 //!   panic, nothing more) they then have. The result of `default` is also taken to have what the
-//!   type's model states of every value, which its fields give unless the model states more of one
-//!   of them, such as the range of a `u64` for an `i64`. That is proved of the body
-//!   ([`gives_its_model`]).
+//!   type's model states of every value, such as the range of a `u64`, which the value its fields
+//!   build must have ([`gives_its_model`]).
 //! - `Eq::assert_receiver_is_total_eq` only names `AssertParamIsEq<F>` of each field type `F` in
 //!   a `let _:`, a check at type-checking time; its body does nothing at run time, so it has
 //!   std.rs's contract (no panic, nothing more).
@@ -31,6 +30,7 @@ use rustc_span::{sym, Symbol};
 use crate::analyze::{self, model_eq, DefIdCache};
 use crate::chc;
 use crate::refine::{self, TypeBuilder};
+use crate::rty;
 
 /// The trait, by its diagnostic name, whose built-in derive generated the impl that `def_id` is a
 /// method of.
@@ -44,11 +44,11 @@ pub fn derived_trait(tcx: TyCtxt<'_>, def_id: DefId) -> Option<Symbol> {
 /// Whether `def_id` is a method of an impl one of rustc's built-in derives generated whose body
 /// is not analyzed: it has the contract of the trait method.
 pub fn is_trusted<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    def_ids: &DefIdCache<'tcx>,
+    analyzer: &analyze::Analyzer<'tcx>,
     type_builder: &TypeBuilder<'tcx>,
     def_id: DefId,
 ) -> bool {
+    let (tcx, def_ids) = (analyzer.tcx(), &analyzer.def_ids());
     let Some(derived_trait) = derived_trait(tcx, def_id) else {
         return false;
     };
@@ -59,7 +59,7 @@ pub fn is_trusted<'tcx>(
     };
     match derived_trait {
         sym::Hash | sym::Eq => true,
-        sym::Default => gives_its_model(tcx, type_builder, self_ty, def_id),
+        sym::Default => gives_its_model(analyzer, type_builder, self_ty, def_id),
         sym::PartialEq => {
             // Without std.rs's `Model` (THRUST_NO_INJECT_STD) nothing says the fields' `==` is
             // model equality, so the derive is analyzed.
@@ -100,13 +100,23 @@ pub fn field_bounds<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Vec<mir_ty::Trait
         .collect()
 }
 
-/// Whether the ADT `ty` has the built-in derive of `Default`.
-pub fn derives_default<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> bool {
-    let default_trait = tcx.get_diagnostic_item(sym::Default);
-    let mut impls = default_trait
+/// Whether the ADT `ty` has the built-in derive of the trait with the diagnostic name `derived`.
+pub fn derives<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>, derived: Symbol) -> bool {
+    let derived = tcx.get_diagnostic_item(derived);
+    let mut impls = derived
         .into_iter()
-        .flat_map(|default_trait| tcx.non_blanket_impls_for_ty(default_trait, ty));
+        .flat_map(|derived| tcx.non_blanket_impls_for_ty(derived, ty));
     impls.any(|impl_did| tcx.is_builtin_derived(impl_did))
+}
+
+/// Whether `clone` of `ty` copies the bits of the value, so that the clone is the original in
+/// whatever a model may depend on. That of a `Vec` does not: it may have another capacity, which
+/// the model of a `Vec` leaves out.
+pub fn clone_copies<'tcx>(tcx: TyCtxt<'tcx>, ty: mir_ty::Ty<'tcx>) -> bool {
+    let mut fields = field_tys(tcx, ty).into_iter();
+    ty.is_trivially_pure_clone_copy()
+        || is_phantom_data(tcx, ty)
+        || (derives(tcx, ty, sym::Clone) && fields.all(|field| clone_copies(tcx, field)))
 }
 
 /// Whether `def_id` is the `fmt` of an impl rustc's built-in `Debug` derive generated, which is
@@ -219,12 +229,12 @@ fn has_transparent_model<'tcx>(
 }
 
 /// Whether the derived `Default::default` `def_id` of the ADT `ty` gives what the `Model` of `ty`
-/// states of a value where verified code reads it: whether the fields do
-/// ([`TypeBuilder::fields_have_facts_of`]). What depends on a type parameter in `ty` is asked at
-/// each instance ([`analyze::Analyzer::has_other_model_at_instance`]). When the fields do not, the
-/// body is to be checked, which stops here if it cannot be, as they build no value of the model.
+/// states of every value: whether the value its fields build does ([`rty::has_facts_of`]). What
+/// depends on a type parameter in `ty` is asked at each instance
+/// ([`analyze::Analyzer::has_other_model_at_instance`]). When it does not, the body is to be
+/// checked, which stops here if it cannot be, as the fields build no value of the model.
 pub fn gives_its_model<'tcx>(
-    tcx: TyCtxt<'tcx>,
+    analyzer: &analyze::Analyzer<'tcx>,
     type_builder: &TypeBuilder<'tcx>,
     ty: mir_ty::Ty<'tcx>,
     def_id: DefId,
@@ -236,26 +246,30 @@ pub fn gives_its_model<'tcx>(
     let Some(model) = type_builder.build_if_supported(ty) else {
         return true;
     };
-    if type_builder.fields_have_facts_of(ty, &model) {
+    // A value with a field of such a type has no form that verified code can build.
+    let from_fields = type_builder.type_from_fields(ty);
+    let from_fields = from_fields.unwrap_or(rty::Type::opaque());
+    if analyzer.meets_model(&from_fields, ty, &model, type_builder) {
         return true;
     }
-    let from_fields = type_builder.type_from_fields(ty);
-    if from_fields.is_some_and(|from_fields| from_fields.to_sort() == model.to_sort()) {
+    if from_fields.to_sort() == model.to_sort() {
         return false;
     }
+    let tcx = analyzer.tcx();
     let impl_did = tcx.parent(def_id);
     let impl_ty = tcx.type_of(impl_did).instantiate_identity();
     tcx.dcx()
         .struct_span_fatal(
             tcx.def_span(impl_did),
             format!(
-                "the `Model` of `{ty}` states more of a field than the field's type gives, and has \
-                 another form than the fields, so the derived `Default` cannot be checked to give it"
+                "the `Model` of `{ty}` states the range of an integer, a `char` or the length of an \
+                 array and has another form than the fields, so the derived `Default` cannot be \
+                 checked to give it"
             ),
         )
         .with_help(format!(
-            "write `impl Default for {impl_ty}` with a contract and `#[thrust::trusted]`, or let the \
-             `Model` have the model of each field in its place"
+            "leave that out of the `Model`, such as `Int` for `usize`, or write `impl Default for \
+             {impl_ty}` with a contract and `#[thrust::trusted]`"
         ))
         .emit()
 }

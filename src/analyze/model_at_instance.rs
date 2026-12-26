@@ -12,6 +12,7 @@ use rustc_span::def_id::DefId;
 use rustc_span::sym;
 
 use crate::analyze::{derive, Analyzer, DefTy, Reach};
+use crate::refine::TypeBuilder;
 use crate::rty;
 
 /// A function or a closure at its generic arguments.
@@ -122,8 +123,8 @@ impl<'tcx> Analyzer<'tcx> {
     ///   ([`Self::tys_passed_in_calls`]).
     ///
     /// The types are compared as the logic has them
-    /// ([`crate::refine::TypeBuilder::build_at_instance`]). A value the body gives must have the
-    /// facts it is taken to have ([`rty::has_facts_of`]). A value of a model of another form is
+    /// ([`crate::refine::TypeBuilder::build_at_instance`]). A value the body gives must meet the
+    /// model it is taken at ([`Self::meets_model`]). A value of a model of another form is
     /// covered only when no formula speaks of it, as nothing relates it to the value the body made.
     /// A generic function that the body calls is asked itself at its instance
     /// ([`Self::is_checked_at_instance`]), and so is the trust in a derived `Default`.
@@ -143,7 +144,7 @@ impl<'tcx> Analyzer<'tcx> {
         if derived_trait == Some(sym::Default) {
             let ty = tcx.type_of(tcx.parent(def_id)).skip_binder();
             let ty = used_at.instantiate(ty, generic_args);
-            return !derive::gives_its_model(tcx, &used_at, ty, def_id);
+            return !derive::gives_its_model(self, &used_at, ty, def_id);
         }
         let checked_at = self.type_builder(self.def_ids(), def_id);
         let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
@@ -152,16 +153,22 @@ impl<'tcx> Analyzer<'tcx> {
                 return false;
             }
             let checked = checked_at.build_at_instance(passed.ty, generic_args, &used_at);
-            let used = used_at.build(used_at.instantiate(passed.ty, generic_args));
-            (passed.is_given && !rty::has_facts_of(&checked, &used.ty))
-                || (passed.is_spoken_of && checked.to_sort() != used.ty.to_sort())
+            let ty = used_at.instantiate(passed.ty, generic_args);
+            let used = used_at.build(ty).ty;
+            (passed.is_given && !self.meets_model(&checked, ty, &used, &used_at))
+                || (passed.is_spoken_of && checked.to_sort() != used.to_sort())
         };
 
-        let is_trusted = derive::is_trusted(tcx, &self.def_ids(), &checked_at, def_id);
-        // The fields of a derived clone equal those of the original, so the two have the same model
-        // at every instance, and the clone has its facts.
+        let is_trusted = derive::is_trusted(self, &checked_at, def_id);
+        // The fields of a derived clone have the models of the original's. A model of their form
+        // is made of these; one of another form may depend on more of a field, which the clone has
+        // when it is a copy.
         if is_trusted && derived_trait == Some(sym::Clone) {
-            return false;
+            let ty = tcx.type_of(tcx.parent(def_id)).skip_binder();
+            let checked = checked_at.build_at_instance(ty, generic_args, &used_at);
+            let ty = used_at.instantiate(ty, generic_args);
+            let is_same_form = checked.to_sort() == used_at.build(ty).ty.to_sort();
+            return !is_same_form && !derive::clone_copies(tcx, ty);
         }
         let identity = mir_ty::GenericArgs::identity_for_item(tcx, def_id);
         let signature = self.tys_of_signature((def_id, identity), typing_env);
@@ -175,6 +182,18 @@ impl<'tcx> Analyzer<'tcx> {
         }
         let passed = self.tys_passed_in_calls((def_id, identity), typing_env);
         passed.iter().any(is_other)
+    }
+
+    /// [`rty::has_facts_of`] of `got` and `model`, the type of `ty` as `type_builder` builds it.
+    pub(super) fn meets_model(
+        &self,
+        got: &rty::Type<rty::Closed>,
+        ty: mir_ty::Ty<'tcx>,
+        model: &rty::Type<rty::Closed>,
+        type_builder: &TypeBuilder<'tcx>,
+    ) -> bool {
+        self.register_enum_defs([ty], type_builder.clone());
+        rty::has_facts_of(got, model, &self.enum_defs)
     }
 
     /// The types of the parameters and the result of `function`, which gives its result and what it
@@ -455,7 +474,7 @@ impl<'tcx> Analyzer<'tcx> {
             });
             let is_of_some = !at_params
                 || has_model_of_other_ty
-                || (ty.has_param() && derive::derives_default(tcx, ty))
+                || (ty.has_param() && derive::derives(tcx, ty, sym::Default))
                 || self.has_bound_besides_model(impl_def_id, identity);
             (!is_of_std && is_of_some).then(|| adt.did())
         };

@@ -2,7 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
-// The clone has the fields of the original, so it has the same model, whatever that is.
+// The clone copies the fields of the original, so it has the same model, whatever that is.
 
 use thrust_macros::{ensures, requires};
 use thrust_models::Model;

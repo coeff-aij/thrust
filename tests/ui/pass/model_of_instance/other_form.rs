@@ -3,9 +3,9 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // The model of `Counter<u8>` has another form than the fields. A function whose contract states nothing
-// of the value is used there as checked over `X`: no fact links the value and its fields.
+// of the value is used there as checked over `X`: the model states no range, so the value may be any.
 
-use thrust_models::Model;
+use thrust_models::{model::Int, Model};
 
 struct Counter<X> {
     x: X,
@@ -13,7 +13,7 @@ struct Counter<X> {
 }
 
 impl Model for Counter<u8> {
-    type Ty = <usize as Model>::Ty;
+    type Ty = Int;
 }
 
 #[thrust::callable]
