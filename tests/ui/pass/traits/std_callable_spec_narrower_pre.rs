@@ -10,9 +10,9 @@ use thrust_models::Model;
 
 #[thrust::extern_spec_fn]
 #[requires(true)]
-#[ensures(result == 0)]
-fn _extern_spec_i64_default() -> i64 {
-    <i64 as Default>::default()
+#[ensures(result == false)]
+fn _extern_spec_bool_default() -> bool {
+    <bool as Default>::default()
 }
 
 #[requires(true)]
@@ -22,6 +22,6 @@ fn make<T: Default + Model>() -> T {
 }
 
 fn main() {
-    let int: i64 = make();
-    assert!(int == 0);
+    let flag: bool = make();
+    assert!(!flag);
 }

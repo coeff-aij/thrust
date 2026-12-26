@@ -490,16 +490,24 @@ impl PlaceType {
     pub fn tuple_proj(self, idx: usize) -> PlaceType {
         let mut builder = PlaceTypeBuilder::default();
         let (inner_ty, inner_term) = builder.subsume(self);
-        let inner_ty = inner_ty.into_tuple().unwrap();
+        let stop = |reason: String| -> ! {
+            rustc_middle::ty::tls::with(|tcx| tcx.dcx().fatal(format!("thrust: {reason}")))
+        };
+        let rty::Type::Tuple(inner_ty) = inner_ty else {
+            stop(format!(
+                "field {idx} of a value is read, but the value's `Model` is `{}`, which has no \
+                 fields: only a function that is not analyzed, `#[thrust::trusted]`, may read a \
+                 field of it",
+                inner_ty.display()
+            ))
+        };
         let Some(elem) = inner_ty.elems.get(idx) else {
-            rustc_middle::ty::tls::with(|tcx| {
-                tcx.dcx().fatal(format!(
-                    "thrust: component {idx} of the tuple `{}` is read, but it has {}: a struct \
-                     read through a `Model` with fewer components than its fields is not supported",
-                    inner_ty.display(),
-                    inner_ty.elems.len()
-                ))
-            })
+            stop(format!(
+                "component {idx} of the tuple `{}` is read, but it has {}: a struct read through a \
+                 `Model` with fewer components than its fields is not supported",
+                inner_ty.display(),
+                inner_ty.elems.len()
+            ))
         };
         let (ty, value_var_ex) = builder.subsume_rty(elem.clone());
 
