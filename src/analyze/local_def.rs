@@ -425,7 +425,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 mir_ty::TyKind::Closure(def_id, args) => {
                     (*def_id, self.tcx.mk_args(args.as_closure().parent_args()))
                 }
-                mir_ty::TyKind::FnDef(def_id, args) => (*def_id, *args),
+                mir_ty::TyKind::FnDef(def_id, args) => {
+                    self.analyze_named_fn_contracts(vec![(*def_id, *args)]);
+                    continue;
+                }
                 _ => continue,
             };
             if fn_def_id == self.local_def_id.to_def_id() {
@@ -525,8 +528,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         (named, called)
     }
 
-    /// Analyses the functions named in `pre!`/`post!`, resolved as the translation resolves them
-    /// (`annot_fn`'s `fn_item_contract`): under the owner's bounds, so that an impl applying
+    /// Analyses the functions named in `pre!`/`post!`, by a path or as the function item a callable
+    /// parameter is, resolved as the translation resolves them (`annot_fn`'s `fn_def_contract`): under the owner's bounds, so that an impl applying
     /// whatever the owner's type parameters are, such as the reflexive `From`, is found at
     /// arguments naming them.
     fn analyze_named_fn_contracts(&mut self, named: Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>) {
