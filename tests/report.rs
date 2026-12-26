@@ -6,11 +6,16 @@ fn report(fixture: &str, items: &str) -> Output {
 }
 
 fn report_with(fixture: &str, items: &str, env: &[(&str, &str)]) -> Output {
+    report_command(fixture, items, env).output().unwrap()
+}
+
+fn report_command(fixture: &str, items: &str, env: &[(&str, &str)]) -> Command {
     let root = env!("CARGO_MANIFEST_DIR");
     let fixture = std::path::Path::new(root)
         .join("tests/report")
         .join(fixture);
-    Command::new(env!("CARGO_BIN_EXE_thrust-rustc"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_thrust-rustc"));
+    command
         .args(["-Awarnings", "-C", "debug-assertions=off"])
         .arg(fixture)
         .current_dir(root)
@@ -22,9 +27,8 @@ fn report_with(fixture: &str, items: &str, env: &[(&str, &str)]) -> Output {
         .env_remove("THRUST_REPORT_FORMAT")
         .env_remove("THRUST_REPORT_FILE")
         .env_remove("THRUST_REPORT_ONLY")
-        .envs(env.iter().copied())
-        .output()
-        .unwrap()
+        .envs(env.iter().copied());
+    command
 }
 
 /// The variables keep their names through the order a loop's unknown takes its arguments in, in
@@ -1308,6 +1312,37 @@ fn the_extension_s_captured_reports_have_this_format() {
             if let Some(captured) = captured_keys.get(at) {
                 assert_eq!(own, captured, "{case}: `{at}`: {help}");
             }
+        }
+    }
+}
+
+/// The report on `fixture`, as `THRUST_CALL_RESULT_DIRECT` is unset and set, which decides
+/// whether the goals of a loop entered from a call are about the call's result itself.
+fn failures_in_both_modes(fixture: &str, overflow_checks: &str) -> [String; 2] {
+    let direct = [("THRUST_CALL_RESULT_DIRECT", "1")];
+    [&[][..], &direct].map(|env| {
+        let mut command = report_command(fixture, "failure", env);
+        command.args(["-C", overflow_checks]);
+        String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned()
+    })
+}
+
+/// What a goal checks is the invariant of the loop entered, also where the code before the loop
+/// ends in a call or in an assertion of rustc's.
+#[test]
+fn a_loop_entered_from_a_call_or_an_assertion_checks_its_invariant() {
+    for fixture in [
+        "loop_after_weak_result.rs",
+        "loop_after_ensures_result.rs",
+        "loop_after_division.rs",
+        "loop_after_division_in_main.rs",
+        "loop_after_addition_in_main.rs",
+    ] {
+        for stderr in failures_in_both_modes(fixture, "overflow-checks=on") {
+            assert!(
+                stderr.contains("refuted: loop entry in"),
+                "{fixture}: {stderr}"
+            );
         }
     }
 }
