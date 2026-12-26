@@ -9,7 +9,7 @@
 
 mod template;
 pub use template::{
-    array_model_type, ArrayLengthTypes, TemplateRegistry, TemplateScope, TypeBuilder,
+    array_model_type, ArrayLengthTypes, LengthVars, TemplateRegistry, TemplateScope, TypeBuilder,
 };
 
 mod basic_block;

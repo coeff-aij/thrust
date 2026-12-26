@@ -20,9 +20,19 @@ impl<'a> Model for List<'a> {
 
 #[requires(true)]
 #[ensures(true)]
-fn adapters<'a>(v: &Vec<List<'a>>) {
+fn filtered<'a>(v: &Vec<List<'a>>) {
     let _ = v.iter().filter(|e| matches!(e, List::Nil)).next();
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn mapped<'a>(v: &Vec<List<'a>>) {
     let _ = v.iter().map(|e| matches!(e, List::Nil)).next();
+}
+
+#[requires(true)]
+#[ensures(true)]
+fn skipped<'a>(v: &Vec<List<'a>>) {
     let _ = v.iter().skip(1).next();
 }
 

@@ -2,8 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `every_first` is proved for a type parameter from its law. At `usize` its `forall` ranges over the
-// arrays whose elements are `>= 0` only, as the law does: over every array it would be false.
+// `every_first` is proved for a type parameter from its law. At `usize` its `forall` is known only of the
+// arrays whose elements are `>= 0`, as the law is: of every array it would be false.
 
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::model::{Array, Int};
@@ -21,7 +21,7 @@ trait Good: Model + Sized {
 impl Good for usize {
     #[predicate]
     fn good(x: Self) -> bool {
-        x >= 0
+        x != -1
     }
 
     fn all_good(x: Self) {}

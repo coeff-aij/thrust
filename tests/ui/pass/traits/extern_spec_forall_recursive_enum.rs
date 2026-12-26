@@ -2,9 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The extern spec of another crate's function that binds an enum that recurs in its own payload is
-// read at `usize` as it is written, also where it calls a predicate: `every_good` speaks there of
-// every integer, for all of which `good` holds.
+// The extern spec of another crate's function that binds an enum that recurs in its own payload, used at
+// `usize`, where no finite formula states the values of `Tree<usize>`: `good` holds of every integer, so
+// `every_good` holds whatever its variable ranges over.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};

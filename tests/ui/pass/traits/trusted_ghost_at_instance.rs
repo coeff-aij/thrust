@@ -6,7 +6,7 @@
 // the sequence passed at `[i64; 2]` has length 2.
 
 use thrust_macros::{context, ensures, ghost, predicate, requires};
-use thrust_models::{forall, model::Seq, Ghost, Model};
+use thrust_models::{model::Seq, Ghost, Model};
 
 trait Good: Model + Sized {
     #[predicate]
@@ -22,7 +22,7 @@ impl Good for [i64; 2] {
 
 #[thrust::trusted]
 #[context]
-#[requires(forall(|y: T::Ty| T::good(y)))]
+#[requires(true)]
 #[ensures(T::good(x))]
 fn is_good<T: Good>(x: Ghost<T>) {}
 

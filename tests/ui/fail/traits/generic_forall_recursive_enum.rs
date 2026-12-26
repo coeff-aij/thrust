@@ -1,7 +1,10 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A `forall` over an enum that recurs in its own payload: at `usize` no finite formula states that the
-// values of the type parameter in it are `>= 0`, which its proof from the law needs.
+// The twin of `pass/traits/generic_forall_recursive_enum.rs`: at `usize` the variable `t` ranges only
+// over the values of `Tree<usize>`, which no finite formula states. Were it to range over every tree,
+// `Leaf(-1, 0)` would be good, and the wrong assertion would verify.
 
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::{forall, Model};
@@ -39,6 +42,7 @@ impl Good for usize {
 fn every_leaf<T: Good>(_: T) {}
 
 fn main() {
-    //~^ ERROR: `main` uses the contract of `every_leaf::<usize>` at types where it cannot be stated
+    let z = 0i64;
     every_leaf(3usize);
+    assert!(z == 1);
 }

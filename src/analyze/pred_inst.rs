@@ -145,16 +145,10 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let Some(fn_ty) = def_ty.ty.as_function() else {
                 continue;
             };
-            let stop = |reason: String| -> ! {
-                self.tcx
-                    .dcx()
-                    .span_fatal(self.tcx.def_span(law_def_id), format!("thrust: {reason}"))
-            };
-            let types = self.array_length_types(owner_fn_id);
+            let builder = self.type_builder(self.def_ids(), owner_fn_id);
+            let types = self.array_length_types(&builder);
             let law_args = analyze::law_args(self.tcx, law_def_id, generic_args);
-            let facts_tys = self
-                .facts_tys_of_params(&types, law_def_id, law_args, &fn_ty.params)
-                .unwrap_or_else(|ty| stop(analyze::array_lengths_error(ty)));
+            let facts_tys = self.facts_tys_of_params(&types, law_def_id, law_args, &fn_ty.params);
             let mut vars: Vec<(chc::UserQuantifiedVarId, chc::Sort)> = fn_ty
                 .params
                 .iter_enumerated()
@@ -180,14 +174,15 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let mut pre = fn_ty.precondition_formula(&args, &mut parts);
             let payloads = types.enum_payloads();
             let enums = rty::EnumsAtInstance::new(&self.enum_defs, &payloads);
-            for (param_ty, arg) in facts_tys.iter().zip(&args) {
+            for ((facts_ty, param), arg) in facts_tys.iter().zip(&fn_ty.params).zip(&args) {
                 let payload = || {
                     let name = format!("law payload of {:?}", law_def_id);
                     self.system.borrow_mut().new_named_user_quantified_var(name)
                 };
-                let facts = rty::premise_formula(param_ty, None, arg.clone(), payload, &enums)
-                    .unwrap_or_else(|enum_ty| stop(rty::premise_error(param_ty, &enum_ty)));
-                if let Some((payloads, facts)) = facts {
+                let model_ty = param.ty.clone().strip_refinement();
+                if let Some((payloads, facts)) =
+                    self.premise_of_param(facts_ty, &model_ty, arg.clone(), payload, &enums)
+                {
                     vars.extend(payloads);
                     pre = facts.and(pre);
                 }
@@ -798,19 +793,16 @@ fn impls_unifying_with<'tcx>(
     found
 }
 
-/// The associated type `item` at `args` as the impl there defines it, over the arguments given with
-/// it and not normalized: `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`. Where
-/// the type alone does not say which impl it is, rustc selects it.
+/// The associated type `item` at `args` as the impl there defines it, not normalized:
+/// `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`. Where the type alone does not
+/// say which impl it is, rustc selects it.
 pub fn assoc_ty_in_impl<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     item: DefId,
     args: mir_ty::GenericArgsRef<'tcx>,
     owner_fn_id: DefId,
-) -> Option<(
-    mir_ty::EarlyBinder<'tcx, mir_ty::Ty<'tcx>>,
-    mir_ty::GenericArgsRef<'tcx>,
-)> {
+) -> Option<mir_ty::Ty<'tcx>> {
     use mir_ty::TypeVisitableExt as _;
 
     let trait_did = tcx.trait_of_assoc(item)?;
@@ -826,7 +818,7 @@ pub fn assoc_ty_in_impl<'tcx>(
         }
     };
     let (leaf, args) = item_at_impl(tcx, typing_env, item, args, impl_)?;
-    Some((tcx.type_of(leaf.item.def_id), args))
+    Some(tcx.type_of(leaf.item.def_id).instantiate(tcx, args))
 }
 
 /// Whether the trait item `def_id` stands for no body at `generic_args`, in the parameters of

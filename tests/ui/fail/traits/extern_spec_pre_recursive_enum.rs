@@ -1,8 +1,10 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The extern spec of another crate's function that binds an enum that recurs in its own payload speaks
-// at `usize` of every integer, and the precondition of `needs`, which the `pre!` names, of the values
-// of `usize` only: together they would say that `Leaf(-1)` is good.
+// As `fail/traits/extern_spec_forall_recursive_enum.rs`, with the precondition named by a `pre!`: were
+// that of `needs` to speak of the values `>= 0` and the `ensures` of every `Leaf`, the call would assume
+// that `Leaf(-1)` is good.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
@@ -51,7 +53,7 @@ fn needs<T: Good>(x: T) {}
 
 #[thrust::extern_spec_fn]
 #[context]
-#[requires(thrust_macros::pre!(needs::<T>(x)))] //~ ERROR: `needs::<usize>` binds a variable over the values of a type parameter
+#[requires(thrust_macros::pre!(needs::<T>(x)))]
 #[ensures(forall(|t: Tree<T::Ty>| leaf_good::<T>(t)))]
 fn _extern_spec_identity<T: Good>(x: T) -> T {
     std::convert::identity(x)

@@ -3,8 +3,8 @@
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 // The twin of `pass/traits/extern_spec_forall_recursive_enum.rs` with a `good` that only integers
-// `>= 0` satisfy: were `every_good` to speak of the values of `usize` and the `ensures` of every
-// `Leaf`, the call would assume that `Leaf(-1)` is good, and the wrong assertion would verify.
+// `>= 0` satisfy: were `every_good` to speak of the values `>= 0` and the `ensures` of every `Leaf`,
+// the call would assume that `Leaf(-1)` is good, and the wrong assertion would verify.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};

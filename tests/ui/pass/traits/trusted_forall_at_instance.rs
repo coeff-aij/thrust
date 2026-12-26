@@ -2,8 +2,9 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A variable over `T::Ty` ranges in a trusted contract, as in a predicate, over the values of the type
-// that stands for `T`: at `[i64; 2]`, sequences of length 2.
+// A variable over `T::Ty` ranges in a trusted contract over the same values as in a predicate: at
+// `[i64; 2]` a caller that has the formula as its own precondition has that of the call. The witness of
+// `wrap`'s `ensures` is an array of the program.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{exists, forall, Model};
@@ -46,7 +47,7 @@ fn wrap<T: Model>(x: T) -> Option<T> {
     Some(x)
 }
 
-#[requires(true)]
+#[requires(every_good::<[i64; 2]>(a))]
 #[ensures(true)]
 fn f(a: [i64; 2]) {
     every(a);

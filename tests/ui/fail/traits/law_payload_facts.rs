@@ -2,8 +2,8 @@
 //@compile-flags: -Adead_code -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The law of `Option<T>` rests on that of `T`, which at `usize` holds of the values `>= 0`: the law of
-// `Option<usize>` holds of payloads `>= 0` only, though no proof reads one.
+// The law of `Option<T>` rests on that of `T`, which is shown of the values of `usize`, `>= 0`: the law of
+// `Option<usize>` holds of such payloads only, though no proof reads one.
 
 use thrust_macros::{context, ensures, law, predicate, requires};
 use thrust_models::{forall, Model};
@@ -20,7 +20,7 @@ trait Good: Model + Sized {
 impl Good for usize {
     #[predicate]
     fn good(x: Self) -> bool {
-        x >= 0
+        x != -1
     }
 
     fn all_good(x: Self) {}

@@ -1,6 +1,7 @@
 //! Analyze a local definition.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rustc_index::bit_set::DenseBitSet;
 use rustc_middle::mir::{self, BasicBlock, Body, Local};
@@ -2302,13 +2303,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         };
         let key = self.analysis_key();
         let mut locals = analyze::ghost_const::ghost_locals_passed(self.ctx, key, callee, args);
-        // The lengths that an argument at the model of a type parameter is required to have.
+        // The lengths that an argument at a type parameter is required to have.
+        use mir_ty::TypeVisitableExt as _;
         let sig = self.tcx.fn_sig(callee).skip_binder().skip_binder();
-        if sig
-            .inputs()
-            .iter()
-            .any(|ty| self.ctx.names_model_of_param(*ty))
-        {
+        if sig.inputs().iter().any(|ty| ty.has_non_region_param()) {
             let tys = args.types().collect();
             locals.extend(analyze::ghost_const::ghost_locals_named(self.ctx, key, tys));
         }
@@ -2627,6 +2625,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             mir::START_BLOCK,
             entry,
         );
+        let values = self
+            .ctx
+            .values_of_run(&self.type_builder, &self.body.local_decls);
+        let values = Rc::new(values);
         // Reverse postorder guarantees each block that inherits its precondition
         // is visited after the predecessor that lazily materialized its type.
         for (bb, data) in mir::traversal::reverse_postorder(&self.body) {
@@ -2643,6 +2645,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .body(self.body.clone())
                 .drop_points(drop_points)
                 .window_reads(self.window_reads.clone())
+                .values_of_run(Rc::clone(&values))
                 .run(&rty, expected_fn_ty);
         }
     }
@@ -3051,26 +3054,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         });
     }
 
-    /// Stops if this body proves over its own type parameters a contract that binds a variable whose
-    /// facts cannot be stated there, as the length of an array that is a const parameter without a
-    /// ghost argument ([`analyze::ghost_const`]): at the instance of a use, where they are known, the
-    /// contract would speak of other values than the ones it is proved for.
-    fn refuse_contract_over_unknown_lengths(&self) {
-        let def_id = self.local_def_id.to_def_id();
-        let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, def_id);
-        if self.tcx.erase_regions(self.generic_args) != self.tcx.erase_regions(identity) {
-            return;
-        }
-        let own = (def_id, self.generic_args);
-        let of_trait = self.local_trait_item_id().zip(self.trait_item_args());
-        for (contract, args) in
-            std::iter::once(own).chain(of_trait.map(|(id, args)| (id.to_def_id(), args)))
-        {
-            self.ctx
-                .refuse_unrestricted_contract(contract, contract.expect_local(), args, def_id);
-        }
-    }
-
     pub fn run(&mut self, expected: &rty::RefinedType) {
         let span = tracing::info_span!(
             "def",
@@ -3094,7 +3077,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .body_checks()
             .record(self.local_def_id, analyze::BodyCheck::Checked);
         self.ctx.enter_body(self.local_def_id);
-        self.refuse_contract_over_unknown_lengths();
         self.unelaborate_derefs();
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);

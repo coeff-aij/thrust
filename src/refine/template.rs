@@ -170,6 +170,11 @@ pub struct TypeBuilder<'tcx> {
     kept_lengths: Option<Rc<RefCell<KeptLengths<'tcx>>>>,
 }
 
+/// The variables that stand for the lengths of arrays without a value in a function, one for each, so
+/// that two types built for the function are equal when their arrays have the same lengths.
+pub type LengthVars<'tcx> =
+    Rc<RefCell<HashMap<(DefId, mir_ty::Const<'tcx>), chc::UserQuantifiedVarId>>>;
+
 /// What the building of types with the lengths of all their arrays collects.
 #[derive(Default)]
 struct KeptLengths<'tcx> {
@@ -178,7 +183,8 @@ struct KeptLengths<'tcx> {
     of_run_values: bool,
     /// Whether an array was met in the type built last.
     met_array: bool,
-    /// The variable that stands for each length without a value here.
+    length_vars: LengthVars<'tcx>,
+    /// The lengths without a value here, each with its variable of `length_vars`.
     unknown: Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)>,
     payloads: rty::EnumPayloads,
     /// The enums whose payloads were built or are being built.
@@ -208,18 +214,22 @@ pub struct ArrayLengthTypes<'tcx> {
 }
 
 impl<'tcx> ArrayLengthTypes<'tcx> {
-    pub fn new(builder: &TypeBuilder<'tcx>) -> Self {
-        Self::keeping(builder, KeptLengths::default())
+    pub fn new(builder: &TypeBuilder<'tcx>, length_vars: LengthVars<'tcx>) -> Self {
+        let kept = KeptLengths {
+            length_vars,
+            ..Default::default()
+        };
+        Self::keeping(builder, kept)
     }
 
     /// As [`Self::new`], for the lengths that a value of a run is known to have. A ghost made where
     /// `X` is a type parameter is not checked to have those of an array that stands for it, and
-    /// nothing relates the values of a type to the length of an array that its impl of `Model`
-    /// names (`type Ty = <[X; N] as Model>::Ty`): a `Ghost<X>` is built as the model of `X` here,
-    /// and such an array as its model.
-    pub fn of_run_values(builder: &TypeBuilder<'tcx>) -> Self {
+    /// nothing relates a value of a type to the model of another type that a crate writes for it
+    /// (`type Ty = <[X; N] as Model>::Ty`): such a type is built as its model, normalized.
+    pub fn of_run_values(builder: &TypeBuilder<'tcx>, length_vars: LengthVars<'tcx>) -> Self {
         let kept = KeptLengths {
             of_run_values: true,
+            length_vars,
             ..Default::default()
         };
         Self::keeping(builder, kept)
@@ -1556,15 +1566,15 @@ impl<'tcx> TypeBuilder<'tcx> {
         if let Some(len) = len.try_to_target_usize(self.tcx) {
             return Some(rty::ArrayLen::Known(len));
         }
-        let unknown = &mut kept.borrow_mut().unknown;
-        let var = match unknown.iter().find(|(known, _)| *known == len) {
-            Some((_, var)) => *var,
-            None => {
-                let var = self.system.borrow_mut().new_user_quantified_var();
-                unknown.push((len, var));
-                var
-            }
-        };
+        let mut kept = kept.borrow_mut();
+        let var = *kept
+            .length_vars
+            .borrow_mut()
+            .entry((self.owner_fn_id, len))
+            .or_insert_with(|| self.system.borrow_mut().new_user_quantified_var());
+        if !kept.unknown.contains(&(len, var)) {
+            kept.unknown.push((len, var));
+        }
         Some(rty::ArrayLen::Unknown(var))
     }
 
@@ -1649,9 +1659,6 @@ impl<'tcx> TypeBuilder<'tcx> {
             return self.resolve_model_ty(ty);
         };
         let of_run_values = kept.borrow().of_run_values;
-        if of_run_values && self.ghost_content(ty).is_some() {
-            return self.resolve_model_ty(ty);
-        }
         let args = self.tcx.mk_args(&[ty.into()]);
         [self.typing_env, self.params_are_models(model_ty, ty)]
             .into_iter()
@@ -1659,30 +1666,27 @@ impl<'tcx> TypeBuilder<'tcx> {
                 let owner = self.owner_fn_id;
                 analyze::assoc_ty_in_impl(self.tcx, typing_env, model_ty, args, owner)
             })
-            .map(|(written, args)| {
-                let written = if of_run_values {
-                    written.map_bound(|written| self.named_models_resolved(written))
-                } else {
-                    written
-                };
-                self.replace_closure_model(written.instantiate(self.tcx, args))
-            })
+            .filter(|model| !of_run_values || self.is_modelled_by_values(ty, *model))
+            .map(|model| self.replace_closure_model(model))
             .unwrap_or_else(|| self.resolve_model_ty(ty))
     }
 
-    /// `written`, the model that an impl writes, with the model of `X` in place of each
-    /// `<X as Model>::Ty` whose `X` names no parameter of the impl.
-    fn named_models_resolved(&self, written: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
-        use mir_ty::{TypeFoldable as _, TypeVisitableExt as _};
-        written.fold_with(&mut mir_ty::BottomUpFolder {
-            tcx: self.tcx,
-            ty_op: |ty| match self.type_modelled_by(ty) {
-                Some(named) if !named.has_non_region_param() => self.resolve_model_ty(named),
-                _ => ty,
-            },
-            lt_op: |lt| lt,
-            ct_op: |ct| ct,
-        })
+    /// Whether the parts of `model`, the model that the impl of `ty` writes, are the models of values
+    /// in a value of `ty`: the model is the type itself, with its fields, or the type is one of
+    /// `std`, whose specs say so. A ghost is made of any value, and nothing relates a value to a
+    /// model of another type that a crate writes for it.
+    fn is_modelled_by_values(&self, ty: mir_ty::Ty<'tcx>, model: mir_ty::Ty<'tcx>) -> bool {
+        let mir_ty::TyKind::Adt(def, _) = ty.kind() else {
+            return true;
+        };
+        if matches!(model.kind(), mir_ty::TyKind::Adt(model, _) if model == def) {
+            return true;
+        }
+        let of_std = match def.did().as_local() {
+            Some(def_id) => analyze::is_injected_std(self.tcx, def_id),
+            None => true,
+        };
+        of_std && self.ghost_content(ty).is_none()
     }
 
     /// Builds `ty`, taking from `m` the parts where an unrefined type and a template differ.

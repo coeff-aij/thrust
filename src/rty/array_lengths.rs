@@ -131,8 +131,9 @@ impl<'a> EnumsAtInstance<'a> {
     /// ([`chosen_value_checks`]) where no finite formula states them: the facts of the parts of `term`
     /// that it computes. A part taken from a variable, of the types `params`, has them when its type
     /// there is that of the part, with the same lengths: a run's values have the facts of their
-    /// types, and a ghost was checked where it was made. `None` when a part is neither taken from a
-    /// variable nor made of such parts, as the value of a logic function.
+    /// types, and a ghost is checked where it is made, except one of a type over a type parameter,
+    /// which is not checked again at an instance. `None` when a part is neither taken from a variable
+    /// nor made of such parts, as the value of a logic function.
     pub fn term_checks(
         &self,
         term: &chc::Term<FunctionParamIdx>,

@@ -1,7 +1,10 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -Adead_code -C debug-assertions=off
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// At `([i64; M], [i64; M])` the variable of the contract ranges over pairs of arrays of one length, and
-// a formula of `outer`'s caller knows no `M`: as written it would speak of pairs of any two lengths.
+// At `([i64; M], [i64; M])` the variable of the contract ranges over pairs of arrays of the length `M`,
+// which nothing states: were it to range over pairs of any two lengths, the contract would be false, and
+// the wrong assertion would verify.
 
 use thrust_macros::{context, ensures, predicate, requires};
 use thrust_models::{forall, Model};
@@ -27,8 +30,9 @@ fn every<T: Good>(_: T) {}
 #[requires(true)]
 #[ensures(true)]
 fn outer<const M: usize>(a: [i64; M]) {
-    //~^ ERROR: at types where it cannot be stated: the length `M` of an array
+    let z = 0i64;
     every((a, a));
+    assert!(z == 1);
 }
 
 fn main() {

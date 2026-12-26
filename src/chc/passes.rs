@@ -16,7 +16,7 @@
 //!    was taken of. For a solver that gives none, the goals' cones are solved apart
 //!    ([`refuted_goal`]).
 //! 4. For each query, on a copy of the system, a part or a marked system, in `prepared`:
-//!    [`mod@unbox`]; [`flatten`] (`THRUST_FLAT_PRED_ARGS`); [`dedup`]
+//!    [`type_ranges`]; [`mod@unbox`]; [`flatten`] (`THRUST_FLAT_PRED_ARGS`); [`dedup`]
 //!    (`THRUST_DEDUP_PRED_ARGS`); the entry atoms of the candidate atoms
 //!    (`THRUST_CANDIDATE_ATOMS=2`).
 //! 5. When the query is printed ([`pruned_query`], the only way to print one): the clauses it
@@ -43,6 +43,7 @@ mod prune;
 mod refutation;
 mod refuted_goal;
 mod standalone;
+mod type_ranges;
 mod unbox;
 
 pub use candidate_atoms::{ContractConjunct, LoopHead};
@@ -428,6 +429,7 @@ impl System {
 
     /// The system as the query states it: the passes run on it in order.
     fn prepared(mut self, options: &Options) -> System {
+        self.simplify_type_ranges();
         self.populate_user_defined_pred_dependencies();
         let mut system = unbox(self);
         if options.flatten_loop_args {
