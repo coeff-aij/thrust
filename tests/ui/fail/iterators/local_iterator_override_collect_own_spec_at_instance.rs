@@ -1,9 +1,8 @@
-//@error-in-other-file: covers only some of its instances
 //@compile-flags: -C debug-assertions=off
 
 // `Up`'s `collect` has a spec of its own at `B = Vec<i64>`, an extern spec, while std.rs's
-// `collect` contract covers every `B: FromIteratorSpec<i64>`: the impl's contract is checked
-// against the trait's once, over its type parameters, which this one does not cover.
+// `collect` contract covers every `B: FromIteratorSpec<i64>`: a method's contract is written in
+// one place, so the impl's own is an error.
 use thrust_macros::{ensures, predicate, requires};
 use thrust_models::implies;
 use thrust_models::{exists, forall, Model, model::{Int, Mut, Seq}};
@@ -29,7 +28,7 @@ impl Iterator for Up {
         }
     }
 
-    fn collect<B: std::iter::FromIterator<i64>>(self) -> B {
+    fn collect<B: std::iter::FromIterator<i64>>(self) -> B { //~ ERROR: has a contract of its own
         B::from_iter(self)
     }
 }

@@ -14,8 +14,6 @@ impl Invariant for Even {
     }
 }
 trait Tr: Sized {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(true)]
     fn m(self);
 }
 impl Tr for Even {

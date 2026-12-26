@@ -1,28 +1,21 @@
-trait Gauge {
-    #[thrust_macros::requires(offset > 0)]
-    #[thrust_macros::ensures(result >= 0)]
-    fn read(&self, offset: i64) -> i64;
-
-    #[thrust_macros::requires(step > 0)]
-    fn advance(&self, step: i64) -> i64;
+struct Count {
+    bytes: u64,
 }
 
-struct Zero;
-
-impl thrust_models::Model for Zero {
-    type Ty = Zero;
+impl thrust_models::Model for Count {
+    type Ty = Count;
 }
 
-impl Gauge for Zero {
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(result == offset - 5)]
-    fn read(&self, offset: i64) -> i64 {
-        offset - 5
+impl std::hash::Hasher for Count {
+    fn finish(&self) -> u64 {
+        self.bytes
     }
 
-    #[thrust_macros::requires(step > 10)]
-    fn advance(&self, step: i64) -> i64 {
-        step
+    fn write(&mut self, _bytes: &[u8]) {}
+
+    #[thrust_macros::requires(i > 10)]
+    fn write_u8(&mut self, i: u8) {
+        self.bytes = 1;
     }
 }
 

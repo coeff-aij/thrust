@@ -257,9 +257,8 @@ where
 // a precise closure, is not required: `produces` states the closure's answer on each input item,
 // `true` on the items yielded and `false` on the others, the statement Creusot's comment on
 // `precise` gives as the alternative; with a precise closure it is Creusot's equivalence.
-// `next` also states that the item it returns is the last the inner iterator produced: `produces`
-// places it in the inner items at its index map's position, and later items there may be
-// rejected ones, so it does not give the last; `univariant_biased`'s `next` calls read that form.
+// `produces` also states that the last item yielded is the last the inner iterator produced, so
+// `next` takes the trait's contract and `univariant_biased`'s `next` calls read that fact there.
 pub struct Filter<I, P> {
     iter: I,
     predicate: P,
@@ -329,7 +328,9 @@ where
     // `produces` with the inner iterator's items `s` and Creusot's index map `f` given: the items
     // yielded are those of `s` at the increasing positions `f`, so no more than `s` (stated, as an
     // increasing map gives it only by induction), and the closure answered `true` on the items at
-    // those positions and `false` on the others.
+    // those positions and `false` on the others. The last item yielded is the last of `s`, and no
+    // item yielded means none consumed: the items the closure rejected after the last one yielded
+    // are consumed by the `next` that completes, so `produces` composes.
     #[predicate]
     pub(crate) fn produces_at(s0: Self, visited: Vec<I::Item>, o: Self, s: Seq<<I::Item as Model>::Ty>, f: Array<Int, Int>) -> bool {
         s0.1 == o.1
@@ -341,6 +342,8 @@ where
                 0 <= f[i] && f[i] < s.len() && visited[i] == s[f[i]]
             ))
         && forall(|i: Int, j: Int| implies(0 <= i && i < j && j < visited.len(), f[i] < f[j]))
+        && implies(visited.len() == 0, s.len() == 0)
+        && implies(0 < visited.len(), f[visited.len() - 1] == s.len() - 1)
         && forall(|k: Int|
             implies(
                 0 <= k && k < s.len(),
@@ -418,17 +421,6 @@ where
 {
     type Item = I::Item;
 
-    // The trait's contract, and the item returned is the last the inner iterator produced.
-    #[thrust_macros::requires(<Self as IteratorSpec>::inv(*self))]
-    #[thrust_macros::ensures(
-        <Self as IteratorSpec>::inv(!self)
-        && (result == None ==> <Self as IteratorSpec>::completed(self))
-        && forall(|x: <I::Item as Model>::Ty|
-            result == Some(x)
-            ==> (<Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self)
-                && exists(|s: Seq<<I::Item as Model>::Ty>|
-                    I::produces((*self).0, s.push(x), (!self).0))))
-    )]
     fn next(&mut self) -> Option<I::Item> {
         // `skipped` records the items the closure rejected, for the loop invariant: the inner
         // iterator yielded them, and the closure answered `false` on each.

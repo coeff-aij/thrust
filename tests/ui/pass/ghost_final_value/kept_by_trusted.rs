@@ -27,8 +27,6 @@ impl Keep for Count {
     }
 
     #[thrust::trusted]
-    #[requires(true)]
-    #[ensures(result == Count::keep(*r))]
     fn kept(r: &Ghost<Count>) -> Ghost<Count> {
         unimplemented!()
     }
