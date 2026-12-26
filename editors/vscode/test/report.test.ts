@@ -436,6 +436,7 @@ test("hints: the steps of one line grouped by unknown, a step without named argu
     run_by_z3: false,
     no_run: null,
     by_elimination: false,
+    outcome: undefined,
     run: [
       step("main.price#1", [["p", "100"]], "main.price#1(p = 100)"),
       step("price.pre", [["units", "10"]], "price.pre(units = 10)"),
