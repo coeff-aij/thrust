@@ -1226,9 +1226,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let mut v = analyze::ReplacePlacesVisitor::new(self.tcx);
         for (block, data) in self.body.basic_blocks.clone().iter_enumerated() {
             for (idx, _stmt) in data.statements.iter().enumerate() {
+                let location = mir::Location {
+                    block,
+                    statement_index: idx,
+                };
                 let stmt =
                     &mut self.body.basic_blocks.as_mut().as_mut_slice()[block].statements[idx];
-                v.visit_statement(stmt);
+                match &mut stmt.kind {
+                    // The local may be a temporary already replaced, defined again here.
+                    mir::StatementKind::Assign(assign) if assign.0.as_local().is_some() => {
+                        mir::visit::MutVisitor::visit_rvalue(&mut v, &mut assign.1, location)
+                    }
+                    _ => v.visit_statement(stmt),
+                }
                 let stmt = stmt.clone();
                 let Some((dest_local, place)) = self.extract_elaborated_deref(&stmt) else {
                     continue;
@@ -1239,11 +1249,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     kept_deref_temp(&stmt, dest_local, place)
                 } else {
                     v.add_replacement(dest_local.into(), place);
-                    let def = mir::Location {
-                        block,
-                        statement_index: idx,
-                    };
-                    replaced.push((dest_local, def, place));
+                    replaced.push((dest_local, location, place));
                     mir::StatementKind::Nop
                 };
                 self.body.basic_blocks.as_mut().as_mut_slice()[block].statements[idx].kind = kind;
@@ -1262,7 +1268,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// The deref temporaries of `replaced` whose place, or an index local it is read at, may be
     /// written, in `self.body` where every one is replaced, between the copy and a use: a use of
-    /// `original`'s temporary, or a use of a temporary copied through it.
+    /// `original`'s temporary, or a use of a temporary copied through it. A temporary may have
+    /// several definitions, as jump threading duplicates blocks; it is replaced only if every
+    /// assignment of it copies the same place.
     fn deref_temps_read_after_change(
         &self,
         original: &Body<'tcx>,
@@ -1274,8 +1282,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             uses.entry(*local).or_default().push(*loc);
         }
         let mut defs: HashMap<Local, Vec<mir::Location>> = HashMap::new();
-        for (temp, def, _) in replaced {
+        let mut places: HashMap<Local, HashSet<mir::Place<'tcx>>> = HashMap::new();
+        for (temp, def, place) in replaced {
             defs.entry(*temp).or_default().push(*def);
+            places.entry(*temp).or_default().insert(*place);
         }
         for (temp, def, _) in replaced {
             uses.entry(*temp).or_default().retain(|loc| loc != def);
@@ -1283,10 +1293,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let uses = with_uses_through_copies(uses, replaced);
         let mentions = local_mentions(&self.body);
         let mut kept = HashSet::new();
-        for (temp, def, place) in replaced {
-            if defs[temp].len() != 1
+        for (temp, _, place) in replaced {
+            let is_assigned_otherwise = uses[temp]
+                .iter()
+                .any(|loc| assigned_place(original, *loc) == Some((*temp).into()));
+            if places[temp].len() != 1
+                || is_assigned_otherwise
                 || self.has_unknown_aliases(place)
-                || self.changed_before_use(place, *def, &uses[temp], &mentions)
+                || self.changed_before_use(place, &defs[temp], &uses[temp], &mentions)
             {
                 kept.insert(*temp);
             }
@@ -1294,12 +1308,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         kept
     }
 
-    /// Whether `place`, or an index local it is read at, may be written between `def` and a use
-    /// in `uses` ([`Self::written_before_use`]).
+    /// Whether `place`, or an index local it is read at, may be written between the last of
+    /// `defs` and a use in `uses` ([`Self::written_before_use`]).
     fn changed_before_use(
         &self,
         place: &mir::Place<'tcx>,
-        def: mir::Location,
+        defs: &[mir::Location],
         uses: &[mir::Location],
         mentions: &HashMap<Local, Vec<mir::Location>>,
     ) -> bool {
@@ -1309,7 +1323,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         });
         std::iter::once(*place)
             .chain(index_locals)
-            .any(|read| self.written_before_use(&read, def, uses, mentions))
+            .any(|read| self.written_before_use(&read, defs, uses, mentions))
     }
 
     /// The local each name of a formula over live variables resolves to in `body`, with the
@@ -1353,12 +1367,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         })
     }
 
-    /// Whether a use in `uses` can be reached without passing `def` from a change of `place`:
-    /// a write, or a use of an alias that may write it.
+    /// Whether a use in `uses` can be reached without passing one of `defs` from a change of
+    /// `place`: a write, or a use of an alias that may write it.
     fn written_before_use(
         &self,
         place: &mir::Place<'tcx>,
-        def: mir::Location,
+        defs: &[mir::Location],
         uses: &[mir::Location],
         mentions: &HashMap<Local, Vec<mir::Location>>,
     ) -> bool {
@@ -1368,7 +1382,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             changes.extend(mentions[&local].iter().copied());
         }
         changes.extend(aliases);
-        self.reaches_any(&changes, def, &uses)
+        self.reaches_any(&changes, defs, &uses)
     }
 
     /// The locals assigned from the aliases made at `aliases`, and from those locals.
@@ -1395,23 +1409,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     fn assigned_local(&self, loc: mir::Location) -> Option<Local> {
-        let data = &self.body.basic_blocks[loc.block];
-        let Some(stmt) = data.statements.get(loc.statement_index) else {
-            let mir::TerminatorKind::Call { destination, .. } = &data.terminator().kind else {
-                return None;
-            };
-            return Some(destination.local);
-        };
-        let mir::StatementKind::Assign(assign) = &stmt.kind else {
-            return None;
-        };
-        Some(assign.0.local)
+        assigned_place(&self.body, loc).map(|place| place.local)
     }
 
     fn reaches_any(
         &self,
         from: &[mir::Location],
-        barrier: mir::Location,
+        barriers: &[mir::Location],
         targets: &HashSet<mir::Location>,
     ) -> bool {
         let mut stack: Vec<_> = from
@@ -1420,7 +1424,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .collect();
         let mut seen = HashSet::new();
         while let Some(loc) = stack.pop() {
-            if loc == barrier || !seen.insert(loc) {
+            if barriers.contains(&loc) || !seen.insert(loc) {
                 continue;
             }
             if targets.contains(&loc) {
@@ -3239,6 +3243,21 @@ fn location_successors(body: &Body<'_>, loc: mir::Location) -> Vec<mir::Location
         .successors()
         .map(|bb| bb.start_location())
         .collect()
+}
+
+/// The place that the statement or the call at `loc` assigns.
+fn assigned_place<'tcx>(body: &Body<'tcx>, loc: mir::Location) -> Option<mir::Place<'tcx>> {
+    let data = &body.basic_blocks[loc.block];
+    let Some(stmt) = data.statements.get(loc.statement_index) else {
+        let mir::TerminatorKind::Call { destination, .. } = &data.terminator().kind else {
+            return None;
+        };
+        return Some(*destination);
+    };
+    let mir::StatementKind::Assign(assign) = &stmt.kind else {
+        return None;
+    };
+    Some(assign.0)
 }
 
 /// The locations of the statements and terminators that mention each local.
