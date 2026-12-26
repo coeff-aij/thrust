@@ -358,6 +358,7 @@ Not supported, each stopping with an error:
 - trait objects of `std` traits and of the closure traits (`dyn Fn`), and of a trait with such a supertrait other than an auto trait (`trait Tr: Send + Sync` is supported);
 - upcasting to a supertrait's trait object;
 - trait objects made by another coercion (`Rc<dyn Tr>`, a `CoerceUnsized` struct, the last field of a struct as in `&W<dyn Tr>`);
+- a trait object made in a function with a contract by a coercion between its type parameters or their associated types (`&X::S` to `&X::T`, with the feature `unsize`);
 - a constant holding a trait object. An associated constant of a type parameter (`T::O`) is not refused: it is any value of its type, also where that is a trait object or a function pointer, and nothing checks the value an impl gives against the contract that a call of it takes.
 
 An impl for a trait object itself (`impl Other for dyn Tr`) is an ordinary impl, checked at `Self = dyn Tr`.

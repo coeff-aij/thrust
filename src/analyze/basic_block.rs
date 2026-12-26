@@ -25,7 +25,7 @@ use crate::rty::{
 };
 
 mod drop_point;
-mod trait_object;
+pub(super) mod trait_object;
 mod unanalyzed_call;
 mod visitor;
 
