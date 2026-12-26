@@ -3061,6 +3061,17 @@ impl<T> Type<T> {
 }
 
 impl Type<Closed> {
+    /// This type without the widths of its integers where [`check_overflow_mode`] is off: a type and
+    /// its model, which has none, are then alike where they have the same facts.
+    fn without_unused_widths(self) -> Self {
+        match self {
+            Type::Int(_) | Type::UInt(_) if check_overflow_mode() == IntRange::Off => {
+                self.without_width()
+            }
+            ty => ty.map_children(|child| RefinedType::unrefined(child.ty.without_unused_widths())),
+        }
+    }
+
     pub fn vacuous<FV>(self) -> Type<FV> {
         self.map_var(|v| match v {})
     }
@@ -3603,7 +3614,7 @@ impl<FV> RefinedType<FV> {
             return self.facts_of_parts(cx);
         };
         let ty = self.ty.clone().strip_refinement();
-        if generic == ty {
+        if generic.clone().without_unused_widths() == ty.clone().without_unused_widths() {
             return self.refinement.clone();
         }
         // A type that differs here is what stands for a type parameter, or a projection of one.

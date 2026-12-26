@@ -1700,8 +1700,8 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
         if ty.is_integral() {
             let width = ty.primitive_size(self.tcx).bits() as u32;
-            // For [`ArrayLengthTypes`] only one that says something: it has a type and the model of
-            // that type alike where they have the same facts.
+            // For [`ArrayLengthTypes`] only a width that is used, so that a type and its model are
+            // alike where they have the same facts.
             let says_nothing = rty::check_overflow_mode() == rty::IntRange::Off;
             let width = (!(self.kept_lengths.is_some() && says_nothing)).then_some(width);
             return if ty.is_signed() {
