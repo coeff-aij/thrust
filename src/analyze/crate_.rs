@@ -1689,13 +1689,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // A method entered through a vtable runs on the value the trait object packs, whose
             // invariant the packing required.
             let through_vtable = matches!(from.def, mir_ty::InstanceKind::Virtual(..));
+            // Also of a callee that a trusted function of the crate entered before.
+            if !from.def_id().is_local() {
+                self.ctx.record_method_std_runs(*callee);
+            }
             if !fixed.insert((*callee, through_vtable)) {
                 continue;
             }
             self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
-            if !from.def_id().is_local() {
-                self.ctx.record_method_std_runs(*callee);
-            }
             self.stop_unanalyzed_closure_arg(*callee, *from);
             // A call through the trait object takes the trait's contract, which states nothing
             // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted
