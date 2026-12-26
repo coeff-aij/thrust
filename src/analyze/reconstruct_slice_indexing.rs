@@ -82,47 +82,6 @@ impl<'tcx> mir::visit::Visitor<'tcx> for ReadFinder {
     }
 }
 
-/// Finds, in what it visits, a use of the element at `index` of an array of length `len`, and a
-/// write to `index`.
-struct ArrayUseFinder<'a, 'tcx> {
-    tcx: TyCtxt<'tcx>,
-    body: &'a Body<'tcx>,
-    len: mir::Const<'tcx>,
-    index: Local,
-    is_used: bool,
-    is_index_written: bool,
-}
-
-impl<'tcx> mir::visit::Visitor<'tcx> for ArrayUseFinder<'_, 'tcx> {
-    fn visit_place(
-        &mut self,
-        place: &mir::Place<'tcx>,
-        context: mir::visit::PlaceContext,
-        location: mir::Location,
-    ) {
-        self.is_used |= place.iter_projections().any(|(sequence, elem)| {
-            let ty = sequence.ty(&self.body.local_decls, self.tcx).ty;
-            elem == mir::PlaceElem::Index(self.index) && self.is_array_of_len(ty)
-        });
-        self.super_place(place, context, location);
-    }
-
-    fn visit_local(&mut self, local: Local, context: mir::visit::PlaceContext, _: mir::Location) {
-        self.is_index_written |= local == self.index && context.is_mutating_use();
-    }
-}
-
-impl<'tcx> ArrayUseFinder<'_, 'tcx> {
-    fn is_array_of_len(&self, ty: Ty<'tcx>) -> bool {
-        let mir_ty::TyKind::Array(_, len) = ty.kind() else {
-            return false;
-        };
-        let len = mir::Const::Ty(self.tcx.types.usize, *len);
-        let value = len.try_to_scalar_int();
-        self.len == len || value.is_some() && self.len.try_to_scalar_int() == value
-    }
-}
-
 /// Reconstructs the trait call erased by MIR's first-class slice indexing operation.
 ///
 /// For example, optimized MIR for `slice[index]` contains:
@@ -165,9 +124,8 @@ impl<'tcx> ArrayUseFinder<'_, 'tcx> {
 /// The analyzer therefore applies the registered trait-method type and remains independent of
 /// the model selected for slices.
 ///
-/// The bounds check stays, with its own obligation, except the one of an array that the call for a
-/// use makes again ([`remove_array_check_made_by_use`]). An element is read where it is used, not at
-/// its check: a match guard or an index expression that runs between the two may write it, as in
+/// The bounds check stays, with its own obligation. An element is read where it is used, not at its
+/// check: a match guard or an index expression that runs between the two may write it, as in
 ///
 /// ```text
 /// match v[i] { _ if { v[j] = 7; false } => 0, x => x }
@@ -177,77 +135,8 @@ impl<'tcx> ArrayUseFinder<'_, 'tcx> {
 pub fn reconstruct<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     for block in body.basic_blocks.indices() {
         read_length_through_reference(tcx, body, block);
-        remove_array_check_made_by_use(tcx, body, block);
     }
     call_index_where_used(tcx, body);
-}
-
-/// Removes the bounds check that ends `block` if it is the check of an array and the `index` call
-/// for a use makes it again.
-///
-/// The check compares the index with the `N` of the type `[T; N]`, the call with the length of the
-/// array. They are one number, but Thrust does not know that of every array: not of one in a tuple
-/// or in a slice, nor where `N` is a parameter of a trait impl or of the function around a closure.
-/// A contract that bounds the index by the length of such an array proves the call, not the check.
-fn remove_array_check_made_by_use<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    body: &mut Body<'tcx>,
-    block: BasicBlock,
-) {
-    let terminator = body.basic_blocks[block].terminator();
-    let TerminatorKind::Assert { msg, target, .. } = &terminator.kind else {
-        return;
-    };
-    let mir::AssertMessage::BoundsCheck { len, index } = &**msg else {
-        return;
-    };
-    let index = index.place().and_then(|place| place.as_local());
-    let (Some(len), Some(index), target) = (len.constant(), index, *target) else {
-        return;
-    };
-    if is_array_always_used(tcx, body, target, len.const_, index) {
-        body.basic_blocks.as_mut()[block].terminator_mut().kind = TerminatorKind::Goto { target };
-    }
-}
-
-/// Whether the element at `index` of an array of length `len` is used on the only path from the
-/// start of `block`, before `index` is written. The path ends at a branch or a call, which may not
-/// reach the use.
-fn is_array_always_used<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    body: &Body<'tcx>,
-    mut block: BasicBlock,
-    len: mir::Const<'tcx>,
-    index: Local,
-) -> bool {
-    for _ in body.basic_blocks.indices() {
-        let data = &body.basic_blocks[block];
-        for statement_index in 0..=data.statements.len() {
-            let mut finder = ArrayUseFinder {
-                tcx,
-                body,
-                len,
-                index,
-                is_used: false,
-                is_index_written: false,
-            };
-            let location = mir::Location {
-                block,
-                statement_index,
-            };
-            analyze::two_phase_borrow::visit_location(body, &mut finder, location);
-            if finder.is_used || finder.is_index_written {
-                return finder.is_used;
-            }
-        }
-        let (TerminatorKind::Assert { target, .. } | TerminatorKind::Goto { target }) =
-            data.terminator().kind
-        else {
-            return false;
-        };
-        block = target;
-    }
-    false
 }
 
 /// Calls `index` or `index_mut` for each use of an element, right before the statement or terminator
