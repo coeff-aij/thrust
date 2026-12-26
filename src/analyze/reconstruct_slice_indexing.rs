@@ -760,8 +760,8 @@ fn array_receiver_operand<'tcx>(
 
 /// Removes the MIR temporaries that only supported the now-replaced bounds check.
 ///
-/// A temporary that is still read elsewhere is kept: with optimizations enabled, rustc reuses
-/// a `len()` the program computes itself as the bounds check's length (`a[a.len() - 1]`).
+/// One that is still read elsewhere is kept: the length may be read from the program's own reference
+/// to the slice (`PtrMetadata(copy r)`), which is assigned in this block if it is made there.
 fn remove_bounds_check_setup<'tcx>(body: &mut Body<'tcx>, bounds_check: &BoundsCheck<'tcx>) {
     // Ordered so that each local's readers among these come before it: the condition reads the
     // length, which reads the `PtrMetadata` operand.

@@ -22,12 +22,6 @@ fn check_overflow_enabled() -> bool {
     std::env::var_os("THRUST_CHECK_OVERFLOW").is_some()
 }
 
-/// Whether `THRUST_OPTIMIZED_MIR` is set to `1`: Thrust then analyzes the MIR of the optimization
-/// level the command line asks for instead of the MIR of `-C opt-level=0`.
-fn optimized_mir_enabled() -> bool {
-    matches!(std::env::var("THRUST_OPTIMIZED_MIR").as_deref(), Ok("1"))
-}
-
 struct CompilerCalls {}
 
 impl Callbacks for CompilerCalls {
@@ -54,14 +48,13 @@ impl Callbacks for CompilerCalls {
             config.crate_cfg.push("thrust_check_overflow".to_owned());
         }
 
-        // The MIR optimizations preserve the meaning of a program without undefined behaviour
-        // and only reshape its MIR. `debug_assertions`, the default of the overflow and UB
-        // checks, is settled from the command line before this callback runs.
-        if !optimized_mir_enabled() {
-            config.opts.optimize = rustc_session::config::OptLevel::No;
-            config.opts.unstable_opts.mir_opt_level = None;
-            config.opts.unstable_opts.mir_enable_passes.clear();
-        }
+        // The MIR of `-C opt-level=0`, whatever the command line asks for. The optimizations of the
+        // higher levels copy values that the program moves (`GVN`, `ReferencePropagation`), and
+        // Thrust follows a `&mut` by its moves. `debug_assertions`, the default of the overflow and
+        // UB checks, is settled from the command line before this callback runs.
+        config.opts.optimize = rustc_session::config::OptLevel::No;
+        config.opts.unstable_opts.mir_opt_level = None;
+        config.opts.unstable_opts.mir_enable_passes.clear();
 
         // Refinements live on MIR locals, and `RemoveZsts` rewrites reads of zero-sized
         // locals into constants, losing the refinement of every value whose type carries
@@ -99,8 +92,7 @@ impl Callbacks for CompilerCalls {
         }
 
         // Thrust reads each body as written: an inlined callee's body would be analyzed under the
-        // caller's mode (a verified generic function inlined into a trusted one), whatever the
-        // optimization level.
+        // caller's mode (a verified generic function inlined into a trusted one).
         config.opts.unstable_opts.inline_mir = Some(false);
 
         config.register_lints = Some(Box::new(|_sess, store| thrust::spec_style::register(store)));

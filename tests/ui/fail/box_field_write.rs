@@ -1,9 +1,10 @@
 //@error-in-other-file: Unsat
-//@compile-flags: -C debug-assertions=off -C opt-level=1
-//@rustc-env: THRUST_OPTIMIZED_MIR=1
+//@compile-flags: -C debug-assertions=off
+
+// The field is written through the borrow of the `Box`, not in a copy of the box.
+
 use thrust_models::Model;
-// At `-C opt-level=1` the `deref_copy` of the `Box` behind `b` becomes a `copy`, through which
-// the field is written.
+
 struct Tri {
     a: u32,
 }

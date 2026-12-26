@@ -1,6 +1,5 @@
 //@error-in-other-file: Unsat
-//@compile-flags: -C debug-assertions=off -C opt-level=1
-//@rustc-env: THRUST_OPTIMIZED_MIR=1
+//@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
 use thrust_macros::{ensures, requires};
