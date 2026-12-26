@@ -544,10 +544,12 @@ impl PlaceType {
                 .seq_len()
                 .sub(start.clone())
                 .sub(chc::Term::int(to));
+            let fixed_len = fixed_len.and_then(rty::ArrayLen::known);
             (length, fixed_len.map(|len| len - from - to))
         } else {
             (chc::Term::int(to - from), Some(to - from))
         };
+        let fixed_len = fixed_len.map(rty::ArrayLen::Known);
         let ty = rty::Type::Seq { elem, fixed_len };
         builder.build(ty, seq.seq_extract(start, length))
     }
@@ -900,6 +902,22 @@ where
                 (None, None) => None,
             },
         }
+    }
+
+    /// The template scope of the immutable locals that `keep` accepts.
+    pub fn scope_of_immutable_locals(
+        &self,
+        keep: impl Fn(Local) -> bool,
+    ) -> rty::TemplateBuilder<Var> {
+        let mut builder = rty::TemplateBuilder::default();
+        for (&local, rty) in &self.locals {
+            if keep(local) {
+                let var = Var::Local(local);
+                let described = self.described(var, &HashMap::new());
+                builder.add_described_dependency(var, rty.ty.to_sort(), described);
+            }
+        }
+        builder
     }
 
     /// Binds a temporary to the value parameter `local` had on entry.

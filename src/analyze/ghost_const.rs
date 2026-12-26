@@ -201,6 +201,24 @@ pub fn ghost_locals_passed<'tcx>(
         .collect()
 }
 
+/// The locals of the ghost arguments of the body analyzed at `key` that `tys` name.
+pub fn ghost_locals_named<'tcx>(
+    ctx: &analyze::Analyzer<'tcx>,
+    key: analyze::AnalysisKey<'tcx>,
+    tys: Vec<mir_ty::Ty<'tcx>>,
+) -> Vec<Local> {
+    let mut locals = Vec::new();
+    for ty in analyze::normalize(ctx.tcx(), key.typing_env(ctx.tcx()), tys) {
+        let consts = ty.walk().filter_map(|arg| arg.as_const());
+        for local in consts.filter_map(|ct| ghost_local(ctx, key, ct)) {
+            if !locals.contains(&local) {
+                locals.push(local);
+            }
+        }
+    }
+    locals
+}
+
 /// The local of the `position`th ghost argument of `def_id`: after the arguments the source
 /// declares.
 fn ghost_local_at(tcx: TyCtxt<'_>, def_id: DefId, position: usize) -> Local {
