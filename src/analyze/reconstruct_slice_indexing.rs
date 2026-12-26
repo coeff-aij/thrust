@@ -79,10 +79,11 @@ struct ArrayCheck<'tcx> {
     len: mir::Const<'tcx>,
 }
 
-/// Collects the locals assigned in what it visits, each with the place it becomes a copy of.
+/// Collects the places assigned in what it visits, a local with the place it becomes a copy of, if
+/// it becomes one.
 #[derive(Default)]
 struct AssignmentFinder<'tcx> {
-    assignments: Vec<(Local, Option<mir::Place<'tcx>>)>,
+    assignments: Vec<(mir::Place<'tcx>, Option<mir::Place<'tcx>>)>,
 }
 
 impl<'tcx> mir::visit::Visitor<'tcx> for AssignmentFinder<'tcx> {
@@ -92,7 +93,7 @@ impl<'tcx> mir::visit::Visitor<'tcx> for AssignmentFinder<'tcx> {
             _ => None,
         };
         let copied = copied.filter(|_| place.as_local().is_some());
-        self.assignments.push((place.local, copied));
+        self.assignments.push((*place, copied));
     }
 
     fn visit_place(
@@ -102,7 +103,7 @@ impl<'tcx> mir::visit::Visitor<'tcx> for AssignmentFinder<'tcx> {
         _: mir::Location,
     ) {
         if context.is_place_assignment() {
-            self.assignments.push((place.local, None));
+            self.assignments.push((*place, None));
         }
     }
 }
@@ -288,8 +289,13 @@ fn is_array_of_len<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, len: mir::Const<'tcx>)
     ty_len == len || value.is_some() && value == len.try_to_scalar_int()
 }
 
-/// The place that holds, before the statements and terminators at `locations`, what `place` holds
-/// after them, if they assign nothing that it is read through but copies of references.
+/// The place that holds, before the statements and terminators at `locations`, an array that `place`
+/// holds after them: `place` itself when none of them assigns it, a place it is a part of, or an
+/// index in it, and the place copied when all they assign of these is a local that becomes a copy.
+///
+/// An assignment to a part of the array, or to another field of what holds it, leaves the array
+/// there. An array in a variant of an enum, or in an element that a slice pattern takes, may not be
+/// there before the test for it, so there is no place when `locations` have a test.
 fn place_before<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -301,30 +307,44 @@ fn place_before<'tcx>(
         analyze::two_phase_borrow::visit_location(body, &mut finder, *location);
     }
     let assignments = finder.assignments;
-    let is_assigned = |local| assignments.iter().any(|(assigned, _)| *assigned == local);
+    // The assignments to `place` or to a place it is a part of.
+    let assignments_of = |place: mir::Place<'tcx>| {
+        assignments.iter().filter(move |(assigned, _)| {
+            let projection = place.projection.as_slice();
+            assigned.local == place.local && projection.starts_with(assigned.projection)
+        })
+    };
     // More steps than there are assignments go in a circle.
     for _ in &assignments {
-        let mut of_local = assignments
-            .iter()
-            .filter(|(local, _)| *local == place.local);
-        let Some((_, copied)) = of_local.next() else {
+        let mut of_place = assignments_of(place);
+        let Some((_, copied)) = of_place.next() else {
             break;
         };
-        if of_local.next().is_some() {
+        if of_place.next().is_some() {
             return None;
         }
         place = (*copied)?.project_deeper(place.projection, tcx);
     }
-    let is_other_before = |elem| match elem {
-        mir::PlaceElem::Index(index) => is_assigned(index),
-        // There only behind a test, which may come after `locations` start.
+    // The check of an array tests neither a variant nor the length of a slice.
+    let is_untested = locations.iter().all(|location| {
+        *location != body.terminator_loc(location.block)
+            || matches!(
+                body.basic_blocks[location.block].terminator().kind,
+                TerminatorKind::Goto { .. }
+            )
+            || array_check(body, location.block).is_some()
+    });
+    let is_there_before = |elem| match elem {
+        mir::PlaceElem::Deref | mir::PlaceElem::Field(..) => true,
+        mir::PlaceElem::Index(index) => assignments_of(index.into()).next().is_none(),
+        // These are there only behind a test, which may be one of `locations`.
         mir::PlaceElem::Downcast(..)
         | mir::PlaceElem::ConstantIndex { .. }
-        | mir::PlaceElem::Subslice { .. } => true,
+        | mir::PlaceElem::Subslice { .. } => is_untested,
         _ => false,
     };
-    let is_same = !is_assigned(place.local) && !place.projection.iter().any(is_other_before);
-    is_same.then_some(place)
+    let is_same = assignments_of(place).next().is_none();
+    (is_same && place.projection.iter().all(is_there_before)).then_some(place)
 }
 
 /// Makes the check whose condition is assigned at `comparison` compare the index with the length of
