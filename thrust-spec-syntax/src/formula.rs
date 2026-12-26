@@ -329,23 +329,45 @@ pub fn arrows_as_assignments(input: TokenStream) -> TokenStream {
 /// `Punct('=')` with [`Spacing::Alone`] not preceded by a joint punct, which
 /// excludes the `=`s of `==`, `!=`, `<=`, `>=`, and `==>`.
 pub fn reject_bare_assignment(input: &TokenStream) -> syn::Result<()> {
+    reject_bare_assignment_in(input, false)
+}
+
+/// [`reject_bare_assignment`] of the tokens of a group; the `=` of a `let` statement, which starts
+/// a statement of a block (`in_block`), is left to the analyzer, which says that a formula has no
+/// statements.
+fn reject_bare_assignment_in(input: &TokenStream, in_block: bool) -> syn::Result<()> {
     let mut prev_joint = false;
+    let mut at_statement_start = in_block;
+    let mut in_let = false;
     for tt in input.clone() {
+        let starts_statement = std::mem::replace(&mut at_statement_start, false);
         match tt {
             TokenTree::Group(g) => {
-                reject_bare_assignment(&g.stream())?;
+                let is_block = g.delimiter() == Delimiter::Brace;
+                reject_bare_assignment_in(&g.stream(), is_block)?;
                 prev_joint = false;
+                at_statement_start = in_block && is_block;
             }
             TokenTree::Punct(p) => {
-                if p.as_char() == '=' && p.spacing() == Spacing::Alone && !prev_joint {
+                let is_assignment =
+                    p.as_char() == '=' && p.spacing() == Spacing::Alone && !prev_joint;
+                if is_assignment && !std::mem::replace(&mut in_let, false) {
                     return Err(syn::Error::new(
                         p.span(),
                         "`=` is not allowed in a formula; use `==` for equality or `==>` for implication",
                     ));
                 }
                 prev_joint = p.spacing() == Spacing::Joint;
+                if p.as_char() == ';' {
+                    in_let = false;
+                    at_statement_start = in_block;
+                }
             }
-            _ => prev_joint = false,
+            TokenTree::Ident(ident) => {
+                in_let |= starts_statement && ident == "let";
+                prev_joint = false;
+            }
+            TokenTree::Literal(_) => prev_joint = false,
         }
     }
     Ok(())
@@ -418,7 +440,12 @@ mod tests {
 
     #[test]
     fn rejects_bare_assignment() {
-        for s in ["a = b", "f(x = y)"] {
+        for s in [
+            "a = b",
+            "f(x = y)",
+            "{ let a = b; a = c }",
+            "{ if let Some(a) = b { a } else { c } }",
+        ] {
             assert!(reject_bare_assignment(&s.parse().unwrap()).is_err(), "{s}");
         }
     }
@@ -431,6 +458,7 @@ mod tests {
             "a != b",
             "a <= b ==> c >= d",
             "f(x == y)",
+            "{ let a: T = b; f(a); let c = a; c == b }",
         ] {
             assert!(reject_bare_assignment(&s.parse().unwrap()).is_ok(), "{s}");
         }
