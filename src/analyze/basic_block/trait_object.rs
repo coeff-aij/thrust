@@ -29,12 +29,35 @@ pub(super) fn dyn_pointee<'tcx>(ty: mir_ty::Ty<'tcx>) -> Option<mir_ty::Ty<'tcx>
     pointee(ty).filter(|ty| ty.is_trait())
 }
 
-/// The trait objects that occur in `ty`.
-fn trait_objects<'tcx>(ty: mir_ty::Ty<'tcx>) -> Vec<mir_ty::Ty<'tcx>> {
-    ty.walk()
-        .filter_map(|arg| arg.as_type())
-        .filter(|ty| ty.is_trait())
-        .collect()
+/// Whether the unsize coercion from `source_ty` to `ty` makes a trait object: a pointer makes one of
+/// the last field of its pointee, followed down through structs (`&W<S>` to `&W<dyn Tr>`), and a
+/// `CoerceUnsized` struct of the field it coerces, the only one whose type changes. A trait object
+/// elsewhere in `ty` is one that the source holds (`&[&dyn Tr; 1]` to `&[&dyn Tr]`). `None` when
+/// what is made is a type parameter or a projection (`&X::S` to `&X::T`), which may stand for one.
+pub(in crate::analyze) fn makes_trait_object<'tcx>(
+    tcx: mir_ty::TyCtxt<'tcx>,
+    typing_env: mir_ty::TypingEnv<'tcx>,
+    source_ty: mir_ty::Ty<'tcx>,
+    ty: mir_ty::Ty<'tcx>,
+) -> Option<bool> {
+    if tcx.erase_regions(source_ty) == tcx.erase_regions(ty) {
+        return Some(false);
+    }
+    if let (Some(source), Some(target)) = (pointee(source_ty), pointee(ty)) {
+        let (_, tail) = tcx.struct_lockstep_tails_for_codegen(source, target, typing_env);
+        return (tail.is_trait() || tail.is_slice()).then(|| tail.is_trait());
+    }
+    let (mir_ty::TyKind::Adt(def, source_args), mir_ty::TyKind::Adt(_, args)) =
+        (source_ty.kind(), ty.kind())
+    else {
+        return None;
+    };
+    let mut fields = def.all_fields().map(|field| {
+        let [source, target] = [source_args, args]
+            .map(|args| analyze::normalize(tcx, typing_env, field.ty(tcx, args)));
+        makes_trait_object(tcx, typing_env, source, target)
+    });
+    fields.try_fold(false, |made, field| Some(field? || made))
 }
 
 /// Whether the formula function `def_id` of a trait's contract mentions the receiver or `Self`:
@@ -127,9 +150,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Stops at an unsize coercion from `source_ty` to `ty` that makes a trait object other than
     /// `&dyn Tr`, `&mut dyn Tr` or `Box<dyn Tr>` (`Rc<dyn Tr>`, a `CoerceUnsized` struct, the last
-    /// field of a struct), which would skip the checks of the coercion.
+    /// field of a struct), which would skip the checks of the coercion. Where the type parameters of
+    /// a body leave open whether it makes one, it is checked at the instances of the body.
     pub(super) fn check_other_unsize(&self, source_ty: mir_ty::Ty<'tcx>, ty: mir_ty::Ty<'tcx>) {
-        if !self.makes_trait_object(source_ty, ty) {
+        use mir_ty::TypeVisitableExt as _;
+
+        let made = makes_trait_object(self.tcx, self.typing_env, source_ty, ty);
+        if made == Some(false) {
+            return;
+        }
+        if made.is_none() && (source_ty, ty).has_param() {
+            let owner = self.type_builder.owner_fn_id();
+            self.ctx.record_open_unsize(owner, (source_ty, ty));
             return;
         }
         self.tcx.dcx().fatal(format!(
@@ -137,31 +169,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
              only as `&dyn`, `&mut dyn` or `Box<dyn>`",
             self.site(),
         ));
-    }
-
-    /// Whether the unsize coercion from `source_ty` to `ty` makes a trait object: a pointer makes one
-    /// of the last field of its pointee, followed down through structs (`&W<S>` to `&W<dyn Tr>`), and
-    /// a `CoerceUnsized` struct of the field it coerces, the only one whose type changes. A trait
-    /// object elsewhere in `ty` is one that the source holds (`&[&dyn Tr; 1]` to `&[&dyn Tr]`).
-    fn makes_trait_object(&self, source_ty: mir_ty::Ty<'tcx>, ty: mir_ty::Ty<'tcx>) -> bool {
-        let tcx = self.tcx;
-        if tcx.erase_regions(source_ty) == tcx.erase_regions(ty) {
-            return false;
-        }
-        if let (Some(source), Some(target)) = (pointee(source_ty), pointee(ty)) {
-            let (_, tail) = tcx.struct_lockstep_tails_for_codegen(source, target, self.typing_env);
-            return tail.is_trait();
-        }
-        let (mir_ty::TyKind::Adt(def, source_args), mir_ty::TyKind::Adt(_, args)) =
-            (source_ty.kind(), ty.kind())
-        else {
-            return !trait_objects(ty).is_empty();
-        };
-        def.all_fields().any(|field| {
-            let [source, target] = [source_args, args]
-                .map(|args| analyze::normalize(tcx, self.typing_env, field.ty(tcx, args)));
-            self.makes_trait_object(source, target)
-        })
     }
 
     /// `operand` coerced to `ty`, a pointer to the trait object `dyn_ty`: a fresh opaque value.

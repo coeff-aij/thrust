@@ -9,9 +9,10 @@ use rustc_index::IndexVec;
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
+use crate::analyze::basic_block::trait_object::makes_trait_object;
 use crate::analyze::fn_mut_reuse::fn_mut_bounded_params;
 use crate::analyze::model_eq::{is_model_eq_clause, model_eq_bound, SpecBound};
-use crate::analyze::{annot, derive, Analyzer, DefTy, DeferredDefTy};
+use crate::analyze::{self, annot, derive, Analyzer, DefTy, DeferredDefTy};
 use crate::chc;
 use crate::pretty::PrettyDisplayExt as _;
 use crate::rty;
@@ -39,6 +40,9 @@ pub(super) struct SpecAssumptions<'tcx> {
     /// The trait bounds of std impls a body called at its type parameters, keyed like
     /// `assumed_spec_bounds`; see [`Analyzer::check_reused_bound_impls`].
     assumed_bound_impls: RefCell<HashMap<DefId, Vec<mir_ty::TraitRef<'tcx>>>>,
+    /// The unsize coercions of a body that may make a trait object at its type parameters, keyed
+    /// like `assumed_spec_bounds`; see [`Analyzer::check_reused_unsizes`].
+    open_unsizes: RefCell<HashMap<DefId, Vec<Unsize<'tcx>>>>,
     /// The generic defs a body used the contract of as instantiated at its type parameters, keyed
     /// like `assumed_spec_bounds`; see [`Analyzer::expand_reused_calls`].
     reused_calls: RefCell<HashMap<DefId, Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>>,
@@ -67,6 +71,9 @@ struct ContractRead<'tcx> {
     args: mir_ty::GenericArgsRef<'tcx>,
     reader: ContractReader<'tcx>,
 }
+
+/// An unsize coercion: the type of its operand and its target type.
+type Unsize<'tcx> = (mir_ty::Ty<'tcx>, mir_ty::Ty<'tcx>);
 
 /// Who reads a contract, which says where one was handed out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1917,6 +1924,54 @@ impl<'tcx> Analyzer<'tcx> {
         );
     }
 
+    /// Records that a body under `owner_fn_id` makes `coercion`, of which its type parameters do not
+    /// say whether it makes a trait object. Returns whether it is new.
+    pub fn record_open_unsize(&self, owner_fn_id: DefId, coercion: Unsize<'tcx>) -> bool {
+        let root = self.tcx.typeck_root_def_id(owner_fn_id);
+        let coercion = self.tcx.erase_regions(coercion);
+        let mut open = self.spec_assumptions.open_unsizes.borrow_mut();
+        let recorded = open.entry(root).or_default();
+        if recorded.contains(&coercion) {
+            return false;
+        }
+        recorded.push(coercion);
+        true
+    }
+
+    /// Checks, at each instance that uses a generic def's contract as instantiated, that the unsize
+    /// coercions its analysis left open ([`Self::record_open_unsize`]) make no trait object there:
+    /// the body was not checked to make one, as `basic_block::Analyzer::unsize_to_dyn` checks a
+    /// coercion to a type that names it. One still at a type parameter of the instance's caller is
+    /// recorded for that caller in turn.
+    fn check_reused_unsizes(&mut self, seen: &mut HashSet<(Unsize<'tcx>, DefId)>) {
+        use mir_ty::TypeVisitableExt as _;
+
+        self.propagate_reused(
+            |this| &this.spec_assumptions.open_unsizes,
+            |tcx, coercion, args| mir_ty::EarlyBinder::bind(coercion).instantiate(tcx, args),
+            |(source_ty, ty)| vec![(*source_ty).into(), (*ty).into()],
+            seen,
+            |this, coercion, (def_id, generic_args, caller_def_id)| {
+                let typing_env = mir_ty::TypingEnv::post_analysis(this.tcx, caller_def_id);
+                let (source_ty, ty) = analyze::normalize(this.tcx, typing_env, coercion);
+                let made = makes_trait_object(this.tcx, typing_env, source_ty, ty);
+                if made == Some(false) {
+                    return false;
+                }
+                if made.is_none() && (source_ty, ty).has_param() {
+                    return this.record_open_unsize(caller_def_id, (source_ty, ty));
+                }
+                this.tcx.dcx().fatal(format!(
+                    "`{}`, used in `{}`, makes a trait object by a coercion from `{source_ty}` to \
+                     `{ty}`, which is not supported: a function with a contract is verified once, \
+                     where its type parameters do not say that this is one",
+                    this.tcx.def_path_str_with_args(def_id, generic_args),
+                    this.tcx.def_path_str(caller_def_id),
+                ));
+            },
+        );
+    }
+
     /// Records that a body or contract analysed under `owner_fn_id` called the trait method
     /// `def_id`, which has no specification or one that leaves its postcondition to the impls
     /// ([`Self::trait_specs_leave_contract_to_impls`]), or named its `pre!`, at `generic_args` that
@@ -1985,6 +2040,7 @@ impl<'tcx> Analyzer<'tcx> {
         }
         let mut contract_reads = HashSet::new();
         let mut bound_impls = HashSet::new();
+        let mut unsizes = HashSet::new();
         let mut total_methods = HashSet::new();
         let mut checked_methods = HashSet::new();
         let mut spec_bounds = HashSet::new();
@@ -1996,6 +2052,7 @@ impl<'tcx> Analyzer<'tcx> {
             self.expand_reused_calls(&mut reused_calls);
             self.check_reused_at_other_model(&mut checked_at_model);
             self.check_reused_bound_impls(&mut bound_impls);
+            self.check_reused_unsizes(&mut unsizes);
             self.check_reused_total_methods(&mut total_methods, &mut checked_methods);
             self.check_reused_spec_bounds(&mut spec_bounds);
             if self.recorded_uses() == known {
