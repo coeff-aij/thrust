@@ -4,6 +4,7 @@
 
 // As `one_field.rs`, where the one field is a pair: its first component is that of the model.
 
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 struct Id<X>(X);
@@ -21,7 +22,11 @@ fn make<X>(x: X) -> Id<X> {
     Id(x)
 }
 
+#[requires((*v).0 >= 0)]
+#[ensures(true)]
+fn needs(v: &Id<(i64, bool)>) {}
+
 fn main() {
     let id = make((-1i64, true));
-    assert!(id.0 .0 >= 0);
+    needs(&id);
 }

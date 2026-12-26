@@ -4,6 +4,7 @@
 
 // The `Model` is written for an associated type that is the struct.
 
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 struct Number(i64);
@@ -36,7 +37,11 @@ impl Model for <A as To>::Out {
     type Ty = ((<u64 as Model>::Ty,),);
 }
 
+#[requires((*v).0.0 >= 0)]
+#[ensures(true)]
+fn needs(v: &V) {}
+
 fn main() {
     let v = V::default();
-    assert!(v.0 .0 >= 0);
+    needs(&v);
 }
