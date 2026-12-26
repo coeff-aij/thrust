@@ -5,6 +5,7 @@
 // Over `X` the field is a tuple itself, so the value has another form there than the `u64` it is
 // at `X = i64`.
 
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 struct Inner<X>(X);
@@ -24,7 +25,11 @@ fn make<X>(x: X) -> Id<X> {
     Id(Inner(x))
 }
 
+#[requires(*v >= 0)]
+#[ensures(true)]
+fn needs(v: &Id<i64>) {}
+
 fn main() {
     let id = make(-1i64);
-    assert!(id.0 .0 >= 0);
+    needs(&id);
 }
