@@ -99,3 +99,25 @@ fn cargo_check_keeps_verified_crates_fresh() {
     assert!(changed.status.success(), "{messages}");
     assert_eq!(fresh(&changed), [false, false], "{messages}");
 }
+
+/// A proof may call a law of another crate's trait, but not one that leads back to the law it proves:
+/// each program here that does so panics.
+#[test]
+fn cargo_check_refuses_a_law_of_another_crate_proved_by_itself() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let check = |bin| cargo_check_in("laws", target_dir.path(), &["--bin", bin], &[]);
+
+    let output = check("other_impl");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+
+    for bin in ["own_law", "each_other", "local_trait"] {
+        let output = check(bin);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{bin}: {stderr}");
+        assert!(
+            stderr.contains("a law may be proved by itself"),
+            "{bin}: {stderr}"
+        );
+    }
+}

@@ -83,7 +83,7 @@ fn symbol_in_function(
 }
 
 /// The predicate of the trait item `did`: with the `prefix` `q`, the one a predicate stands for;
-/// with `q_method_post`, the postcondition of a method that has no specification, which its calls
+/// with `q_method_post`, the postcondition of a method whose trait gives none, which its calls
 /// and the `post!` in the contracts that name it share.
 pub fn trait_forall_pred(
     tcx: mir_ty::TyCtxt<'_>,
