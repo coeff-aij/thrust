@@ -16,6 +16,12 @@ fn try_specs_enabled() -> bool {
     matches!(std::env::var("THRUST_TRY_SPECS").as_deref(), Ok("1"))
 }
 
+/// Whether `THRUST_THREADS` is set to `1`: Thrust then injects `std_threads.rs`, the specifications of
+/// `std::thread` and `Arc`.
+fn thread_specs_enabled() -> bool {
+    matches!(std::env::var("THRUST_THREADS").as_deref(), Ok("1"))
+}
+
 /// Whether `THRUST_CHECK_OVERFLOW` is set: the injected `std.rs` then models a `w`-bit unsigned type
 /// as `UIntN<w>` (under `cfg(thrust_check_overflow)`) instead of `UInt`.
 fn check_overflow_enabled() -> bool {
@@ -137,6 +143,9 @@ impl Callbacks for CompilerCalls {
         let mut injected = include_str!("../std.rs").to_owned();
         if try_specs_enabled() {
             injected.push_str(include_str!("../std_try.rs"));
+        }
+        if thread_specs_enabled() {
+            injected.push_str(include_str!("../std_threads.rs"));
         }
         let mut parser = rustc_parse::new_parser_from_source_str(
             &compiler.sess.psess,

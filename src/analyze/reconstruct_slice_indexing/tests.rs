@@ -1,13 +1,14 @@
 use std::io::Write as _;
 use std::sync::Mutex;
 
+use rustc_abi::{FieldIdx, VariantIdx};
 use rustc_driver::{Callbacks, Compilation};
 use rustc_interface::interface::Compiler;
-use rustc_middle::mir::{BasicBlock, Body, Operand, Rvalue, TerminatorKind};
+use rustc_middle::mir::{BasicBlock, Body, Location, Operand, PlaceElem, Rvalue, TerminatorKind};
 use rustc_middle::ty::TyCtxt;
 use rustc_span::source_map::Spanned;
 
-use super::{lang_item_method, reconstruct};
+use super::{lang_item_method, place_before, reconstruct};
 
 type MirInspector = dyn for<'tcx> FnOnce(TyCtxt<'tcx>, Body<'tcx>) + Send;
 
@@ -200,6 +201,87 @@ fn reconstructs_shared_indexing_through_mutable_slice() {
                 Rvalue::Ref(_, rustc_middle::mir::BorrowKind::Shared, referent)
                     if *referent == tcx.mk_place_deref(receiver.into())
             ));
+        },
+    );
+}
+
+// No source program is known whose check would take another array without the two refusals below:
+// the check of the element's own array lies in between. They keep `place_before` right by itself.
+
+#[test]
+fn place_before_stops_at_an_index_assigned_in_between() {
+    with_optimized_mir(
+        "pub fn test(rows: &[[i32; 2]], mut row: usize) -> usize {
+            while rows[row][0] != 0 { row += 1; }
+            row
+        }",
+        "test",
+        |tcx, body| {
+            let (rows, row) = {
+                let mut params = body.args_iter();
+                (params.next().unwrap(), params.next().unwrap())
+            };
+            let array = tcx.mk_place_index(tcx.mk_place_deref(rows.into()), row);
+            let blocks = body.basic_blocks.iter_enumerated();
+            let locations: Vec<_> = blocks
+                .flat_map(|(block, data)| {
+                    (0..=data.statements.len()).map(move |statement_index| Location {
+                        block,
+                        statement_index,
+                    })
+                })
+                .collect();
+            let assigns_row = |location: &Location| {
+                let statement = body.stmt_at(*location).left();
+                let assign = statement.and_then(|statement| statement.kind.as_assign());
+                assign.is_some_and(|(place, _)| place.as_local() == Some(row))
+            };
+            let (assigned, others): (Vec<_>, Vec<_>) = locations.into_iter().partition(assigns_row);
+            assert!(!assigned.is_empty());
+            assert_eq!(place_before(tcx, &body, &assigned, array), None);
+            assert_eq!(place_before(tcx, &body, &others, array), Some(array));
+        },
+    );
+}
+
+#[test]
+fn place_before_stops_at_a_test_of_a_variant_or_a_length() {
+    with_optimized_mir(
+        "pub fn test(rows: &[[i32; 2]], row: &Option<[i32; 2]>) -> bool {
+            rows.len() > 0 || row.is_some()
+        }",
+        "test",
+        |tcx, body| {
+            let (rows, row) = {
+                let mut params = body.args_iter();
+                (params.next().unwrap(), params.next().unwrap())
+            };
+            let rows = tcx.mk_place_deref(rows.into());
+            let first = PlaceElem::ConstantIndex {
+                offset: 0,
+                min_length: 1,
+                from_end: false,
+            };
+            let first = tcx.mk_place_elem(rows, first);
+
+            let option = tcx.mk_place_deref(row.into());
+            let adt = option.ty(&body.local_decls, tcx).ty.ty_adt_def().unwrap();
+            let some = tcx.mk_place_downcast(option, adt, VariantIdx::from_usize(1));
+            let array_ty = first.ty(&body.local_decls, tcx).ty;
+            let payload = tcx.mk_place_field(some, FieldIdx::from_usize(0), array_ty);
+
+            let blocks = body.basic_blocks.iter_enumerated();
+            let test = blocks
+                .filter(|(_, data)| {
+                    matches!(data.terminator().kind, TerminatorKind::SwitchInt { .. })
+                })
+                .map(|(block, _)| body.terminator_loc(block))
+                .next()
+                .unwrap();
+            for array in [first, payload] {
+                assert_eq!(place_before(tcx, &body, &[test], array), None);
+                assert_eq!(place_before(tcx, &body, &[], array), Some(array));
+            }
         },
     );
 }

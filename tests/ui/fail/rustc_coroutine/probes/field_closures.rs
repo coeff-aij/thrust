@@ -12,9 +12,8 @@
 // field (`scalar_pair` requires it).
 //
 // The filter's items are used as indices into `offsets` and as fields whose scalars are paired,
-// so `Filter::next` states, besides the trait's contract, that the item it returns is the last
-// one the inner iterator produced in that call. thrust/iter.rs's `Filter::produces` states only
-// the count.
+// so `Filter::produces` states which inner items they are: the last item yielded is the last one
+// the inner iterator produced.
 
 use thrust_macros::{context, lemma, predicate};
 use thrust_models::{FnParam, Model};
@@ -378,7 +377,7 @@ where
     fn produces_refl(a: &Self) {}
 }
 
-// thrust/iter.rs's `Filter`, with `next`'s contract of its own.
+// thrust/iter.rs's `Filter`, whose `produces` states only the count and the last item.
 struct Filter<I, P> {
     iter: I,
     predicate: P,
@@ -436,7 +435,11 @@ where
 
     #[predicate]
     fn produces_at(s0: Self, visited: Vec<I::Item>, o: Self, s: Seq<<I::Item as Model>::Ty>) -> bool {
-        s0.1 == o.1 && I::produces(s0.0, s, o.0) && visited.len() <= s.len()
+        s0.1 == o.1
+        && I::produces(s0.0, s, o.0)
+        && visited.len() <= s.len()
+        && implies(visited.len() == 0, s.len() == 0)
+        && implies(0 < visited.len(), visited[visited.len() - 1] == s[s.len() - 1])
     }
 
     #[thrust_macros::ensures(forall(|sab: Seq<<I::Item as Model>::Ty>|
@@ -462,17 +465,6 @@ where
 {
     type Item = I::Item;
 
-    // The trait's contract, and the item returned is the last the inner iterator produced.
-    #[thrust_macros::requires(<Self as IteratorSpec>::inv(*self))]
-    #[thrust_macros::ensures(
-        <Self as IteratorSpec>::inv(!self)
-        && (result == None ==> <Self as IteratorSpec>::completed(self))
-        && forall(|x: <I::Item as Model>::Ty|
-            result == Some(x)
-            ==> (<Self as IteratorSpec>::produces(*self, Seq::singleton(x), !self)
-                && exists(|s: Seq<<I::Item as Model>::Ty>|
-                    I::produces((*self).0, s.push(x), (!self).0))))
-    )]
     fn next(&mut self) -> Option<I::Item> {
         let this = self;
         let mut skipped: Vec<I::Item> = Vec::new();
@@ -571,9 +563,7 @@ where
         && (**d).backend_repr == BackendRepr::Scalar(p))
     ==> Primitive::wf_in(p, *dl)))]
 #[thrust_macros::ensures(true)]
-#[context] //~ ERROR: Unsat
-//~^ ERROR: Unsat
-//~^^ ERROR: Unsat
+#[context]
 #[cfg(not(inferred_closures))]
 fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + Model>(
     fields: &[F],
@@ -591,6 +581,9 @@ fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + Model>(
     ))
         .max()
         .unwrap_or(1);
+    //~vvv ERROR: Unsat
+    //~vv ERROR: Unsat
+    //~v ERROR: Unsat
     let largest_niche_size = Map::new(fields_excluding_tail.iter(), thrust_macros::closure!(
         captures(dl: &mut &&Dl),
         requires(forall(|d: &&LayoutData, n: Niche|

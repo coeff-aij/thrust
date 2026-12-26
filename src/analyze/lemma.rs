@@ -61,7 +61,6 @@ pub fn check_lemmas<'tcx>(
         calls.insert(lemma, checker.proof_calls(lemma));
     }
     checker.check_acyclic(&lemmas, &calls);
-    checker.check_law_uses(&lemmas, &calls);
     calls
 }
 
@@ -123,7 +122,7 @@ pub struct Call<'tcx> {
 }
 
 /// The calls a proof rests on: the lemmas it calls, other than itself under its variant, and
-/// the laws it calls at a type parameter.
+/// the laws it calls.
 #[derive(Default)]
 pub struct ProofCalls<'tcx> {
     lemmas: Vec<Call<'tcx>>,
@@ -163,18 +162,6 @@ impl<'tcx> Checker<'tcx> {
                 .opt_associated_item(def_id)
                 .and_then(|item| item.trait_item_def_id)
                 .is_some_and(|trait_item| self.is_law(trait_item))
-    }
-
-    /// Whether a call of `def_id` at `args` is of a law at a type parameter other than `Self`,
-    /// whose proof is another impl's or, in a law's proof, has to be (see
-    /// [`Self::check_law_uses`]). A law used at `Self` or at a concrete type could be the one
-    /// being proved.
-    fn is_law_at_type_param(&self, def_id: DefId, args: mir_ty::GenericArgsRef<'tcx>) -> bool {
-        if !self.is_law(def_id) {
-            return false;
-        }
-        let ty = args.type_at(0);
-        matches!(ty.kind(), mir_ty::Param(param) if param.name != rustc_span::symbol::kw::SelfUpper)
     }
 
     /// The types a value of `ty` is made of: the types `ty` names and, through the fields of
@@ -412,7 +399,7 @@ impl<'tcx> Checker<'tcx> {
         if self.is_ghost_fn(def_id) {
             return;
         }
-        if self.is_law_at_type_param(def_id, args) {
+        if self.is_law(def_id) {
             calls.laws.push(Call { def_id, args, span });
             return;
         }
@@ -521,7 +508,7 @@ impl<'tcx> Checker<'tcx> {
 
     /// The function a call of a trait's lemma runs: the impl's lemma, or the trait's default body
     /// at the impl's arguments. A call that resolves to no impl, at a type parameter, could run
-    /// any impl's, which [`Self::check_acyclic`] and [`Self::check_law_uses`] cannot follow, and is
+    /// any impl's, which [`Self::check_acyclic`] and [`check_law_cycles`] cannot follow, and is
     /// rejected. A call of a free function is its own.
     fn resolve_trait_lemma(
         &self,
@@ -645,157 +632,6 @@ impl<'tcx> Checker<'tcx> {
         }
         path.pop();
         done.push(lemma);
-    }
-
-    /// A law's proof uses a law only at a type parameter strictly inside the impl's self type
-    /// (`T` of `Wrap<T>`), directly or through the lemmas it calls, at the arguments it calls
-    /// them at. The proof of a law at a type then rests only on laws at smaller types, so the
-    /// proofs are well-founded. A trait's default body is checked at each impl that inherits it,
-    /// with the impl's arguments; a law at one of the law's own type parameters could be the
-    /// law at the impl's self type, and is rejected.
-    fn check_law_uses(&self, lemmas: &[LocalDefId], calls: &Calls<'tcx>) {
-        let mut memo = HashMap::new();
-        for &proof in lemmas {
-            if !self.is_law_proof(proof.to_def_id()) {
-                continue;
-            }
-            let uses = self.proof_law_uses(proof, calls, &mut memo);
-            match self.tcx.impl_of_assoc(proof.to_def_id()) {
-                Some(impl_did) => {
-                    let identity = mir_ty::GenericArgs::identity_for_item(self.tcx, proof);
-                    self.check_law_uses_at_impl(proof, impl_did, identity, &uses);
-                }
-                None => {
-                    for (impl_did, args) in self.inheriting_impls(proof.to_def_id()) {
-                        self.check_law_uses_at_impl(proof, impl_did, args, &uses);
-                    }
-                }
-            }
-        }
-    }
-
-    /// The laws `proof` uses, at arguments in its own parameters, each with the span of the
-    /// call in `proof` that uses it: its own calls of laws, and those of the lemmas it calls.
-    fn proof_law_uses(
-        &self,
-        proof: LocalDefId,
-        calls: &Calls<'tcx>,
-        memo: &mut HashMap<LocalDefId, Vec<Call<'tcx>>>,
-    ) -> Vec<(Call<'tcx>, Option<DefId>)> {
-        let Some(proof_calls) = calls.get(&proof) else {
-            return Vec::new();
-        };
-        let direct = proof_calls.laws.iter().map(|call| (*call, None));
-        let through_lemmas = proof_calls.lemmas.iter().flat_map(|call| {
-            let uses = self.lemma_law_uses(call.def_id.expect_local(), calls, memo);
-            uses.into_iter().map(move |law| {
-                let args = mir_ty::EarlyBinder::bind(law.args).instantiate(self.tcx, call.args);
-                let law = Call {
-                    def_id: law.def_id,
-                    args,
-                    span: call.span,
-                };
-                (law, Some(call.def_id))
-            })
-        });
-        direct.chain(through_lemmas).collect()
-    }
-
-    /// The laws `lemma` uses, directly or through the lemmas it calls, at arguments in its own
-    /// parameters. A cycle among lemmas is reported by [`Self::check_acyclic`] and adds nothing.
-    fn lemma_law_uses(
-        &self,
-        lemma: LocalDefId,
-        calls: &Calls<'tcx>,
-        memo: &mut HashMap<LocalDefId, Vec<Call<'tcx>>>,
-    ) -> Vec<Call<'tcx>> {
-        if let Some(uses) = memo.get(&lemma) {
-            return uses.clone();
-        }
-        memo.insert(lemma, Vec::new());
-        let uses: Vec<_> = self
-            .proof_law_uses(lemma, calls, memo)
-            .into_iter()
-            .map(|(law, _)| law)
-            .collect();
-        memo.insert(lemma, uses.clone());
-        uses
-    }
-
-    /// The local impls that inherit the trait's default body `law` (not the body of an impl they
-    /// specialize), each with the arguments that body is checked at there: the impl's trait
-    /// arguments, and the law's own parameters.
-    fn inheriting_impls(&self, law: DefId) -> Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
-        let Some(trait_did) = self.tcx.trait_of_assoc(law) else {
-            return Vec::new();
-        };
-        let impls = self.tcx.all_local_trait_impls(()).get(&trait_did);
-        impls
-            .into_iter()
-            .flatten()
-            .map(|impl_local| impl_local.to_def_id())
-            .filter(|impl_did| {
-                !self
-                    .tcx
-                    .impl_item_implementor_ids(*impl_did)
-                    .contains_key(&law)
-                    && !analyze::crate_::defined_by_parent_impl(self.tcx, *impl_did, law)
-            })
-            .map(|impl_did| {
-                let trait_ref = self
-                    .tcx
-                    .impl_trait_ref(impl_did)
-                    .unwrap()
-                    .instantiate_identity();
-                let args = mir_ty::GenericArgs::identity_for_item(self.tcx, law).rebase_onto(
-                    self.tcx,
-                    trait_did,
-                    trait_ref.args,
-                );
-                (impl_did, args)
-            })
-            .collect()
-    }
-
-    /// Checks the law uses of `proof`, read at `args`, against the self type of `impl_did`.
-    fn check_law_uses_at_impl(
-        &self,
-        proof: LocalDefId,
-        impl_did: DefId,
-        args: mir_ty::GenericArgsRef<'tcx>,
-        uses: &[(Call<'tcx>, Option<DefId>)],
-    ) {
-        let self_ty = self.tcx.type_of(impl_did).instantiate_identity();
-        let own_params = self.tcx.generics_of(proof).parent_count;
-        for (law, lemma) in uses {
-            let at_own_param = matches!(
-                law.args.type_at(0).kind(),
-                mir_ty::Param(param) if param.index as usize >= own_params
-            );
-            let law_args = mir_ty::EarlyBinder::bind(law.args).instantiate(self.tcx, args);
-            let ty = law_args.type_at(0);
-            let inside = matches!(ty.kind(), mir_ty::Param(_))
-                && self_ty != ty
-                && self_ty.walk().any(|arg| arg.as_type() == Some(ty));
-            if inside && !at_own_param {
-                continue;
-            }
-            let through = lemma
-                .map(|lemma| format!(" through `{}`", self.tcx.def_path_str(lemma)))
-                .unwrap_or_default();
-            self.tcx
-                .dcx()
-                .struct_span_err(
-                    law.span,
-                    format!(
-                        "a law's proof uses a law only at a type parameter strictly inside the \
-                         impl's self type `{self_ty}`, but this one uses `{}`{through}",
-                        self.tcx.def_path_str_with_args(law.def_id, law_args),
-                    ),
-                )
-                .with_span_note(self.tcx.def_span(impl_did), "in the proof for this impl")
-                .emit();
-        }
     }
 
     /// Each use of `__proof_branch` in `def_id` is the condition of a `use_lemma!` branch: the
@@ -1144,7 +980,7 @@ fn quantified_arg<'tcx>(
 }
 
 const CALLEE_ERROR: &str = "a lemma or a law's proof calls only lemmas, logic functions, \
-     predicates, model operations and laws at a type parameter";
+     predicates, model operations and laws";
 
 /// The `unsafe` blocks written in a body, and the raw pointers it takes (`&raw`).
 struct UnsafeFinder {

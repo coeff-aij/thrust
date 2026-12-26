@@ -2,8 +2,8 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// The pass twin with an impl contract that does not say an exhausted counter is unchanged, so
-// it does not imply the trait's `completed`; the body and the call in `main` still satisfy it.
+// The pass twin with a `completed` that an exhausted counter's `next`, which leaves it unchanged,
+// does not satisfy.
 use thrust_macros::predicate;
 use thrust_models::implies;
 use thrust_models::{forall, Model, model::{Int, Seq}};
@@ -20,13 +20,6 @@ impl Model for Counter {
 impl Iterator for Counter {
     type Item = i64;
 
-    #[thrust_macros::ensures(
-        ((*self).0 < (*self).1
-            && result == Some((*self).0)
-            && (!self).0 == (*self).0 + 1
-            && (!self).1 == (*self).1)
-        || ((*self).0 >= (*self).1 && result == None)
-    )]
     fn next(&mut self) -> Option<i64> {
         if self.cur < self.end {
             let x = self.cur;
@@ -54,7 +47,7 @@ impl IteratorSpec for Counter {
 
     #[predicate]
     fn completed(&mut self) -> bool {
-        *self == !self
+        (*self).0 >= (*self).1 && (!self).0 == (*self).0 + 1
     }
 
     fn produces_refl(a: &Self) {}

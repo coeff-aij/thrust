@@ -47,8 +47,6 @@ trait Peek: Iter<Item = isize> + Sized {
 
 impl Peek for Small {
     #[thrust::trusted]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(Self::produces(*self, k) ==> k < 5)]
     fn check(&self, k: isize) {} //~ ERROR: assumed without being checked against a body
 }
 

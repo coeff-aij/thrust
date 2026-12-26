@@ -1147,36 +1147,24 @@ fn contracts_the_solver_gives_no_model_of_are_named() {
     assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
 }
 
-/// The contract of an impl's method that does not refine the trait's fails at the method, with
-/// the annotation the clause checks: its own `requires`, the trait's `ensures`.
+/// The contract of an impl's method that does not refine the trait's, which a std trait's
+/// `#[thrust::callable]` spec leaves to the impl, fails at the method, with the annotation the
+/// clause checks: its own `requires`.
 #[test]
 fn a_contract_not_refining_the_traits_is_reported_at_the_method() {
     let goals = [("THRUST_SPLIT", "2"), ("THRUST_SPLIT_GOALS", "1")];
     let output = report_with("impl_refinement.rs", "failure", &goals);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let read = "refuted: the impl's `ensures` implying the trait's in `<Zero as Gauge>::read`)";
-    assert!(stderr.contains(read), "{stderr}");
     assert!(
-        stderr.contains("tests/report/impl_refinement.rs:19:5\n"),
+        stderr.contains("refuted: the trait's `requires` implying the impl's in `<Count as "),
         "{stderr}"
     );
     assert!(
-        stderr.contains("3 |     #[thrust_macros::ensures(result >= 0)]\n"),
+        stderr.contains("tests/report/impl_refinement.rs:17:5\n"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("where it fails: offset = 1, result = -4"),
-        "{stderr}"
-    );
-    let advance =
-        "refuted: the trait's `requires` implying the impl's in `<Zero as Gauge>::advance`)";
-    assert!(stderr.contains(advance), "{stderr}");
-    assert!(
-        stderr.contains("tests/report/impl_refinement.rs:24:5\n"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("23 |     #[thrust_macros::requires(step > 10)]\n"),
+        stderr.contains("16 |     #[thrust_macros::requires(i > 10)]\n"),
         "{stderr}"
     );
 }
@@ -1211,6 +1199,23 @@ fn an_underflow_is_an_overflow_check() {
         "{stderr}"
     );
     assert!(stderr.contains("where it fails: n = 0"), "{stderr}");
+}
+
+/// The precondition that an array of function pointers cannot keep is named with what keeps it.
+#[test]
+fn a_function_pointer_in_an_array_is_named() {
+    let output = report("fn_pointer_in_array.rs", "failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "refuted: a function pointer in an array, whose elements' type states no precondition"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("tests/report/fn_pointer_in_array.rs:8:"),
+        "{stderr}"
+    );
 }
 
 /// A report of other items leaves a failure without its obligation, so the option showing it is

@@ -1,4 +1,3 @@
-//@error-in-other-file: field 0 of a value is read, but the value's `Model` is
 //@compile-flags: -C debug-assertions=off
 
 // The model is the capacity, which the model of a `Vec` leaves out and its clone does not keep. The
@@ -8,7 +7,7 @@ use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 #[derive(Clone)]
-struct Buffer<X>(Vec<X>, usize);
+struct Buffer<X>(Vec<X>, usize); //~ ERROR: the field `0` of `Buffer` is used
 
 impl Model for Buffer<i64> {
     type Ty = <usize as Model>::Ty;

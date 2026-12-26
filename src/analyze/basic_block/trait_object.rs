@@ -111,7 +111,7 @@ fn principal_def_id(ty: mir_ty::Ty<'_>) -> Option<DefId> {
 impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// Where a diagnostic is: the body analyzed, and the function it is analyzed for when that is
     /// another one (a generic body at an instance).
-    fn site(&self) -> String {
+    pub(super) fn site(&self) -> String {
         let body = self.local_def_id.to_def_id();
         let owner = self.type_builder.owner_fn_id();
         if body == owner {
@@ -126,15 +126,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Stops at an unsize coercion from `source_ty` to `ty` that makes a trait object other than
-    /// `&dyn Tr`, `&mut dyn Tr` or `Box<dyn Tr>` (`Rc<dyn Tr>`, a `CoerceUnsized` struct), which
-    /// would skip the checks of the coercion. One that keeps the trait objects of the source
-    /// (`&[&dyn Tr; 1]` to `&[&dyn Tr]`) makes none.
+    /// `&dyn Tr`, `&mut dyn Tr` or `Box<dyn Tr>` (`Rc<dyn Tr>`, a `CoerceUnsized` struct, the last
+    /// field of a struct), which would skip the checks of the coercion.
     pub(super) fn check_other_unsize(&self, source_ty: mir_ty::Ty<'tcx>, ty: mir_ty::Ty<'tcx>) {
-        let source = trait_objects(source_ty);
-        if trait_objects(ty)
-            .iter()
-            .all(|dyn_ty| source.contains(dyn_ty))
-        {
+        if !self.makes_trait_object(source_ty, ty) {
             return;
         }
         self.tcx.dcx().fatal(format!(
@@ -142,6 +137,31 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
              only as `&dyn`, `&mut dyn` or `Box<dyn>`",
             self.site(),
         ));
+    }
+
+    /// Whether the unsize coercion from `source_ty` to `ty` makes a trait object: a pointer makes one
+    /// of the last field of its pointee, followed down through structs (`&W<S>` to `&W<dyn Tr>`), and
+    /// a `CoerceUnsized` struct of the field it coerces, the only one whose type changes. A trait
+    /// object elsewhere in `ty` is one that the source holds (`&[&dyn Tr; 1]` to `&[&dyn Tr]`).
+    fn makes_trait_object(&self, source_ty: mir_ty::Ty<'tcx>, ty: mir_ty::Ty<'tcx>) -> bool {
+        let tcx = self.tcx;
+        if tcx.erase_regions(source_ty) == tcx.erase_regions(ty) {
+            return false;
+        }
+        if let (Some(source), Some(target)) = (pointee(source_ty), pointee(ty)) {
+            let (_, tail) = tcx.struct_lockstep_tails_for_codegen(source, target, self.typing_env);
+            return tail.is_trait();
+        }
+        let (mir_ty::TyKind::Adt(def, source_args), mir_ty::TyKind::Adt(_, args)) =
+            (source_ty.kind(), ty.kind())
+        else {
+            return !trait_objects(ty).is_empty();
+        };
+        def.all_fields().any(|field| {
+            let [source, target] = [source_args, args]
+                .map(|args| analyze::normalize(tcx, self.typing_env, field.ty(tcx, args)));
+            self.makes_trait_object(source, target)
+        })
     }
 
     /// `operand` coerced to `ty`, a pointer to the trait object `dyn_ty`: a fresh opaque value.
@@ -156,6 +176,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let source_ty = operand.ty(&self.local_decls, self.tcx);
         let hidden_ty = pointee(source_ty).expect("unsize cast from a pointer");
         let source = self.operand_type(operand);
+        self.record_vtable_reads(hidden_ty, dyn_ty);
         if hidden_ty.is_trait() {
             self.check_auto_trait_drop(hidden_ty, dyn_ty);
         } else {
@@ -187,7 +208,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Stops at a coercion between trait objects unless it only drops auto traits
-    /// (`dyn Tr + Sync` to `dyn Tr`), which keeps the vtable.
+    /// (`dyn Tr + Sync` to `dyn Tr`), which keeps the vtable. Its methods were checked against the
+    /// contract at the source's type; that this is the one at the target's is a read of its own
+    /// ([`Self::record_vtable_reads`]).
     fn check_auto_trait_drop(&self, source_dyn: mir_ty::Ty<'tcx>, dyn_ty: mir_ty::Ty<'tcx>) {
         if principal_def_id(source_dyn) == principal_def_id(dyn_ty) {
             return;
@@ -221,6 +244,22 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// Records that calls through the trait object `dyn_ty` take the trait's contracts of the
+    /// methods in its vtable, which those of `hidden_ty` have to meet. Every trait object made in
+    /// the code Thrust analyzes is recorded here, of a value and of another trait object alike: an
+    /// extern spec may cover `dyn Tr` and not the `dyn Tr + Send` it is made of.
+    fn record_vtable_reads(&self, hidden_ty: mir_ty::Ty<'tcx>, dyn_ty: mir_ty::Ty<'tcx>) {
+        let owner = self.type_builder.owner_fn_id();
+        let methods = vtable_traits(self.tcx, hidden_ty, dyn_ty)
+            .into_iter()
+            .flat_map(|vtable_trait| vtable_trait.methods);
+        for (def_id, args) in methods {
+            if self.ctx.trait_method_contract_written(def_id) {
+                self.ctx.record_vtable_method(owner, def_id, args, dyn_ty);
+            }
+        }
+    }
+
     /// Requests each method of `hidden_ty`'s impl of `dyn_ty`'s trait and its supertraits that a
     /// call through the vtable may reach, a method with a written trait contract, so that its body
     /// is checked against that contract. A method without one is entered from code Thrust does
@@ -251,7 +290,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Requests the type of the body the vtable holds for the trait method `def_id` at `args`
     /// (`Self` the packed type), so that it is checked against the trait's contract when it has
-    /// one, and checks, when the packed type has an invariant, that the body keeps it.
+    /// one, and checks, when the packed type has an invariant, that the body keeps it. That it
+    /// meets the trait's contract at the object's type is checked apart
+    /// ([`Self::record_vtable_reads`]).
     fn request_vtable_method(
         &mut self,
         def_id: DefId,
@@ -260,6 +301,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         has_invariant: bool,
         contract_written: bool,
     ) {
+        let owner = self.type_builder.owner_fn_id();
         // At a type parameter (a body verified once over it) the impl is not known here. It is
         // requested where the body is analyzed at an instance, which a crate with an invariant
         // does at each instance a call reaches; otherwise each impl of the crate is checked
@@ -275,7 +317,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.check_invariant_kept(def_id, args, resolved, instance.args, dyn_ty);
         }
         if contract_written {
-            let owner = self.type_builder.owner_fn_id();
             let _ = self.ctx.def_ty_with_args(resolved, instance.args, owner);
         }
     }

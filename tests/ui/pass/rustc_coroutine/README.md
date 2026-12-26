@@ -221,8 +221,8 @@ drafts are those of the single-file stage files.
 
 The case study's iterators (`IdxRange`, `WordIter`, `BitIter`, `IterEnumerated`) and the adapters
 of `thrust/iter.rs` implement std's `Iterator` and std.rs's `IteratorSpec`; `IndexSlice::iter`
-returns std's `slice::Iter`, as rustc's does; `next` of
-`IdxRange`, `WordIter` and `BitIter` carries a contract of its own, which refines the trait's.
+returns std's `slice::Iter`, as rustc's does; their `next` takes std.rs's contract of
+`Iterator::next`.
 The probes keep their own copy of Creusot's iterator trait, except `probes/field_closures.rs`,
 which uses std.rs's `IteratorSpec` and copies of the adapters of `thrust/iter.rs`.
 

@@ -91,6 +91,7 @@ pub const ENV_VARS: &[&str] = &[
     "THRUST_SOLVER_TIMEOUT_SECS",
     "THRUST_SPLIT",
     "THRUST_SPLIT_GOALS",
+    "THRUST_THREADS",
     "THRUST_TRY_SPECS",
     "THRUST_VERIFY_ONLY",
 ];
