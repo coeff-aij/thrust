@@ -725,11 +725,15 @@ impl<'tcx> TypeBuilder<'tcx> {
         Some(rty::TupleType::new(fields).into())
     }
 
-    /// Whether the logic has the value of the struct `ty` as the one built from its fields. Its
-    /// model may still state more of the value than the types of the fields do.
-    pub fn is_value_of_fields(&self, ty: mir_ty::Ty<'tcx>) -> bool {
-        let from_fields = self.type_from_fields(ty);
-        from_fields.is_some_and(|from_fields| from_fields.to_sort() == self.build(ty).to_sort())
+    /// Whether the model of the struct `ty` has the form of the value built from its fields and
+    /// states more of it than their types do, so that verified code may build the struct but not
+    /// use its fields ([`models_field`](Self::models_field)).
+    pub fn is_model_narrower_than_fields(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let Some(from_fields) = self.type_from_fields(ty) else {
+            return false;
+        };
+        let model = self.build(ty).ty;
+        from_fields.to_sort() == model.to_sort() && !rty::has_facts_of(&from_fields, &model)
     }
 
     /// The field of the struct `ty` when it is the only one not of singleton sort and

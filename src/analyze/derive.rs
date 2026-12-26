@@ -5,10 +5,11 @@
 //!
 //! - `PartialEq::eq` compares the fields with `==`, and `Clone::clone` clones each field, so
 //!   they are `result == (*x == *y)` and `result == *x` when the type's model is the tuple (or
-//!   datatype) of its fields' models, or the model of its one field besides `PhantomData`s. The
-//!   model may state more than the types of the fields do, such as the range of a `u64` for an
-//!   `i64`: the methods read the values of existing structs, and a clone is equal to `*x`, which
-//!   has what the model states. For `eq`, `==` on the type must also be equality of models, as
+//!   datatype) of its fields' models, or the model of its one field besides `PhantomData`s. They
+//!   are also when the model has that form and states more than the types of the fields do, such as
+//!   the range of a `u64` for an `i64`, as the body then may not use the fields: the methods read
+//!   the values of existing structs, and a clone is equal to `*x`, which has what the model
+//!   states. For `eq`, `==` on the type must also be equality of models, as
 //!   std.rs's `ModelEq` decides it (`PartialEq` is not derivable for a type holding a `Ghost`,
 //!   which has none). A clone acts on the model of every type, as std.rs's spec states; an impl
 //!   written for a field's type is checked against that spec.
@@ -53,7 +54,7 @@ pub fn is_trusted<'tcx>(
     let has_fields_model = || {
         has_structural_model(type_builder, self_ty)
             || has_transparent_model(tcx, def_ids, type_builder, self_ty)
-            || type_builder.is_value_of_fields(self_ty)
+            || type_builder.is_model_narrower_than_fields(self_ty)
     };
     match tcx.get_diagnostic_name(trait_did) {
         Some(sym::Hash | sym::Default | sym::Eq) => true,
