@@ -25,6 +25,7 @@ use crate::rty::{
 };
 
 mod drop_point;
+mod mutex_guard;
 mod trait_object;
 mod unanalyzed_call;
 mod visitor;
@@ -1165,6 +1166,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     fn const_bytes_ty(&self, ty: mir_ty::Ty<'tcx>, bytes: &[u8]) -> PlaceType {
+        self.reject_mutex_in_constant(ty);
         let typing_env = self.typing_env;
         let layout = self.tcx.layout_of(typing_env.as_query_input(ty)).unwrap();
         let lcx = mir_ty::layout::LayoutCx::new(self.tcx, typing_env);
@@ -1251,6 +1253,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         offset: rustc_abi::Size,
         ty: mir_ty::Ty<'tcx>,
     ) -> PlaceType {
+        self.reject_mutex_in_constant(ty);
         let typing_env = self.typing_env;
         let layout = self.tcx.layout_of(typing_env.as_query_input(ty)).unwrap();
         let lcx = mir_ty::layout::LayoutCx::new(self.tcx, typing_env);
@@ -1373,6 +1376,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     && !self.tcx.is_thread_local_static(def_id)
                     && ty.is_freeze(self.tcx, typing_env);
                 if !keeps_initializer {
+                    self.reject_mutex_in_constant(ty);
                     self.tcx.dcx().span_fatal(
                         self.tcx.def_span(def_id),
                         format!(
@@ -2891,6 +2895,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 return expected_ret;
             }
             Some(BuiltinCall::Forget) => {
+                let value = args.next().expect("mem::forget argument");
+                self.require_lock_invariants_of_operand(value);
                 self.type_forget(&expected_ret);
                 return expected_ret;
             }
@@ -3005,6 +3011,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .collect();
         if let Some((def_id, generic_args)) = func.const_fn_def() {
             self.cover_unanalyzed_call(def_id, generic_args, &operands, &expected_args);
+            self.release_called_closure(def_id, generic_args, &operands);
             self.push_ghost_const_args(def_id, generic_args, &mut expected_args);
         }
         let rty::Type::Function(func_ty) = func_ty else {
@@ -4080,10 +4087,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// Types the calls of the crate's destructors that dropping `place` runs, as its drop glue
     /// runs them through one `&mut`: `Drop::drop` of the value, then the drop glue of each field
     /// in declaration order. Each destructor is a call, whose precondition is `true` (D57) and
-    /// whose postcondition gives the value that the structural drop after it resolves.
+    /// whose postcondition gives the value that the structural drop after it resolves. A
+    /// `MutexGuard` is released where the glue drops it ([`Self::release_guards`]).
     fn call_destructors(&mut self, place: mir::Place<'tcx>) {
         let ty = place.ty(&self.local_decls, self.tcx).ty;
         if !analyze::drop_runs_local_destructor(self.tcx, self.typing_env, ty) {
+            self.release_guards(place);
             return;
         }
         let glue = self.borrow_to_temp(place, ty);
@@ -4102,15 +4111,18 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if analyze::drop_of_parts_runs_local_destructor(self.tcx, self.typing_env, ty) {
             let target = self.tcx.mk_place_deref(glue.into());
             for (idx, field_ty) in self.dropped_fields(ty).into_iter().enumerate() {
-                if !analyze::drop_runs_local_destructor(self.tcx, self.typing_env, field_ty) {
-                    continue;
-                }
                 let field = self
                     .tcx
                     .mk_place_field(target, FieldIdx::from_usize(idx), field_ty);
+                if !analyze::drop_runs_local_destructor(self.tcx, self.typing_env, field_ty) {
+                    self.release_guards(field);
+                    continue;
+                }
                 let field_glue = self.borrow_to_temp(field, field_ty);
                 self.call_destructors_through(field_glue, field_ty);
             }
+        } else {
+            self.release_guards(self.tcx.mk_place_deref(glue.into()));
         }
         self.env.drop_local(glue, &[]);
     }

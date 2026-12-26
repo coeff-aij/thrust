@@ -155,6 +155,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     ) -> PlaceType {
         let source_ty = operand.ty(&self.local_decls, self.tcx);
         let hidden_ty = pointee(source_ty).expect("unsize cast from a pointer");
+        self.reject_hidden_guard(source_ty, dyn_ty);
         let source = self.operand_type(operand);
         self.record_vtable_reads(hidden_ty, dyn_ty);
         if hidden_ty.is_trait() {

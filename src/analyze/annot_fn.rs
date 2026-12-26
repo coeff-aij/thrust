@@ -3761,6 +3761,16 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         if let Some(formula) = self.translate_spec_item_call(def_id, args) {
             return formula;
         }
+        if Some(def_id) == self.def_ids.lock_invariant() {
+            let payload = self.instantiated(self.typeck.node_args(func_expr.hir_id).type_at(0));
+            let [mutex, value] = self.arg_terms(args);
+            return FormulaOrTerm::Formula(self.analyzer.lock_invariant(
+                &self.type_builder,
+                payload,
+                mutex,
+                value,
+            ));
+        }
         if let Some(term) = self.model_fn_term(def_id, hir, func_expr, args) {
             return FormulaOrTerm::Term(term);
         }

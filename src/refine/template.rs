@@ -1489,7 +1489,7 @@ impl<'tcx> TypeBuilder<'tcx> {
 
     /// The types of the parts whose resolutions make up that of a value of `ty`, in the order of
     /// [`rty::Type::resolution`]; `None` where the logic does not have the value as Rust does.
-    fn resolved_part_tys(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
+    pub fn resolved_part_tys(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
         match ty.kind() {
             mir_ty::TyKind::Closure(_, args) => {
                 let captures = args.as_closure().upvar_tys();
