@@ -386,6 +386,10 @@ pub fn main() {
     if let Some(path) = thrust_macros_path() {
         args.push("--extern".to_owned());
         args.push(format!("thrust_macros={}", path.display()));
+        // A crate that Thrust compiled depends on `thrust_macros`, and rustc may load that crate
+        // before this one names `thrust_macros` itself.
+        let dir = path.parent().expect("the library is in a directory");
+        args.extend(["-L".to_owned(), format!("dependency={}", dir.display())]);
         tracing::debug!("linking thrust_macros from {}", path.display());
     } else {
         tracing::warn!("could not locate thrust_macros library");
