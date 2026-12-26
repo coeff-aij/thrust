@@ -2,8 +2,7 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// `rows[i][i]` before and after `rows` is assigned: the second read is paired with the checks
-// against the new rows.
+// `rows[i][i]` before and after `rows` is assigned: the second read is of the new rows.
 
 #[thrust_macros::requires(
     i < (*a).len() && i < (*b).len() && i < (*(*a)[i]).len() && i < (*(*b)[i]).len()

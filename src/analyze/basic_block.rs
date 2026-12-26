@@ -1109,11 +1109,15 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         builder.build(self.type_builder.build(ty).vacuous().ty, term)
     }
 
+    /// The variant of a constant enum of type `ty`. `tag_bits` reads the tag, the scalar at an offset
+    /// in the enum, and gives `None` when it is a pointer into an allocation. Such a pointer is not
+    /// one of the values that stand for the variants without it, as null does for `None` in an
+    /// `Option<&T>`.
     fn const_variant_idx(
         &self,
         ty: mir_ty::Ty<'tcx>,
         layout: &mir_ty::layout::TyAndLayout<'tcx>,
-        bytes: &[u8],
+        tag_bits: impl FnOnce(rustc_abi::Size, rustc_abi::Primitive) -> Option<u128>,
     ) -> rustc_abi::VariantIdx {
         use rustc_abi::{TagEncoding, Variants};
         let Variants::Multiple {
@@ -1129,15 +1133,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             return *index;
         };
         let size = tag.primitive().size(&self.tcx);
-        let offset = layout.fields.offset(tag_field.as_usize());
-        let mut tag_bytes = [0u8; 16];
-        let start = offset.bytes() as usize;
-        tag_bytes[..size.bytes() as usize]
-            .copy_from_slice(&bytes[start..][..size.bytes() as usize]);
-        // TODO: see target endianness
-        let bits = u128::from_ne_bytes(tag_bytes);
+        let bits = tag_bits(layout.fields.offset(tag_field.as_usize()), tag.primitive());
         match tag_encoding {
             TagEncoding::Direct => {
+                let bits = bits.expect("a tag that is no field is an integer");
                 let (idx, _) = ty
                     .ty_adt_def()
                     .unwrap()
@@ -1151,6 +1150,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 niche_variants,
                 niche_start,
             } => {
+                let Some(bits) = bits else {
+                    return *untagged_variant;
+                };
                 let relative = bits.wrapping_sub(*niche_start) & size.unsigned_int_max();
                 let count =
                     (niche_variants.end().as_u32() - niche_variants.start().as_u32()) as u128;
@@ -1226,7 +1228,13 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 PlaceType::tuple(pts)
             }
             mir_ty::TyKind::Adt(def, args) if def.is_enum() => {
-                let variant_idx = self.const_variant_idx(ty, &layout, bytes);
+                let variant_idx = self.const_variant_idx(ty, &layout, |offset, tag| {
+                    let size = tag.size(&self.tcx).bytes() as usize;
+                    let mut tag_bytes = [0u8; 16];
+                    tag_bytes[..size].copy_from_slice(&bytes[offset.bytes() as usize..][..size]);
+                    // TODO: see target endianness
+                    Some(u128::from_ne_bytes(tag_bytes))
+                });
                 let variant_layout = layout.for_variant(&lcx, variant_idx);
                 let mut pts = Vec::new();
                 for (i, field_def) in def.variant(variant_idx).fields.iter().enumerate() {
@@ -1315,8 +1323,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 PlaceType::tuple(pts)
             }
             mir_ty::TyKind::Adt(def, args) if def.is_enum() => {
-                let variant_idx =
-                    self.const_variant_idx(ty, &layout, bytes_at(offset, layout.size));
+                let variant_idx = self.const_variant_idx(ty, &layout, |tag_offset, tag| {
+                    let range =
+                        mir::interpret::alloc_range(offset + tag_offset, tag.size(&self.tcx));
+                    let is_pointer = matches!(tag, rustc_abi::Primitive::Pointer(_));
+                    let tag = alloc.inner().read_scalar(&self.tcx, range, is_pointer);
+                    match tag.expect("the tag of a constant enum") {
+                        mir::interpret::Scalar::Int(int) => Some(int.to_bits_unchecked()),
+                        mir::interpret::Scalar::Ptr(..) => None,
+                    }
+                });
                 let variant_layout = layout.for_variant(&lcx, variant_idx);
                 let pts = def
                     .variant(variant_idx)
@@ -2056,7 +2072,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         if let Some(dyn_ty) = trait_object::dyn_pointee(ty) {
             return self.unsize_to_dyn(operand, ty, dyn_ty);
         }
-        self.check_other_unsize(operand.ty(&self.local_decls, self.tcx), ty);
+        let source_ty = operand.ty(&self.local_decls, self.tcx);
+        self.check_other_unsize(source_ty, ty);
         // Only treat unsizing as identity when both sides resolve to the same model.
         let mut op_pty = self.operand_type(operand);
         let expected_ty = self.type_builder.build(ty).vacuous().ty;
@@ -2064,7 +2081,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             unimplemented!("unsize cast: {:?} -> {:?}", op_pty.ty, expected_ty);
         }
         op_pty.ty = expected_ty;
-        op_pty
+        self.with_unsized_array_len(op_pty, source_ty)
     }
 
     /// The type and term of the integer, `bool` or `char` `operand` cast to `ty`.
@@ -3837,6 +3854,25 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .subst_value_var(|| chc::Term::default_for(&sort));
         }
         value
+    }
+
+    /// `slice`, a pointer coerced from the type `source_ty`, with the length that `source_ty` gives
+    /// when it points to an array: the type of the slice does not keep it.
+    fn with_unsized_array_len(&self, slice: PlaceType, source_ty: mir_ty::Ty<'tcx>) -> PlaceType {
+        let source_ty = self.type_builder.build(source_ty).ty;
+        let source_elem = source_ty.as_pointer().map(|pointer| &pointer.elem.ty);
+        let Some(&rty::Type::Seq {
+            fixed_len: Some(len),
+            ..
+        }) = source_elem
+        else {
+            return slice;
+        };
+        let mut builder = PlaceTypeBuilder::default();
+        let (ty, term) = builder.subsume(slice);
+        let kind = ty.as_pointer().expect("a pointer to a slice").kind;
+        builder.push_formula(rty::seq_len_atom(len, kind.deref_term(term.clone())));
+        builder.build(ty, term)
     }
 
     fn elaborate_place(&self, place: &mir::Place<'tcx>) -> mir::Place<'tcx> {
