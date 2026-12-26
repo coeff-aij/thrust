@@ -2720,10 +2720,13 @@ impl<'tcx> Analyzer<'tcx> {
         caller_def_id: DefId,
     ) {
         let def_id = local_def_id.to_def_id();
+        // The contract it writes, which a call takes, or none of a trait's: a trusted function that
+        // writes none is refused where it is registered.
         if self.contract_written(local_def_id) {
             return;
         }
-        let Some(trait_args) = trait_item_args(self.tcx, def_id, generic_args) else {
+        let Some(trait_args) = trait_item_args(self.tcx, def_id, generic_args, caller_def_id)
+        else {
             return;
         };
         let Some(trait_item) = self.tcx.associated_item(def_id).trait_item_def_id else {

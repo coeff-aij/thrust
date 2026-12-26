@@ -2599,11 +2599,23 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 if let Some(def_ty) = def_ty {
                     // otherwise nothing asks for a deferred impl method's type and its body goes unchecked
                     if resolved_def_id != def_id {
-                        let _ = self.ctx.def_ty_with_args(
+                        let resolved_ty = self.ctx.def_ty_with_args(
                             resolved_def_id,
                             resolved_args,
                             caller_def_id,
                         );
+                        // The body is checked against the trait's contract at the arguments the
+                        // impl gives the trait. Where that is not the contract handed out here, the
+                        // body is checked against this one too.
+                        let is_checked_here = resolved_ty.is_some()
+                            && !self.ctx.typed_by_another_contract(
+                                (def_id, args),
+                                (resolved_def_id, resolved_args),
+                                caller_def_id,
+                            );
+                        if resolved_def_id.is_local() && !is_checked_here {
+                            self.ctx.record_dispatched_call(caller_def_id, def_id, args);
+                        }
                     }
                     return def_ty.ty;
                 }

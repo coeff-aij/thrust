@@ -2193,6 +2193,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .analyzer
             .names_trait_contract(def_id, names_precondition);
         let Some(instance) = instance else {
+            // Where the trait's contract is not found, the formula reads an unknown one, which
+            // nothing is concluded from.
             if names_trait_contract {
                 if let Some(fn_ty) =
                     self.analyzer
@@ -2237,6 +2239,21 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                         .record_dispatched_call(owner_fn_id, source, args);
                 }
                 return fn_ty;
+            }
+            // Another source would be read in place of the one that covers these arguments.
+            if self
+                .analyzer
+                .covering_spec(source, args, owner_fn_id)
+                .is_some()
+            {
+                self.tcx.dcx().span_fatal(
+                    span,
+                    format!(
+                        "`pre!`/`post!` names `{instance}`, and the contract of `{}`, which covers \
+                         it, cannot be read here",
+                        self.tcx.def_path_str(source),
+                    ),
+                );
             }
             // A formula proved over the type parameters would mean something else at the instance.
             if self

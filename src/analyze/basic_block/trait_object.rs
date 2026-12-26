@@ -252,9 +252,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// Requests the type of the body the vtable holds for the trait method `def_id` at `args`
     /// (`Self` the packed type), so that it is checked against the trait's contract when it has
     /// one, and checks, when the packed type has an invariant, that the body keeps it. A call
-    /// through the trait object takes that contract at `args`, so the body that runs there is
-    /// checked as one a call at a type parameter reaches
-    /// ([`analyze::Analyzer::record_dispatched_call`]).
+    /// through the trait object takes the trait's contract at the object's type, so the body that
+    /// runs there is checked as one a call at a type parameter reaches
+    /// ([`analyze::Analyzer::record_vtable_method`]).
     fn request_vtable_method(
         &mut self,
         def_id: DefId,
@@ -265,7 +265,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     ) {
         let owner = self.type_builder.owner_fn_id();
         if contract_written {
-            self.ctx.record_dispatched_call(owner, def_id, args);
+            self.ctx.record_vtable_method(owner, def_id, args, dyn_ty);
         }
         // At a type parameter (a body verified once over it) the impl is not known here. It is
         // requested where the body is analyzed at an instance, which a crate with an invariant
