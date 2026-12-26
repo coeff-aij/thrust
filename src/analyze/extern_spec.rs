@@ -43,6 +43,21 @@ pub(super) struct SpecAssumptions<'tcx> {
 
 /// The contract of `method`, a trait method or a std function, at `args`, read by `reader`. What
 /// runs there must meet it ([`Analyzer::check_contract_read`]).
+///
+/// These places hand out a contract that is not the one of the code that runs, and each records
+/// the read:
+/// - a call, and a function item made a function pointer (`basic_block::Analyzer::callable_ty`);
+/// - `pre!` and `post!`, also those of a function item given as a closure
+///   (`annot_fn::AnnotFnTranslator::fn_def_contract`);
+/// - a trait object, made of a value or of another trait object
+///   (`basic_block::Analyzer::unsize_to_dyn`);
+/// - a std function whose specification rests on an impl of the crate
+///   ([`Analyzer::reuse_impl_methods`], [`Analyzer::record_method_std_runs`]).
+///
+/// A function pointer or a trait object is made by a cast, and every kind of cast is listed in
+/// `basic_block::Analyzer::cast_type`. One that a constant holds is refused, but for an associated
+/// constant of a type parameter, which is taken as unknown. One that a trusted body makes is its
+/// author's to state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ContractRead<'tcx> {
     method: DefId,
@@ -1418,7 +1433,8 @@ impl<'tcx> Analyzer<'tcx> {
             // function's spec does not rest on it.
             ContractReader::Std => at_args,
             // A call through an object that no contract covers stops where it is made
-            // (`fatal_uncovered_instance` in `basic_block`).
+            // (`fatal_uncovered_instance` in `basic_block`), and an object made of this one is a
+            // read of its own.
             ContractReader::TraitObject(dyn_ty) => {
                 let object_args = self
                     .tcx

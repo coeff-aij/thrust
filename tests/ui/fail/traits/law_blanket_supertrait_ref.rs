@@ -5,7 +5,7 @@
 // `law_blanket_supertrait.rs` where the bound that implies the impl's own `&'a T: L` states it of
 // every lifetime.
 
-use thrust_macros::{ensures, law, predicate, requires};
+use thrust_macros::{ensures, law, predicate};
 use thrust_models::Model;
 
 trait L {
@@ -35,12 +35,4 @@ where
     }
 }
 
-impl<'a> M for &'a i64 {}
-
-#[requires(T::r())]
-#[ensures(T::q())]
-fn by_law<T: L>() {}
-
-fn main() {
-    by_law::<&'static i64>();
-}
+fn main() {}

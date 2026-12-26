@@ -563,9 +563,7 @@ where
         && (**d).backend_repr == BackendRepr::Scalar(p))
     ==> Primitive::wf_in(p, *dl)))]
 #[thrust_macros::ensures(true)]
-#[context] //~ ERROR: Unsat
-//~^ ERROR: Unsat
-//~^^ ERROR: Unsat
+#[context]
 #[cfg(not(inferred_closures))]
 fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + Model>(
     fields: &[F],
@@ -583,6 +581,9 @@ fn field_closures<'a, F: Deref<Target = &'a LayoutData> + Copy + Model>(
     ))
         .max()
         .unwrap_or(1);
+    //~vvv ERROR: Unsat
+    //~vv ERROR: Unsat
+    //~v ERROR: Unsat
     let largest_niche_size = Map::new(fields_excluding_tail.iter(), thrust_macros::closure!(
         captures(dl: &mut &&Dl),
         requires(forall(|d: &&LayoutData, n: Niche|

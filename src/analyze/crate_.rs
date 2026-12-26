@@ -1282,7 +1282,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx.def_ids().choose_marker(),
         ];
         let forall_marker = self.ctx.def_ids().lemma_forall_marker();
-        analyze::lemma::check_lemmas(self.tcx, proof_branch, markers, forall_marker);
+        let proof_calls =
+            analyze::lemma::check_lemmas(self.tcx, proof_branch, markers, forall_marker);
         self.check_model_impls();
         self.check_invariant_impls();
         self.check_sealed_impls();
@@ -1292,6 +1293,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.register_trait_laws();
         self.check_restated_laws();
         self.check_law_clauses();
+        analyze::lemma::check_law_cycles(self.tcx, &proof_calls);
         self.report_unmatched_selection();
         self.refine_local_defs();
         self.ctx.record_trait_spec_premises();
@@ -1687,13 +1689,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // A method entered through a vtable runs on the value the trait object packs, whose
             // invariant the packing required.
             let through_vtable = matches!(from.def, mir_ty::InstanceKind::Virtual(..));
+            // Also of a callee that a trusted function of the crate entered before.
+            if !from.def_id().is_local() {
+                self.ctx.record_method_std_runs(*callee);
+            }
             if !fixed.insert((*callee, through_vtable)) {
                 continue;
             }
             self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
-            if !from.def_id().is_local() {
-                self.ctx.record_method_std_runs(*callee);
-            }
             self.stop_unanalyzed_closure_arg(*callee, *from);
             // A call through the trait object takes the trait's contract, which states nothing
             // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted

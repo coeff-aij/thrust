@@ -43,6 +43,7 @@ mod local_def;
 mod mem_drop;
 mod model_eq;
 mod pred_inst;
+pub(crate) use pred_inst::assoc_ty_in_impl;
 mod reconstruct_box_new;
 mod reconstruct_slice_indexing;
 pub(crate) mod selection;
@@ -439,7 +440,30 @@ pub fn held_tys<'tcx>(
         mir_ty::TyKind::Array(elem, _) | mir_ty::TyKind::Slice(elem) => vec![*elem],
         mir_ty::TyKind::Closure(_, args) => args.as_closure().upvar_tys().to_vec(),
         mir_ty::TyKind::Ref(_, pointee, _) | mir_ty::TyKind::RawPtr(pointee, _) => vec![*pointee],
-        _ => Vec::new(),
+        mir_ty::TyKind::Pat(base, _) => vec![*base],
+        mir_ty::TyKind::Bool
+        | mir_ty::TyKind::Char
+        | mir_ty::TyKind::Int(_)
+        | mir_ty::TyKind::Uint(_)
+        | mir_ty::TyKind::Float(_)
+        | mir_ty::TyKind::Str
+        | mir_ty::TyKind::Never
+        | mir_ty::TyKind::FnDef(..)
+        | mir_ty::TyKind::FnPtr(..) => Vec::new(),
+        // What these stand for is not known here; a caller that must not miss it asks for them.
+        mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..) | mir_ty::TyKind::Dynamic(..) => {
+            Vec::new()
+        }
+        // The logic has no value of these (`TypeBuilder::build`).
+        mir_ty::TyKind::Foreign(_)
+        | mir_ty::TyKind::UnsafeBinder(_)
+        | mir_ty::TyKind::CoroutineClosure(..)
+        | mir_ty::TyKind::Coroutine(..)
+        | mir_ty::TyKind::CoroutineWitness(..)
+        | mir_ty::TyKind::Bound(..)
+        | mir_ty::TyKind::Placeholder(_)
+        | mir_ty::TyKind::Infer(_)
+        | mir_ty::TyKind::Error(_) => Vec::new(),
     }
 }
 
@@ -2348,6 +2372,7 @@ impl<'tcx> Analyzer<'tcx> {
         let mut clauses = Vec::new();
         if !checks.is_top() {
             let mut builder = builder.clone();
+            let checks = checks.map_free_var(|v| match v {});
             clauses = rty::fact_check_clauses(&mut builder, ret, value.clone(), checks);
         }
         if !elem_checks.is_top() {
@@ -2362,7 +2387,7 @@ impl<'tcx> Analyzer<'tcx> {
                 &mut builder,
                 ret,
                 value,
-                elem_checks,
+                elem_checks.map_free_var(|v| match v {}),
             ));
         }
 

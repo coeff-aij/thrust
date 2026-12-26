@@ -156,6 +156,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let source_ty = operand.ty(&self.local_decls, self.tcx);
         let hidden_ty = pointee(source_ty).expect("unsize cast from a pointer");
         let source = self.operand_type(operand);
+        self.record_vtable_reads(hidden_ty, dyn_ty);
         if hidden_ty.is_trait() {
             self.check_auto_trait_drop(hidden_ty, dyn_ty);
         } else {
@@ -187,7 +188,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// Stops at a coercion between trait objects unless it only drops auto traits
-    /// (`dyn Tr + Sync` to `dyn Tr`), which keeps the vtable.
+    /// (`dyn Tr + Sync` to `dyn Tr`), which keeps the vtable. Its methods were checked against the
+    /// contract at the source's type; that this is the one at the target's is a read of its own
+    /// ([`Self::record_vtable_reads`]).
     fn check_auto_trait_drop(&self, source_dyn: mir_ty::Ty<'tcx>, dyn_ty: mir_ty::Ty<'tcx>) {
         if principal_def_id(source_dyn) == principal_def_id(dyn_ty) {
             return;
@@ -221,6 +224,22 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.ctx.extend_clauses(clauses);
     }
 
+    /// Records that calls through the trait object `dyn_ty` take the trait's contracts of the
+    /// methods in its vtable, which those of `hidden_ty` have to meet. Every trait object made in
+    /// the code Thrust analyzes is recorded here, of a value and of another trait object alike: an
+    /// extern spec may cover `dyn Tr` and not the `dyn Tr + Send` it is made of.
+    fn record_vtable_reads(&self, hidden_ty: mir_ty::Ty<'tcx>, dyn_ty: mir_ty::Ty<'tcx>) {
+        let owner = self.type_builder.owner_fn_id();
+        let methods = vtable_traits(self.tcx, hidden_ty, dyn_ty)
+            .into_iter()
+            .flat_map(|vtable_trait| vtable_trait.methods);
+        for (def_id, args) in methods {
+            if self.ctx.trait_method_contract_written(def_id) {
+                self.ctx.record_vtable_method(owner, def_id, args, dyn_ty);
+            }
+        }
+    }
+
     /// Requests each method of `hidden_ty`'s impl of `dyn_ty`'s trait and its supertraits that a
     /// call through the vtable may reach, a method with a written trait contract, so that its body
     /// is checked against that contract. A method without one is entered from code Thrust does
@@ -251,10 +270,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
     /// Requests the type of the body the vtable holds for the trait method `def_id` at `args`
     /// (`Self` the packed type), so that it is checked against the trait's contract when it has
-    /// one, and checks, when the packed type has an invariant, that the body keeps it. A call
-    /// through the trait object takes the trait's contract at the object's type, so the body that
-    /// runs there is checked as one a call at a type parameter reaches
-    /// ([`analyze::Analyzer::record_vtable_method`]).
+    /// one, and checks, when the packed type has an invariant, that the body keeps it. That it
+    /// meets the trait's contract at the object's type is checked apart
+    /// ([`Self::record_vtable_reads`]).
     fn request_vtable_method(
         &mut self,
         def_id: DefId,
@@ -264,9 +282,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         contract_written: bool,
     ) {
         let owner = self.type_builder.owner_fn_id();
-        if contract_written {
-            self.ctx.record_vtable_method(owner, def_id, args, dyn_ty);
-        }
         // At a type parameter (a body verified once over it) the impl is not known here. It is
         // requested where the body is analyzed at an instance, which a crate with an invariant
         // does at each instance a call reaches; otherwise each impl of the crate is checked
