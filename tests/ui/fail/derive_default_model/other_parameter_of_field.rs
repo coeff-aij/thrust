@@ -6,6 +6,7 @@
 
 use std::marker::PhantomData;
 
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 struct Number(i64);
@@ -44,7 +45,11 @@ impl<A: Model, B: Model> Model for V<A, B> {
 #[derive(Default)]
 struct Holder<A, B>(V<A, B>);
 
+#[requires((*v).0.0 >= 0)]
+#[ensures(true)]
+fn needs(v: &V<Number, Nat>) {}
+
 fn main() {
     let holder = Holder::<Number, Nat>::default();
-    assert!((holder.0).0 .0 >= 0);
+    needs(&holder.0);
 }

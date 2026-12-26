@@ -4,6 +4,7 @@
 
 // The component at the place of the field is an associated type of the parameter, which may state more.
 
+use thrust_macros::{ensures, requires};
 use thrust_models::Model;
 
 struct Number(i64);
@@ -34,7 +35,11 @@ impl<T: Counted> Model for V<T> {
     type Ty = (<<T as Counted>::Count as Model>::Ty,);
 }
 
+#[requires((*v).0.0 >= 0)]
+#[ensures(true)]
+fn needs(v: &V<Number>) {}
+
 fn main() {
     let v = V::<Number>::default();
-    assert!(v.0 .0 >= 0);
+    needs(&v);
 }

@@ -1,4 +1,3 @@
-//@error-in-other-file: field 0 of a value is read, but the value's `Model` is
 //@compile-flags: -C debug-assertions=off
 
 // The `Clone` of `Shared<Local>` is not the derived one: it keeps the elements, as its contract states,
@@ -32,7 +31,7 @@ impl Clone for Shared<Local> {
 }
 
 #[derive(Clone)]
-struct Buffer<X>(Shared<Local>, X);
+struct Buffer<X>(Shared<Local>, X); //~ ERROR: the field `0` of `Buffer` is used
 
 impl Model for Buffer<i64> {
     type Ty = thrust_models::model::Int;

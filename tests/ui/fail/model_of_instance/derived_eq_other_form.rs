@@ -1,4 +1,3 @@
-//@error-in-other-file: field 0 of a value is read, but the value's `Model` is
 //@compile-flags: -C debug-assertions=off
 
 // The derived `==` compares the fields, which says nothing of whether the two models are equal: here
@@ -7,7 +6,7 @@
 use thrust_models::Model;
 
 #[derive(PartialEq)]
-struct Ring<X>(X, usize);
+struct Ring<X>(X, usize); //~ ERROR: the field `0` of `Ring` is used
 
 impl Model for Ring<i64> {
     type Ty = <Vec<i64> as Model>::Ty;
