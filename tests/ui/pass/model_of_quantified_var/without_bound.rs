@@ -24,7 +24,8 @@ impl<T: Model> Model for Written<T> {
 }
 
 #[requires(true)]
-#[ensures(forall(|v: Vec<U>, s: Seq<U>, o: Option<(U, i64)>, r: &mut U| v.len() >= 0 && s.len() >= 0))]
+#[ensures(forall(|v: Vec<U>, s: Seq<U>, o: Option<(U, i64)>, r: &mut U|
+    v.len() >= 0 && s.len() >= 0))]
 fn of_std<U>() {}
 
 #[requires(true)]
