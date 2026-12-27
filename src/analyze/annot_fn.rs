@@ -505,9 +505,6 @@ pub struct AnnotFnTranslator<'a, 'tcx> {
     /// arguments by the function this formula is the `requires` or `ensures` of: the formula's
     /// parameters are followed by them, in this order.
     ghost_consts: Vec<Option<u32>>,
-    /// Whether the formula is of the contract of a trait's item, which an impl proves for its own
-    /// arguments of the trait only, and not for every type at the formula's parameters.
-    is_of_trait_item: bool,
     /// The functions, at their generic arguments, whose formulas expand the inline predicate this
     /// translator translates, the outermost first ([`Self::inline_predicate_call`]).
     inlined_into: Vec<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)>,
@@ -552,7 +549,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             unspecified: HashSet::default(),
             pre_receivers: Rc::default(),
             ghost_consts: Vec::new(),
-            is_of_trait_item: false,
             inlined_into: Vec::new(),
             inline_expansions: Rc::default(),
         };
@@ -592,7 +588,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .iter()
             .map(|ghost| analyze::ghost_const::param_passed(path_args, ghost.param_index?))
             .collect();
-        self.is_of_trait_item = self.tcx.trait_of_assoc(contract_of).is_some();
         self
     }
 
@@ -1628,9 +1623,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         def_id: DefId,
         func_expr: &'tcx rustc_hir::Expr<'tcx>,
     ) -> (mir_ty::GenericArgsRef<'tcx>, Option<mir_ty::Instance<'tcx>>) {
-        for ty in self.typeck.node_args(func_expr.hir_id).types() {
-            self.reject_read_otherwise_at_instance(func_expr.span, ty);
-        }
         let generic_args = self.spec_fn_call_args(func_expr);
         tracing::debug!(
             lhs = ?def_id,
@@ -2885,7 +2877,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             // predicate, yet the query declares their datatypes.
             self.analyzer
                 .register_enum_defs([param_ty], self.type_builder.clone());
-            self.reject_read_otherwise_at_instance(param.pat.span, self.typeck.pat_ty(param.pat));
             let param_rty = self.type_builder.build(param_ty);
             let sort = param_rty.to_sort();
             let var = self
@@ -2928,52 +2919,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             facts,
             fact_vars,
             body,
-        }
-    }
-
-    /// Ends the analysis when the formula names a type `named`, over its own type parameters, that
-    /// may have another model at an instance of the owner's than where the formula is proved.
-    ///
-    /// A formula is proved for every type at its own parameters, so the types given for them are not
-    /// looked into, except in the contract of a trait's item. Nor is the type of a value of the code:
-    /// the code is analyzed again at the instance (`analyze::model_at_instance`).
-    fn reject_read_otherwise_at_instance(&self, span: rustc_span::Span, named: mir_ty::Ty<'tcx>) {
-        let at_args = |ty| {
-            self.instantiate_generics(ty, self.generic_args)
-                .unwrap_or(ty)
-        };
-        // The types over the owner's parameters, or over the formula's.
-        let (named, at_owner): (_, &dyn Fn(_) -> _) = if self.is_of_trait_item {
-            (at_args(named), &|ty| ty)
-        } else {
-            (named, &at_args)
-        };
-        let mut visited = HashSet::new();
-        let mut pending = vec![named];
-        while let Some(part) = pending.pop() {
-            if matches!(part.kind(), mir_ty::TyKind::Param(_)) || !visited.insert(part) {
-                continue;
-            }
-            let ty = at_owner(part);
-            if self.type_builder.is_read_otherwise_at_instance(ty)
-                || visited.len() > analyze::MAX_REACHED_TYS
-            {
-                self.tcx.dcx().span_fatal(
-                    span,
-                    format!(
-                        "thrust: `{ty}` may have another model at an instance of its type \
-                         parameters than this formula is proved with: write a type that has a \
-                         `Model` here, which the bound `Model` on its type parameters gives it"
-                    ),
-                );
-            }
-            pending.extend(part.walk().skip(1).filter_map(|arg| arg.as_type()));
-            // A struct without a model is read as its fields.
-            if let mir_ty::TyKind::Adt(adt, args) = part.kind() {
-                if adt.is_struct() && adt.did().is_local() {
-                    pending.extend(adt.all_fields().map(|field| field.ty(self.tcx, args)));
-                }
-            }
         }
     }
 

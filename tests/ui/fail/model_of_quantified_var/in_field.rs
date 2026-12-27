@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // The type is that of a field of the variable, whose own type has no model.
 
@@ -31,7 +33,7 @@ impl<T: Model> Model for W<T> {
 struct Outer<T>(W<T>);
 
 #[requires(true)]
-#[ensures(forall(|a: Outer<U>, b: Outer<U>| a.0 == b.0))] //~ ERROR: may have another model at an instance
+#[ensures(forall(|a: Outer<U>, b: Outer<U>| a.0 == b.0))]
 fn g<U>() {}
 
 fn main() {

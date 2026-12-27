@@ -880,80 +880,6 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
     }
 
-    /// `<ty as Model>::Ty` normalized in `typing_env`, or `None` when it is still the model of `ty`
-    /// itself. A partly normalized result is progress: `build` expands the `Model::Ty` projections
-    /// left inside it.
-    fn model_in(
-        &self,
-        typing_env: mir_ty::TypingEnv<'tcx>,
-        model_ty_def_id: DefId,
-        ty: mir_ty::Ty<'tcx>,
-    ) -> Option<mir_ty::Ty<'tcx>> {
-        let args = self.tcx.mk_args(&[ty.into()]);
-        let projection_ty = mir_ty::Ty::new_projection(self.tcx, model_ty_def_id, args);
-        let model = self
-            .tcx
-            .try_normalize_erasing_regions(typing_env, projection_ty)
-            .ok()?;
-        tracing::debug!("the model of {ty:#?} is normalized as {model:#?}.");
-        let is_model_of_ty = |arg: mir_ty::GenericArg<'tcx>| {
-            arg.as_type()
-                .is_some_and(|part| self.type_modelled_by(part) == Some(ty))
-        };
-        (!model.walk().any(is_model_of_ty)).then_some(model)
-    }
-
-    /// Whether `ty` may be read otherwise at an instance of the type parameters than over them, where
-    /// their models are assumed ([`Self::params_are_models`]), apart from how its parts are read:
-    /// - an associated type, when the assumption resolves it, since it is another one at an instance;
-    /// - another type without a model here, when an impl of `Model` that may apply to it gives a model
-    ///   of its own. At an instance the impl does not apply to, another one does, or none does and the
-    ///   type is read as its fields.
-    pub fn is_read_otherwise_at_instance(&self, ty: mir_ty::Ty<'tcx>) -> bool {
-        let (tcx, typing_env) = (self.tcx, self.typing_env);
-        let Some(model_ty) = self.def_ids.model_ty() else {
-            return false;
-        };
-        if let mir_ty::TyKind::Alias(..) = ty.kind() {
-            let assuming = self.params_are_models(model_ty, ty);
-            return analyze::normalize(tcx, typing_env, ty)
-                != analyze::normalize(tcx, assuming, ty);
-        }
-        let trait_ref = mir_ty::TraitRef::new(tcx, tcx.parent(model_ty), [ty]);
-        self.model_in(typing_env, model_ty, ty).is_none()
-            && tcx.all_impls(trait_ref.def_id).any(|impl_did| {
-                analyze::impl_may_apply(tcx, impl_did, trait_ref, self.owner_fn_id)
-                    && self.gives_model_of_its_own(impl_did, trait_ref.def_id)
-            })
-    }
-
-    /// Whether the impl `impl_did` of `model_trait` gives another model than the one its type has
-    /// without an impl, as the value built from its fields. An impl of std.rs, the file of the trait,
-    /// does not: this builder reads the types of std alike with and without it.
-    fn gives_model_of_its_own(&self, impl_did: DefId, model_trait: DefId) -> bool {
-        let source_map = self.tcx.sess.source_map();
-        let file = |def_id| source_map.span_to_filename(self.tcx.def_span(def_id));
-        if file(impl_did) == file(model_trait) {
-            return false;
-        }
-        let types = TypeBuilder::new(
-            self.tcx,
-            self.def_ids.clone(),
-            impl_did,
-            self.type_params.clone(),
-            self.system.clone(),
-            self.enum_defs.clone(),
-        )
-        .with_unknown_lengths();
-        let ty = self.tcx.type_of(impl_did).instantiate_identity();
-        let model = types.build(ty).ty;
-        !types.type_from_fields(ty).is_some_and(|from_fields| {
-            from_fields.to_sort() == model.to_sort()
-                && rty::has_facts_of(&from_fields, &model, None)
-                && rty::has_facts_of(&model, &from_fields, None)
-        })
-    }
-
     pub fn resolve_model_ty(&self, orig_ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {
         let replaced = self.replace_closure_model(orig_ty);
 
@@ -971,9 +897,36 @@ impl<'tcx> TypeBuilder<'tcx> {
             } else {
                 self.typing_env
             };
-            // A result that still projects `ty` itself is rejected, or `build` would come back here.
-            if let Some(model) = self.model_in(typing_env, model_ty_def_id, ty) {
-                return self.replace_closure_model(model);
+            let args = self.tcx.mk_args(&[ty.into()]);
+            tracing::debug!("generic args are {:#?}.", args);
+            let projection_ty = mir_ty::Ty::new_projection(self.tcx, model_ty_def_id, args);
+            let Ok(normalized_ty) = self
+                .tcx
+                .try_normalize_erasing_regions(typing_env, projection_ty)
+            else {
+                continue;
+            };
+            tracing::debug!(
+                "the type {:#?} is normalized as the type {:#?}.",
+                orig_ty,
+                normalized_ty
+            );
+            // A partly normalized result is still progress: `build` expands the
+            // `Model::Ty` projections left inside it. Only a result that still
+            // projects `ty` itself has to be rejected, or `build` would come back here.
+            let stuck_on_ty = normalized_ty.walk().any(|arg| {
+                if let mir_ty::GenericArgKind::Type(t) = arg.kind() {
+                    matches!(
+                        t.kind(),
+                        mir_ty::TyKind::Alias(_, alias_ty)
+                            if alias_ty.def_id == model_ty_def_id && alias_ty.args.type_at(0) == ty
+                    )
+                } else {
+                    false
+                }
+            });
+            if !stuck_on_ty {
+                return self.replace_closure_model(normalized_ty);
             }
         }
         // The type itself may still normalize where its model does not, and only with the

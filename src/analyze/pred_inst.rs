@@ -742,42 +742,6 @@ pub fn selected_impl<'tcx>(
     }
 }
 
-/// Whether the impl `impl_did` may apply to `trait_ref`, which is over the type parameters of
-/// `owner_fn_id`, at some instance of them. It is the question that rustc asks of two impls to rule
-/// out that both apply to one type, so what is not known is answered by yes.
-pub fn impl_may_apply<'tcx>(
-    tcx: mir_ty::TyCtxt<'tcx>,
-    impl_did: DefId,
-    trait_ref: mir_ty::TraitRef<'tcx>,
-    owner_fn_id: DefId,
-) -> bool {
-    use rustc_infer::infer::{DefineOpaqueTypes, TyCtxtInferExt as _};
-    use rustc_infer::traits::{Obligation, ObligationCause};
-    use rustc_trait_selection::traits::ObligationCtxt;
-
-    let infcx = tcx
-        .infer_ctxt()
-        .with_next_trait_solver(true)
-        .build(mir_ty::TypingMode::Coherence);
-    let (cause, env) = (ObligationCause::dummy(), mir_ty::ParamEnv::empty());
-    let owner_args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, owner_fn_id);
-    let trait_ref = mir_ty::EarlyBinder::bind(trait_ref).instantiate(tcx, owner_args);
-    let args = infcx.fresh_args_for_item(rustc_span::DUMMY_SP, impl_did);
-    let header = tcx.impl_trait_ref(impl_did).unwrap().instantiate(tcx, args);
-    let unified = infcx
-        .at(&cause, env)
-        .eq(DefineOpaqueTypes::Yes, trait_ref, header);
-    let Ok(unified) = unified else {
-        return false;
-    };
-    let bounds = tcx.predicates_of(impl_did).instantiate(tcx, args);
-    let ocx = ObligationCtxt::new(&infcx);
-    ocx.register_obligations(unified.obligations);
-    let bounds = bounds.predicates.into_iter();
-    ocx.register_obligations(bounds.map(|bound| Obligation::new(tcx, cause.clone(), env, bound)));
-    ocx.select_where_possible().is_empty()
-}
-
 /// The associated type `item` at `args` as the impl selected there defines it, not normalized:
 /// `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`.
 pub fn assoc_ty_in_impl<'tcx>(

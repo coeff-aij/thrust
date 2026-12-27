@@ -1,19 +1,24 @@
 //! Whether the check of a generic body over its type parameters covers its use at an instance, when
-//! a type of its values has another `Model` there: `W<X>` at `X = Number`, when a `Model` is
-//! written for `W<Number>` alone. The use takes a value to have what that model states, such as the
-//! range of an integer, and the contracts there to speak of it.
+//! a type of its values, or one that a formula names, has another `Model` there: `W<X>` at
+//! `X = Number`, when a `Model` is written for `W<Number>` alone. The use takes a value to have what
+//! that model states, such as the range of an integer, and the contracts there to speak of it, or of
+//! every value of the type.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use rustc_hir::lang_items::LangItem;
 use rustc_middle::mir::{self, visit::Visitor};
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
-use rustc_span::def_id::DefId;
+use rustc_span::def_id::{DefId, LocalDefId};
 use rustc_span::sym;
 
 use crate::analyze::{derive, Analyzer, DefTy, Reach};
 use crate::refine::TypeBuilder;
 use crate::rty;
+
+mod formula_tys;
+use formula_tys::FormulaTys;
 
 /// A function or a closure at its generic arguments.
 type FnAt<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>);
@@ -26,6 +31,14 @@ struct PassedTy<'tcx> {
     is_given: bool,
     /// Whether a formula there may speak of the value.
     is_spoken_of: bool,
+}
+
+/// What passes between a generic body and code that has it at the instance.
+#[derive(Default)]
+struct Passed<'tcx> {
+    tys: Vec<PassedTy<'tcx>>,
+    /// The functions whose contracts the two share.
+    fns: Vec<FnAt<'tcx>>,
 }
 
 /// Whether `ty` holds or refers to a value of one of `adts`, or a function pointer that takes or
@@ -116,19 +129,143 @@ impl<'tcx> Visitor<'tcx> for FnValues<'tcx> {
 
 impl<'tcx> Analyzer<'tcx> {
     /// Whether the check of the body of the generic `def_id` over its type parameters does not
-    /// cover its use at `generic_args`, because a value that passes between the body and code of
-    /// the instance has a type with another model there. That code is
+    /// cover its use at `generic_args`, because a type has another model there: that of a value
+    /// that passes between the body and code of the instance, or one that a formula of a contract
+    /// between the two names. That code is
     /// - a user of its contract, which has the values of its signature;
     /// - what a call in the body may run that the instance chooses, with the values of the call
-    ///   ([`Self::tys_passed_in_calls`]).
+    ///   ([`Self::passed_in_calls`]).
     ///
     /// The types are compared as the logic has them
-    /// ([`crate::refine::TypeBuilder::build_at_instance`]). A value the body gives must meet the
-    /// model it is taken at ([`Self::meets_model`]). A value of a model of another form is
-    /// covered only when no formula speaks of it, as nothing relates it to the value the body made.
-    /// A generic function that the body calls is asked itself at its instance
-    /// ([`Self::is_checked_at_instance`]), and so is the trust in a derived `Default`.
+    /// ([`crate::refine::TypeBuilder::build_at_instance`]). A generic function that the body calls
+    /// is asked itself at its instance ([`Self::is_checked_at_instance`]), and so is the trust in a
+    /// derived `Default`.
     pub(super) fn has_other_model_at_instance(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> bool {
+        if !def_id.is_local() || !self.tcx.is_mir_available(def_id) {
+            return false;
+        }
+        self.passes_other_model(def_id, generic_args, caller_def_id)
+            || self.names_other_model(def_id, generic_args, caller_def_id)
+    }
+
+    /// Whether [`Self::has_other_model_at_instance`] may hold of a function.
+    pub(super) fn may_have_other_model_at_instance(&self) -> bool {
+        !self.adts_with_model_of_some_instances().is_empty() || self.has_impl_of_some_instances()
+    }
+
+    /// Whether a type that a formula names has another model at the instance. A quantifier ranges
+    /// over the values of its type, so a model that states more or less is another one, too. The
+    /// contract of a trusted function is taken as it is at each instance. No code at the instance
+    /// reads a formula over a type that the logic has none for; where it has none for a type argument
+    /// only, the two are taken to differ.
+    fn names_other_model(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> bool {
+        if self.is_trusted_body(def_id) {
+            return false;
+        }
+        let checked_at = self.type_builder(self.def_ids(), def_id);
+        let used_at = self.type_builder(self.def_ids(), caller_def_id);
+        let is_built = |ty| used_at.build_if_supported(ty).is_some();
+        self.tys_in_formulas(def_id).iter().any(|named| {
+            let ty = used_at.instantiate(*named, generic_args);
+            let Some(used) = used_at.build_if_supported(ty) else {
+                return false;
+            };
+            if !generic_args.types().all(is_built) {
+                return true;
+            }
+            let checked = checked_at.build_at_instance(*named, generic_args, &used_at);
+            checked.to_sort() != used.to_sort()
+                || !self.meets_model(&checked, ty, &used, &used_at)
+                || !self.meets_model(&used, ty, &checked, &used_at)
+        })
+    }
+
+    /// The types over the type parameters of `def_id` that the formulas name of its contract and of
+    /// those its body shares with code of the instance, where an impl of `Model` in the crate may
+    /// apply to them or to a part, or a part is an associated type that rustc does not resolve there.
+    fn tys_in_formulas(&self, def_id: DefId) -> Rc<[mir_ty::Ty<'tcx>]> {
+        if !self.has_impl_of_some_instances() {
+            return Rc::default();
+        }
+        if let Some(tys) = self.tys_in_formulas.borrow().get(&def_id) {
+            return Rc::clone(tys);
+        }
+        let tcx = self.tcx;
+        let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
+        let identity = mir_ty::GenericArgs::identity_for_item(tcx, def_id);
+        let mut fns = self.passed_in_calls((def_id, identity), typing_env).fns;
+        fns.push((def_id, identity));
+        let tys = FormulaTys::of_contracts(self, def_id, fns);
+        let has_model_impl = |ty| {
+            super::reaches(tcx, typing_env, ty, |ty| {
+                if self.may_have_written_model(ty) {
+                    Reach::Found
+                } else {
+                    Reach::Parts
+                }
+            })
+        };
+        let tys: Rc<[_]> = tys.into_iter().filter(|ty| has_model_impl(*ty)).collect();
+        let mut known = self.tys_in_formulas.borrow_mut();
+        Rc::clone(known.entry(def_id).or_insert(tys))
+    }
+
+    /// Whether an impl of `Model` other than those of std.rs may be for `ty`, by its outermost type.
+    fn may_have_written_model(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let mut is_found = false;
+        if let Some(model_trait) = self.model_trait() {
+            self.tcx
+                .for_each_relevant_impl(model_trait, ty, |impl_def_id| {
+                    is_found |= !self.is_impl_of_std(impl_def_id);
+                });
+        }
+        is_found
+    }
+
+    fn is_impl_of_std(&self, impl_def_id: DefId) -> bool {
+        let impl_def_id = impl_def_id.as_local();
+        impl_def_id.is_some_and(|impl_def_id| super::is_injected_std(self.tcx, impl_def_id))
+    }
+
+    /// Whether an impl of the crate that has an associated type, as those of `Model` have, is for
+    /// types with arguments or for a type parameter. Without one, a type over type parameters has
+    /// the same model at every instance: the impls of std.rs hold of all.
+    fn has_impl_of_some_instances(&self) -> bool {
+        let tcx = self.tcx;
+        let is_of_some_instances = |impl_def_id: LocalDefId| {
+            let items = tcx.associated_items(impl_def_id);
+            let header = tcx.impl_trait_ref(impl_def_id);
+            let mut tys = header
+                .into_iter()
+                .flat_map(|header| header.skip_binder().args.types());
+            items.in_definition_order().any(|item| item.is_type())
+                && tys.any(|ty| {
+                    matches!(ty.kind(), mir_ty::TyKind::Param(_)) || ty.walk().nth(1).is_some()
+                })
+                && !super::is_injected_std(tcx, impl_def_id)
+        };
+        *self.has_impl_of_some_instances.get_or_init(|| {
+            let mut impls = tcx.all_local_trait_impls(()).values().flatten();
+            impls.any(|impl_def_id| is_of_some_instances(*impl_def_id))
+        })
+    }
+
+    /// Whether a value that passes between the body and code of the instance
+    /// ([`Self::has_other_model_at_instance`]) has a type with another model there. A value the body
+    /// gives must meet the model it is taken at ([`Self::meets_model`]). A value of a model of
+    /// another form is covered only when no formula speaks of it, as nothing relates it to the
+    /// value the body made.
+    fn passes_other_model(
         &self,
         def_id: DefId,
         generic_args: mir_ty::GenericArgsRef<'tcx>,
@@ -136,7 +273,7 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> bool {
         let tcx = self.tcx;
         let adts = self.adts_with_model_of_some_instances();
-        if adts.is_empty() || !def_id.is_local() || !tcx.is_mir_available(def_id) {
+        if adts.is_empty() {
             return false;
         }
         let used_at = self.type_builder(self.def_ids(), caller_def_id);
@@ -181,8 +318,8 @@ impl<'tcx> Analyzer<'tcx> {
         if is_trusted {
             return false;
         }
-        let passed = self.tys_passed_in_calls((def_id, identity), typing_env);
-        passed.iter().any(is_other)
+        let passed = self.passed_in_calls((def_id, identity), typing_env);
+        passed.tys.iter().any(is_other)
     }
 
     /// [`rty::has_facts_of`] of `got` and `model`, the type of `ty` as `type_builder` builds it.
@@ -222,19 +359,19 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// The types, over the parameters `typing_env` is of, of the values that `function` passes in
-    /// calls to code the instance may choose, also in the closures and the functions without a
-    /// contract that are analyzed as a part of it. A closure or a function used as a value gives
-    /// its result to such code. A value moved into any function may be dropped there, which runs
-    /// its destructors.
-    fn tys_passed_in_calls(
+    /// calls to code the instance may choose, and the functions it so calls. The closures and the
+    /// functions without a contract that are analyzed as a part of it are looked into, too. A
+    /// closure or a function used as a value gives its result to such code. A value moved into any
+    /// function may be dropped there, which runs its destructors.
+    fn passed_in_calls(
         &self,
         function: FnAt<'tcx>,
         typing_env: mir_ty::TypingEnv<'tcx>,
-    ) -> Vec<PassedTy<'tcx>> {
+    ) -> Passed<'tcx> {
         use mir_ty::TypeVisitableExt as _;
 
         let tcx = self.tcx;
-        let mut passed = Vec::new();
+        let mut passed = Passed::default();
         let mut seen = HashSet::from([function]);
         let mut to_visit = vec![function];
         while let Some((def_id, args)) = to_visit.pop() {
@@ -254,7 +391,8 @@ impl<'tcx> Analyzer<'tcx> {
                 let value_args = mir_ty::EarlyBinder::bind(value_args).instantiate(tcx, args);
                 let value_args = super::normalize(tcx, typing_env, value_args);
                 if let Some(value) = self.callee_in_body((def_id, value_args), typing_env) {
-                    passed.extend(self.tys_of_signature(value, typing_env));
+                    passed.tys.extend(self.tys_of_signature(value, typing_env));
+                    passed.fns.push(value);
                     visit(value);
                 }
             }
@@ -291,7 +429,8 @@ impl<'tcx> Analyzer<'tcx> {
                 for ty in &taken {
                     for destructor in self.destructors_run(*ty, typing_env) {
                         if may_run_code_of_instance(destructor) {
-                            passed.push(given(*ty, Some(destructor.0)));
+                            passed.tys.push(given(*ty, Some(destructor.0)));
+                            passed.fns.push(destructor);
                         }
                     }
                 }
@@ -305,10 +444,13 @@ impl<'tcx> Analyzer<'tcx> {
                 if callee.is_some_and(|callee| !may_run_code_of_instance(callee)) {
                     continue;
                 }
+                passed.fns.extend(callee);
                 let callee = callee.map(|(def_id, _)| def_id);
-                passed.extend(taken.into_iter().map(|ty| given(ty, callee)));
+                passed
+                    .tys
+                    .extend(taken.into_iter().map(|ty| given(ty, callee)));
                 let ty = at_args(destination.ty(body, tcx).ty);
-                passed.push(PassedTy {
+                passed.tys.push(PassedTy {
                     is_given: may_be_written_through(tcx, typing_env, ty),
                     ..given(ty, callee)
                 });
@@ -446,9 +588,6 @@ impl<'tcx> Analyzer<'tcx> {
         let tcx = self.tcx;
         let model_trait = self.model_trait();
         let adt_of_some_instances = |impl_def_id: DefId| {
-            let is_of_std = impl_def_id
-                .as_local()
-                .is_some_and(|impl_def_id| super::is_injected_std(tcx, impl_def_id));
             // The impl may name its type by an associated type (`impl Model for <A as To>::Out`).
             let typing_env = mir_ty::TypingEnv::post_analysis(tcx, impl_def_id);
             let ty = tcx.type_of(impl_def_id).instantiate_identity();
@@ -477,7 +616,7 @@ impl<'tcx> Analyzer<'tcx> {
                 || has_model_of_other_ty
                 || (ty.has_param() && derive::derives_default(tcx, ty))
                 || self.has_bound_besides_model(impl_def_id, identity);
-            (!is_of_std && is_of_some).then(|| adt.did())
+            (!self.is_impl_of_std(impl_def_id) && is_of_some).then(|| adt.did())
         };
         self.adts_with_model_of_some_instances.get_or_init(|| {
             let impls = model_trait

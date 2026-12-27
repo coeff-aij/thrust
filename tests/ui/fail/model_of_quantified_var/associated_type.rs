@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // `<U as P>::Assoc` has one value only where `U` has a model.
 
@@ -35,7 +37,7 @@ impl P for NoModel {
 
 #[predicate]
 fn one_value<U: P>() -> bool {
-    forall(|a: <U as P>::Assoc, b: <U as P>::Assoc| a == b) //~ ERROR: may have another model at an instance
+    forall(|a: <U as P>::Assoc, b: <U as P>::Assoc| a == b)
 }
 
 #[requires(true)]

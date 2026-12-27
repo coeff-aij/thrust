@@ -1864,7 +1864,7 @@ impl<'tcx> Analyzer<'tcx> {
     ) -> bool {
         use mir_ty::TypeVisitableExt as _;
 
-        if !generic_args.has_param() || self.adts_with_model_of_some_instances().is_empty() {
+        if !generic_args.has_param() || !self.may_have_other_model_at_instance() {
             return false;
         }
         let root = self.tcx.typeck_root_def_id(caller_def_id);

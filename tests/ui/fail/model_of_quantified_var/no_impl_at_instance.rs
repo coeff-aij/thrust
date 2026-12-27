@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // `W<NoModel>` has no model and is the pair of its fields, so its values are not all equal.
 
@@ -29,7 +31,7 @@ impl<T: Model> Model for W<T> {
 }
 
 #[requires(true)]
-#[ensures(forall(|a: W<U>, b: W<U>| a == b))] //~ ERROR: may have another model at an instance
+#[ensures(forall(|a: W<U>, b: W<U>| a == b))]
 fn g<U>() {}
 
 fn main() {

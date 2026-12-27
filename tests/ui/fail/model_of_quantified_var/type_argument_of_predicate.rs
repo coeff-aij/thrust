@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // The predicate quantifies over its own parameter, and the contract calls it at `W<U>`.
 
@@ -34,7 +36,7 @@ fn one_value<B: PartialEq>() -> bool {
 }
 
 #[requires(true)]
-#[ensures(one_value::<W<U>>())] //~ ERROR: may have another model at an instance
+#[ensures(one_value::<W<U>>())]
 fn g<U>() {}
 
 fn main() {

@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // `f` meets the precondition of `Run::run` over `Self`, and `NoModel` takes it at `NoModel`.
 
@@ -33,7 +35,7 @@ impl Model for W<NoModel> {
 }
 
 trait Run: Sized {
-    #[requires(forall(|a: W<Self>, b: W<Self>| a == b))] //~ ERROR: may have another model at an instance
+    #[requires(forall(|a: W<Self>, b: W<Self>| a == b))]
     #[ensures(true)]
     fn run();
 }

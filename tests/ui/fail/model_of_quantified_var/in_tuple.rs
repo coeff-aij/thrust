@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // As `other_impl`, with the type a part of the variable's.
 
@@ -33,7 +35,7 @@ impl Model for W<NoModel> {
 }
 
 #[requires(true)]
-#[ensures(forall(|a: (W<U>, i64), b: (W<U>, i64)| a.0 == b.0))] //~ ERROR: may have another model at an instance
+#[ensures(forall(|a: (W<U>, i64), b: (W<U>, i64)| a.0 == b.0))]
 fn g<U>() {}
 
 fn main() {

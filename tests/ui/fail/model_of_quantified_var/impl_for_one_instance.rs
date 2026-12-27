@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // `W<U>` has no model where the formula stands, and `W<NoModel>` has one with more values than its
 // field.
@@ -23,7 +25,7 @@ impl Model for W<NoModel> {
 }
 
 #[requires(true)]
-#[ensures(forall(|a: W<U>, b: W<U>| a == b))] //~ ERROR: may have another model at an instance
+#[ensures(forall(|a: W<U>, b: W<U>| a == b))]
 fn g<U>() {}
 
 fn main() {

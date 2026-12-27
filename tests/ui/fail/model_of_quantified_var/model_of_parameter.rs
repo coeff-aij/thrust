@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // `U: Model` does not give the model of `U` one, so `W<<U as Model>::Ty>` is its fields where the
 // formula stands, and has one value at `One`.
@@ -28,7 +30,7 @@ impl<T: Model> Model for W<T> {
 }
 
 #[requires(true)]
-#[ensures(exists(|a: W<<U as Model>::Ty>, b: W<<U as Model>::Ty>| !(a == b)))] //~ ERROR: may have another model at an instance
+#[ensures(exists(|a: W<<U as Model>::Ty>, b: W<<U as Model>::Ty>| !(a == b)))]
 fn g<U: Model>() {}
 
 fn main() {

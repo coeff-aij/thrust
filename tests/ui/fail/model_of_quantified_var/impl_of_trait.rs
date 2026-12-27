@@ -1,4 +1,6 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A dead_code
+//@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
 // As `trait_parameter`, with an impl that meets the contract for `W<X>` and a call at `W<NoModel>`.
 
@@ -23,7 +25,7 @@ impl Model for W<NoModel> {
 
 trait Run<B: PartialEq> {
     #[requires(true)]
-    #[ensures(forall(|a: B, b: B| a == b))] //~ ERROR: may have another model at an instance
+    #[ensures(forall(|a: B, b: B| a == b))]
     fn run();
 }
 
