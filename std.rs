@@ -1839,6 +1839,27 @@ fn _extern_spec_result_unwrap_err<T: std::fmt::Debug, E>(res: Result<T, E>) -> E
 }
 
 #[thrust::extern_spec_fn]
+#[thrust_macros::requires(
+    thrust_models::exists(|x| res == Ok(x))
+    || thrust_models::exists(|e| res == Err(e) && thrust_macros::pre!(op(e)))
+)]
+#[thrust_macros::ensures(
+    Ok(result) == res
+    || thrust_models::exists(|e| res == Err(e) && thrust_macros::post!(op(e), result))
+)]
+fn _extern_spec_result_unwrap_or_else<T, E, F>(res: Result<T, E>, op: F) -> T
+where
+    T: thrust_models::Model,
+    E: thrust_models::Model,
+    F: FnOnce(E) -> T,
+{
+    thrust_std_target!(
+        Result::unwrap_or_else(res, op),
+        crate::std_transcriptions::result_unwrap_or_else(res, op)
+    )
+}
+
+#[thrust::extern_spec_fn]
 #[thrust_macros::requires(true)]
 #[thrust_macros::ensures(
     thrust_models::exists(|x| res == Ok(x) && result == Some(x))
@@ -5460,8 +5481,7 @@ fn _extern_spec_mut_ref_partialeq_ne<'a, 'b, A>(x: &&'a mut A, y: &&'b mut A) ->
 // Hashing has no model; the spec only records that hashing itself does not
 // panic, which lets derived Hash impls be analyzed (they hash field by field).
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[thrust::callable]
 fn _extern_spec_hash<T, H>(x: &T, state: &mut H)
   where T: std::hash::Hash + thrust_models::Model + ?Sized, H: std::hash::Hasher + thrust_models::Model
 {
@@ -5480,10 +5500,9 @@ fn _extern_spec_assert_receiver_is_total_eq<T>(x: &T)
 }
 
 // The hasher's `write*` methods are called by foreign `hash` impls, so a local hasher is checked
-// against these.
+// against these. A contract of its own may say what it does to its state.
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[thrust::callable]
 fn _extern_spec_hasher_write<H>(state: &mut H, bytes: &[u8])
   where H: std::hash::Hasher + thrust_models::Model
 {
@@ -5494,8 +5513,7 @@ macro_rules! extern_spec_hasher_write_int {
     ($($spec:ident $method:ident $ty:ty,)*) => {
         $(
             #[thrust::extern_spec_fn]
-            #[thrust_macros::requires(true)]
-            #[thrust_macros::ensures(true)]
+            #[thrust::callable]
             fn $spec<H>(state: &mut H, i: $ty)
               where H: std::hash::Hasher + thrust_models::Model
             {
@@ -5521,14 +5539,42 @@ extern_spec_hasher_write_int! {
 }
 
 // The default of a type with no default spec of its own is not modeled; the spec only records
-// that constructing one does not panic, which lets derived Default impls be analyzed.
+// that constructing one does not panic, which lets derived Default impls be analyzed. A type's own
+// spec says what its default is.
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(true)]
-#[thrust_macros::ensures(true)]
+#[thrust::callable]
 fn _extern_spec_default<T>() -> T
   where T: Default + thrust_models::Model
 {
     T::default()
+}
+
+macro_rules! extern_spec_default_int {
+    ($($spec:ident $ty:ty,)*) => {
+        $(
+            #[thrust::extern_spec_fn]
+            #[thrust_macros::requires(true)]
+            #[thrust_macros::ensures(result == 0)]
+            fn $spec() -> $ty {
+                <$ty as Default>::default()
+            }
+        )*
+    };
+}
+
+extern_spec_default_int! {
+    _extern_spec_default_u8 u8,
+    _extern_spec_default_u16 u16,
+    _extern_spec_default_u32 u32,
+    _extern_spec_default_u64 u64,
+    _extern_spec_default_u128 u128,
+    _extern_spec_default_usize usize,
+    _extern_spec_default_i8 i8,
+    _extern_spec_default_i16 i16,
+    _extern_spec_default_i32 i32,
+    _extern_spec_default_i64 i64,
+    _extern_spec_default_i128 i128,
+    _extern_spec_default_isize isize,
 }
 
 #[thrust::extern_spec_fn]

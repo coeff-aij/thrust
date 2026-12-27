@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rustc_index::bit_set::DenseBitSet;
+use rustc_index::IndexVec;
 use rustc_middle::mir::{self, BasicBlock, Body, Local};
 use rustc_middle::ty::{self as mir_ty, TyCtxt, TypeAndMut};
 use rustc_mir_dataflow::impls::{
@@ -292,6 +293,33 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .is_empty()
     }
 
+    /// Stops at `#[thrust::callable]` with a `requires` or an `ensures`, which would be read by
+    /// nothing. A def whose contract is built is checked there ([`Self::expected_ty`]); an extern
+    /// spec's is built only where a call takes it.
+    pub fn reject_callable_with_contract(&self) {
+        let written = [
+            analyze::annot::requires_path_path(),
+            analyze::annot::ensures_path_path(),
+        ]
+        .iter()
+        .any(|path| {
+            self.ctx
+                .extract_path_with_attr(self.local_def_id, path)
+                .is_some()
+        });
+        if self.is_annotated_as_callable() && written {
+            self.fatal_callable_with_contract();
+        }
+    }
+
+    fn fatal_callable_with_contract(&self) -> ! {
+        self.tcx.dcx().span_fatal(
+            self.tcx.def_span(self.local_def_id),
+            "`#[thrust::callable]` is a whole contract, `requires(true)` with `ensures(true)`: it \
+             takes no `requires` or `ensures`, of its own or of the trait method it implements",
+        )
+    }
+
     pub fn is_annotated_as_extern_spec_fn(&self) -> bool {
         is_annotated_as_extern_spec_fn_impl(&self.tcx, &self.local_def_id)
     }
@@ -313,12 +341,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     pub fn is_trusted_derive(&self) -> bool {
-        analyze::derive::is_trusted(
-            self.tcx,
-            &self.ctx.def_ids(),
-            &self.type_builder,
-            self.local_def_id.to_def_id(),
-        )
+        let def_id = self.local_def_id.to_def_id();
+        analyze::derive::is_trusted(self.ctx, &self.type_builder, def_id)
     }
 
     /// A trusted derive's contract holds only where the impls of its trait at the fields' types
@@ -382,7 +406,12 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// The generic arguments the implemented trait method takes for the instantiation
     /// being analyzed.
     pub fn trait_item_args(&self) -> Option<mir_ty::GenericArgsRef<'tcx>> {
-        analyze::trait_item_args(self.tcx, self.local_def_id.to_def_id(), self.generic_args)
+        analyze::trait_item_args(
+            self.tcx,
+            self.local_def_id.to_def_id(),
+            self.generic_args,
+            self.owner_fn_id,
+        )
     }
 
     pub fn trait_item_ty(&mut self) -> Option<rty::RefinedType> {
@@ -425,7 +454,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 mir_ty::TyKind::Closure(def_id, args) => {
                     (*def_id, self.tcx.mk_args(args.as_closure().parent_args()))
                 }
-                mir_ty::TyKind::FnDef(def_id, args) => (*def_id, *args),
+                mir_ty::TyKind::FnDef(def_id, args) => {
+                    self.analyze_named_fn_contracts(vec![(*def_id, *args)]);
+                    continue;
+                }
                 _ => continue,
             };
             if fn_def_id == self.local_def_id.to_def_id() {
@@ -525,8 +557,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         (named, called)
     }
 
-    /// Analyses the functions named in `pre!`/`post!`, resolved as the translation resolves them
-    /// (`annot_fn`'s `fn_item_contract`): under the owner's bounds, so that an impl applying
+    /// Analyses the functions named in `pre!`/`post!`, by a path or as the function item a callable
+    /// parameter is, resolved as the translation resolves them (`annot_fn`'s `fn_def_contract`): under the owner's bounds, so that an impl applying
     /// whatever the owner's type parameters are, such as the reflexive `From`, is found at
     /// arguments naming them.
     fn analyze_named_fn_contracts(&mut self, named: Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>) {
@@ -534,7 +566,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
         let model_ty = self.ctx.def_ids().model_ty();
         let typing_env = analyze::predicate_typing_env(self.tcx, self.owner_fn_id, model_ty);
+        let formula_env = analyze::const_param_typing_env(self.tcx, self.owner_fn_id);
         for (def_id, args) in named {
+            // As the translation normalizes the types of a formula (`annot_fn`'s `expr_ty`), which
+            // then finds the contract at the same arguments.
+            let args = self
+                .tcx
+                .try_normalize_erasing_regions(formula_env, args)
+                .unwrap_or(args);
             let Ok(Some(instance)) =
                 mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
             else {
@@ -544,7 +583,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 }
                 continue;
             };
-            for (source, source_args) in self.ctx.named_contract_sources(def_id, args, instance) {
+            // Each source is analyzed, whichever the clause reads.
+            for (source, source_args) in self
+                .ctx
+                .named_contract_sources(def_id, args, instance, true)
+            {
                 if source != self.local_def_id.to_def_id() {
                     let _ = self
                         .ctx
@@ -592,8 +635,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             self.ctx
                 .extract_ensure_annot(self.local_def_id, self.generic_args, self.owner_fn_id);
 
-        // An unreachable impl method has a contract of its own, which refines the trait's
-        // (`check_impl_refinements` in [`analyze::crate_`]).
+        // An unreachable impl method has a contract of its own, an error where the trait writes one
+        // too (`check_impl_contracts` in [`analyze::crate_`]).
         let own_contract = self.is_taken_as_unreachable();
         if let Some((trait_item_id, trait_item_args)) = self
             .local_trait_item_id()
@@ -648,7 +691,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             );
         }
         if self.is_annotated_as_callable() {
-            assert!(require_annot.is_none() && ensure_annot.is_none());
+            if require_annot.is_some() || ensure_annot.is_some() {
+                self.fatal_callable_with_contract();
+            }
             require_annot = Some(chc::Formula::top());
             ensure_annot = Some(chc::Formula::top());
         }
@@ -675,6 +720,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         };
         let is_fully_annotated = self.is_fully_annotated();
         let is_callable = self.is_annotated_as_callable();
+
+        let refines_param = |position: &rty::TypePosition| {
+            matches!(
+                position.steps().first(),
+                Some(rty::TypePositionStep::Param(_))
+            )
+        };
+        let written = WrittenParts {
+            requires: require_annot.is_some()
+                || refinement_annots.iter().any(|(at, ..)| refines_param(at)),
+            ensures: ensure_annot.is_some()
+                || refinement_annots.iter().any(|(at, ..)| !refines_param(at)),
+        };
 
         let mut builder = self.type_builder.for_function_template(&mut self.ctx, sig);
         if let Some(require) = require_annot {
@@ -705,6 +763,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.require_ghost_const_premises(sig, &mut fn_ty);
         self.conjoin_fn_mut_hist_inv(&mut fn_ty);
         self.conjoin_type_invariants(sig, &mut fn_ty);
+        self.conjoin_guard_invariants(sig, annotated, written, &mut fn_ty);
         rty::RefinedType::unrefined(fn_ty.into())
     }
 
@@ -776,6 +835,95 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
         for formula in ensures {
             fn_ty.ret.extend_refinement(formula);
+        }
+    }
+
+    /// Conjoins the invariants of the `MutexGuard`s that the signature of this contract, that of
+    /// `annotated`, does not show to the parts of the contract that are `written`
+    /// ([`analyze::mutex`]). A destructor, which takes no written precondition, requires those of
+    /// all its guards: whoever drops the value has let go of it. So does a function that Thrust
+    /// does not analyze, whatever its signature shows, except the specifications Thrust ships and a
+    /// trusted function without generic parameters, whose author states what its body needs. The
+    /// contract of a function of another crate is not extended at its exit: nothing would check it.
+    fn conjoin_guard_invariants(
+        &self,
+        sig: mir_ty::FnSig<'tcx>,
+        annotated: DefId,
+        written: WrittenParts,
+        fn_ty: &mut rty::FunctionType,
+    ) {
+        if !self.ctx.crate_locks_mutexes() || self.tcx.is_closure_like(annotated) {
+            return;
+        }
+        let contract = self.contract_signature();
+        let takes_no_contract = self.is_crate_destructor();
+        let hidden = |position| {
+            takes_no_contract || self.ctx.hides_guard(contract, self.owner_fn_id, position)
+        };
+        let (inputs, output) = (sig.inputs(), sig.output());
+        let of_crate = annotated
+            .as_local()
+            .is_some_and(|local| !analyze::is_injected_std(self.tcx, local));
+        let trusted =
+            self.ctx.is_trusted_body(annotated) || analyze::is_trusted(self.tcx, annotated);
+        let analyzed = of_crate && !trusted;
+        let is_generic = self
+            .tcx
+            .generics_of(annotated)
+            .requires_monomorphization(self.tcx);
+        let vouched_for = self.is_injected_std() || (of_crate && trusted && !is_generic);
+        let requires_every_guard = !analyzed && !vouched_for;
+        if !analyzed
+            && (0..inputs.len()).any(|idx| hidden(analyze::mutex::SignaturePosition::Param(idx)))
+        {
+            self.ctx
+                .reject_leaked_guard(annotated, inputs, output, self.owner_fn_id);
+        }
+        if written.requires {
+            let last = rty::FunctionParamIdx::from_usize(inputs.len().saturating_sub(1));
+            let covers = |position| requires_every_guard || hidden(position);
+            let kept = self
+                .ctx
+                .guards_kept_at_entry(&self.type_builder, inputs, covers);
+            for invariant in kept {
+                fn_ty.params[last].extend_refinement(invariant);
+            }
+        }
+        if written.ensures && of_crate {
+            let kept = self
+                .ctx
+                .guards_kept_at_exit(&self.type_builder, inputs, output, hidden);
+            for invariant in kept {
+                fn_ty.ret.extend_refinement(invariant);
+            }
+        }
+    }
+
+    /// The signature the contract of this def is written for: the trait's for a method of an
+    /// impl of the crate, whose contract, which may be an extern spec, refines the trait's.
+    fn contract_signature(&self) -> analyze::mutex::ContractSignature<'tcx> {
+        let own = self.local_def_id.to_def_id();
+        let (method, args) = match self.owner_fn_id_args {
+            Some(target_args) => (
+                self.extern_spec_fn_target_def_id(),
+                mir_ty::EarlyBinder::bind(target_args).instantiate(self.tcx, self.generic_args),
+            ),
+            None => (own, self.generic_args),
+        };
+        let trait_method = method
+            .as_local()
+            .and_then(|method| self.tcx.opt_associated_item(method.to_def_id()))
+            .and_then(|item| item.trait_item_def_id)
+            .zip(analyze::trait_item_args(
+                self.tcx,
+                method,
+                args,
+                self.owner_fn_id,
+            ));
+        let (def_id, generic_args) = trait_method.unwrap_or((own, self.generic_args));
+        analyze::mutex::ContractSignature {
+            def_id,
+            generic_args,
         }
     }
 
@@ -2206,8 +2354,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// The body with each call that reads locals the MIR does not name at it
-    /// ([`Self::ghost_reads`]) also using them, as operands, so that its liveness is the runtime
-    /// liveness extended to the ghost reads; `None` when the body has no such call. A loop
+    /// ([`Self::ghost_reads`]) also using them, as operands, and each block that builds a value whose
+    /// length is a ghost argument mentioning it, so that its liveness is the runtime
+    /// liveness extended to the ghost reads; `None` when the body has neither. A loop
     /// invariant's marker sits at the start of the loop body, so a local only the invariant reads
     /// is live at the loop header, as a ghost local Creusot's invariants read is.
     fn body_with_ghost_reads(&self) -> Option<Body<'tcx>> {
@@ -2218,10 +2367,26 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             .map(|(bb, data)| (bb, self.ghost_reads(data.terminator())))
             .filter(|(_, places)| !places.is_empty())
             .collect();
-        if reads.is_empty() {
+        let lengths: Vec<_> = self
+            .body
+            .basic_blocks
+            .iter_enumerated()
+            .map(|(bb, data)| (bb, self.ghost_lengths_of_built(data)))
+            .filter(|(_, locals)| !locals.is_empty())
+            .collect();
+        if reads.is_empty() && lengths.is_empty() {
             return None;
         }
         let mut body = self.body.clone();
+        for (bb, locals) in lengths {
+            let block = &mut body.basic_blocks.as_mut()[bb];
+            let source_info = block.terminator().source_info;
+            let reads = locals.into_iter().map(|local| {
+                let place = Box::new(mir::Place::from(local));
+                mir::Statement::new(source_info, mir::StatementKind::PlaceMention(place))
+            });
+            block.statements.splice(0..0, reads);
+        }
         for (bb, places) in reads {
             let terminator = body.basic_blocks.as_mut()[bb].terminator_mut();
             let span = terminator.source_info.span;
@@ -2235,6 +2400,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             *args = args.iter().cloned().chain(reads).collect();
         }
         Some(body)
+    }
+
+    /// The ghost arguments of this body ([`analyze::ghost_const`]) that are lengths to prove of the
+    /// structs and enums built in the block `data`.
+    fn ghost_lengths_of_built(&self, data: &mir::BasicBlockData<'tcx>) -> Vec<Local> {
+        let built = data.statements.iter().filter_map(|stmt| match &stmt.kind {
+            mir::StatementKind::Assign(assign) => match &assign.1 {
+                mir::Rvalue::Aggregate(kind, _) => match **kind {
+                    mir::AggregateKind::Adt(did, _, args, _, _) => {
+                        Some(mir_ty::Ty::new_adt(self.tcx, self.tcx.adt_def(did), args))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        });
+        let tys = built
+            .filter(|ty| self.type_builder.is_unknown_length_to_prove(*ty))
+            .collect();
+        analyze::ghost_const::ghost_locals_named(self.ctx, self.analysis_key(), tys)
     }
 
     /// The places a call reads that its operands do not name: the variables of a formula
@@ -2793,7 +2979,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     pub fn new(ctx: &'ctx mut analyze::Analyzer<'tcx>, local_def_id: LocalDefId) -> Self {
         let tcx = ctx.tcx;
-        let mut body = tcx.optimized_mir(local_def_id.to_def_id()).clone();
+        let mut body = if tcx.is_mir_available(local_def_id) {
+            tcx.optimized_mir(local_def_id).clone()
+        } else {
+            signature_body(tcx, local_def_id)
+        };
         erase_for_loop_ghosts_without_iterator_spec(ctx, &mut body, local_def_id);
         let ghosts = analyze::ghost_const::ghost_consts(ctx, local_def_id.to_def_id());
         if !ghosts.is_empty() {
@@ -3068,14 +3258,19 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         self.unelaborate_derefs();
         analyze::reconstruct_box_new::reconstruct(self.tcx, &mut self.body);
         analyze::mem_drop::replace_calls(self.tcx, &mut self.body);
+        self.ctx.number_mutex_new_calls(&mut self.body);
         self.erase_for_loop_ghosts_of_own_borrow();
         self.ctx
             .reject_ghost_of_own_borrow(&self.body.local_decls, &self.type_builder);
+        self.ctx
+            .reject_unfollowed_guards(&self.body.local_decls, &self.type_builder);
+        self.ctx.reject_split_guards(&self.body);
         self.window_reads =
             analyze::two_phase_borrow::redirect_window_reads(self.tcx, &mut self.body);
         analyze::reconstruct_slice_indexing::reconstruct(self.tcx, &mut self.body);
         self.normalize_switch_int_discriminant_order();
         analyze::block_contract::take_copy_branches(self.tcx, self.local_def_id, &mut self.body);
+        analyze::field_models::check(self.tcx, &self.type_builder, &self.body);
         let move_data = self.move_data();
         self.reassign_local_mutabilities(&move_data);
         self.refine_basic_blocks(&move_data);
@@ -3153,6 +3348,46 @@ fn with_uses_through_copies<'tcx>(
         }
     }
     uses
+}
+
+/// A body for a trait method that has none, from which its contract is read as that of any other
+/// function: the result and the parameters are its locals, at the types of the signature, and it
+/// runs nothing.
+fn signature_body<'tcx>(tcx: TyCtxt<'tcx>, local_def_id: LocalDefId) -> Body<'tcx> {
+    let def_id = local_def_id.to_def_id();
+    let span = tcx.def_span(def_id);
+    let sig = tcx.liberate_late_bound_regions(def_id, tcx.fn_sig(def_id).instantiate_identity());
+    let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
+    let sig = tcx.normalize_erasing_regions(typing_env, sig);
+    let result = std::iter::once(sig.output());
+    let local_decls = result
+        .chain(sig.inputs().iter().copied())
+        .map(|ty| mir::LocalDecl::new(ty, span))
+        .collect();
+    let source_info = mir::SourceInfo::outermost(span);
+    let runs_nothing = mir::Terminator {
+        source_info,
+        kind: mir::TerminatorKind::Unreachable,
+    };
+    let scope = mir::SourceScopeData {
+        span,
+        parent_scope: None,
+        inlined: None,
+        inlined_parent_scope: None,
+        local_data: mir::ClearCrossCrate::Clear,
+    };
+    Body::new(
+        mir::MirSource::item(def_id),
+        IndexVec::from_elem_n(mir::BasicBlockData::new(Some(runs_nothing), false), 1),
+        IndexVec::from_elem_n(scope, 1),
+        local_decls,
+        IndexVec::new(),
+        sig.inputs().len(),
+        Vec::new(),
+        span,
+        None,
+        None,
+    )
 }
 
 /// Removes the ghost state of each `for` loop whose iterator type does not implement
@@ -3431,6 +3666,13 @@ impl WrittenPreconditionKind {
             }
         }
     }
+}
+
+/// The parts of a contract that are written; Thrust infers the others.
+#[derive(Debug, Clone, Copy)]
+struct WrittenParts {
+    requires: bool,
+    ensures: bool,
 }
 
 /// A place of a signature where a contract has a type's invariant.

@@ -1,4 +1,4 @@
-//! Items whose contract Thrust infers, entered from code Thrust does not analyze.
+//! Items of the crate entered from code Thrust does not analyze.
 //!
 //! The precondition of an item without a written contract is inferred from the calls Thrust
 //! analyzes. Code Thrust does not analyze (a trusted body, a function outside
@@ -6,7 +6,8 @@
 //! calls add nothing to that precondition. At each such entry the precondition is fixed instead,
 //! as Creusot, Verus, Prusti and Dafny fix an omitted `requires` and Flux an unrefined `Fn` bound:
 //! to the `pre!` the entering contract states of the item, and otherwise to `true` for every
-//! argument.
+//! argument. An item with a written contract keeps its precondition, and its body is checked to meet
+//! the contract at the type arguments of the entry ([`Analyzer::use_written_contract`]).
 //!
 //! - A function or method run by name or through a bound has only its parameters as state; its
 //!   entry is an edge of the walk below, answered by a clause that its precondition holds of every
@@ -664,13 +665,7 @@ impl<'tcx> analyze::Analyzer<'tcx> {
         &mut self,
         instance: mir_ty::Instance<'tcx>,
     ) -> Option<rty::FunctionType> {
-        let template = self
-            .concrete_def_ty(instance.def_id())
-            .and_then(|def_ty| def_ty.ty.as_function().cloned());
-        if template
-            .as_ref()
-            .is_some_and(|fn_ty| !self.infers_precondition(fn_ty))
-        {
+        if self.states_precondition(instance.def_id()) {
             return None;
         }
         self.entered_fn_ty(instance)
@@ -678,7 +673,9 @@ impl<'tcx> analyze::Analyzer<'tcx> {
     }
 
     /// The contract of the function `instance` runs, at its generic arguments, written or
-    /// inferred.
+    /// inferred, as a call in analyzed code takes it: a generic function is analyzed at the
+    /// instance, or the instance is one that its analysis over its type parameters is checked at
+    /// ([`Self::check_reused_instances`]).
     pub fn entered_fn_ty(&mut self, instance: mir_ty::Instance<'tcx>) -> Option<rty::FunctionType> {
         let def_id = instance.def_id();
         let generic = self
@@ -692,6 +689,56 @@ impl<'tcx> analyze::Analyzer<'tcx> {
             let def_ty = self.concrete_def_ty(def_id)?;
             def_ty.ty.as_function().cloned()
         }
+    }
+
+    /// Uses the contract that `callee` writes at its generic arguments, for code Thrust does not
+    /// analyze, which takes the contract as its author states it: nothing reads it here, so all
+    /// that is to be checked is that the body of `callee` meets it there. Its analysis over its
+    /// type parameters proves that where what it assumes of them holds of the arguments, which
+    /// [`Self::check_reused_instances`] checks of every instance recorded: a trait method called
+    /// without a contract accepts every argument, a bound that a specification rests on holds, an
+    /// impl that a contract is read of meets it, and a value has the same `Model`. The type of
+    /// `callee` at the arguments is not needed for it, and may not exist (`f64` has no `Model`).
+    pub fn use_written_contract(&mut self, callee: mir_ty::Instance<'tcx>) {
+        let (def_id, args) = (callee.def_id(), callee.args);
+        // A function without type parameters is analyzed at its only instance.
+        if !self
+            .tcx
+            .generics_of(def_id)
+            .requires_monomorphization(self.tcx)
+        {
+            return;
+        }
+        if self.entry_needs_body_at(def_id, args) {
+            self.def_ty_with_args(def_id, args, def_id);
+        } else {
+            self.reuse_generic_contract(def_id, args, def_id);
+        }
+    }
+
+    /// Whether the body of `def_id`, run at `args` by code Thrust does not analyze, has to be
+    /// analyzed there: its analysis over its type parameters does not prove the contract (another
+    /// one of the trait's applies at `args`, a value has another `Model` there, or a crate with a
+    /// type invariant analyzes generic bodies at their instances), or is emitted only while no
+    /// instance is analyzed (an `FnMut`-bounded def). Where no contract of the trait's applies at
+    /// `args`, the one that applies over the type parameters is proved of the body all the same.
+    fn entry_needs_body_at(&self, def_id: DefId, args: mir_ty::GenericArgsRef<'tcx>) -> bool {
+        let takes_other_trait_spec = || {
+            self.trait_contract_of_impl(def_id, args, def_id).is_some()
+                && self.takes_narrower_trait_spec(def_id, args, def_id)
+        };
+        self.per_instance_generics()
+            || takes_other_trait_spec()
+            || self.has_other_model_at_instance(def_id, args, def_id)
+            || self.fn_mut_bounded_has_ty_at(def_id, args, def_id)
+    }
+
+    /// Whether the precondition of `def_id` is known to be written, over its type parameters if it
+    /// has any.
+    pub fn states_precondition(&self, def_id: DefId) -> bool {
+        self.concrete_def_ty(def_id)
+            .and_then(|def_ty| def_ty.ty.as_function())
+            .is_some_and(|fn_ty| !self.infers_precondition(fn_ty))
     }
 
     /// Whether the precondition of `fn_ty` is inferred: a parameter's refinement names an

@@ -1,9 +1,7 @@
-//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 
-// The twin of `pass/unreachable_trait_impl.rs`: the trait's precondition is `true`, which the
-// method's `false` does not refine, so a call through the trait (at a type parameter, through
-// `dyn`, from std) cannot rely on the trait's contract at `S`.
+// The twin of `pass/unreachable_trait_impl.rs`: the trait writes a contract, and the method's
+// `#[thrust::unreachable]` is a second one.
 
 use thrust_macros::{ensures, requires};
 
@@ -17,7 +15,7 @@ struct S;
 
 impl Tr for S {
     #[thrust::unreachable]
-    fn m(&self) -> i32 {
+    fn m(&self) -> i32 { //~ ERROR: has a contract of its own
         unimplemented!()
     }
 }

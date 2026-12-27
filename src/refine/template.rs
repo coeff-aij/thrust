@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use num_bigint::BigInt;
+use rustc_abi::FieldIdx;
 use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
 use rustc_middle::mir::{Local, Mutability};
@@ -75,6 +76,12 @@ fn mut_seq_iter_model_type<V: Clone>(seq_ty: rty::Type<V>) -> rty::Type<V> {
         rty::PointerType::own(rty::Type::int()).into(),
     ])
     .into()
+}
+
+/// Whether every value of `ty` is one of `model`: they have the same sort, and the facts that
+/// `model` has are facts of `ty`.
+fn holds(model: &rty::Type<rty::Closed>, ty: &rty::Type<rty::Closed>) -> bool {
+    model.to_sort() == ty.to_sort() && rty::has_facts_of(ty, model, None)
 }
 
 /// The element type of one of the three sequence iterators.
@@ -163,15 +170,18 @@ pub struct TypeBuilder<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
     /// The structs whose fields are being built, outermost first.
     structs_in_progress: Rc<RefCell<Vec<mir_ty::Ty<'tcx>>>>,
+    /// In a builder that keeps them ([`Self::with_unknown_lengths`]), the lengths of arrays without a
+    /// value here in the types built so far, each with the variable that stands for it.
+    unknown_lengths: Option<Rc<RefCell<UnknownLengths<'tcx>>>>,
     /// Set in the builder of [`ArrayLengthTypes`].
     kept_lengths: Option<Rc<RefCell<KeptLengths<'tcx>>>>,
 }
 
+type UnknownLengths<'tcx> = Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)>;
+
 /// What the building of types with the lengths of all their arrays collects.
 #[derive(Default)]
 struct KeptLengths<'tcx> {
-    /// The variable that stands for each length without a value here.
-    unknown: Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)>,
     payloads: rty::EnumPayloads,
     /// The enums whose payloads were built or are being built.
     enums: HashSet<mir_ty::Ty<'tcx>>,
@@ -202,7 +212,7 @@ pub struct ArrayLengthTypes<'tcx> {
 impl<'tcx> ArrayLengthTypes<'tcx> {
     pub fn new(builder: &TypeBuilder<'tcx>) -> Self {
         let kept = Rc::new(RefCell::new(KeptLengths::default()));
-        let mut with_lengths = builder.clone();
+        let mut with_lengths = builder.with_unknown_lengths();
         with_lengths.kept_lengths = Some(Rc::clone(&kept));
         ArrayLengthTypes {
             model: builder.clone(),
@@ -220,10 +230,10 @@ impl<'tcx> ArrayLengthTypes<'tcx> {
         (with_lengths.to_sort() == self.model.build_ty(ty).to_sort()).then_some(with_lengths)
     }
 
-    /// The lengths without a value here in the types built so far, each with the variable that stands
-    /// for it.
-    pub fn unknown_lengths(&self) -> Vec<(mir_ty::Const<'tcx>, chc::UserQuantifiedVarId)> {
-        self.kept.borrow().unknown.clone()
+    /// The lengths without a value here in the types built so far
+    /// ([`TypeBuilder::unknown_lengths`]).
+    pub fn unknown_lengths(&self) -> UnknownLengths<'tcx> {
+        self.with_lengths.unknown_lengths()
     }
 
     /// The payloads of the enums in the types built so far.
@@ -270,7 +280,8 @@ fn pre_upvars_term<V>(upvars: chc::Term<V>, closure_kind: mir_ty::ClosureKind) -
 
 /// The parts of [`TypeBuilder::build_ty_in`] where an unrefined type ([`TypeBuilder::build`]) and
 /// a template ([`TemplateTypeBuilder::build`]) differ: the two that allocate predicate variables
-/// in a template.
+/// in a template; and those where a type is built for another purpose than to type a value
+/// ([`AtInstance`]).
 trait TyMode<'tcx> {
     type Var: chc::Var;
     /// The type of a function pointer with the signature `sig`.
@@ -288,33 +299,55 @@ trait TyMode<'tcx> {
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<Self::Var>;
+    /// The length `len` of an array type, when it is known.
+    fn array_len(&self, b: &TypeBuilder<'tcx>, len: mir_ty::Const<'tcx>) -> Option<rty::ArrayLen> {
+        b.array_len(len)
+    }
+    /// The type of the type parameter or the unresolved associated type `ty`.
+    fn unresolved(&mut self, b: &TypeBuilder<'tcx>, ty: mir_ty::Ty<'tcx>) -> rty::Type<Self::Var> {
+        match ty.kind() {
+            mir_ty::TyKind::Param(ty) => b.translate_param_type(ty).vacuous(),
+            mir_ty::TyKind::Alias(_, ty) => b.translate_alias_type(ty).vacuous(),
+            kind => unreachable!("resolved type: {kind:?}"),
+        }
+    }
+    /// The type of `ty`, which the logic has no type for.
+    fn unsupported(&mut self, b: &TypeBuilder<'tcx>, ty: mir_ty::Ty<'tcx>) -> rty::Type<Self::Var> {
+        b.stop_at_unsupported(ty)
+    }
 }
 
 /// A term over a value, with its sort.
 type ValuePart<V> = (chc::Term<V>, chc::Sort);
 
-struct Unrefined;
+#[derive(Default)]
+struct Unrefined {
+    /// Whether a type that the logic has none for was met, which is then opaque; `None` where such
+    /// a type ends the analysis.
+    met_unsupported: Option<bool>,
+}
 
 impl<'tcx> TyMode<'tcx> for Unrefined {
     type Var = rty::Closed;
+
+    fn unsupported(
+        &mut self,
+        b: &TypeBuilder<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        let Some(met_unsupported) = &mut self.met_unsupported else {
+            b.stop_at_unsupported(ty)
+        };
+        *met_unsupported = true;
+        rty::Type::opaque()
+    }
 
     fn fn_ptr(
         &mut self,
         b: &TypeBuilder<'tcx>,
         sig: mir_ty::FnSig<'tcx>,
     ) -> rty::Type<rty::Closed> {
-        let mut params: IndexVec<rty::FunctionParamIdx, _> = sig
-            .inputs()
-            .iter()
-            .map(|ty| b.build(*ty).vacuous())
-            .collect();
-        // A function without parameters has a unit one in its type, as the template builder
-        // gives it, so that a function of either kind is a value of this pointer type.
-        if params.is_empty() {
-            params.push(rty::RefinedType::unrefined(rty::Type::unit()));
-        }
-        let ret = b.build(sig.output());
-        rty::FunctionType::new(params, ret.vacuous()).into()
+        b.unrefined_fn_ptr(self, sig)
     }
 
     /// An `Fn` or `FnOnce` closure has its captures with the function pointers among them opaque
@@ -344,7 +377,7 @@ impl<'tcx> TyMode<'tcx> for Unrefined {
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<rty::Closed> {
-        b.build(ty)
+        b.build_in(self, ty)
     }
 }
 
@@ -377,6 +410,76 @@ impl<'tcx> TyMode<'tcx> for OpaqueFnPtrs {
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::RefinedType<rty::Closed> {
         rty::RefinedType::unrefined(b.build_ty_in(self, ty))
+    }
+}
+
+/// The type a value has at the instance `args` of a body when what is known of it is what the body
+/// knows: built as over the body's type parameters, with each parameter, and each associated type
+/// that only the instance resolves, the type `used_at` builds at `args`.
+struct AtInstance<'a, 'tcx> {
+    args: mir_ty::GenericArgsRef<'tcx>,
+    used_at: &'a TypeBuilder<'tcx>,
+    /// Whether the function pointers are opaque, as in [`OpaqueFnPtrs`].
+    opaque_fn_ptrs: bool,
+}
+
+impl<'tcx> TyMode<'tcx> for AtInstance<'_, 'tcx> {
+    type Var = rty::Closed;
+
+    fn fn_ptr(
+        &mut self,
+        b: &TypeBuilder<'tcx>,
+        sig: mir_ty::FnSig<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        if self.opaque_fn_ptrs {
+            return OpaqueFnPtrs.fn_ptr(b, sig);
+        }
+        b.unrefined_fn_ptr(self, sig)
+    }
+
+    /// As in [`Unrefined`], which types the closure where it is used.
+    fn closure(
+        &mut self,
+        b: &TypeBuilder<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> Option<rty::Type<rty::Closed>> {
+        let mir_ty::TyKind::Closure(_, args) = ty.kind() else {
+            return None;
+        };
+        if self.opaque_fn_ptrs || args.as_closure().kind() == mir_ty::ClosureKind::FnMut {
+            return None;
+        }
+        let mut opaque = AtInstance {
+            opaque_fn_ptrs: true,
+            ..*self
+        };
+        Some(b.build_ty_in(&mut opaque, ty))
+    }
+
+    fn enum_arg(
+        &mut self,
+        b: &TypeBuilder<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> rty::RefinedType<rty::Closed> {
+        b.build_in(self, ty)
+    }
+
+    /// The length is a fact of the type itself, which the body has at every instance.
+    fn array_len(&self, _b: &TypeBuilder<'tcx>, len: mir_ty::Const<'tcx>) -> Option<rty::ArrayLen> {
+        let len = self.used_at.instantiate(len, self.args);
+        self.used_at.array_len(len)
+    }
+
+    fn unresolved(
+        &mut self,
+        _b: &TypeBuilder<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        let ty = self.used_at.instantiate(ty, self.args);
+        if self.opaque_fn_ptrs {
+            return self.used_at.build_ty_in(&mut OpaqueFnPtrs, ty);
+        }
+        self.used_at.build_ty(ty)
     }
 }
 
@@ -414,12 +517,113 @@ impl<'tcx> TypeBuilder<'tcx> {
             system,
             enum_defs,
             structs_in_progress: Default::default(),
+            unknown_lengths: None,
             kept_lengths: None,
         }
     }
 
+    /// This builder, but the length of an array that has no value here, a const parameter, is a
+    /// variable, the same one for the same const. [`build`](Self::build) leaves it out, and at an
+    /// instance of the parameter, where the type states it, it is assumed of every value: so the
+    /// model of a struct is compared with the types of its fields by the types built here.
+    pub fn with_unknown_lengths(&self) -> Self {
+        TypeBuilder {
+            unknown_lengths: Some(Default::default()),
+            ..self.clone()
+        }
+    }
+
+    /// The lengths without a value here in the types built so far, each with the variable that stands
+    /// for it, of a builder that keeps them.
+    pub fn unknown_lengths(&self) -> UnknownLengths<'tcx> {
+        let lengths = self.unknown_lengths.as_ref();
+        lengths.map_or_else(Vec::new, |lengths| lengths.borrow().clone())
+    }
+
     pub fn owner_fn_id(&self) -> DefId {
         self.owner_fn_id
+    }
+
+    /// `value`, a type or a constant of another def, at `args`, normalized here.
+    pub fn instantiate<T>(&self, value: T, args: mir_ty::GenericArgsRef<'tcx>) -> T
+    where
+        T: mir_ty::TypeFoldable<mir_ty::TyCtxt<'tcx>>,
+    {
+        let value = mir_ty::EarlyBinder::bind(value).instantiate(self.tcx, args);
+        analyze::normalize(self.tcx, self.typing_env, value)
+    }
+
+    /// The type a value of `ty`, a type over this builder's type parameters, has at their instance
+    /// `args` when what is known of it is what is known over the parameters. It is the type
+    /// `used_at` builds of `ty` at `args`, unless a type has another `Model` there.
+    pub fn build_at_instance(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        used_at: &TypeBuilder<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        let mut at_instance = AtInstance {
+            args,
+            used_at,
+            opaque_fn_ptrs: false,
+        };
+        self.build_ty_in(&mut at_instance, ty)
+    }
+
+    /// The type of `ty`, or `None` when the logic has no type for a part of it.
+    pub fn build_if_supported(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
+        let mut unrefined = Unrefined {
+            met_unsupported: Some(false),
+        };
+        let ty = self.build_ty_in(&mut unrefined, ty);
+        (unrefined.met_unsupported == Some(false)).then_some(ty)
+    }
+
+    /// Ends the analysis at `ty`, which the logic has no type for: a struct that contains itself,
+    /// whose tuple of fields has no finite form (an enum is a datatype and may), a union, or a
+    /// type such as `f64`.
+    fn stop_at_unsupported(&self, ty: mir_ty::Ty<'tcx>) -> ! {
+        match ty.kind() {
+            mir_ty::TyKind::Adt(def, _) if def.is_struct() => self.tcx.dcx().span_fatal(
+                self.tcx.def_span(def.did()),
+                format!(
+                    "thrust: the struct `{ty}` contains itself through its fields, which is not \
+                     supported"
+                ),
+            ),
+            mir_ty::TyKind::Adt(def, _) if def.is_union() => self.tcx.dcx().span_fatal(
+                self.tcx.def_span(def.did()),
+                format!("thrust: the union `{ty}` has no `Model`, which is not supported"),
+            ),
+            _ => self.tcx.dcx().span_fatal(
+                self.tcx.def_span(self.owner_fn_id),
+                format!(
+                    "thrust: the type `{ty}`, which `{}` uses, has no `Model`, which is not \
+                     supported",
+                    self.tcx.def_path_str(self.owner_fn_id)
+                ),
+            ),
+        }
+    }
+
+    /// The type of a function pointer with the signature `sig` that states no contract.
+    fn unrefined_fn_ptr<M: TyMode<'tcx, Var = rty::Closed>>(
+        &self,
+        m: &mut M,
+        sig: mir_ty::FnSig<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        let mut params: IndexVec<rty::FunctionParamIdx, _> = sig
+            .inputs()
+            .iter()
+            .map(|ty| self.build_in(m, *ty).vacuous())
+            .collect();
+        // A function without parameters has a unit one in its type, as the template builder
+        // gives it, so that a function of either kind is a value of this pointer type.
+        if params.is_empty() {
+            params.push(rty::RefinedType::unrefined(rty::Type::unit()));
+        }
+        let ret = self.build_in(m, sig.output());
+        rty::FunctionType::new(params, ret.vacuous()).into()
     }
 
     /// Registers the definition of the enum `def_id` in the crate's enum definitions, unless it is
@@ -747,6 +951,85 @@ impl<'tcx> TypeBuilder<'tcx> {
         replaced
     }
 
+    /// The model that an injected impl gives the std struct `adt` at `args`, of which one has no
+    /// `Model`, so that rustc does not select the impl: `Final<Option<P>>` for a `JoinHandle<P>` of
+    /// a struct `P` of the crate, whose impl is over `T: Model`. The model of the argument is built
+    /// from its structure, as everywhere else. `None` without the specifications of threads, and
+    /// if no impl over `T: Model` alone gives the struct a model, or if its model is itself
+    /// (`Range`), whose fields are then its model.
+    fn std_struct_model(
+        &self,
+        adt: mir_ty::AdtDef<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+    ) -> Option<mir_ty::Ty<'tcx>> {
+        use mir_ty::TypeFoldable as _;
+        if adt.did().is_local() || !self.def_ids.has_thread_specs() {
+            return None;
+        }
+        let tcx = self.tcx;
+        let model_ty = self.def_ids.model_ty()?;
+        let model_trait = tcx.parent(model_ty);
+        // Only a `T: Model` may fail to hold of `args`: no other bound is checked here.
+        let requires_only_models = |impl_did| {
+            let predicates = tcx.predicates_of(impl_did).predicates;
+            predicates.iter().all(|(predicate, _)| {
+                predicate.as_trait_clause().is_some_and(|bound| {
+                    bound.def_id() == model_trait
+                        || tcx.is_lang_item(bound.def_id(), rustc_hir::LangItem::Sized)
+                        || tcx.is_lang_item(bound.def_id(), rustc_hir::LangItem::MetaSized)
+                })
+            })
+        };
+        let (impl_did, impl_args) = tcx.all_impls(model_trait).find_map(|impl_did| {
+            if !analyze::is_injected_std(tcx, impl_did.as_local()?)
+                || !requires_only_models(impl_did)
+            {
+                return None;
+            }
+            let impl_ty = tcx.type_of(impl_did).instantiate_identity();
+            let self_args = match impl_ty.kind() {
+                mir_ty::TyKind::Adt(impl_adt, self_args) if impl_adt.did() == adt.did() => {
+                    *self_args
+                }
+                _ => return None,
+            };
+            let impl_args = tcx
+                .generics_of(impl_did)
+                .own_params
+                .iter()
+                .map(|param| {
+                    let param = tcx.mk_param_from_def(param);
+                    let idx = self_args.iter().position(|arg| arg == param)?;
+                    Some(args[idx])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            // The impl may be one for another instance of the struct.
+            let impl_args = tcx.mk_args(&impl_args);
+            let covered = mir_ty::EarlyBinder::bind(self_args).instantiate(tcx, impl_args);
+            (tcx.erase_regions(covered) == tcx.erase_regions(args)).then_some((impl_did, impl_args))
+        })?;
+        let model = tcx
+            .type_of(*tcx.impl_item_implementor_ids(impl_did).get(&model_ty)?)
+            .instantiate_identity()
+            .fold_with(&mut mir_ty::BottomUpFolder {
+                tcx,
+                ty_op: |ty| match ty.kind() {
+                    mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias)
+                        if alias.def_id == model_ty =>
+                    {
+                        alias.args.type_at(0)
+                    }
+                    _ => ty,
+                },
+                lt_op: |lt| lt,
+                ct_op: |ct| ct,
+            });
+        if model.ty_adt_def().is_some_and(|model_adt| model_adt == adt) {
+            return None;
+        }
+        Some(mir_ty::EarlyBinder::bind(model).instantiate(tcx, impl_args))
+    }
+
     /// The field of the struct `ty` that *is* the whole value in the logic, so that reading it
     /// -- or building the struct out of it -- is the identity rather than a projection.
     ///
@@ -760,26 +1043,147 @@ impl<'tcx> TypeBuilder<'tcx> {
     ///
     /// The struct is user code that cannot be marked -- unlike `Closure<T>` and `Ghost<T>`,
     /// which are lowered through their content by an attribute -- so this is checked: exactly
-    /// one field is not of singleton sort, and it has the sort of the struct's model. That keeps
+    /// one field is not of singleton sort, and the struct's model [`holds`] its values. That keeps
     /// the answer in step with the lowering actually chosen: where the model cannot be resolved
     /// and the struct is traversed after all, the fields really are projections and this says
     /// so. The other fields are inert, so the identity does not drop anything the model carries.
     pub fn transparent_field(&self, ty: mir_ty::Ty<'tcx>) -> Option<usize> {
+        self.with_unknown_lengths().only_field(ty, holds)
+    }
+
+    /// The field whose value is that of a struct `ty` built from its fields: as
+    /// [`transparent_field`](Self::transparent_field), but the model may have facts that the field
+    /// lacks, which are then to be proved of the value built.
+    pub fn field_built_from(&self, ty: mir_ty::Ty<'tcx>) -> Option<usize> {
+        self.only_field(ty, |model, field| model.to_sort() == field.to_sort())
+    }
+
+    /// Whether the model of the struct or enum `ty` has the form of the value built from its fields
+    /// and states more of it than their types do, so that verified code may build `ty` but not
+    /// use its fields ([`models_field`](Self::models_field)).
+    pub fn is_model_narrower_than_fields(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let types = self.with_unknown_lengths();
+        let Some(from_fields) = types.type_from_fields(ty) else {
+            return false;
+        };
+        let model = types.build(ty).ty;
+        from_fields.to_sort() == model.to_sort() && !rty::has_facts_of(&from_fields, &model, None)
+    }
+
+    /// The lengths of arrays that the model of `ty` states and `got`, the type of what a value of `ty`
+    /// is made of, does not, and the variables in them ([`Self::unknown_lengths`]). `None` when there
+    /// is no such length.
+    pub fn lengths_to_prove(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        got: impl FnOnce(&Self) -> Option<rty::Type<rty::Closed>>,
+    ) -> Option<(rty::Refinement<rty::Closed>, UnknownLengths<'tcx>)> {
+        let types = self.with_unknown_lengths();
+        let lengths = rty::lengths_to_prove(&got(&types)?, &types.build(ty).ty);
+        (!lengths.is_top()).then(|| (lengths, types.unknown_lengths()))
+    }
+
+    /// Whether the model of the struct or enum `ty` states the length of an array that the types of
+    /// the fields do not state, and a const parameter here is one of the lengths compared.
+    pub fn is_unknown_length_to_prove(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        let lengths = self.lengths_to_prove(ty, |types| types.type_from_fields(ty));
+        lengths.is_some_and(|(_, unknown)| !unknown.is_empty())
+    }
+
+    /// Whether the model of `ty` states more of what is behind a `&mut` than `got`, the type of what a
+    /// value of `ty` is made of, does ([`rty::states_more_behind_mut`]).
+    pub fn states_more_behind_mut(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        got: impl FnOnce(&Self) -> Option<rty::Type<rty::Closed>>,
+    ) -> bool {
+        let types = self.with_unknown_lengths();
+        let model = types.build(ty).ty;
+        got(&types)
+            .filter(|got| got.to_sort() == model.to_sort())
+            .is_some_and(|got| rty::states_more_behind_mut(&got, &model))
+    }
+
+    /// The field of the struct `ty` when it is the only one not of singleton sort and
+    /// `is_model_of` holds of the struct's model and it.
+    fn only_field(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        is_model_of: impl Fn(&rty::Type<rty::Closed>, &rty::Type<rty::Closed>) -> bool,
+    ) -> Option<usize> {
         let mir_ty::TyKind::Adt(def, args) = ty.kind() else {
             return None;
         };
         if !def.is_struct() {
             return None;
         }
-        let model_sort = self.build(ty).to_sort();
+        let model = self.build(ty).ty;
         let mut live = def.all_fields().enumerate().filter_map(|(idx, field)| {
-            let sort = self.build(field.ty(self.tcx, args)).to_sort();
-            (!sort.is_singleton()).then_some((idx, sort))
+            let field = self.build(field.ty(self.tcx, args)).ty;
+            (!field.to_sort().is_singleton()).then_some((idx, field))
         });
         match (live.next(), live.next()) {
-            (Some((idx, sort)), None) if sort == model_sort => Some(idx),
+            (Some((idx, field)), None) if is_model_of(&model, &field) => Some(idx),
             _ => None,
         }
+    }
+
+    /// Whether the logic has every value of the field `idx`, a `field_ty`, of the struct or enum
+    /// `ty`: the struct is [transparent](Self::transparent_field), or its model is a tuple whose
+    /// component `idx` [`holds`] the field; the model of the enum holds the enum of its type
+    /// arguments' models. A tuple without a component `idx` is reported where the field is read.
+    pub fn models_field(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        idx: FieldIdx,
+        field_ty: mir_ty::Ty<'tcx>,
+    ) -> bool {
+        if self.transparent_field(ty).is_some() {
+            return true;
+        }
+        let types = self.with_unknown_lengths();
+        let model = types.build(ty).ty;
+        if ty.is_enum() {
+            let from_fields = types.type_from_fields(ty);
+            return from_fields.is_some_and(|from_fields| holds(&model, &from_fields));
+        }
+        let Some(tuple) = model.as_tuple() else {
+            return false;
+        };
+        // elaboration: all fields are boxed
+        let component = tuple
+            .elems
+            .get(idx.as_usize())
+            .and_then(|elem| elem.ty.as_pointer());
+        component.is_none_or(|component| holds(&component.elem.ty, &types.build(field_ty).ty))
+    }
+
+    /// The type of a value of the struct, enum or tuple `ty` as the types of its fields state it,
+    /// in the form of the value built from them: that of its
+    /// [`field_built_from`](Self::field_built_from), the tuple of all fields, or the enum at the
+    /// models of its type arguments. `None` for another type, and when the logic has no type for a
+    /// field, as no field of such a value can be read.
+    pub fn type_from_fields(&self, ty: mir_ty::Ty<'tcx>) -> Option<rty::Type<rty::Closed>> {
+        let build = |ty| self.build_if_supported(ty);
+        if let mir_ty::TyKind::Adt(def, args) = ty.kind() {
+            if def.is_enum() {
+                let args = args
+                    .types()
+                    .map(|ty| build(ty).map(rty::RefinedType::unrefined));
+                let symbol = refine::datatype_symbol(self.tcx, def.did());
+                return Some(rty::EnumType::new(symbol, args.collect::<Option<_>>()?).into());
+            }
+        }
+        let field_tys = analyze::field_tys(self.tcx, self.typing_env, ty)?;
+        let mut fields: Vec<_> = field_tys.into_iter().map(build).collect::<Option<_>>()?;
+        if let Some(idx) = self.field_built_from(ty) {
+            return Some(fields.swap_remove(idx));
+        }
+        // elaboration: all fields are boxed
+        let fields = fields
+            .into_iter()
+            .map(|ty| rty::PointerType::own(ty).into());
+        Some(rty::TupleType::new(fields.collect()).into())
     }
 
     /// The types of the fields of a tuple or a struct, when the logic has its value as a tuple of
@@ -1045,6 +1449,15 @@ impl<'tcx> TypeBuilder<'tcx> {
         }
     }
 
+    /// Whether a value of `ty` may hold one whose model is a final value kept apart (`Final`), such
+    /// as the handle of a thread, also behind a reference.
+    pub fn may_hold_final_model(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        self.any_part(ty, |ty| {
+            ty.ty_adt_def()
+                .is_some_and(|adt| Some(adt.did()) == self.def_ids.final_model())
+        })
+    }
+
     /// Whether a value of `ty` has a part whose type says that it is a final value.
     pub fn shows_final_value(&self, ty: mir_ty::Ty<'tcx>) -> bool {
         self.any_part(ty, |ty| self.has_final_value(ty))
@@ -1208,7 +1621,7 @@ impl<'tcx> TypeBuilder<'tcx> {
 
     /// The types of the parts whose resolutions make up that of a value of `ty`, in the order of
     /// [`rty::Type::resolution`]; `None` where the logic does not have the value as Rust does.
-    fn resolved_part_tys(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
+    pub fn resolved_part_tys(&self, ty: mir_ty::Ty<'tcx>) -> Option<Vec<mir_ty::Ty<'tcx>>> {
         match ty.kind() {
             mir_ty::TyKind::Closure(_, args) => {
                 let captures = args.as_closure().upvar_tys();
@@ -1289,6 +1702,11 @@ impl<'tcx> TypeBuilder<'tcx> {
         if Some(adt.did()) == self.def_ids.box_model() {
             let elem_ty = self.build_ty_in(m, args.type_at(0));
             return Some(rty::PointerType::own(elem_ty).into());
+        }
+
+        if Some(adt.did()) == self.def_ids.shared_model() {
+            let elem_ty = self.build_ty_in(m, args.type_at(0));
+            return Some(rty::PointerType::immut_to(elem_ty).into());
         }
 
         if Some(adt.did()) == self.def_ids.seq_model() {
@@ -1450,7 +1868,7 @@ impl<'tcx> TypeBuilder<'tcx> {
     }
 
     fn build_ty(&self, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
-        self.build_ty_in(&mut Unrefined, ty)
+        self.build_ty_in(&mut Unrefined::default(), ty)
     }
 
     fn build_in<M: TyMode<'tcx>>(
@@ -1463,14 +1881,14 @@ impl<'tcx> TypeBuilder<'tcx> {
 
     /// The length `len` of an array type.
     fn array_len(&self, len: mir_ty::Const<'tcx>) -> Option<rty::ArrayLen> {
-        let Some(kept) = &self.kept_lengths else {
+        let Some(unknown) = &self.unknown_lengths else {
             return len.try_to_target_usize(self.tcx).map(rty::ArrayLen::Known);
         };
         let len = analyze::normalize(self.tcx, self.typing_env, len);
         if let Some(len) = len.try_to_target_usize(self.tcx) {
             return Some(rty::ArrayLen::Known(len));
         }
-        let unknown = &mut kept.borrow_mut().unknown;
+        let mut unknown = unknown.borrow_mut();
         let var = match unknown.iter().find(|(known, _)| *known == len) {
             Some((_, var)) => *var,
             None => {
@@ -1608,7 +2026,7 @@ impl<'tcx> TypeBuilder<'tcx> {
         // An array keeps its length, which its model `Seq` does not have.
         if let mir_ty::TyKind::Array(elem_ty, len) = ty.kind() {
             let elem_ty = self.build_ty_in(m, *elem_ty);
-            return array_model_type(elem_ty, self.array_len(*len));
+            return array_model_type(elem_ty, m.array_len(self, *len));
         }
         // So does an array behind a reference or in a box, whose model would replace the array by
         // the array's.
@@ -1647,7 +2065,7 @@ impl<'tcx> TypeBuilder<'tcx> {
                 rty::TupleType::new(elems).into()
             }
             mir_ty::TyKind::Never => rty::Type::never(),
-            mir_ty::TyKind::Param(ty) => self.translate_param_type(ty).vacuous(),
+            mir_ty::TyKind::Param(_) => m.unresolved(self, ty),
             mir_ty::TyKind::FnPtr(sig_tys, hdr) => {
                 // TODO: justification for skip_binder
                 let sig = sig_tys.with(*hdr).skip_binder();
@@ -1699,16 +2117,12 @@ impl<'tcx> TypeBuilder<'tcx> {
                     }
                     enum_ty.into()
                 } else if def.is_struct() {
-                    // A struct is the tuple of its fields, which has no finite form when the
-                    // struct reaches itself through them. An enum is a datatype and may.
+                    if let Some(model) = self.std_struct_model(*def, params) {
+                        return self.build_ty_in(m, model);
+                    }
+                    // A struct is the tuple of its fields.
                     if self.structs_in_progress.borrow().contains(&ty) {
-                        self.tcx.dcx().span_fatal(
-                            self.tcx.def_span(def.did()),
-                            format!(
-                                "thrust: the struct `{ty}` contains itself through its fields, \
-                                 which is not supported"
-                            ),
-                        );
+                        return m.unsupported(self, ty);
                     }
                     self.structs_in_progress.borrow_mut().push(ty);
                     let elem_tys = def
@@ -1722,14 +2136,14 @@ impl<'tcx> TypeBuilder<'tcx> {
                     self.structs_in_progress.borrow_mut().pop();
                     rty::TupleType::new(elem_tys).into()
                 } else {
-                    unimplemented!("unsupported ADT: {:?}", ty);
+                    m.unsupported(self, ty)
                 }
             }
-            mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, ty) => {
+            mir_ty::TyKind::Alias(mir_ty::AliasTyKind::Projection, alias) => {
                 if let Some(model_ty_def_id) = self.def_ids.model_ty() {
-                    let arg_ty = ty.args.type_at(0);
+                    let arg_ty = alias.args.type_at(0);
 
-                    if ty.def_id == model_ty_def_id
+                    if alias.def_id == model_ty_def_id
                         && (matches!(
                             arg_ty.kind(),
                             mir_ty::TyKind::Param(_) | mir_ty::TyKind::Alias(..)
@@ -1742,11 +2156,11 @@ impl<'tcx> TypeBuilder<'tcx> {
                     }
                 }
 
-                self.translate_alias_type(ty).vacuous()
+                m.unresolved(self, ty)
             }
             // The model of a `char` is itself (`impl Model for char`).
             mir_ty::TyKind::Char => rty::Type::char(),
-            kind => unimplemented!("unsupported type: {:?}", kind),
+            _ => m.unsupported(self, ty),
         }
     }
 
@@ -2051,9 +2465,10 @@ impl<'tcx> TypeBuilder<'tcx> {
         rty::FunctionType::new(params, ret)
     }
 
-    /// The contract of the trait method `def_id`, which has no specification, called at
-    /// `generic_args` that still name type parameters: it can be called with any arguments, and
-    /// its result is related to them by a forall predicate, which `post!` names.
+    /// The contract of the trait method `def_id`, which has no specification or one that leaves the
+    /// postcondition to its impls, called at `generic_args` that still name type parameters: it can
+    /// be called with any arguments, and its result is related to them by a forall predicate, which
+    /// `post!` names.
     pub fn build_unspecified_method_type(
         &self,
         def_id: DefId,

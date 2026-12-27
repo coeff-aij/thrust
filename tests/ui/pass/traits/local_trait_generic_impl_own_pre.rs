@@ -2,12 +2,16 @@
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper
 
-// A generic impl's method with a precondition of its own, which the trait's has to imply: a call
-// through the trait checks only the trait's.
+// A generic impl's method whose precondition depends on the impl: the trait's contract names a
+// predicate that the impl defines. A call through the trait checks that predicate.
+use thrust_macros::predicate;
 use thrust_models::Model;
-trait Get {
-    #[thrust_macros::requires(x > 0)]
-    #[thrust_macros::ensures(true)]
+trait Get: Model {
+    #[predicate]
+    fn accepts(self, x: i64) -> bool;
+
+    #[thrust_macros::requires(Self::accepts(*self, x))]
+    #[thrust_macros::ensures(result == x)]
     fn get(&self, x: i64) -> i64;
 }
 
@@ -24,16 +28,19 @@ impl<T> Get for W<T>
 where
     T: Model,
 {
-    #[thrust_macros::requires(x > 0)]
-    #[thrust_macros::ensures(result == x)]
+    #[predicate]
+    fn accepts(self, x: i64) -> bool {
+        x > 0
+    }
+
     fn get(&self, x: i64) -> i64 {
         assert!(x > 0);
         x
     }
 }
 
-#[thrust_macros::requires(x > 0)]
-#[thrust_macros::ensures(true)]
+#[thrust_macros::requires(T::accepts(*t, x))]
+#[thrust_macros::ensures(result == x)]
 fn via<T: Get>(t: &T, x: i64) -> i64 {
     t.get(x)
 }

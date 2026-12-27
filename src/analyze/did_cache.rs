@@ -55,6 +55,8 @@ annotated_defs! {
     mut_model => mut_model_path;
     final_model => final_model_path;
     box_model => box_model_path;
+    /// `Shared` of std_threads.rs: the model of a pointer several owners hold, typed as `&T`.
+    shared_model => shared_model_path;
     array_model => array_model_path;
     closure_model => closure_model_path;
     dyn_model => dyn_model_path;
@@ -114,6 +116,14 @@ annotated_defs! {
     closure_precondition => closure_precondition_path;
     closure_postcondition => closure_postcondition_path;
     closure_hist_inv => closure_hist_inv_path;
+    /// `lock_invariant` of std_threads.rs: what a mutex may hold while nobody has it locked.
+    lock_invariant => lock_invariant_path;
+    /// The `LockInvariant` trait of std_threads.rs, which writes that invariant for a payload type.
+    written_lock_invariant => written_lock_invariant_path;
+    /// `mutex_new_at` of std_threads.rs, which stands for `Mutex::new` at a numbered place.
+    mutex_new_at => mutex_new_at_path;
+    /// The `Model` impl of `MutexGuard`, a value whose drop releases a lock.
+    lock_guard_model => lock_guard_model_path;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -142,6 +152,11 @@ impl<'tcx> DefIdCache<'tcx> {
             tcx,
             def_ids: Rc::new(DefIds::default()),
         }
+    }
+
+    /// Whether the specifications of threads (std_threads.rs, `THRUST_THREADS=1`) are injected.
+    pub fn has_thread_specs(&self) -> bool {
+        self.shared_model().is_some()
     }
 
     pub fn box_(&self) -> Option<DefId> {

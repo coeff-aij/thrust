@@ -36,7 +36,7 @@ impl<T: Model> Model for Wrap<T> {
 
 trait Helper {
     #[lemma]
-    #[thrust_macros::requires(false)]
+    #[thrust_macros::requires(true)]
     #[thrust_macros::ensures(U::small(*a) && *a == *b)]
     fn h<U: Tagged>(a: &U, b: &U) {}
 }
@@ -45,17 +45,15 @@ struct X;
 
 impl Helper for X {
     #[lemma]
-    #[thrust_macros::requires(true)]
-    #[thrust_macros::ensures(U::small(*a) && *a == *b)]
     fn h<U: Tagged>(a: &U, b: &U) {
         <U as Tagged>::all_small(a, b)
     }
 }
 
 #[context]
-impl<T: Base + Model> Tagged for T {
+impl<T: Base + Model> Tagged for T { //~ ERROR: a law may be proved by itself
     fn all_small(a: &T, b: &T) {
-        <X as Helper>::h::<T>(a, b) //~ ERROR: a law's proof uses a law only at a type parameter strictly inside the impl's self type
+        <X as Helper>::h::<T>(a, b)
     }
 }
 

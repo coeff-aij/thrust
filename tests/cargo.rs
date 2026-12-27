@@ -63,6 +63,24 @@ fn cargo_check_trusts_contracts_outside_verify_only() {
     );
 }
 
+/// The locks are in the dependency's types only: the crate checked names no `Mutex`.
+#[test]
+fn cargo_check_finds_locks_in_a_dependency() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let check = |bin| {
+        let args = ["--bin", bin];
+        let envs = [("THRUST_THREADS", "1")];
+        cargo_check_in("locks_in_dependency", target_dir.path(), &args, &envs)
+    };
+    let keeps = check("keeps_invariant");
+    let stderr = String::from_utf8_lossy(&keeps.stderr);
+    assert!(keeps.status.success(), "{stderr}");
+    let breaks = check("breaks_invariant");
+    let stderr = String::from_utf8_lossy(&breaks.stderr);
+    assert!(!breaks.status.success(), "{stderr}");
+    assert!(stderr.contains("verification error: Unsat"), "{stderr}");
+}
+
 /// `cargo check` of `workspace` into `target_dir`, with cargo's messages as JSON.
 fn check_workspace(target_dir: &std::path::Path, envs: &[(&str, &str)]) -> Output {
     let args = ["--workspace", "--message-format=json"];
@@ -98,4 +116,26 @@ fn cargo_check_keeps_verified_crates_fresh() {
     let messages = String::from_utf8_lossy(&changed.stdout);
     assert!(changed.status.success(), "{messages}");
     assert_eq!(fresh(&changed), [false, false], "{messages}");
+}
+
+/// A proof may call a law of another crate's trait, but not one that leads back to the law it proves:
+/// each program here that does so panics.
+#[test]
+fn cargo_check_refuses_a_law_of_another_crate_proved_by_itself() {
+    let target_dir = tempfile::tempdir().unwrap();
+    let check = |bin| cargo_check_in("laws", target_dir.path(), &["--bin", bin], &[]);
+
+    let output = check("other_impl");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+
+    for bin in ["own_law", "each_other", "local_trait"] {
+        let output = check(bin);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{bin}: {stderr}");
+        assert!(
+            stderr.contains("a law may be proved by itself"),
+            "{bin}: {stderr}"
+        );
+    }
 }

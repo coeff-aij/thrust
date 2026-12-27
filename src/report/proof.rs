@@ -24,6 +24,18 @@ pub struct Fact {
     pub premises: Vec<Fact>,
 }
 
+impl Fact {
+    /// The fact, then those under it, each before its premises.
+    pub fn with_premises(&self) -> impl Iterator<Item = &Fact> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            let fact = pending.pop()?;
+            pending.extend(fact.premises.iter().rev());
+            Some(fact)
+        })
+    }
+}
+
 type Env<'a> = HashMap<&'a str, &'a Sexp>;
 
 fn resolve<'a>(mut s: &'a Sexp, env: &Env<'a>) -> &'a Sexp {
@@ -129,12 +141,8 @@ pub fn read(proof: &Sexp, symbols: &Symbols) -> Vec<Fact> {
 
 /// The first fact of `pred` in the tree under `facts`.
 pub fn find<'a>(facts: &'a [Fact], pred: &str) -> Option<&'a Fact> {
-    facts.iter().find_map(|f| {
-        if f.pred == pred {
-            return Some(f);
-        }
-        find(&f.premises, pred)
-    })
+    let mut under = facts.iter().flat_map(Fact::with_premises);
+    under.find(|fact| fact.pred == pred)
 }
 
 #[cfg(test)]
