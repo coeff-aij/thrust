@@ -116,6 +116,14 @@ annotated_defs! {
     closure_precondition => closure_precondition_path;
     closure_postcondition => closure_postcondition_path;
     closure_hist_inv => closure_hist_inv_path;
+    /// `lock_invariant` of std_threads.rs: what a mutex may hold while nobody has it locked.
+    lock_invariant => lock_invariant_path;
+    /// The `LockInvariant` trait of std_threads.rs, which writes that invariant for a payload type.
+    written_lock_invariant => written_lock_invariant_path;
+    /// `mutex_new_at` of std_threads.rs, which stands for `Mutex::new` at a numbered place.
+    mutex_new_at => mutex_new_at_path;
+    /// The `Model` impl of `MutexGuard`, a value whose drop releases a lock.
+    lock_guard_model => lock_guard_model_path;
 }
 
 #[derive(Debug, Clone, Default)]

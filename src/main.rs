@@ -17,7 +17,7 @@ fn try_specs_enabled() -> bool {
 }
 
 /// Whether `THRUST_THREADS` is set to `1`: Thrust then injects `std_threads.rs`, the specifications of
-/// `std::thread` and `Arc`.
+/// `std::thread`, `Arc` and `Mutex`.
 fn thread_specs_enabled() -> bool {
     matches!(std::env::var("THRUST_THREADS").as_deref(), Ok("1"))
 }

@@ -142,6 +142,10 @@ thrust_paths! {
     closure_precondition_path = "closure_precondition";
     closure_postcondition_path = "closure_postcondition";
     closure_hist_inv_path = "closure_hist_inv";
+    lock_invariant_path = "lock_invariant";
+    written_lock_invariant_path = "written_lock_invariant";
+    mutex_new_at_path = "mutex_new_at";
+    lock_guard_model_path = "lock_guard_model";
 }
 
 /// The `thrust::` attributes the macros stamp on items for each other, which no `*_path` function
