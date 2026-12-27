@@ -21,7 +21,7 @@ use rustc_span::Symbol;
 use crate::analyze;
 use crate::chc::{self, ForallSortIdx};
 use crate::pretty::PrettyDisplayExt as _;
-use crate::refine::{self, BasicBlockType, TypeBuilder};
+use crate::refine::{self, ArrayLengthTypes, BasicBlockType, LengthVars, TypeBuilder};
 use crate::rty;
 
 pub(crate) mod annot;
@@ -688,6 +688,25 @@ pub fn const_param_typing_env<'tcx>(tcx: TyCtxt<'tcx>, owner: DefId) -> mir_ty::
     }
 }
 
+/// The error of a variable or a value of type `ty` whose arrays have lengths that are not known
+/// ([`Analyzer::facts_ty`]).
+pub fn array_lengths_error(ty: mir_ty::Ty<'_>) -> String {
+    format!(
+        "the lengths of the arrays in a value of type `{ty}` cannot be stated: its model has another \
+         sort at an array than the array's model"
+    )
+}
+
+/// The arguments of the law `law_def_id` at the arguments `trait_args` of its trait. The parameters a
+/// law may have beside its trait's are lifetimes (`register_trait_laws`).
+pub fn law_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    law_def_id: DefId,
+    trait_args: mir_ty::GenericArgsRef<'tcx>,
+) -> mir_ty::GenericArgsRef<'tcx> {
+    trait_args.extend_to(tcx, law_def_id, |_, _| tcx.lifetimes.re_erased.into())
+}
+
 /// The `Fn`, `FnMut` or `FnOnce` bound that `param_env` gives the type parameter `param`, and which
 /// of the three it is: the most specific one when several bound it, the one its calls go through.
 pub fn closure_param_bound<'tcx>(
@@ -968,6 +987,11 @@ pub struct Analyzer<'tcx> {
     enum_defs: Rc<RefCell<EnumDefs>>,
 
     type_params: Rc<RefCell<TypeParamMap<'tcx>>>,
+
+    /// The variables that stand for the lengths of arrays that are const parameters.
+    length_vars: LengthVars<'tcx>,
+    /// The ranges of the variables over type parameters that the formulas translated so far bind.
+    type_ranges: rty::TypeRanges,
 
     /// Where each [`chc::ForallPred`] standing for a trait predicate came from,
     /// so that an instantiation of the item that quantified over it can say
@@ -1395,6 +1419,8 @@ impl<'tcx> Analyzer<'tcx> {
             def_ids: did_cache::DefIdCache::new(tcx),
             enum_defs,
             type_params,
+            length_vars: Default::default(),
+            type_ranges: Default::default(),
             forall_pred_origins,
             pending_pred_instances,
             trait_laws,
@@ -1554,6 +1580,141 @@ impl<'tcx> Analyzer<'tcx> {
         for def_id in visitor.enums {
             self.get_or_register_enum_def(def_id);
         }
+    }
+
+    /// Builds the types whose facts the values of a type parameter have at an instance, for the
+    /// function of `builder` ([`Self::facts_ty`]).
+    pub fn array_length_types(&self, builder: &TypeBuilder<'tcx>) -> ArrayLengthTypes<'tcx> {
+        ArrayLengthTypes::new(builder)
+    }
+
+    /// Builds the types whose facts a value of a run is known to have, likewise
+    /// ([`ArrayLengthTypes::of_run_values`]).
+    pub fn run_value_types(&self, builder: &TypeBuilder<'tcx>) -> ArrayLengthTypes<'tcx> {
+        ArrayLengthTypes::of_run_values(builder)
+    }
+
+    /// The values of the locals `locals` in a body of the function of `builder`, which a run
+    /// computed, as members of the ranges of variables over type parameters.
+    pub fn values_of_run(
+        &self,
+        builder: &TypeBuilder<'tcx>,
+        locals: &IndexVec<mir::Local, mir::LocalDecl<'tcx>>,
+    ) -> rty::ValuesOfRun<mir::Local> {
+        let types = self.run_value_types(builder);
+        let tys = locals.iter_enumerated().filter_map(|(local, decl)| {
+            let ty = types.build(decl.ty)?;
+            Some((local, ty.strip_refinement()))
+        });
+        let tys: Vec<_> = tys.collect();
+        let ranges = Rc::clone(&self.type_ranges);
+        rty::ValuesOfRun::new(tys, types.enum_payloads(), ranges, &self.enum_defs)
+    }
+
+    /// Declares `ranges`, those of variables over type parameters, with what is known to be in each.
+    pub fn register_type_ranges(
+        &self,
+        ranges: Vec<rty::TypeRange>,
+        defs: &dyn rty::EnumDefProvider,
+    ) {
+        for range in ranges {
+            if !self.type_ranges.borrow_mut().insert(range.clone()) {
+                continue;
+            }
+            let fresh = || self.generate_user_quantified_var("a value in a type range".to_owned());
+            let law = range.law(fresh, defs);
+            let mut system = self.system.borrow_mut();
+            system.register_type_range(range.pred(), law);
+        }
+    }
+
+    /// The type whose facts the values written at the type `written` have where its type parameters
+    /// stand for `args`, given `model_ty`, the type that `written` is there: `model_ty` with the
+    /// type that stands for `T` in place of its model, for a `T::Ty` and a `Ghost<T>`. A proof over
+    /// `T` takes a value of `T::Ty` for a value of `T`, and the model of a type may have fewer facts
+    /// than the type: that of `[X; N]` is a sequence of any length, also inside another type. Every
+    /// variable that ranges over the values of a type parameter takes its facts from here, built by
+    /// `types`: a binder of a formula, a law's variable and one of `use_lemma!(forall(..))`; and an
+    /// argument passed at such a type is required to have them. `None` when `types` cannot give the
+    /// lengths of its arrays.
+    pub fn facts_ty(
+        &self,
+        types: &ArrayLengthTypes<'tcx>,
+        written: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        model_ty: &rty::Type<rty::Closed>,
+    ) -> Option<rty::Type<rty::Closed>> {
+        let ty = types.build_at(written, args)?;
+        (ty.to_sort() == model_ty.to_sort()).then(|| ty.strip_refinement())
+    }
+
+    /// The type `ty`, written in `def_id`, before the type parameters are instantiated, with `!` for
+    /// them.
+    pub fn uninstantiated_ty(&self, def_id: DefId, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, def_id);
+        let ty = self
+            .tcx
+            .try_normalize_erasing_regions(typing_env, ty)
+            .unwrap_or(ty);
+        self.type_builder(self.def_ids(), def_id)
+            .erasing_params()
+            .build(ty)
+            .strip_refinement()
+    }
+
+    /// [`Self::facts_ty`] of each parameter of `def_id`, whose types at `args` are those of `params`;
+    /// the error is the type at `args` of a parameter that has none.
+    pub fn facts_tys_of_params<T>(
+        &self,
+        types: &ArrayLengthTypes<'tcx>,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        params: &IndexVec<rty::FunctionParamIdx, rty::RefinedType<T>>,
+    ) -> IndexVec<rty::FunctionParamIdx, Result<rty::Type<rty::Closed>, mir_ty::Ty<'tcx>>>
+    where
+        T: chc::Var,
+    {
+        let sig = self.tcx.fn_sig(def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        let tys = params.iter().enumerate().map(|(idx, param)| {
+            let model_ty = param.ty.clone().strip_refinement();
+            let Some(written) = sig.inputs().get(idx) else {
+                return Ok(model_ty);
+            };
+            self.facts_ty(types, *written, args, &model_ty)
+                .ok_or_else(|| mir_ty::EarlyBinder::bind(*written).instantiate(self.tcx, args))
+        });
+        tys.collect()
+    }
+
+    /// The premise under which a law or a lemma over a parameter holds of `value`, of sort-giving
+    /// type `model_ty` ([`rty::premise_formula`]). `facts_ty` is the parameter's of
+    /// [`Self::facts_tys_of_params`]; where it is an error, `value` has the facts of a binding and is
+    /// in the range of that type.
+    pub fn premise_of_param<V: chc::Var>(
+        &self,
+        facts_ty: &Result<rty::Type<rty::Closed>, mir_ty::Ty<'tcx>>,
+        model_ty: &rty::Type<rty::Closed>,
+        value: chc::Term<V>,
+        mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+        defs: &dyn rty::EnumDefProvider,
+    ) -> Option<(rty::QuantifiedVars, chc::Formula<V>)> {
+        let (premise, ranges) = match facts_ty {
+            Ok(ty) => rty::premise_formula(ty, value, fresh, defs),
+            Err(ty) => {
+                let binding =
+                    rty::int_range_type_formula(model_ty, value.clone(), &mut fresh, defs);
+                let (in_range, ranges) =
+                    rty::range_of_unknown_facts(model_ty, ty.to_string(), value);
+                let premise = match binding {
+                    Some((vars, facts)) => (vars, facts.and(in_range)),
+                    None => (Vec::new(), in_range),
+                };
+                (Some(premise), ranges)
+            }
+        };
+        self.register_type_ranges(ranges, defs);
+        premise
     }
 
     pub fn register_def(&mut self, def_id: DefId, rty: rty::RefinedType, spec: Option<LocalDefId>) {
@@ -3471,6 +3632,7 @@ impl<'tcx> Analyzer<'tcx> {
             self.type_params.clone(),
             self.system.clone(),
             self.enum_defs.clone(),
+            self.length_vars.clone(),
         )
     }
 
@@ -3486,6 +3648,7 @@ impl<'tcx> Analyzer<'tcx> {
         }
         self.system.borrow_mut().type_params_reverse = reverse;
         self.mark_opaque_predicates();
+        chc::passes::settle_type_ranges(&mut self.system.borrow_mut());
         self.check_split_goals_attributes();
         let config = crate::report::Config::from_env(self.tcx);
         match options.split_jobs {

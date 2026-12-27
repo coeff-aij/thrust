@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use pretty::{termcolor, Pretty};
 use rustc_abi::{FieldIdx, VariantIdx};
@@ -714,6 +715,8 @@ pub struct Env<T> {
     /// The opaque resolution of each type parameter, by its forall sort, that a dropped value of
     /// the parameter assumes ([`rty::Type::resolution`]).
     param_resolutions: HashMap<chc::ForallSortIdx, chc::Pred>,
+    /// The locals as values that a run computed, where the body is one of a function that runs.
+    values_of_run: Option<Rc<rty::ValuesOfRun<Local>>>,
 }
 
 impl<T> rty::ClauseScope for Env<T>
@@ -754,7 +757,8 @@ where
             }
             builder.add_environment(instantiator.instantiate(), origin);
         }
-        for (i, assumption) in self.assumptions.iter().enumerate() {
+        let in_type_ranges = self.in_type_ranges();
+        for (i, assumption) in self.assumptions.iter().chain(&in_type_ranges).enumerate() {
             let mut origin = debug::origin::Entry::assumption(assumption);
             let mut evs = HashMap::new();
             let names = self.assumption_names.get(&i);
@@ -814,7 +818,64 @@ where
             enum_values: HashSet::new(),
             enum_places_to_expand: EnumPlacesToExpand::new(),
             param_resolutions: HashMap::new(),
+            values_of_run: None,
         }
+    }
+
+    /// Sets what is known of the locals as values that a run computed.
+    pub fn set_values_of_run(&mut self, values: Rc<rty::ValuesOfRun<Local>>) {
+        self.values_of_run = Some(values);
+    }
+
+    /// That the value of a result of the sort `sort` which a call gives `local` is in the ranges of
+    /// variables over type parameters ([`rty::ValuesOfRun`]).
+    pub fn result_in_type_ranges(
+        &self,
+        local: Local,
+        sort: &chc::Sort,
+    ) -> Option<chc::Formula<rty::RefinedTypeVar<rty::Closed>>> {
+        let values = self.values_of_run.as_ref()?;
+        let (of_sort, in_ranges) = values.in_ranges(local, &self.enum_defs)?;
+        (of_sort == *sort).then_some(in_ranges)
+    }
+
+    /// The assumptions that the values of the locals, and those that the parameters had on entry, are
+    /// in the ranges of variables over type parameters ([`rty::ValuesOfRun`]).
+    fn in_type_ranges(&self) -> Vec<Assumption> {
+        let Some(values) = &self.values_of_run else {
+            return Vec::new();
+        };
+        let locals = self.locals.keys().chain(self.flow_locals.keys());
+        let locals = locals.map(|&local| (local.into(), local));
+        let entry_values = self.entry_values.iter();
+        let mut entry_values: Vec<_> = entry_values
+            .map(|(&temp, &EntryValue(local))| (Var::Temp(temp), local))
+            .collect();
+        entry_values.sort_by_key(|&(_, local)| local);
+        let of_var = |(var, local)| {
+            let (sort, in_ranges) = values.in_ranges(local, &self.enum_defs)?;
+            let value = self.var_type(var);
+            // An enum that is being written part by part has no value yet.
+            if !value.existentials.is_empty() {
+                return None;
+            }
+            let mut builder = PlaceTypeBuilder::default();
+            let (ty, mut value) = builder.subsume(value);
+            if ty.to_sort() != sort {
+                // A mutable local is bound as a box.
+                let ty = ty
+                    .into_pointer()
+                    .filter(|ty| ty.elem.ty.to_sort() == sort)?;
+                value = ty.kind.deref_term(value);
+            }
+            builder.push_formula(in_ranges.subst_var(|v| match v {
+                rty::RefinedTypeVar::Value => value.clone(),
+                rty::RefinedTypeVar::Existential(_) => unreachable!("a range has no existential"),
+                rty::RefinedTypeVar::Free(v) => match v {},
+            }));
+            Some(builder.build_assumption())
+        };
+        locals.chain(entry_values).filter_map(of_var).collect()
     }
 
     /// Sets the opaque resolutions of type parameters that drops assume.

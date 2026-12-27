@@ -270,6 +270,7 @@ impl System {
             num_forall_sort_idx: self.num_forall_sort_idx,
             type_params_reverse: self.type_params_reverse.clone(),
             forall_pred_vars: self.forall_pred_vars.clone(),
+            type_ranges: self.type_ranges.clone(),
             laws: self.laws.clone(),
             candidate_atoms: self.candidate_atoms.clone(),
             user_quantified_var_count: self.user_quantified_var_count,

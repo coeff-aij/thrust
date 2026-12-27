@@ -1,6 +1,7 @@
 //! Analyze a local definition.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rustc_index::bit_set::DenseBitSet;
 use rustc_index::IndexVec;
@@ -2471,7 +2472,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     }
 
     /// The locals of the ghost const arguments of this body that a call of `func`, or the lemma
-    /// call a `use_lemma!(forall(..))` marker `func` quantifies, passes on.
+    /// call a `use_lemma!(forall(..))` marker `func` quantifies, passes on, or that its check reads.
     fn ghost_consts_passed_by(&self, func: &mir::Operand<'tcx>) -> Vec<mir::Place<'tcx>> {
         let forall_marker = self.ctx.def_ids().lemma_forall_marker();
         let callee = match analyze::lemma::quantified_use_closure(func, forall_marker) {
@@ -2486,10 +2487,16 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let Some((callee, args)) = callee else {
             return Vec::new();
         };
-        analyze::ghost_const::ghost_locals_passed(self.ctx, self.analysis_key(), callee, args)
-            .into_iter()
-            .map(mir::Place::from)
-            .collect()
+        let key = self.analysis_key();
+        let mut locals = analyze::ghost_const::ghost_locals_passed(self.ctx, key, callee, args);
+        // The lengths that an argument at a type parameter is required to have.
+        use mir_ty::TypeVisitableExt as _;
+        let sig = self.tcx.fn_sig(callee).skip_binder().skip_binder();
+        if sig.inputs().iter().any(|ty| ty.has_non_region_param()) {
+            let tys = args.types().collect();
+            locals.extend(analyze::ghost_const::ghost_locals_named(self.ctx, key, tys));
+        }
+        locals.into_iter().map(mir::Place::from).collect()
     }
 
     /// The formula function of a call whose formula reads live variables by name, with its
@@ -2804,6 +2811,10 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             mir::START_BLOCK,
             entry,
         );
+        let values = self
+            .ctx
+            .values_of_run(&self.type_builder, &self.body.local_decls);
+        let values = Rc::new(values);
         // Reverse postorder guarantees each block that inherits its precondition
         // is visited after the predecessor that lazily materialized its type.
         for (bb, data) in mir::traversal::reverse_postorder(&self.body) {
@@ -2820,6 +2831,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                 .body(self.body.clone())
                 .drop_points(drop_points)
                 .window_reads(self.window_reads.clone())
+                .values_of_run(Rc::clone(&values))
                 .run(&rty, expected_fn_ty);
         }
     }
@@ -3726,7 +3738,7 @@ fn type_invariant_atom<V>(pred: &chc::Pred, term: chc::Term<V>) -> chc::Formula<
 /// is `'static`. A late-bound region that occurs nowhere else is the parameter's own: no other
 /// value of the signature can hold the borrow, so it ends before the call returns, and the callee
 /// resolves it. An `impl Trait` or a trait object in the result may capture it, so they count too.
-fn borrow_may_escape<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, idx: usize) -> bool {
+pub(crate) fn borrow_may_escape<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, idx: usize) -> bool {
     let sig = tcx.liberate_late_bound_regions(def_id, tcx.fn_sig(def_id).instantiate_identity());
     let Some(param) = sig.inputs().get(idx) else {
         return true;

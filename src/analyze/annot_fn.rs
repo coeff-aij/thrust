@@ -535,6 +535,7 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             analyzer.type_params.clone(),
             analyzer.system.clone(),
             analyzer.enum_defs.clone(),
+            analyzer.length_vars.clone(),
         );
         let mut translator = Self {
             tcx,
@@ -1201,6 +1202,40 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
             .instantiate_generics(ty, self.generic_args)
             .unwrap_or(ty);
         self.normalize(instantiated)
+    }
+
+    /// That `value`, a variable written at the type `written`, `model_ty` here, is in the ranges of
+    /// what stands for the type parameters in `written` ([`rty::TypeRange`]); `None` where the
+    /// variable ranges over every value of its sort.
+    fn in_ranges_of_params(
+        &self,
+        written: mir_ty::Ty<'tcx>,
+        model_ty: rty::Type<rty::Closed>,
+        value: chc::Term<rty::FunctionParamIdx>,
+    ) -> Option<chc::Formula<rty::FunctionParamIdx>> {
+        use mir_ty::TypeVisitableExt as _;
+        if !written.has_non_region_param() {
+            return None;
+        }
+        let types = self.analyzer.array_length_types(&self.type_builder);
+        let ty = self
+            .analyzer
+            .facts_ty(&types, written, self.generic_args, &model_ty);
+        let payloads = types.enum_payloads();
+        let enums = rty::EnumsAtInstance::new(&self.analyzer.enum_defs, &payloads);
+        let (formula, ranges) = match ty {
+            Some(ty) => {
+                let root = self.tcx.typeck_root_def_id(self.local_def_id.to_def_id());
+                let generic = self.analyzer.uninstantiated_ty(root, written);
+                rty::ranges_of_instances(&ty, &generic, value, &enums)
+            }
+            None => {
+                let name = self.normalized_ty(written).to_string();
+                rty::range_of_unknown_facts(&model_ty, name, value)
+            }
+        };
+        self.analyzer.register_type_ranges(ranges, &enums);
+        Some(formula).filter(|formula| !formula.is_top())
     }
 
     /// The signature of the formula: a formula function's, or that of the clause closure of a
@@ -2859,7 +2894,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
     }
 
     /// The parameters of an `exists` / `forall` closure as quantified variables, the facts of
-    /// their types they range over ([`rty::binder_facts_formula`]), and the body.
+    /// their types they range over ([`rty::binder_facts_formula`]) with the ranges they are in
+    /// ([`Self::in_ranges_of_params`]), and the body.
     fn to_formula_with_quantified_vars(&self, closure: &rustc_hir::Body<'tcx>) -> QuantifiedBody {
         let mut inner_translator = self.clone();
         let mut vars = Vec::new();
@@ -2888,20 +2924,27 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
                 self.analyzer
                     .generate_user_quantified_var(format!("a payload of {ident}"))
             };
-            let binder_facts =
-                rty::binder_facts_formula(&closed_ty, term, fresh, &self.analyzer.enum_defs)
-                    .unwrap_or_else(|enum_ty| {
-                        self.tcx.dcx().span_fatal(
-                            param.pat.span,
-                            format!(
-                                "thrust: the `char`s of a variable of type `{param_ty}` cannot \
+            let binder_facts = rty::binder_facts_formula(
+                &closed_ty,
+                term.clone(),
+                fresh,
+                &self.analyzer.enum_defs,
+            )
+            .unwrap_or_else(|enum_ty| {
+                self.tcx.dcx().span_fatal(
+                    param.pat.span,
+                    format!(
+                        "thrust: the `char`s of a variable of type `{param_ty}` cannot \
                                  all be given their code points: `{}` recurs in its own \
                                  payload or is nested too deep",
-                                enum_ty.display()
-                            ),
-                        )
-                    });
-            if let Some((payloads, fact)) = binder_facts {
+                        enum_ty.display()
+                    ),
+                )
+            });
+            let written = self.typeck.pat_ty(param.pat);
+            let in_ranges = self.in_ranges_of_params(written, closed_ty, term);
+            let in_ranges = in_ranges.map(|in_ranges| (Vec::new(), in_ranges));
+            for (payloads, fact) in binder_facts.into_iter().chain(in_ranges) {
                 fact_vars.extend(payloads);
                 facts = Some(match facts {
                     Some(facts) => facts.and(fact),

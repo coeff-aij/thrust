@@ -205,6 +205,7 @@ pub fn unbox(system: System) -> System {
         num_forall_sort_idx,
         type_params_reverse,
         forall_pred_vars,
+        type_ranges,
         laws,
         candidate_atoms,
         user_quantified_var_count,
@@ -221,6 +222,10 @@ pub fn unbox(system: System) -> System {
         .map(unbox_user_defined_pred_def)
         .collect();
     let forall_pred_vars = forall_pred_vars
+        .into_iter()
+        .map(unbox_forall_pred_var_def)
+        .collect();
+    let type_ranges = type_ranges
         .into_iter()
         .map(unbox_forall_pred_var_def)
         .collect();
@@ -248,6 +253,7 @@ pub fn unbox(system: System) -> System {
         num_forall_sort_idx,
         type_params_reverse,
         forall_pred_vars,
+        type_ranges,
         laws,
         candidate_atoms,
         user_quantified_var_count,

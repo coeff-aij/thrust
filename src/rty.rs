@@ -36,7 +36,7 @@
 //! - [`subtyping`]: Generates CHC constraints [`crate::chc`] from subtyping relations between types.
 //! - [`clause_builder`]: Helper to build [`crate::chc::Clause`] from the refinement types.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_bigint::BigInt;
 use pretty::{termcolor, Pretty};
@@ -58,7 +58,13 @@ pub use subtyping::{
 };
 
 mod array_lengths;
-pub use array_lengths::{ArrayLen, ArrayLengthFacts, EnumPayloads};
+pub use array_lengths::{ArrayLen, EnumPayloads, EnumsAtInstance, FactsAtInstance};
+
+mod type_range;
+pub use type_range::{
+    argument_in_ranges, range_of_unknown_facts, ranges_beyond_binding, ranges_of_instances,
+    TypeRange, TypeRanges, ValuesOfRun,
+};
 
 mod params;
 pub use params::{RefinedTypeArgs, TypeParamIdx, TypeParamSubst};
@@ -1516,13 +1522,22 @@ where
     Ok(facts)
 }
 
-/// A kind of facts that a traversal may state alone ([`FactsCx::only`]).
+/// Which facts of a type a traversal states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FactKind {
+enum StatedFacts {
+    /// Those that a binding of a run is assumed to have: all but the integers in an enum's payload
+    /// when [`check_overflow_mode`] is off, the length of an array inside an element of a sequence,
+    /// and the elements of a model `Array`.
+    OfBinding,
     /// The code points of `char`s.
     CharCodePoints,
     /// The lengths of arrays, also of those in the elements of sequences and of model `Array`s.
     ArrayLengths,
+    /// The ranges of integers and the code points of `char`s, everywhere.
+    Ranges,
+    /// Those of [`Self::Ranges`] that a binding goes without.
+    RangesBeyondBinding,
+    All,
 }
 
 /// Whether a value of `ty` holds a `char`, through tuples, pointers, sequences and the payloads of
@@ -1582,7 +1597,7 @@ where
     }
     // The refinements inside `ty` are the place's own, not facts of its type.
     let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-    cx.only = Some(FactKind::CharCodePoints);
+    cx.stated = StatedFacts::CharCodePoints;
     let facts = RefinedType::unrefined(ty.clone().strip_refinement()).facts(&mut cx);
     (!facts.is_top()).then(|| facts.map_free_var(|v| match v {}))
 }
@@ -1615,6 +1630,34 @@ where
     facts_formula(facts, value, fresh)
 }
 
+/// All the facts of a value of `ty`, as a formula about `value`, in every mode: the premise under
+/// which what a proof shows of a parameter of type `ty` is assumed of `value`, for a law's variable
+/// and a variable of `use_lemma!(forall(..))`. The proof assumes the facts of the type of each part
+/// it reads, also of an enum's payload, and what it uses of other laws holds only of values that have
+/// them, so the premise states every one, as Verus states `has_type` of a bound variable. A binding
+/// of a run is assumed to have fewer ([`RefinedType::formula_with`]), which weakens only what is
+/// known of it. The existentials are variables `fresh` makes, as in [`int_range_type_formula`]. An
+/// enum whose facts no finite formula states has those of a binding and is in the range of its type
+/// ([`TypeRange`]), one of those returned: what the premise allows is then no more than what the
+/// proof shows.
+pub fn premise_formula<FV, W>(
+    ty: &Type<FV>,
+    value: chc::Term<W>,
+    fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+    defs: &dyn EnumDefProvider,
+) -> (Option<(QuantifiedVars, chc::Formula<W>)>, Vec<TypeRange>)
+where
+    FV: chc::Var,
+    W: chc::Var,
+{
+    let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
+    cx.stated = StatedFacts::All;
+    cx.ranges = Some(Vec::new());
+    let facts = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+    let ranges = cx.ranges.unwrap_or_default();
+    (facts_formula(facts, value, fresh), ranges)
+}
+
 /// The facts of a logic function's value of result type `ty` ([`logic_fn_value_facts`]) as a
 /// formula about `value`, as [`int_range_type_formula`] states those of every value.
 pub fn logic_fn_value_formula<W>(
@@ -1643,18 +1686,22 @@ where
     if facts.is_top() {
         return None;
     }
-    let vars: Vec<_> = facts
+    let mut vars: Vec<_> = facts
         .existentials()
         .map(|(_, sort)| (fresh(), sort.clone()))
         .collect();
+    let mut stated = HashSet::new();
     let formula = facts.body.subst_var(|v| match v {
         RefinedTypeVar::Value => value.clone(),
         RefinedTypeVar::Existential(ev) => {
             let (var, sort) = &vars[ev.index()];
+            stated.insert(*var);
             chc::Term::UserQuantifiedVar(sort.clone(), *var)
         }
         RefinedTypeVar::Free(_) => unreachable!("the facts of a type have no free variable"),
     });
+    // The payload of a variant without facts is in none of them.
+    vars.retain(|(var, _)| stated.contains(var));
     Some((vars, formula.into_formula()))
 }
 
@@ -1684,20 +1731,59 @@ where
         !facts.has_existentials(),
         "the facts of an element state no existential"
     );
-    let var = seq_elem_var(depth);
-    let i = chc::Term::UserQuantifiedVar(chc::Sort::int(), var);
     let seq = chc::Term::var(RefinedTypeVar::Value);
-    let nth = seq.clone().seq_nth(i.clone());
-    let elem = facts.subst_value_var(|| nth.clone()).body.into_formula();
+    let facts = facts_about(facts, elem_of_seq(&seq, depth));
+    for_each_elem(seq, depth, facts).into()
+}
+
+/// `facts`, which state no existential, about `value`.
+fn facts_about<FV>(
+    facts: Refinement<FV>,
+    value: chc::Term<RefinedTypeVar<FV>>,
+) -> chc::Formula<RefinedTypeVar<FV>>
+where
+    FV: chc::Var,
+{
+    let facts = facts.subst_value_var(|| value.clone());
+    facts.body.into_formula()
+}
+
+/// The element of `seq` at the variable of nesting `depth`.
+fn elem_of_seq<V: Clone>(seq: &chc::Term<V>, depth: usize) -> chc::Term<V> {
+    let i = chc::Term::UserQuantifiedVar(chc::Sort::int(), seq_elem_var(depth));
+    seq.clone().seq_nth(i)
+}
+
+/// `forall i. 0 <= i < len(seq) => stated`, `stated` about [`elem_of_seq`]; top where it is.
+fn for_each_elem<V>(seq: chc::Term<V>, depth: usize, stated: chc::Formula<V>) -> chc::Formula<V> {
+    if stated.is_top() {
+        return stated;
+    }
+    let var = seq_elem_var(depth);
+    let i = || chc::Term::UserQuantifiedVar(chc::Sort::int(), var);
     let in_bounds = chc::Formula::Atom(chc::Atom::new(
         chc::KnownPred::GREATER_THAN_OR_EQUAL.into(),
-        vec![i.clone(), chc::Term::int(0)],
+        vec![i(), chc::Term::int(0)],
     ))
     .and(chc::Formula::Atom(chc::Atom::new(
         chc::KnownPred::LESS_THAN.into(),
-        vec![i, seq.seq_len()],
+        vec![i(), seq.seq_len()],
     )));
-    chc::Formula::forall(vec![(var, chc::Sort::int())], in_bounds.implies(elem)).into()
+    chc::Formula::forall(vec![(var, chc::Sort::int())], in_bounds.implies(stated))
+}
+
+/// The element of a model `Array` over `index` at the variable of nesting `depth`.
+fn elem_of_array<V: Clone>(array: &chc::Term<V>, index: &chc::Sort, depth: usize) -> chc::Term<V> {
+    let i = chc::Term::UserQuantifiedVar(index.clone(), seq_elem_var(depth));
+    array.clone().select(i)
+}
+
+/// `forall i. stated`, `stated` about [`elem_of_array`]; top where it is.
+fn for_each_index<V>(index: chc::Sort, depth: usize, stated: chc::Formula<V>) -> chc::Formula<V> {
+    if stated.is_top() {
+        return stated;
+    }
+    chc::Formula::forall(vec![(seq_elem_var(depth), index)], stated)
 }
 
 /// `forall i. facts(v[i])` of a model `Array` `v`, the value, over `index`, as [`seq_elem_facts`].
@@ -1709,11 +1795,9 @@ fn array_elem_facts(
     if facts.is_top() {
         return Refinement::top();
     }
-    let var = seq_elem_var(depth);
-    let i = chc::Term::UserQuantifiedVar(index.clone(), var);
-    let elem = chc::Term::var(RefinedTypeVar::Value).select(i);
-    let facts = facts.subst_value_var(|| elem.clone()).body.into_formula();
-    chc::Formula::forall(vec![(var, index)], facts).into()
+    let array = chc::Term::var(RefinedTypeVar::Value);
+    let facts = facts_about(facts, elem_of_array(&array, &index, depth));
+    for_each_index(index, depth, facts).into()
 }
 
 /// Whether facts of a type are stated of a value as an assumption (in a clause body) or as an
@@ -1752,15 +1836,16 @@ struct FactsCx<'a> {
     defs: Option<&'a dyn EnumDefProvider>,
     enclosing: Vec<EnumType<Closed>>,
     seq_depth: usize,
-    /// The kind of facts that alone are stated; none when all are.
-    only: Option<FactKind>,
+    stated: StatedFacts,
     /// Which facts are stated, of the elements of sequences and of the rest.
     seq_elems: SeqElems,
-    /// With [`FactKind::ArrayLengths`], the enum types met again in their own payloads: whether the
-    /// payloads hold an array is known when they are stated.
+    /// The enum types met again in their own payloads: whether the facts of the occurrence inside
+    /// are missing is known when those of the payloads are stated.
     recurring: Vec<EnumType<Closed>>,
-    /// A checked enum type whose facts no finite formula states, met on the way.
+    /// An enum type whose facts no finite formula states, met on the way.
     unsupported: Option<Type<Closed>>,
+    /// The ranges of such enums, where the facts of one are that it is in the range of its type.
+    ranges: Option<Vec<TypeRange>>,
 }
 
 impl<'a> FactsCx<'a> {
@@ -1770,11 +1855,36 @@ impl<'a> FactsCx<'a> {
             defs,
             enclosing: Vec::new(),
             seq_depth: 0,
-            only: None,
+            stated: StatedFacts::OfBinding,
             seq_elems: SeqElems::With,
             recurring: Vec::new(),
             unsupported: None,
+            ranges: None,
         }
+    }
+
+    /// The facts of an enum of type `ty` that no finite formula states: that it is in the range of its
+    /// type where ranges are stated ([`Self::ranges`]), with what a binding has among all the facts.
+    /// Otherwise `outer`, those of its own payload.
+    fn facts_of_unsupported(
+        &mut self,
+        ty: &EnumType<Closed>,
+        outer: Refinement<Closed>,
+    ) -> Refinement<Closed> {
+        let enum_ty = Type::Enum(ty.clone());
+        let Some((ranges, defs)) = self.ranges.as_mut().zip(self.defs) else {
+            self.unsupported.get_or_insert(enum_ty);
+            return outer;
+        };
+        let range = TypeRange::with_payloads(&enum_ty, defs);
+        let mut facts = Refinement::from(range.atom(chc::Term::var(RefinedTypeVar::Value)));
+        ranges.push(range);
+        if self.stated == StatedFacts::All {
+            self.stated = StatedFacts::OfBinding;
+            facts.push_conj(enum_payload_facts(ty, self));
+            self.stated = StatedFacts::All;
+        }
+        facts
     }
 
     /// Whether the facts at the position, outside the elements of sequences, are left out
@@ -1783,21 +1893,42 @@ impl<'a> FactsCx<'a> {
         self.seq_elems == SeqElems::Only && self.seq_depth == 0
     }
 
-    /// Whether the facts of the integers at the position are stated: everywhere when
-    /// [`check_overflow_mode`] is on, and outside enum payloads when it is off, unless only those of
-    /// another kind are. Those of a `char` are stated everywhere.
-    fn states_int_facts(&self) -> bool {
-        self.only.is_none() && (check_overflow_mode() != IntRange::Off || self.enclosing.is_empty())
+    /// Whether a binding has the facts of the integers at the position: everywhere when
+    /// [`check_overflow_mode`] is on, and outside enum payloads when it is off.
+    fn binding_has_int_facts(&self) -> bool {
+        check_overflow_mode() != IntRange::Off || self.enclosing.is_empty()
     }
 
-    /// Whether the length of an array at the position is stated. Among all the facts it is only
-    /// outside the elements of sequences: inside them it is left out, which only weakens what is
-    /// assumed.
+    /// Whether the facts of the integers at the position are stated.
+    fn states_int_facts(&self) -> bool {
+        match self.stated {
+            StatedFacts::OfBinding => self.binding_has_int_facts(),
+            StatedFacts::CharCodePoints | StatedFacts::ArrayLengths => false,
+            StatedFacts::Ranges | StatedFacts::All => true,
+            StatedFacts::RangesBeyondBinding => !self.binding_has_int_facts(),
+        }
+    }
+
+    /// Whether the code point of a `char` at the position is stated.
+    fn states_code_points(&self) -> bool {
+        match self.stated {
+            StatedFacts::OfBinding
+            | StatedFacts::CharCodePoints
+            | StatedFacts::Ranges
+            | StatedFacts::All => true,
+            StatedFacts::ArrayLengths | StatedFacts::RangesBeyondBinding => false,
+        }
+    }
+
+    /// Whether the length of an array at the position is stated. A binding has it only outside the
+    /// elements of sequences: inside them it is left out, which only weakens what is assumed.
     fn states_array_length(&self) -> bool {
-        match self.only {
-            Some(FactKind::ArrayLengths) => true,
-            Some(FactKind::CharCodePoints) => false,
-            None => !self.skips_outside_elems() && self.seq_depth == 0,
+        match self.stated {
+            StatedFacts::OfBinding => !self.skips_outside_elems() && self.seq_depth == 0,
+            StatedFacts::ArrayLengths | StatedFacts::All => true,
+            StatedFacts::CharCodePoints
+            | StatedFacts::Ranges
+            | StatedFacts::RangesBeyondBinding => false,
         }
     }
 }
@@ -1811,7 +1942,11 @@ pub fn type_fact_checks(
     ty: &Type<Closed>,
     defs: &dyn EnumDefProvider,
 ) -> Result<Refinement<Closed>, Type<Closed>> {
-    let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
+    fact_checks(ty, FactsCx::new(FactsUse::Checked, Some(defs)))
+}
+
+/// The facts of a value of `ty` that `cx` states, or the enum whose facts no finite formula states.
+fn fact_checks(ty: &Type<Closed>, mut cx: FactsCx) -> Result<Refinement<Closed>, Type<Closed>> {
     let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
     match cx.unsupported {
         Some(ty) => Err(ty),
@@ -1838,11 +1973,7 @@ pub fn logic_fn_value_fact_checks(
 ) -> Result<Refinement<Closed>, Type<Closed>> {
     let mut cx = FactsCx::new(FactsUse::Checked, Some(defs));
     cx.seq_elems = SeqElems::Without;
-    let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
-    match cx.unsupported {
-        Some(ty) => Err(ty),
-        None => Ok(checks),
-    }
+    fact_checks(ty, cx)
 }
 
 /// The facts of the elements of the sequences a value of `ty` holds, the part of its facts
@@ -2127,8 +2258,11 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     let Some(defs) = cx.defs else {
         return Refinement::top();
     };
-    if cx.only == Some(FactKind::ArrayLengths) {
-        return array_lengths_of_payloads(ty, defs, cx);
+    if !matches!(
+        cx.stated,
+        StatedFacts::OfBinding | StatedFacts::CharCodePoints
+    ) {
+        return facts_of_known_payloads(ty, defs, cx);
     }
     let enum_ty = Type::Enum(ty.clone());
     if check_overflow_mode() == IntRange::Off && !has_payload_facts(&enum_ty, defs) {
@@ -2143,9 +2277,11 @@ fn enum_payload_facts(ty: &EnumType<Closed>, cx: &mut FactsCx) -> Refinement<Clo
     facts_of_payloads(ty, defs, cx)
 }
 
-/// [`enum_payload_facts`] of the lengths of arrays alone. A checked enum that they cannot be stated of
-/// is an error, as there; one met again in its own payloads only when these hold an array.
-fn array_lengths_of_payloads(
+/// [`enum_payload_facts`] of facts that a binding goes without, whose enums have their payloads at
+/// their instance ([`EnumDefProvider::knows_payloads`]). An enum that they cannot be stated of is
+/// [`FactsCx::unsupported`], as there, or in the range of its type; one met again in its own payloads
+/// only when these have some.
+fn facts_of_known_payloads(
     ty: &EnumType<Closed>,
     defs: &dyn EnumDefProvider,
     cx: &mut FactsCx,
@@ -2155,12 +2291,11 @@ fn array_lengths_of_payloads(
         return Refinement::top();
     }
     if !defs.has_enum_def(&ty.symbol) || !defs.knows_payloads(ty) {
-        cx.unsupported.get_or_insert(Type::Enum(ty.clone()));
-        return Refinement::top();
+        return cx.facts_of_unsupported(ty, Refinement::top());
     }
     let facts = facts_of_payloads(ty, defs, cx);
     if !facts.is_top() && cx.recurring.contains(ty) {
-        cx.unsupported.get_or_insert(Type::Enum(ty.clone()));
+        return cx.facts_of_unsupported(ty, facts);
     }
     facts
 }
@@ -2468,6 +2603,16 @@ where
 }
 
 impl<T> Type<T> {
+    /// An integer type without its width, so that no range is a fact of it: that of an unbounded
+    /// result, checked where it enters a machine integer's type. Any other type is left as it is.
+    pub fn without_width(self) -> Self {
+        match self {
+            Type::Int(_) => Type::Int(None),
+            Type::UInt(_) => Type::UInt(None),
+            ty => ty,
+        }
+    }
+
     pub fn inherit_pointer_types<U: chc::Var>(
         &mut self,
         source: Type<U>,
@@ -2904,6 +3049,17 @@ impl<T> Type<T> {
 }
 
 impl Type<Closed> {
+    /// This type without the widths of its integers where [`check_overflow_mode`] is off: a type and
+    /// its model, which has none, are then alike where they have the same facts.
+    fn without_unused_widths(self) -> Self {
+        match self {
+            Type::Int(_) | Type::UInt(_) if check_overflow_mode() == IntRange::Off => {
+                self.without_width()
+            }
+            ty => ty.map_children(|child| RefinedType::unrefined(child.ty.without_unused_widths())),
+        }
+    }
+
     /// This type with the facts that `other`, a type of the same sort, states of the value as well
     /// ([`has_facts_of`]). Of two ranges of an integer, neither within the other, it keeps its own.
     pub fn with_facts_of(self, other: &Self) -> Self {
@@ -2926,6 +3082,18 @@ impl Type<Closed> {
 
     pub fn vacuous<FV>(self) -> Type<FV> {
         self.map_var(|v| match v {})
+    }
+
+    /// Whether this type and `other` are composite types made alike, so that they can differ only
+    /// in their parts.
+    fn is_made_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Type::Tuple(ty), Type::Tuple(other)) => ty.elems.len() == other.elems.len(),
+            (Type::Pointer(ty), Type::Pointer(other)) => ty.kind == other.kind,
+            (Type::Enum(ty), Type::Enum(other)) => ty.symbol == other.symbol,
+            (Type::Seq { .. }, Type::Seq { .. }) | (Type::Array(_), Type::Array(_)) => true,
+            _ => false,
+        }
     }
 }
 
@@ -3460,7 +3628,7 @@ impl<FV> RefinedType<FV> {
                     formula.push_conj(atom.into());
                 }
             }
-            Type::Char if cx.skips_outside_elems() || cx.only == Some(FactKind::ArrayLengths) => {}
+            Type::Char if cx.skips_outside_elems() || !cx.states_code_points() => {}
             Type::Char => {
                 formula.push_conj(
                     char_code_point_formula(chc::Term::var(RefinedTypeVar::Value)).into(),
@@ -3477,26 +3645,23 @@ impl<FV> RefinedType<FV> {
                 // Those of an element are those of a value of its type. Its enums' payloads are
                 // stated in their checked form, `forall f. v = C(f) => facts(f)`, which needs no
                 // existential under the element's quantifier.
-                let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
-                cx.seq_depth += 1;
-                let elem_facts =
-                    RefinedType::unrefined(elem.ty.clone().strip_refinement()).facts(cx);
-                cx.seq_depth -= 1;
-                cx.use_ = use_;
-                formula.push_conj(seq_elem_facts(
-                    elem_facts.map_free_var(|v| match v {}),
-                    cx.seq_depth,
-                ));
+                formula.push_conj(elem.facts_under_quantifier(cx, seq_elem_facts));
             }
-            Type::Array(ty) if cx.only == Some(FactKind::ArrayLengths) => {
-                let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
-                cx.seq_depth += 1;
-                let elem_facts =
-                    RefinedType::unrefined(ty.elem.ty.clone().strip_refinement()).facts(cx);
-                cx.seq_depth -= 1;
-                cx.use_ = use_;
-                let elems = array_elem_facts(elem_facts, ty.index.ty.to_sort(), cx.seq_depth);
-                formula.push_conj(elems.map_free_var(|v| match v {}));
+            // A binding has none of the elements of a model `Array`.
+            Type::Array(_)
+                if matches!(
+                    cx.stated,
+                    StatedFacts::OfBinding | StatedFacts::CharCodePoints
+                ) => {}
+            Type::Array(ty) => {
+                let index = ty.index.ty.to_sort();
+                let elems = |facts, depth| array_elem_facts(facts, index, depth);
+                let stated = cx.stated;
+                if stated == StatedFacts::RangesBeyondBinding {
+                    cx.stated = StatedFacts::Ranges;
+                }
+                formula.push_conj(ty.elem.facts_under_quantifier(cx, elems));
+                cx.stated = stated;
             }
             Type::Tuple(ty) => {
                 for (index, elem) in ty.elems.iter().enumerate() {
@@ -3523,9 +3688,35 @@ impl<FV> RefinedType<FV> {
                 let ty = self.ty.clone().strip_refinement().into_enum().unwrap();
                 formula.push_conj(enum_payload_facts(&ty, cx).map_free_var(|v| match v {}));
             }
-            _ => {}
+            Type::BitVec(_)
+            | Type::Bool
+            | Type::String
+            | Type::Opaque
+            | Type::Never
+            | Type::Param(_)
+            | Type::Alias(_)
+            | Type::Function(_) => {}
         }
         formula
+    }
+
+    /// What `quantified` makes of the facts of a value of this type and of the nesting depth of its
+    /// quantifier over the elements.
+    fn facts_under_quantifier(
+        &self,
+        cx: &mut FactsCx,
+        quantified: impl FnOnce(Refinement<Closed>, usize) -> Refinement<Closed>,
+    ) -> Refinement<FV>
+    where
+        FV: chc::Var,
+    {
+        let elem = RefinedType::unrefined(self.ty.clone().strip_refinement());
+        let use_ = std::mem::replace(&mut cx.use_, FactsUse::Checked);
+        cx.seq_depth += 1;
+        let facts = elem.facts(cx);
+        cx.seq_depth -= 1;
+        cx.use_ = use_;
+        quantified(facts, cx.seq_depth).map_free_var(|v| match v {})
     }
 
     /// Moves the refinements of tuple elements, and of the content of an owned or shared

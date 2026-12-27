@@ -2323,6 +2323,56 @@ impl Position {
     }
 }
 
+/// Gives `on_atom` each atom of the clauses and formulas it walks with its polarity, also those in
+/// the formula bodies of the user-defined predicates they apply (`bodies`), each body once at each
+/// polarity.
+pub(crate) struct AtomsThroughDefinitions<'a, 'b, F> {
+    bodies: &'b HashMap<&'a UserDefinedPred, &'a Formula>,
+    entered: HashSet<(&'a UserDefinedPred, Position)>,
+    on_atom: F,
+}
+
+impl<'a, 'b, F> AtomsThroughDefinitions<'a, 'b, F>
+where
+    F: FnMut(&'a Atom, Position),
+{
+    pub(crate) fn new(bodies: &'b HashMap<&'a UserDefinedPred, &'a Formula>, on_atom: F) -> Self {
+        AtomsThroughDefinitions {
+            bodies,
+            entered: HashSet::new(),
+            on_atom,
+        }
+    }
+
+    pub(crate) fn clause(&mut self, clause: &'a Clause) {
+        self.atom(&clause.head, Position::Head);
+        for atom in &clause.body.atoms {
+            self.atom(atom, Position::Body);
+        }
+        self.formula(&clause.body.formula, Position::Body);
+    }
+
+    pub(crate) fn formula(&mut self, formula: &'a Formula, position: Position) {
+        for (atom, position) in formula.atoms_with_polarity(position) {
+            self.atom(atom, position);
+        }
+    }
+
+    fn atom(&mut self, atom: &'a Atom, position: Position) {
+        if let Some((guard, position)) = atom.guard_with_polarity(position) {
+            self.formula(guard, position);
+        }
+        (self.on_atom)(atom, position);
+        if let Pred::UserDefined(pred) = &atom.pred {
+            if let Some(body) = self.bodies.get(pred).copied() {
+                if self.entered.insert((pred, position)) {
+                    self.formula(body, position);
+                }
+            }
+        }
+    }
+}
+
 /// An atom is a predicate applied to a list of terms.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Atom<V = TermVarIdx> {
@@ -3556,6 +3606,8 @@ pub struct System {
     /// `:law` of the predicate's `declare-forall-fun`, which the solver inserts
     /// as a premise into every clause that mentions the predicate.
     laws: BTreeMap<ForallPred, Vec<Formula<TermVarIdx>>>,
+    /// The forall predicates that are type ranges ([`System::register_type_range`]).
+    type_ranges: BTreeSet<ForallPred>,
     /// Candidate atoms of loop heads' predicate variables (`THRUST_CANDIDATE_ATOMS`), emitted
     /// as `(set-info :candidates ...)` and never asserted.
     candidate_atoms: Vec<CandidateAtoms>,
@@ -3753,6 +3805,19 @@ impl System {
 
     pub fn add_law(&mut self, pred: ForallPred, law: Formula<TermVarIdx>) {
         self.laws.entry(pred).or_default().push(law);
+    }
+
+    /// Registers `range`, the set of values that a variable over a type parameter ranges over at an
+    /// instance (`rty::TypeRange`), with what `law` says is in it, if anything. A query that proves
+    /// membership in it of no value is the one where it is the set of all values
+    /// ([`passes`]' `type_ranges`), so it may be assumed of a value whether the query needs it or not.
+    pub fn register_type_range(&mut self, range: ForallPred, law: Option<Formula<TermVarIdx>>) {
+        self.register_forall_pred(range.clone());
+        if self.type_ranges.insert(range.clone()) {
+            if let Some(law) = law {
+                self.add_law(range, law);
+            }
+        }
     }
 
     pub fn push_candidate_atoms(&mut self, pred: PredVarId, atoms: Vec<Formula<TermVarIdx>>) {
@@ -4255,6 +4320,17 @@ impl System {
         preds
     }
 
+    /// The user-defined predicates that a formula defines, each with it.
+    fn formula_bodies(&self) -> HashMap<&UserDefinedPred, &Formula> {
+        self.user_defined_pred_defs
+            .iter()
+            .filter_map(|def| match &def.body {
+                UserDefinedPredBody::Formula(formula) => Some((&def.symbol, formula)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The predicate variables a clause defines: its head, and each one that occurs negatively
     /// in its body. A body `φ ∧ ¬ψ` is the clause `φ ⇒ ψ`, which is how a call's quantified
     /// precondition (`∀c x. pre(c, x)`) is put, so a predicate variable in `ψ` is solved from
@@ -4265,49 +4341,16 @@ impl System {
         clause: &'a Clause,
         bodies: &HashMap<&'a UserDefinedPred, &'a Formula>,
     ) -> Vec<PredVarId> {
-        struct Walk<'a, 'b> {
-            bodies: &'b HashMap<&'a UserDefinedPred, &'a Formula>,
-            entered: HashSet<(&'a UserDefinedPred, Position)>,
-            heads: Vec<PredVarId>,
-        }
-        impl<'a> Walk<'a, '_> {
-            fn atom(&mut self, atom: &'a Atom<TermVarIdx>, position: Position) {
-                match &atom.pred {
-                    Pred::Var(id) if position == Position::Head => self.heads.push(*id),
-                    Pred::UserDefined(pred) => {
-                        let Some(body) = self.bodies.get(pred).copied() else {
-                            return;
-                        };
-                        if self.entered.insert((pred, position)) {
-                            self.formula(body, position);
-                        }
-                    }
-                    _ => {}
-                }
+        let mut heads = Vec::new();
+        let mut walk = AtomsThroughDefinitions::new(bodies, |atom: &Atom, position| {
+            if let (Pred::Var(id), Position::Head) = (&atom.pred, position) {
+                heads.push(*id);
             }
-            fn formula(&mut self, formula: &'a Formula, position: Position) {
-                for (atom, position) in formula.atoms_with_polarity(position) {
-                    self.atom(atom, position);
-                }
-            }
-        }
-        let mut walk = Walk {
-            bodies,
-            entered: HashSet::new(),
-            heads: Vec::new(),
-        };
-        if let Pred::Var(head_id) = clause.head.pred {
-            walk.heads.push(head_id);
-        }
-        clause
-            .body
-            .atoms
-            .iter()
-            .for_each(|atom| walk.atom(atom, Position::Body));
-        walk.formula(&clause.body.formula, Position::Body);
+        });
+        walk.clause(clause);
         let mut seen = HashSet::new();
-        walk.heads.retain(|id| seen.insert(*id));
-        walk.heads
+        heads.retain(|id| seen.insert(*id));
+        heads
     }
 
     /// The forall predicates of what a clause concludes: its head, and the part of its body
@@ -4394,14 +4437,7 @@ impl System {
         let mut exists_deps: HashMap<ExistsDep, HashSet<ExistsDep>> = HashMap::new();
         let mut forall_deps: HashMap<ExistsDep, BTreeSet<ForallPred>> = HashMap::new();
 
-        let bodies: HashMap<&UserDefinedPred, &Formula> = self
-            .user_defined_pred_defs
-            .iter()
-            .filter_map(|def| match &def.body {
-                UserDefinedPredBody::Formula(formula) => Some((&def.symbol, formula)),
-                _ => None,
-            })
-            .collect();
+        let bodies = self.formula_bodies();
         let udp_deps = Self::udp_deps(&self.user_defined_pred_defs);
         for (clause_idx, clause) in self.clauses.iter_enumerated() {
             let heads = Self::head_pred_vars(clause, &bodies);

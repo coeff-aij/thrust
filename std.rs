@@ -1806,7 +1806,7 @@ fn _extern_spec_control_flow_break_value_std<B, C>(cf: std::ops::ControlFlow<B, 
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(thrust_models::exists(|x| res == Ok(x)))]
+#[thrust_macros::requires(matches!(res, Ok(_)))]
 #[thrust_macros::ensures(Ok(result) == res)]
 fn _extern_spec_result_unwrap<T, E: std::fmt::Debug>(res: Result<T, E>) -> T
   where T: thrust_models::Model,
@@ -1819,7 +1819,7 @@ fn _extern_spec_result_unwrap<T, E: std::fmt::Debug>(res: Result<T, E>) -> T
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(thrust_models::exists(|x| res == Ok(x)))]
+#[thrust_macros::requires(matches!(res, Ok(_)))]
 #[thrust_macros::ensures(Ok(result) == res)]
 fn _extern_spec_result_expect<T, E: std::fmt::Debug>(res: Result<T, E>, msg: &str) -> T
   where T: thrust_models::Model,
@@ -1829,7 +1829,7 @@ fn _extern_spec_result_expect<T, E: std::fmt::Debug>(res: Result<T, E>, msg: &st
 }
 
 #[thrust::extern_spec_fn]
-#[thrust_macros::requires(thrust_models::exists(|x| res == Err(x)))]
+#[thrust_macros::requires(matches!(res, Err(_)))]
 #[thrust_macros::ensures(Err(result) == res)]
 fn _extern_spec_result_unwrap_err<T: std::fmt::Debug, E>(res: Result<T, E>) -> E
   where T: thrust_models::Model,
