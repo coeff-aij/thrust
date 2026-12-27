@@ -12,7 +12,7 @@ use rustc_middle::mir::{
 use rustc_middle::ty::{self as mir_ty, TyCtxt};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing};
+use crate::analyze::{self, annot_fn::FormulaFn, reconstruct_slice_indexing, Checks};
 use crate::chc;
 use crate::chc::debug;
 use crate::pretty::PrettyDisplayExt as _;
@@ -1003,18 +1003,21 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 
         let got_ret = subst_singleton_params(*got.ret, &singleton_params(&got.params));
         let mut builder = self.env.build_clause();
+        let argument = Checks::Argument.record();
         let cs = self.relate_fn_param_sub_types_with_builder(
             got.params,
             expected_args,
             &mut builder,
             got.abi,
         );
+        drop(argument);
         clauses.extend(cs);
 
         let scope = rty::ScopedBuilder {
             builder,
             enum_defs: Some(&self.ctx.enum_defs),
         };
+        let _checks = Checks::CallResult.record();
         clauses.extend(scope.relate_sub_refined_type(&got_ret, &expected_ret));
         clauses
     }
@@ -1786,10 +1789,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         }
     }
 
-    /// Asserts `in_range`, that an arithmetic result is one of its type, in a span that tells the
-    /// report what the goal checks.
+    /// Asserts `in_range`, that an arithmetic result is one of its type.
     fn assert_in_range(&mut self, builder: &PlaceTypeBuilder, in_range: chc::Term<PlaceTypeVar>) {
-        let _span = tracing::info_span!("overflow_check").entered();
+        let _checks = Checks::Range.record();
         self.assert_term(builder.clone(), in_range);
     }
 
@@ -2296,6 +2298,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         expected_fn: &rty::FunctionType,
         outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
     ) {
+        let _checks = Checks::Return.record();
         let mut builder = self.env.build_clause();
         let mut clauses = Vec::new();
 
@@ -2335,6 +2338,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         bb: BasicBlock,
         outer_fn_param_vars: &BTreeMap<rty::FunctionParamIdx, Var>,
     ) {
+        let _checks = Checks::Jump(bb).record();
         if !needs_own_precondition(&self.body, bb) {
             self.install_inherited_bb_ty(bb, outer_fn_param_vars);
             return;
@@ -2887,13 +2891,25 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// Stops at a call of a local function at arguments no definition of it covers: its only
     /// definition is an extern spec that fixes a type or const argument or bounds an associated
     /// type, and the call is at other arguments, or at a type or const parameter of the caller,
-    /// where the spec's instances cannot be told apart from the others.
+    /// where the spec's instances cannot be told apart from the others. Or `def_id` is a closure of
+    /// a function that is not analyzed, which that function passes to analyzed code.
     fn fatal_uncovered_instance(
         &self,
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
     ) -> ! {
+        if self.tcx.is_closure_like(def_id) {
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(def_id),
+                format!(
+                    "`{}`, a closure of a body Thrust does not analyze, is called in `{}`, and has \
+                     no contract to check the call against: use a function in its place",
+                    self.tcx.def_path_str(def_id),
+                    self.tcx.def_path_str(caller_def_id),
+                ),
+            );
+        }
         self.tcx.dcx().fatal(format!(
             "`{}`, called in `{}`, has no specification at these arguments: its extern spec \
              covers only the instances its tail call names (a fixed or repeated argument, as in \
@@ -3094,12 +3110,14 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let (func_ty, expected_args) = self.callee_type(func, args);
         let expected_args = call_args(expected_args, func_ty.abi);
         let ret = subst_singleton_params(*func_ty.ret, &singleton_params(&func_ty.params));
+        let argument = Checks::Argument.record();
         let clauses = relate_param_sub_types(
             func_ty.params,
             &expected_args,
             &mut self.env.build_clause(),
             Some(&self.ctx.enum_defs),
         );
+        drop(argument);
         self.ctx.extend_clauses(clauses);
         let mut arguments = HashMap::new();
         let ret = ret.subst_var(|idx| {
@@ -3388,6 +3406,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         );
         let formula = formula_fn.formula().clone().map_var(|idx| vars[idx]);
         if marker == FormulaMarker::Assert {
+            let _checks = Checks::ProofAssert.record();
             self.check_formula(
                 formula_fn
                     .witnessed_formula()
@@ -4822,6 +4841,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                     tracing::info!(?local, "dropped");
                     self.drop_local(local, moved_out);
                 }
+                let assert = Checks::Assert.record();
                 self.type_operand(
                     cond.clone(),
                     &rty::RefinedType::refined_with_term(
@@ -4829,6 +4849,7 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
                         chc::Term::bool(*expected),
                     ),
                 );
+                drop(assert);
                 self.type_goto(*target, outer_fn_param_vars);
             }
             TerminatorKind::UnwindResume {} => {}
