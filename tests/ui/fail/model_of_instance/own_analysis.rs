@@ -1,4 +1,3 @@
-//@error-in-other-file: cannot be checked at that model
 //@compile-flags: -C debug-assertions=off
 
 // The call of `again` in its own body gives an `Id<Number>`, which has a `Model`, so the body would have to be checked
@@ -22,6 +21,7 @@ impl Model for Id<Number> {
 fn again<X, Y>(x: X, id: Id<Y>, n: u32) -> Id<Y> {
     if n > 0 {
         again::<X, Number>(x, Id(Number(1)), n - 1);
+        //~^ ERROR: its body cannot be checked at that model inside its own analysis
     }
     id
 }

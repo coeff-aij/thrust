@@ -335,11 +335,7 @@ impl<'tcx> TyMode<'tcx> for Unrefined {
         b: &TypeBuilder<'tcx>,
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::Type<rty::Closed> {
-        let Some(met_unsupported) = &mut self.met_unsupported else {
-            b.stop_at_unsupported(ty)
-        };
-        *met_unsupported = true;
-        rty::Type::opaque()
+        b.note_unsupported(&mut self.met_unsupported, ty)
     }
 
     fn fn_ptr(
@@ -421,6 +417,8 @@ struct AtInstance<'a, 'tcx> {
     used_at: &'a TypeBuilder<'tcx>,
     /// Whether the function pointers are opaque, as in [`OpaqueFnPtrs`].
     opaque_fn_ptrs: bool,
+    /// As in [`Unrefined`].
+    met_unsupported: Option<bool>,
 }
 
 impl<'tcx> TyMode<'tcx> for AtInstance<'_, 'tcx> {
@@ -453,7 +451,17 @@ impl<'tcx> TyMode<'tcx> for AtInstance<'_, 'tcx> {
             opaque_fn_ptrs: true,
             ..*self
         };
-        Some(b.build_ty_in(&mut opaque, ty))
+        let ty = b.build_ty_in(&mut opaque, ty);
+        self.met_unsupported = opaque.met_unsupported;
+        Some(ty)
+    }
+
+    fn unsupported(
+        &mut self,
+        b: &TypeBuilder<'tcx>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        b.note_unsupported(&mut self.met_unsupported, ty)
     }
 
     fn enum_arg(
@@ -476,6 +484,9 @@ impl<'tcx> TyMode<'tcx> for AtInstance<'_, 'tcx> {
         ty: mir_ty::Ty<'tcx>,
     ) -> rty::Type<rty::Closed> {
         let ty = self.used_at.instantiate(ty, self.args);
+        if self.met_unsupported.is_some() && self.used_at.build_if_supported(ty).is_none() {
+            return self.used_at.note_unsupported(&mut self.met_unsupported, ty);
+        }
         if self.opaque_fn_ptrs {
             return self.used_at.build_ty_in(&mut OpaqueFnPtrs, ty);
         }
@@ -566,8 +577,26 @@ impl<'tcx> TypeBuilder<'tcx> {
             args,
             used_at,
             opaque_fn_ptrs: false,
+            met_unsupported: None,
         };
         self.build_ty_in(&mut at_instance, ty)
+    }
+
+    /// [`Self::build_at_instance`], or `None` when the logic has no type for a part of it.
+    pub fn build_at_instance_if_supported(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        used_at: &TypeBuilder<'tcx>,
+    ) -> Option<rty::Type<rty::Closed>> {
+        let mut at_instance = AtInstance {
+            args,
+            used_at,
+            opaque_fn_ptrs: false,
+            met_unsupported: Some(false),
+        };
+        let ty = self.build_ty_in(&mut at_instance, ty);
+        (at_instance.met_unsupported == Some(false)).then_some(ty)
     }
 
     /// The type of `ty`, or `None` when the logic has no type for a part of it.
@@ -577,6 +606,20 @@ impl<'tcx> TypeBuilder<'tcx> {
         };
         let ty = self.build_ty_in(&mut unrefined, ty);
         (unrefined.met_unsupported == Some(false)).then_some(ty)
+    }
+
+    /// The type of `ty`, which the logic has no type for, in a mode that has met such a type or not:
+    /// opaque, or the end of the analysis where the mode does not tell them.
+    fn note_unsupported(
+        &self,
+        met_unsupported: &mut Option<bool>,
+        ty: mir_ty::Ty<'tcx>,
+    ) -> rty::Type<rty::Closed> {
+        let Some(met_unsupported) = met_unsupported else {
+            self.stop_at_unsupported(ty)
+        };
+        *met_unsupported = true;
+        rty::Type::opaque()
     }
 
     /// Ends the analysis at `ty`, which the logic has no type for: a struct that contains itself,
@@ -884,6 +927,21 @@ impl<'tcx> TypeBuilder<'tcx> {
             param_env: mir_ty::ParamEnv::new(clauses),
             ..self.typing_env
         }
+    }
+
+    /// Whether an impl or a bound gives `ty` a `Model` here, where each type parameter has one.
+    pub fn has_model(&self, ty: mir_ty::Ty<'tcx>) -> bool {
+        use rustc_infer::infer::TyCtxtInferExt as _;
+        use rustc_trait_selection::infer::InferCtxtExt as _;
+
+        let Some(model_ty_def_id) = self.def_ids.model_ty() else {
+            return false;
+        };
+        let typing_env = self.params_are_models(model_ty_def_id, ty);
+        let (infcx, param_env) = self.tcx.infer_ctxt().build_with_typing_env(typing_env);
+        infcx
+            .type_implements_trait(self.tcx.parent(model_ty_def_id), [ty], param_env)
+            .must_apply_modulo_regions()
     }
 
     pub fn resolve_model_ty(&self, orig_ty: mir_ty::Ty<'tcx>) -> mir_ty::Ty<'tcx> {

@@ -1002,6 +1002,10 @@ pub struct Analyzer<'tcx> {
     reused_generic_instances: RefCell<Vec<(DefId, mir_ty::GenericArgsRef<'tcx>, DefId)>>,
     /// See [`Analyzer::adts_with_model_of_some_instances`].
     adts_with_model_of_some_instances: std::cell::OnceCell<HashSet<DefId>>,
+    /// See [`Analyzer::has_impl_of_some_instances`].
+    has_impl_of_some_instances: std::cell::OnceCell<bool>,
+    /// See [`Analyzer::tys_in_formulas`].
+    tys_in_formulas: RefCell<HashMap<DefId, Rc<[mir_ty::Ty<'tcx>]>>>,
     /// The instances of `FnMut`-bounded defs whose bodies are being analyzed, innermost last.
     fn_mut_instances_in_analysis: RefCell<Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>,
     /// See [`Analyzer::contract_written`].
@@ -1407,6 +1411,8 @@ impl<'tcx> Analyzer<'tcx> {
             spec_assumptions: Default::default(),
             reused_generic_instances: Default::default(),
             adts_with_model_of_some_instances: Default::default(),
+            has_impl_of_some_instances: Default::default(),
+            tys_in_formulas: Default::default(),
             fn_mut_instances_in_analysis: Default::default(),
             contract_written: Default::default(),
             per_instance_too: Default::default(),
@@ -2926,6 +2932,32 @@ impl<'tcx> Analyzer<'tcx> {
         ));
     }
 
+    /// Stops at the call of the generic `def_id` at `generic_args`, whose contract there the check
+    /// of its body over its type parameters does not cover ([`Self::is_checked_at_instance`]) and
+    /// whose body cannot be checked at the call.
+    fn stop_at_other_contract(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> ! {
+        if !self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id) {
+            self.stop_at_other_model(def_id, generic_args, caller_def_id);
+        }
+        let place = if def_id == caller_def_id {
+            "inside its own analysis"
+        } else {
+            "over the type parameters of its caller"
+        };
+        self.tcx.dcx().fatal(format!(
+            "`{}` calls `{}`, which takes there a spec of the trait method that does not cover its \
+             own type parameters; its body cannot be checked against that spec {place}, which is \
+             not supported",
+            self.tcx.def_path_str(caller_def_id),
+            self.tcx.def_path_str_with_args(def_id, generic_args),
+        ));
+    }
+
     fn def_ty_at(
         &mut self,
         def_id: DefId,
@@ -3045,18 +3077,7 @@ impl<'tcx> Analyzer<'tcx> {
         let may_analyze_body =
             may_analyze && deferred_ty_mode.is_some_and(|mode| mode.should_analyze());
         if other_contract && !may_analyze_body {
-            let other = if self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id) {
-                "takes there a spec of the trait method that does not cover its own type \
-                 parameters; its body cannot be checked against that spec"
-            } else {
-                "has there a value of a type with another `Model` than over its own type \
-                 parameters; its body cannot be checked at that model"
-            };
-            self.tcx.dcx().fatal(format!(
-                "`{}` calls `{}`, which {other} inside its own analysis, which is not supported",
-                self.tcx.def_path_str(caller_def_id),
-                self.tcx.def_path_str_with_args(def_id, generic_args),
-            ));
+            self.stop_at_other_contract(def_id, generic_args, caller_def_id);
         }
         let analyze_body = may_analyze_body
             && (!is_generic
@@ -4244,24 +4265,34 @@ impl<'tcx> Analyzer<'tcx> {
         None
     }
 
-    /// Whether the `requires` or `ensures` of `local_def_id` mentions a type parameter: the type
-    /// of an expression of its formula function, a called path's (`T::score`) included.
+    /// Whether the `requires` or `ensures` of `local_def_id`, its own or that of the trait's method
+    /// it implements, mentions a type parameter: the type of an expression of its formula function,
+    /// a called path's (`T::score`) included.
     pub fn contract_names_type_param(&self, local_def_id: LocalDefId) -> bool {
         use mir_ty::TypeVisitableExt as _;
-        [
-            analyze::annot::requires_path_path(),
-            analyze::annot::ensures_path_path(),
-        ]
-        .iter()
-        .filter_map(|path| self.extract_path_with_attr(local_def_id, path))
-        .filter_map(|def_id| def_id.as_local())
-        .any(|formula_def_id| {
-            self.tcx
-                .typeck(formula_def_id)
-                .node_types()
-                .items_in_stable_order()
-                .into_iter()
-                .any(|(_, ty)| ty.has_param())
+
+        let (tcx, def_id) = (self.tcx, local_def_id.to_def_id());
+        let identity = mir_ty::GenericArgs::identity_for_item(tcx, def_id);
+        let item = tcx.opt_associated_item(def_id);
+        let trait_item = item.and_then(|item| item.trait_item_def_id);
+        let trait_method = trait_item.zip(trait_item_args(tcx, def_id, identity, def_id));
+        let trait_contract =
+            trait_method.and_then(|(method, args)| self.covering_contract(method, args, def_id));
+        let mut contracts = std::iter::once((local_def_id, identity)).chain(trait_contract);
+        contracts.any(|(spec, args)| {
+            let mut formulas = self.contract_formula_paths(spec).into_iter();
+            formulas.any(|(formula_fn, path_args)| {
+                let Some(formula_fn) = formula_fn.as_local() else {
+                    return false;
+                };
+                let args = self.marker_path_args(spec, path_args, args);
+                let typeck = tcx.typeck(formula_fn);
+                let mut tys = typeck.node_types().items_in_stable_order().into_iter();
+                tys.any(|(_, ty)| {
+                    let ty = mir_ty::EarlyBinder::bind(*ty).instantiate(tcx, args);
+                    ty.has_param()
+                })
+            })
         })
     }
 
@@ -4269,24 +4300,54 @@ impl<'tcx> Analyzer<'tcx> {
     /// or its refinement-type annotations, read from the defs that carry its contract. Empty when
     /// none is written, as for a trait method whose type is inferred from its default body.
     pub fn written_contract_formulas(&self, def_id: DefId) -> Vec<LocalDefId> {
-        let mut formulas = Vec::new();
-        for spec in self.contract_spec_defs(def_id) {
-            for path in [
-                analyze::annot::requires_path_path(),
-                analyze::annot::ensures_path_path(),
-            ] {
-                formulas.extend(self.extract_path_with_attr(spec, &path));
-            }
-            formulas.extend(
-                self.extract_refinement_paths(spec)
-                    .into_iter()
-                    .map(|(_, def_id, _)| def_id),
-            );
-        }
-        formulas
-            .into_iter()
-            .filter_map(|def_id| def_id.as_local())
+        let specs = self.contract_spec_defs(def_id).into_iter();
+        specs
+            .flat_map(|spec| self.contract_formula_paths(spec))
+            .filter_map(|(def_id, _)| def_id.as_local())
             .collect()
+    }
+
+    /// The formula functions that the contract written on `spec` names, with the generic arguments
+    /// their paths are written with ([`Self::marker_path_args`]).
+    fn contract_formula_paths(
+        &self,
+        spec: LocalDefId,
+    ) -> Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)> {
+        let mut paths = Vec::new();
+        for marker in [
+            analyze::annot::requires_path_path(),
+            analyze::annot::ensures_path_path(),
+        ] {
+            paths.extend(self.extract_path_and_args_with_attr(spec, &marker));
+        }
+        let refinements = self.extract_refinement_paths(spec).into_iter();
+        paths.extend(refinements.map(|(_, def_id, args)| (def_id, args)));
+        paths
+    }
+
+    /// The def that carries the contract of `def_id` for a use at `generic_args` in
+    /// `caller_def_id`, with the arguments it is read at, as [`Analyzer::def_ty_with_args`] picks
+    /// it, without recording the spec bounds the use would assume.
+    fn covering_contract(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> Option<(LocalDefId, mir_ty::GenericArgsRef<'tcx>)> {
+        match self.defs.get(&def_id) {
+            Some(DefTy::Generic(generic)) => Some((
+                generic.local_def_id,
+                generic.spec_args(self.tcx, generic_args),
+            )),
+            Some(DefTy::Deferred(specs)) => specs.iter().find_map(|spec| {
+                let (args, _) = self.covered_spec_args(spec, generic_args, caller_def_id)?;
+                Some((spec.local_def_id, args))
+            }),
+            Some(DefTy::Concrete(_, Some(spec))) => Some((*spec, generic_args)),
+            Some(DefTy::Concrete(_, None)) | None => {
+                def_id.as_local().map(|def| (def, generic_args))
+            }
+        }
     }
 
     /// Whether the contract `def_id` has at `generic_args`, for `caller_def_id`, ensures the type
