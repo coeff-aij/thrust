@@ -19,7 +19,7 @@ pub mod passes;
 pub mod sexp;
 mod smtlib2;
 mod solver;
-mod visit;
+pub(crate) mod visit;
 
 pub use clause_builder::{split_conjuncts_in_body, split_every_goal, ClauseBuilder, Var};
 pub use debug::DebugInfo;

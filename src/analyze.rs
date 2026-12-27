@@ -39,7 +39,7 @@ mod fn_mut_reuse;
 mod ghost_const;
 mod ghost_final_value;
 mod invariant_args;
-mod lemma;
+pub(crate) mod lemma;
 mod local_def;
 mod mem_drop;
 mod model_at_instance;
@@ -54,6 +54,7 @@ mod two_phase_borrow;
 pub mod unanalyzed_entry;
 
 // TODO: organize structure and remove cross dependency between refine
+pub(crate) use basic_block::needs_own_precondition;
 pub use did_cache::DefIdCache;
 
 // Also the paths siblings use: analyze::{predicate_typing_env, trait_bounds, trait_item_args,
@@ -957,7 +958,11 @@ pub struct Analyzer<'tcx> {
     /// Resulting CHC system.
     system: Rc<RefCell<chc::System>>,
 
-    basic_blocks: HashMap<AnalysisKey<'tcx>, HashMap<BasicBlock, BasicBlockDef>>,
+    /// In the order of the analysis: the report shows a generic function by its first instance.
+    basic_blocks: rustc_data_structures::fx::FxIndexMap<
+        AnalysisKey<'tcx>,
+        HashMap<BasicBlock, BasicBlockDef>,
+    >,
     def_ids: did_cache::DefIdCache<'tcx>,
 
     enum_defs: Rc<RefCell<EnumDefs>>,
@@ -1266,6 +1271,69 @@ impl TemplateSite {
             | TemplateSite::Block(def, _)
             | TemplateSite::Code(def, _) => def,
         }
+    }
+}
+
+/// What the clauses made at a statement or terminator relate, recorded where they are made, as the
+/// code alone does not tell: a call checks its arguments and may then jump into a loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checks {
+    /// rustc's own assertion.
+    Assert,
+    /// The arguments of a call, against the callee's precondition.
+    Argument,
+    /// The result of a call, to the type of its destination.
+    CallResult,
+    /// The value returned, against the function's postcondition.
+    Return,
+    /// The state, against the precondition of the block jumped to.
+    Jump(BasicBlock),
+    /// An arithmetic result, against the range of its type.
+    Range,
+    /// The formula of a `proof_assert!`.
+    ProofAssert,
+}
+
+impl Checks {
+    fn name(self) -> &'static str {
+        match self {
+            Checks::Assert => "assert",
+            Checks::Argument => "argument",
+            Checks::CallResult => "call_result",
+            Checks::Return => "return",
+            Checks::Jump(_) => "jump",
+            Checks::Range => "range",
+            Checks::ProofAssert => "proof_assert",
+        }
+    }
+
+    /// Records it on the clauses made until the guard is dropped.
+    pub fn record(self) -> tracing::span::EnteredSpan {
+        let checks = self.name();
+        match self {
+            Checks::Jump(target) => {
+                tracing::info_span!("check", %checks, target_index = target.as_u32())
+            }
+            _ => tracing::info_span!("check", %checks),
+        }
+        .entered()
+    }
+
+    /// The record of a clause, `None` where none was made.
+    pub fn of(debug_info: &chc::DebugInfo) -> Option<Self> {
+        let name = debug_info.get("checks")?;
+        let target = debug_info.number("target_index");
+        let jump = target.map(|target| Checks::Jump(BasicBlock::from_u32(target as u32)));
+        let others = [
+            Checks::Assert,
+            Checks::Argument,
+            Checks::CallResult,
+            Checks::Return,
+            Checks::Range,
+            Checks::ProofAssert,
+        ];
+        let mut known = others.into_iter().chain(jump);
+        known.find(|checks| checks.name() == name)
     }
 }
 
@@ -3002,16 +3070,7 @@ impl<'tcx> Analyzer<'tcx> {
                 )
                 || other_contract);
         if is_generic && !analyze_body {
-            self.reused_generic_instances
-                .borrow_mut()
-                .push((def_id, generic_args, caller_def_id));
-            self.record_reused_call(def_id, generic_args, caller_def_id);
-            // An instance of an `FnMut`-bounded def that is not analyzed here stands on the def's
-            // analysis over its type parameters, so that analysis is emitted whatever concrete
-            // instances analyze its body (D34).
-            if fn_mut_bounded {
-                self.record_fn_mut_generic_reused(def_id);
-            }
+            self.reuse_generic_contract(def_id, generic_args, caller_def_id);
         }
         if is_generic && deferred_ty_mode.is_some() {
             tracing::info!(

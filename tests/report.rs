@@ -6,11 +6,16 @@ fn report(fixture: &str, items: &str) -> Output {
 }
 
 fn report_with(fixture: &str, items: &str, env: &[(&str, &str)]) -> Output {
+    report_command(fixture, items, env).output().unwrap()
+}
+
+fn report_command(fixture: &str, items: &str, env: &[(&str, &str)]) -> Command {
     let root = env!("CARGO_MANIFEST_DIR");
     let fixture = std::path::Path::new(root)
         .join("tests/report")
         .join(fixture);
-    Command::new(env!("CARGO_BIN_EXE_thrust-rustc"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_thrust-rustc"));
+    command
         .args(["-Awarnings", "-C", "debug-assertions=off"])
         .arg(fixture)
         .current_dir(root)
@@ -22,9 +27,9 @@ fn report_with(fixture: &str, items: &str, env: &[(&str, &str)]) -> Output {
         .env_remove("THRUST_REPORT_FORMAT")
         .env_remove("THRUST_REPORT_FILE")
         .env_remove("THRUST_REPORT_ONLY")
-        .envs(env.iter().copied())
-        .output()
-        .unwrap()
+        .env_remove("THRUST_REPORT_OUTCOME")
+        .envs(env.iter().copied());
+    command
 }
 
 /// The variables keep their names through the order a loop's unknown takes its arguments in, in
@@ -452,6 +457,18 @@ fn json_states_columns_facts_and_the_solver_s_limit() {
     // A whole query without an answer names the functions of its clauses, as a part does.
     let verdict = r#"{"kind":"verdict","verdict":"timeout","refutations":"one per query","message":"Timeout(1s)","functions":[{"fn":"main","span":{"file":"tests/report/loop_fail.rs","line":6,"column":1,"end_line":16,"end_column":2}}],"z3_answer":null,"no_failure":null}"#;
     assert!(stdout.contains(verdict), "{stdout}");
+}
+
+/// A generic function is analyzed over its type parameters and at each type it is called at. The
+/// report shows it by the first of these in every run.
+#[test]
+fn a_generic_function_is_shown_by_the_same_instance_in_every_run() {
+    for _ in 0..3 {
+        let json = report_with("instances.rs", "all", &[("THRUST_REPORT_FORMAT", "json")]);
+        let stdout = String::from_utf8_lossy(&json.stdout);
+        let block = r#""over":"shape: a0, old(shape): a0","template":"area_of.bb0("#;
+        assert!(stdout.contains(block), "{stdout}");
+    }
 }
 
 /// When `z3` cannot read a query that has sequences or forall sorts, the error says that PCSat
@@ -1308,6 +1325,183 @@ fn the_extension_s_captured_reports_have_this_format() {
             if let Some(captured) = captured_keys.get(at) {
                 assert_eq!(own, captured, "{case}: `{at}`: {help}");
             }
+        }
+    }
+}
+
+/// The failure in `fixture`, with what it shows of the program when `outcome` is asked for, as
+/// `THRUST_CALL_RESULT_DIRECT` is unset and set, which decides whether the goals of a loop entered
+/// from a call are about the call's result itself.
+fn failures_in_both_modes(fixture: &str, overflow_checks: &str, outcome: bool) -> [String; 2] {
+    [None, Some(("THRUST_CALL_RESULT_DIRECT", "1"))].map(|direct| {
+        let asked = outcome.then_some(("THRUST_REPORT_OUTCOME", "1"));
+        let env: Vec<_> = direct.into_iter().chain(asked).collect();
+        let mut command = report_command(fixture, "failure", &env);
+        command.args(["-C", overflow_checks]);
+        String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned()
+    })
+}
+
+/// The program is said to fail only when the refutation is a run of it. A contract or invariant
+/// that says nothing, not even that it assumes something, still stands between the two.
+#[test]
+fn only_a_refutation_that_is_a_run_is_said_to_fail() {
+    for (fixture, said) in [
+        ("outcome/wrong_program.rs", "`main()` panics here"),
+        // Nothing calls it with 100, so the program as a whole may be right.
+        (
+            "outcome/wrong_function.rs",
+            "`small(100_i64)` panics here, so the function is wrong or its `requires` allows too \
+             much",
+        ),
+        (
+            "outcome/broken_contract.rs",
+            "the written contract this checks is broken in the run of `main()`, which need not \
+             panic",
+        ),
+    ] {
+        let said = format!("likely wrong, not confirmed by a run: {said}");
+        for stderr in failures_in_both_modes(fixture, "overflow-checks=off", true) {
+            assert!(stderr.contains(&said), "{stderr}");
+        }
+    }
+    for (fixture, weak) in [
+        ("outcome/weak_contract.rs", "the contract of `five`"),
+        ("outcome/weak_invariant.rs", "a loop invariant"),
+    ] {
+        for stderr in failures_in_both_modes(fixture, "overflow-checks=off", true) {
+            assert!(!stderr.contains("likely wrong"), "{stderr}");
+            assert!(stderr.contains("the program may be right"), "{stderr}");
+            assert!(stderr.contains(weak), "{stderr}");
+            assert!(stderr.contains("a run of `main()` tells"), "{stderr}");
+        }
+    }
+}
+
+/// The constraints go on after a check of rustc's that fails, and the run panics there: a contract
+/// refuted past one may be kept.
+#[test]
+fn no_contract_is_said_to_be_broken_past_a_check() {
+    for (fixture, overflow_checks, check) in [
+        (
+            "ensures_after_overflow_check.rs",
+            "on",
+            "overflow check of Add",
+        ),
+        (
+            "requires_after_overflow_check.rs",
+            "on",
+            "overflow check of Add",
+        ),
+        (
+            "ensures_after_division_check.rs",
+            "on",
+            "overflow check of Div",
+        ),
+        (
+            "ensures_after_division_check.rs",
+            "off",
+            "overflow check of Div",
+        ),
+    ] {
+        let fixture = format!("outcome/{fixture}");
+        let overflow_checks = format!("overflow-checks={overflow_checks}");
+        for stderr in failures_in_both_modes(&fixture, &overflow_checks, true) {
+            assert!(!stderr.contains("likely wrong"), "{fixture}: {stderr}");
+            let rests_on = format!("the {check}, where the run may panic first");
+            assert!(stderr.contains(&rests_on), "{fixture}: {stderr}");
+        }
+    }
+}
+
+/// A panic past a check of rustc's is said to be there or at the check, and JSON has the check;
+/// that of the check itself, a goal of its own here, is there.
+#[test]
+fn a_panic_past_a_check_may_be_at_the_check() {
+    for direct in ["0", "1"] {
+        let env = [
+            ("THRUST_REPORT_OUTCOME", "1"),
+            ("THRUST_CALL_RESULT_DIRECT", direct),
+            ("THRUST_SPLIT", "2"),
+            ("THRUST_SPLIT_GOALS", "1"),
+        ];
+        let run = |format| {
+            let env = [&env[..], &[("THRUST_REPORT_FORMAT", format)]].concat();
+            let fixture = "outcome/panic_after_overflow_check.rs";
+            let mut command = report_command(fixture, "failure", &env);
+            command.args(["-C", "overflow-checks=on"]).output().unwrap()
+        };
+        let output = run("human");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for said in ["panics here\n", "panics here or at a check before it\n"] {
+            assert_eq!(stderr.matches(said).count(), 1, "{said}: {stderr}");
+        }
+
+        let output = run("json");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let lines = stdout.lines().filter(|l| l.contains(r#""kind":"failure""#));
+        let mut checks_before: Vec<(String, usize)> = lines
+            .map(|line| {
+                let failure: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(failure["outcome"]["conclusion"], "program_fails", "{line}");
+                let checks = failure["outcome"]["checks_before"].as_array().unwrap();
+                (
+                    failure["obligation"].as_str().unwrap().to_owned(),
+                    checks.len(),
+                )
+            })
+            .collect();
+        checks_before.sort();
+        let expected = [("assertion", 1), ("overflow check of Add", 0)];
+        assert_eq!(checks_before, expected.map(|(o, n)| (o.to_owned(), n)));
+    }
+}
+
+/// What a refutation shows is said only when it is asked for.
+#[test]
+fn the_outcome_is_an_option() {
+    let json = |outcome: &str| {
+        let env = [
+            ("THRUST_REPORT_FORMAT", "json"),
+            ("THRUST_REPORT_OUTCOME", outcome),
+        ];
+        let output = report_with("outcome/weak_contract.rs", "failure", &env);
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let failure = stdout.lines().find(|l| l.contains(r#""kind":"failure""#));
+        let mut failure: serde_json::Value = serde_json::from_str(failure.unwrap()).unwrap();
+        let outcome = failure.as_object_mut().unwrap().remove("outcome");
+        (failure, outcome)
+    };
+    let (failure, outcome) = json("1");
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome["conclusion"], "not_proved");
+    assert_eq!(outcome["rests_on"][0]["what"], "the contract of `five`");
+    assert_eq!(outcome["start"]["call"], "main()");
+    assert_eq!(json("0"), (failure, None));
+    for stderr in failures_in_both_modes("outcome/weak_contract.rs", "overflow-checks=off", false) {
+        assert!(stderr.contains("thrust: refuted: assertion"), "{stderr}");
+        assert!(!stderr.contains("not proved"), "{stderr}");
+    }
+}
+
+/// What a goal checks is the invariant of the loop entered, also where the code before the loop
+/// ends in a call or in an assertion of rustc's.
+#[test]
+fn a_loop_entered_from_a_call_or_an_assertion_checks_its_invariant() {
+    for fixture in [
+        "loop_after_weak_result.rs",
+        "loop_after_ensures_result.rs",
+        "loop_after_division.rs",
+        "loop_after_division_in_main.rs",
+        "loop_after_addition_in_main.rs",
+    ] {
+        for stderr in failures_in_both_modes(fixture, "overflow-checks=on", true) {
+            assert!(!stderr.contains("likely wrong"), "{fixture}: {stderr}");
+            assert!(stderr.contains("not proved:"), "{fixture}: {stderr}");
+            assert!(
+                stderr.contains("refuted: loop entry in"),
+                "{fixture}: {stderr}"
+            );
         }
     }
 }

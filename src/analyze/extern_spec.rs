@@ -660,7 +660,7 @@ impl<'tcx> Analyzer<'tcx> {
     /// Which contract of `method`, a trait method or a std function, applies at `args`, written
     /// under `owner`: the extern spec that covers them, or its one contract (`0`), which applies
     /// at every type.
-    fn applying_contract(
+    pub(super) fn applying_contract(
         &self,
         method: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
@@ -674,7 +674,7 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// The contract ([`Self::applying_contract`]) of the trait method that the crate impl's
     /// `impl_method` implements, at the impl method's `args`, written under `owner`.
-    fn trait_contract_of_impl(
+    pub(super) fn trait_contract_of_impl(
         &self,
         impl_method: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
@@ -784,10 +784,7 @@ impl<'tcx> Analyzer<'tcx> {
         if !self.trait_method_contract_written(trait_item) {
             return None;
         }
-        // A local trait's `#[thrust::callable]` method without a body registers no type.
-        let is_callable_only = trait_item.is_local() && !self.defs.contains_key(&trait_item);
-        (is_callable_only || self.trait_contract_over_params(def_id).is_some())
-            .then_some(trait_item)
+        self.trait_contract_over_params(def_id).map(|_| trait_item)
     }
 
     /// The bounds, as written in a where-clause, under which the trait's contract covers the crate
@@ -1593,10 +1590,14 @@ impl<'tcx> Analyzer<'tcx> {
         // at the concrete closures calls reach (D34), and its analysis over its type
         // parameters may not be emitted; this instance is found only now, so it is
         // analyzed here, as `check_total_method` analyzes an impl on the abstract path.
-        if !fn_mut_bounded_params(self.tcx, method).is_empty() {
+        // Where it cannot be, the analysis over the type parameters is emitted.
+        if self.fn_mut_bounded_has_ty_at(method, args, caller_def_id) {
             self.analyze_per_instance_too(method);
             self.def_ty_with_args(method, args, caller_def_id);
             return true;
+        }
+        if !fn_mut_bounded_params(self.tcx, method).is_empty() {
+            self.record_fn_mut_generic_reused(method);
         }
         self.reuse_instance((method, args, caller_def_id))
     }
@@ -1610,6 +1611,23 @@ impl<'tcx> Analyzer<'tcx> {
         }
         reused.push(reached);
         true
+    }
+
+    /// Records that `caller_def_id` uses the contract of the generic def `def_id` as instantiated at
+    /// `generic_args`, where its body is not analyzed. An `FnMut`-bounded def stands there on its
+    /// analysis over its type parameters, so that analysis is emitted whatever concrete instances
+    /// analyze its body.
+    pub fn reuse_generic_contract(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) {
+        self.reuse_instance((def_id, generic_args, caller_def_id));
+        self.record_reused_call(def_id, generic_args, caller_def_id);
+        if !fn_mut_bounded_params(self.tcx, def_id).is_empty() {
+            self.record_fn_mut_generic_reused(def_id);
+        }
     }
 
     /// Follows `bounds`, which a call of a std function or a trusted derive in `owner_fn_id`

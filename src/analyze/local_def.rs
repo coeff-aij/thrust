@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rustc_index::bit_set::DenseBitSet;
+use rustc_index::IndexVec;
 use rustc_middle::mir::{self, BasicBlock, Body, Local};
 use rustc_middle::ty::{self as mir_ty, TyCtxt, TypeAndMut};
 use rustc_mir_dataflow::impls::{
@@ -2978,7 +2979,11 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
 impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     pub fn new(ctx: &'ctx mut analyze::Analyzer<'tcx>, local_def_id: LocalDefId) -> Self {
         let tcx = ctx.tcx;
-        let mut body = tcx.optimized_mir(local_def_id.to_def_id()).clone();
+        let mut body = if tcx.is_mir_available(local_def_id) {
+            tcx.optimized_mir(local_def_id).clone()
+        } else {
+            signature_body(tcx, local_def_id)
+        };
         erase_for_loop_ghosts_without_iterator_spec(ctx, &mut body, local_def_id);
         let ghosts = analyze::ghost_const::ghost_consts(ctx, local_def_id.to_def_id());
         if !ghosts.is_empty() {
@@ -3343,6 +3348,46 @@ fn with_uses_through_copies<'tcx>(
         }
     }
     uses
+}
+
+/// A body for a trait method that has none, from which its contract is read as that of any other
+/// function: the result and the parameters are its locals, at the types of the signature, and it
+/// runs nothing.
+fn signature_body<'tcx>(tcx: TyCtxt<'tcx>, local_def_id: LocalDefId) -> Body<'tcx> {
+    let def_id = local_def_id.to_def_id();
+    let span = tcx.def_span(def_id);
+    let sig = tcx.liberate_late_bound_regions(def_id, tcx.fn_sig(def_id).instantiate_identity());
+    let typing_env = mir_ty::TypingEnv::post_analysis(tcx, def_id);
+    let sig = tcx.normalize_erasing_regions(typing_env, sig);
+    let result = std::iter::once(sig.output());
+    let local_decls = result
+        .chain(sig.inputs().iter().copied())
+        .map(|ty| mir::LocalDecl::new(ty, span))
+        .collect();
+    let source_info = mir::SourceInfo::outermost(span);
+    let runs_nothing = mir::Terminator {
+        source_info,
+        kind: mir::TerminatorKind::Unreachable,
+    };
+    let scope = mir::SourceScopeData {
+        span,
+        parent_scope: None,
+        inlined: None,
+        inlined_parent_scope: None,
+        local_data: mir::ClearCrossCrate::Clear,
+    };
+    Body::new(
+        mir::MirSource::item(def_id),
+        IndexVec::from_elem_n(mir::BasicBlockData::new(Some(runs_nothing), false), 1),
+        IndexVec::from_elem_n(scope, 1),
+        local_decls,
+        IndexVec::new(),
+        sig.inputs().len(),
+        Vec::new(),
+        span,
+        None,
+        None,
+    )
 }
 
 /// Removes the ghost state of each `for` loop whose iterator type does not implement

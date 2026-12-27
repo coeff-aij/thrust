@@ -595,8 +595,14 @@ impl<'tcx> TypeBuilder<'tcx> {
                 self.tcx.def_span(def.did()),
                 format!("thrust: the union `{ty}` has no `Model`, which is not supported"),
             ),
-            mir_ty::TyKind::Adt(..) => unimplemented!("unsupported ADT: {ty:?}"),
-            kind => unimplemented!("unsupported type: {kind:?}"),
+            _ => self.tcx.dcx().span_fatal(
+                self.tcx.def_span(self.owner_fn_id),
+                format!(
+                    "thrust: the type `{ty}`, which `{}` uses, has no `Model`, which is not \
+                     supported",
+                    self.tcx.def_path_str(self.owner_fn_id)
+                ),
+            ),
         }
     }
 
