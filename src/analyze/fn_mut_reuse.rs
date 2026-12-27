@@ -323,6 +323,78 @@ impl<'tcx> Analyzer<'tcx> {
         })
     }
 
+    /// Whether `def_id` is `FnMut`-bounded and can be analyzed at `args`, used from `caller_def_id`:
+    /// each function among them has a contract, which the closure of a trusted function, a function
+    /// pointer, a `dyn Fn`, a constructor or a std function without a specification has not, and
+    /// the types of the signature there have a `Model`. Where it cannot, its analysis over its
+    /// type parameters stands for the instance, as for one that reuses the contract.
+    pub(super) fn fn_mut_bounded_has_ty_at(
+        &self,
+        def_id: DefId,
+        args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> bool {
+        if fn_mut_bounded_params(self.tcx, def_id).is_empty() {
+            return false;
+        }
+        if args
+            .types()
+            .any(|ty| self.holds_fn_without_contract(ty, caller_def_id))
+        {
+            return false;
+        }
+        let type_builder = self.type_builder(self.def_ids(), caller_def_id);
+        let sig = self.tcx.fn_sig(def_id).instantiate_identity();
+        let sig = self.tcx.instantiate_bound_regions_with_erased(sig);
+        let sig_types = sig.inputs_and_output.iter();
+        args.types()
+            .chain(sig_types.map(|ty| type_builder.instantiate(ty, args)))
+            .all(|ty| type_builder.build_if_supported(ty).is_some())
+    }
+
+    /// Whether `ty`, used from `caller_def_id`, is or holds a type of functions of which Thrust has
+    /// no contract.
+    fn holds_fn_without_contract(&self, ty: mir_ty::Ty<'tcx>, caller_def_id: DefId) -> bool {
+        let has_contract = |def_id, args| {
+            self.applying_contract(def_id, args, caller_def_id)
+                .is_some()
+        };
+        let mut parts = ty.walk();
+        while let Some(part) = parts.next() {
+            let Some(part) = part.as_type() else {
+                continue;
+            };
+            let without_contract = match *part.kind() {
+                mir_ty::TyKind::Closure(def_id, args) => {
+                    // Its arguments hold its signature, as a function pointer.
+                    parts.skip_current_subtree();
+                    !has_contract(def_id, self.tcx.mk_args(args.as_closure().parent_args()))
+                }
+                mir_ty::TyKind::FnDef(def_id, args) => {
+                    let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, caller_def_id);
+                    // A trait method at a type parameter has the trait's contract, or accepts
+                    // every argument.
+                    mir_ty::Instance::try_resolve(self.tcx, typing_env, def_id, args)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|instance| {
+                            !has_contract(def_id, args)
+                                && !has_contract(instance.def_id(), instance.args)
+                        })
+                }
+                mir_ty::TyKind::FnPtr(..) => true,
+                mir_ty::TyKind::Dynamic(bounds, ..) => bounds
+                    .principal_def_id()
+                    .is_some_and(|bound| self.tcx.fn_trait_kind_from_def_id(bound).is_some()),
+                _ => false,
+            };
+            if without_contract {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Records that an instance of the `FnMut`-bounded def `def_id` uses its analysis over its type
     /// parameters, which is then emitted ([`Analyzer::has_reused_instance`]).
     pub(super) fn record_fn_mut_generic_reused(&self, def_id: DefId) {

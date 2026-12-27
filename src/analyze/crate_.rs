@@ -203,8 +203,29 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         for local_def_id in &trait_method_spec_keys {
             self.refine_fn_def(*local_def_id);
         }
+        self.register_contracts_without_body();
         for local_def_id in roots.into_iter().chain(nested) {
             self.refine_fn_def(*local_def_id);
+        }
+    }
+
+    /// Registers the contract of each trait method of the crate that has no body and whose
+    /// contract no function carries: the one an attribute on the method states
+    /// (`#[thrust::callable]`), where `requires` and `ensures` make an extern spec. The impls of
+    /// the trait, and calls through a bound or a trait object, take it as they take a spec's.
+    fn register_contracts_without_body(&mut self) {
+        for trait_item in self.tcx.hir_crate_items(()).trait_items() {
+            let local_def_id = trait_item.owner_id.def_id;
+            let def_id = local_def_id.to_def_id();
+            let has_no_body =
+                self.tcx.def_kind(def_id).is_fn_like() && !self.tcx.is_mir_available(def_id);
+            if has_no_body
+                && self.ctx.contract_spec_defs(def_id).is_empty()
+                && self.ctx.trait_method_contract_written(def_id)
+            {
+                self.ctx
+                    .register_deferred_def_without_analysis(def_id, local_def_id, None);
+            }
         }
     }
 
@@ -1686,7 +1707,8 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// does not analyze can run ([`analyze::unanalyzed_entry`]): a function or method entered
     /// so is checked under its precondition holding of every argument, unless the entering
     /// contract names it with `pre!`. A closure is not fixed: the entering contract states its
-    /// `pre!`, which the analyzed call discharges.
+    /// `pre!`, which the analyzed call discharges. A written contract is used at the type arguments
+    /// of the entry ([`analyze::Analyzer::use_written_contract`]).
     fn fix_entered_preconditions(&mut self) {
         let entries = self.unanalyzed_entries();
         for (callee, from, ty) in &entries.escaping_fn_ptrs {
@@ -1697,22 +1719,27 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
             // A method entered through a vtable runs on the value the trait object packs, whose
             // invariant the packing required.
             let through_vtable = matches!(from.def, mir_ty::InstanceKind::Virtual(..));
-            // The contract of code outside the crate and that of a derived method rest on the
-            // methods it runs. They are recorded before the `fixed` test, since a trusted function
-            // of the crate, whose contract its author states, may have entered the callee before,
-            // which records nothing.
-            if !from.def_id().is_local() || self.is_verified_code(from.def_id()) {
+            // Also of a callee that a trusted function of the crate entered before.
+            if !from.def_id().is_local() {
                 self.ctx.record_method_std_runs(*callee);
             }
             if !fixed.insert((*callee, through_vtable)) {
                 continue;
             }
             self.ctx.check_trait_spec_premises_at_entry(*callee, *from);
-            self.stop_unanalyzed_closure_arg(*callee, *from);
             // A call through the trait object takes the trait's contract, which states nothing
             // when the trait writes none (`requires(true)`, as Creusot and Prusti take an omitted
             // one). The method refines it, so a `requires` of its own must hold of every
             // argument as well.
+            let written = self.ctx.states_precondition(callee.def_id());
+            if written && !through_vtable {
+                tracing::debug!(%callee, %from, "written contract used by code Thrust does not analyze");
+                self.ctx.use_written_contract(*callee);
+                continue;
+            }
+            if !written {
+                self.stop_unanalyzed_closure_arg(*callee, *from);
+            }
             let fn_ty = if through_vtable {
                 self.ctx.entered_fn_ty(*callee)
             } else {
@@ -1769,9 +1796,9 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         );
     }
 
-    /// Stops at `callee`, entered from `from`, which Thrust does not analyze, at a closure of a
-    /// body Thrust does not analyze either: such a closure has no contract to check `callee`'s
-    /// body against.
+    /// Stops at `callee`, whose precondition is inferred, entered from `from`, which Thrust does
+    /// not analyze, at a closure of a body Thrust does not analyze either: such a closure has no
+    /// contract to check `callee`'s body against.
     fn stop_unanalyzed_closure_arg(
         &self,
         callee: mir_ty::Instance<'tcx>,
@@ -1792,14 +1819,6 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         let Some(closure) = closure else {
             return;
         };
-        let written = self
-            .ctx
-            .concrete_def_ty(callee.def_id())
-            .and_then(|def_ty| def_ty.ty.as_function())
-            .is_some_and(|fn_ty| !self.ctx.infers_precondition(fn_ty));
-        if written {
-            return;
-        }
         self.tcx.dcx().span_fatal(
             self.tcx.def_span(callee.def_id()),
             format!(

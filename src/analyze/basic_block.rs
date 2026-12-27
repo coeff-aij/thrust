@@ -2891,13 +2891,25 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
     /// Stops at a call of a local function at arguments no definition of it covers: its only
     /// definition is an extern spec that fixes a type or const argument or bounds an associated
     /// type, and the call is at other arguments, or at a type or const parameter of the caller,
-    /// where the spec's instances cannot be told apart from the others.
+    /// where the spec's instances cannot be told apart from the others. Or `def_id` is a closure of
+    /// a function that is not analyzed, which that function passes to analyzed code.
     fn fatal_uncovered_instance(
         &self,
         def_id: DefId,
         args: mir_ty::GenericArgsRef<'tcx>,
         caller_def_id: DefId,
     ) -> ! {
+        if self.tcx.is_closure_like(def_id) {
+            self.tcx.dcx().span_fatal(
+                self.tcx.def_span(def_id),
+                format!(
+                    "`{}`, a closure of a body Thrust does not analyze, is called in `{}`, and has \
+                     no contract to check the call against: use a function in its place",
+                    self.tcx.def_path_str(def_id),
+                    self.tcx.def_path_str(caller_def_id),
+                ),
+            );
+        }
         self.tcx.dcx().fatal(format!(
             "`{}`, called in `{}`, has no specification at these arguments: its extern spec \
              covers only the instances its tail call names (a fixed or repeated argument, as in \
