@@ -1,7 +1,7 @@
-//! The types that the formulas of a contract name: those its quantifiers range over, and those of
-//! the values it makes itself, which no value of the code has. They are found through the
-//! predicates and logic functions it calls, and the laws it may use of a predicate at a type
-//! parameter.
+//! The types that the formulas of a contract name: those its quantifiers range over, those of the
+//! values it makes itself, which no value of the code has, and those `==` compares. They are found
+//! through the predicates and logic functions it calls, and the laws it may use of a predicate at a
+//! type parameter.
 
 use std::collections::HashSet;
 
@@ -165,6 +165,10 @@ impl<'a, 'tcx> FormulaTys<'a, 'tcx> {
     /// stands, rustc has replaced `<W<U> as Model>::Ty` by the one that holds for `U: Model`.
     fn add_fn(&mut self, (def_id, args): FnAt<'tcx>) {
         let (analyzer, tcx) = (self.analyzer, self.analyzer.tcx);
+        // `a == b` compares the models of its operands.
+        if Some(def_id) == analyzer.def_ids().log_eq_args() {
+            return self.tys.extend(args.types());
+        }
         let sig = tcx.fn_sig(def_id).skip_binder();
         let result = tcx.instantiate_bound_regions_with_erased(sig.output());
         let result = self.at_owner(result, args);

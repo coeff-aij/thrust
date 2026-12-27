@@ -2867,6 +2867,32 @@ impl<'tcx> Analyzer<'tcx> {
         ));
     }
 
+    /// Stops at the call of the generic `def_id` at `generic_args`, whose contract there the check
+    /// of its body over its type parameters does not cover ([`Self::is_checked_at_instance`]) and
+    /// whose body cannot be checked at the call.
+    fn stop_at_other_contract(
+        &self,
+        def_id: DefId,
+        generic_args: mir_ty::GenericArgsRef<'tcx>,
+        caller_def_id: DefId,
+    ) -> ! {
+        if !self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id) {
+            self.stop_at_other_model(def_id, generic_args, caller_def_id);
+        }
+        let place = if def_id == caller_def_id {
+            "inside its own analysis"
+        } else {
+            "over the type parameters of its caller"
+        };
+        self.tcx.dcx().fatal(format!(
+            "`{}` calls `{}`, which takes there a spec of the trait method that does not cover its \
+             own type parameters; its body cannot be checked against that spec {place}, which is \
+             not supported",
+            self.tcx.def_path_str(caller_def_id),
+            self.tcx.def_path_str_with_args(def_id, generic_args),
+        ));
+    }
+
     fn def_ty_at(
         &mut self,
         def_id: DefId,
@@ -2986,33 +3012,7 @@ impl<'tcx> Analyzer<'tcx> {
         let may_analyze_body =
             may_analyze && deferred_ty_mode.is_some_and(|mode| mode.should_analyze());
         if other_contract && !may_analyze_body {
-            let is_other_spec = self.takes_narrower_trait_spec(def_id, generic_args, caller_def_id);
-            let other = if is_other_spec {
-                "takes there a spec of the trait method that does not cover its own type \
-                 parameters; its body cannot be checked against that spec"
-            } else {
-                "has there a type with another `Model` than over its own type parameters, of a \
-                 value or in a contract; its body cannot be checked at that model"
-            };
-            let is_own_call = def_id == caller_def_id;
-            let place = if is_own_call {
-                "inside its own analysis"
-            } else {
-                "over the type parameters of its caller"
-            };
-            let mut error = self.tcx.dcx().struct_fatal(format!(
-                "`{}` calls `{}`, which {other} {place}, which is not supported",
-                self.tcx.def_path_str(caller_def_id),
-                self.tcx.def_path_str_with_args(def_id, generic_args),
-            ));
-            if !is_other_spec && !is_own_call {
-                error.help(format!(
-                    "with the bounds that give the type its `Model` in the caller, `{}` is checked \
-                     at that model over its own type parameters",
-                    self.tcx.def_path_str(def_id),
-                ));
-            }
-            error.emit();
+            self.stop_at_other_contract(def_id, generic_args, caller_def_id);
         }
         let analyze_body = may_analyze_body
             && (!is_generic

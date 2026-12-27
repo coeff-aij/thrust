@@ -1,4 +1,3 @@
-//@error-in-other-file: cannot be checked at that model
 //@compile-flags: -C debug-assertions=off -A dead_code -A unused_variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60
 
@@ -36,6 +35,8 @@ fn callee<T>() {}
 #[ensures(true)]
 fn caller<U: Small>() {
     callee::<U>();
+    //~^ ERROR: its body cannot be checked at that model over the type parameters of its caller
+    //~| HELP: written on `callee`, too, the bound of `caller` that gives `W<U>` this model
     assert!(false);
 }
 
