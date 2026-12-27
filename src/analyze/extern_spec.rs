@@ -784,10 +784,7 @@ impl<'tcx> Analyzer<'tcx> {
         if !self.trait_method_contract_written(trait_item) {
             return None;
         }
-        // A local trait's `#[thrust::callable]` method without a body registers no type.
-        let is_callable_only = trait_item.is_local() && !self.defs.contains_key(&trait_item);
-        (is_callable_only || self.trait_contract_over_params(def_id).is_some())
-            .then_some(trait_item)
+        self.trait_contract_over_params(def_id).map(|_| trait_item)
     }
 
     /// The bounds, as written in a where-clause, under which the trait's contract covers the crate

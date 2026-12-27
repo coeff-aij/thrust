@@ -203,8 +203,29 @@ impl<'tcx, 'ctx> Analyzer<'tcx, 'ctx> {
         for local_def_id in &trait_method_spec_keys {
             self.refine_fn_def(*local_def_id);
         }
+        self.register_contracts_without_body();
         for local_def_id in roots.into_iter().chain(nested) {
             self.refine_fn_def(*local_def_id);
+        }
+    }
+
+    /// Registers the contract of each trait method of the crate that has no body and whose
+    /// contract no function carries: the one an attribute on the method states
+    /// (`#[thrust::callable]`), where `requires` and `ensures` make an extern spec. The impls of
+    /// the trait, and calls through a bound or a trait object, take it as they take a spec's.
+    fn register_contracts_without_body(&mut self) {
+        for trait_item in self.tcx.hir_crate_items(()).trait_items() {
+            let local_def_id = trait_item.owner_id.def_id;
+            let def_id = local_def_id.to_def_id();
+            let has_no_body =
+                self.tcx.def_kind(def_id).is_fn_like() && !self.tcx.is_mir_available(def_id);
+            if has_no_body
+                && self.ctx.contract_spec_defs(def_id).is_empty()
+                && self.ctx.trait_method_contract_written(def_id)
+            {
+                self.ctx
+                    .register_deferred_def_without_analysis(def_id, local_def_id, None);
+            }
         }
     }
 
