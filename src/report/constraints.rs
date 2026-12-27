@@ -8,7 +8,7 @@ use rustc_middle::ty::TyCtxt;
 use rustc_span::def_id::{DefId, DefIndex, LocalDefId};
 use rustc_span::Span;
 
-use crate::analyze::{ContractAnnotations, TemplateSite};
+use crate::analyze::{Checks, ContractAnnotations, TemplateSite};
 use crate::chc;
 use crate::refine::{EntryValue, VarPath};
 use crate::rty::FunctionParamIdx;
@@ -25,6 +25,7 @@ pub struct Provenance {
     pub def: Option<LocalDefId>,
     pub bb: Option<BasicBlock>,
     pub stmt: Option<usize>,
+    pub checks: Option<Checks>,
 }
 
 impl Provenance {
@@ -36,7 +37,13 @@ impl Provenance {
             .number("bb_index")
             .map(|i| BasicBlock::from_u32(i as u32));
         let stmt = debug_info.number("stmt_idx").map(|i| i as usize);
-        Provenance { def, bb, stmt }
+        let checks = Checks::of(debug_info);
+        Provenance {
+            def,
+            bb,
+            stmt,
+            checks,
+        }
     }
 
     /// The span of the code the clause was made at: its statement or terminator (a return's,
@@ -122,7 +129,7 @@ pub enum Annotation {
 
 /// Whether `def_id` is one of the functions a panic calls: the panic language items (those of
 /// `assert!`, `panic!`, a failed bounds or overflow check) and `std::rt::begin_panic`.
-fn is_panic(tcx: TyCtxt<'_>, def_id: rustc_span::def_id::DefId) -> bool {
+pub fn is_panic(tcx: TyCtxt<'_>, def_id: rustc_span::def_id::DefId) -> bool {
     use rustc_hir::LangItem;
     let lang_item = tcx.as_lang_item(def_id);
     let panics = matches!(
@@ -183,7 +190,7 @@ fn kind(
     let (Some(body), Some(bb)) = (body, provenance.bb) else {
         return plain(span_name.to_owned());
     };
-    if span_name == "overflow_check" {
+    if provenance.checks == Some(Checks::Range) {
         return plain("overflow check".to_owned());
     }
     if span_name == "array_element" && goal {
@@ -213,78 +220,107 @@ fn kind(
             .get(&def_id)
             .or_else(|| annotations.get(&trait_item()?))
     };
-    let kind = match &terminator.kind {
-        mir::TerminatorKind::Return => match head_owner {
+    let callee = match &terminator.kind {
+        mir::TerminatorKind::Call { func, .. } => func.const_fn_def().map(|(callee, _)| callee),
+        _ => None,
+    };
+    let assertion = match &terminator.kind {
+        mir::TerminatorKind::Assert { msg, .. } => Some(&**msg),
+        _ => None,
+    };
+    match provenance.checks {
+        Some(Checks::Return) if goal => {
+            let ensures = provenance.def.and_then(|def| written(def.to_def_id()));
+            let spans = ensures.map(|a| a.ensures.clone()).unwrap_or_default();
+            ("ensures".to_owned(), Annotation::Checks(spans))
+        }
+        Some(Checks::Return) => plain(match head_owner {
             Some(Owner::Contract { ret: true, .. }) => "return value".to_owned(),
-            _ if goal => {
-                let ensures = provenance.def.and_then(|def| written(def.to_def_id()));
-                let spans = ensures.map(|a| a.ensures.clone()).unwrap_or_default();
-                return ("ensures".to_owned(), Annotation::Checks(spans));
-            }
             _ => "return".to_owned(),
-        },
-        mir::TerminatorKind::Goto { target } if body.is_loop_header(*target) => {
-            let kind = if body.loop_contains(*target, bb) {
+        }),
+        Some(Checks::Jump(target)) if body.is_loop_header(target) => {
+            let kind = if body.loop_contains(target, bb) {
                 "loop preservation".to_owned()
             } else {
                 "loop entry".to_owned()
             };
             let written = provenance
                 .def
-                .and_then(|def| input.invariant_annotations.get(&(def, *target)));
-            return match written.filter(|_| goal) {
+                .and_then(|def| input.invariant_annotations.get(&(def, target)));
+            match written.filter(|_| goal) {
                 Some(spans) => (kind, Annotation::Checks(spans.clone())),
                 None => plain(kind),
-            };
+            }
         }
-        mir::TerminatorKind::Goto { target } => format!("jump to {target:?}"),
-        mir::TerminatorKind::SwitchInt { .. } => "branch".to_owned(),
-        mir::TerminatorKind::Assert { msg, .. } => match &**msg {
-            mir::AssertKind::BoundsCheck { .. } => "bounds check".to_owned(),
-            mir::AssertKind::Overflow(op, ..) => format!("overflow check of {op:?}"),
-            mir::AssertKind::OverflowNeg(..) => "overflow check of negation".to_owned(),
-            mir::AssertKind::DivisionByZero(..) => "division by zero check".to_owned(),
-            mir::AssertKind::RemainderByZero(..) => "remainder by zero check".to_owned(),
-            _ => "runtime check".to_owned(),
-        },
-        mir::TerminatorKind::Call { func, .. } => {
-            let Some((callee, _)) = func.const_fn_def() else {
-                return plain("call".to_owned());
+        Some(Checks::Assert) => {
+            plain(assertion.map_or_else(|| "runtime check".to_owned(), runtime_check))
+        }
+        Some(Checks::ProofAssert) => plain("proof_assert!".to_owned()),
+        Some(Checks::Argument) => {
+            let Some(callee) = callee else {
+                // The analysis reads a bounds check with the access after it as a call of `index`.
+                let of_call = || "argument of a call".to_owned();
+                return plain(assertion.map_or_else(of_call, runtime_check));
             };
             if is_panic(tcx, callee) {
                 return plain("assertion".to_owned());
             }
-            let assert_marker = crate::analyze::annot::assert_marker_path();
-            if crate::analyze::annot::has_thrust_attr(tcx, callee, &assert_marker) {
-                return plain("proof_assert!".to_owned());
-            }
-            let callee_name = tcx.def_path_str(callee);
             match head_owner {
                 // The callee's contract, or that of the method a call to a trait method resolves
                 // to.
-                Some(Owner::Contract { def, ret: false }) => {
-                    format!("argument of `{}`", tcx.def_path_str(def.to_def_id()))
-                }
+                Some(Owner::Contract { def, ret: false }) => plain(format!(
+                    "argument of `{}`",
+                    tcx.def_path_str(def.to_def_id())
+                )),
                 _ if goal => {
                     let spans = written(callee).map(|a| a.requires.clone());
-                    return (
-                        format!("precondition of `{callee_name}`"),
+                    (
+                        format!("precondition of `{}`", tcx.def_path_str(callee)),
                         Annotation::Checks(spans.unwrap_or_default()),
-                    );
+                    )
                 }
-                _ => {
-                    let kind = format!("after call to `{callee_name}`");
-                    return match written(callee).filter(|a| !a.ensures.is_empty()) {
-                        Some(a) => (kind, Annotation::Assumes(callee, a.ensures.clone())),
-                        None => plain(kind),
-                    };
-                }
+                _ => plain(format!("argument of `{}`", tcx.def_path_str(callee))),
             }
         }
-        mir::TerminatorKind::Drop { .. } => "drop".to_owned(),
-        _ => span_name.to_owned(),
-    };
-    plain(kind)
+        Some(Checks::CallResult | Checks::Jump(_) | Checks::Range) | None => {
+            let Some(callee) = callee else {
+                return plain(match (&terminator.kind, provenance.checks) {
+                    (mir::TerminatorKind::Call { .. }, _) => "call".to_owned(),
+                    (mir::TerminatorKind::SwitchInt { .. }, _) => "branch".to_owned(),
+                    (mir::TerminatorKind::Drop { .. }, _) => "drop".to_owned(),
+                    (mir::TerminatorKind::Return, _) => "return".to_owned(),
+                    (mir::TerminatorKind::Assert { msg, .. }, _) => runtime_check(msg),
+                    (_, Some(Checks::Jump(target))) => format!("jump to {target:?}"),
+                    (_, Some(Checks::CallResult)) => "call".to_owned(),
+                    _ => span_name.to_owned(),
+                });
+            };
+            if is_panic(tcx, callee) {
+                return plain("assertion".to_owned());
+            }
+            let name = tcx.def_path_str(callee);
+            if goal {
+                return plain(format!("check at the call to `{name}`"));
+            }
+            let kind = format!("after call to `{name}`");
+            match written(callee).filter(|a| !a.ensures.is_empty()) {
+                Some(a) => (kind, Annotation::Assumes(callee, a.ensures.clone())),
+                None => plain(kind),
+            }
+        }
+    }
+}
+
+/// What an assertion of rustc's checks.
+pub fn runtime_check(msg: &mir::AssertMessage<'_>) -> String {
+    match msg {
+        mir::AssertKind::BoundsCheck { .. } => "bounds check".to_owned(),
+        mir::AssertKind::Overflow(op, ..) => format!("overflow check of {op:?}"),
+        mir::AssertKind::OverflowNeg(..) => "overflow check of negation".to_owned(),
+        mir::AssertKind::DivisionByZero(..) => "division by zero check".to_owned(),
+        mir::AssertKind::RemainderByZero(..) => "remainder by zero check".to_owned(),
+        _ => "runtime check".to_owned(),
+    }
 }
 
 /// The obligation and the annotation of a clause about `def` made at no code of its body, by the

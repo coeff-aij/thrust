@@ -195,6 +195,11 @@ impl Names {
         self.sites.get(&p) == Some(&TemplateSite::Block(def, bb))
     }
 
+    /// Whether `p` was made for the result of the call ending `bb`, or for a value `bb` makes.
+    pub fn made_by_code_of(&self, p: chc::PredVarId, def: LocalDefId, bb: BasicBlock) -> bool {
+        self.sites.get(&p) == Some(&TemplateSite::Code(def, bb))
+    }
+
     /// A name not given yet: `base`, or `base_2`, `base_3`, ….
     fn fresh(&self, base: String) -> String {
         let used: HashSet<&str> = self.preds.values().map(|i| i.name.as_str()).collect();

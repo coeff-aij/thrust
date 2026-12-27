@@ -18,6 +18,7 @@ mod formula;
 mod functions;
 mod human;
 mod json;
+mod outcome;
 mod parts;
 mod proof;
 mod simplify;
@@ -90,13 +91,15 @@ enum Format {
     Json,
 }
 
-/// What `THRUST_REPORT`, `THRUST_REPORT_FORMAT`, `THRUST_REPORT_FILE` and `THRUST_REPORT_ONLY`
-/// ask for.
+/// What `THRUST_REPORT`, `THRUST_REPORT_FORMAT`, `THRUST_REPORT_FILE`, `THRUST_REPORT_ONLY` and
+/// `THRUST_REPORT_OUTCOME` ask for.
 pub struct Config {
     items: Items,
     format: Format,
     file: Option<std::path::PathBuf>,
     only: Option<Selection>,
+    /// Whether a failure says what its refutation shows of the program.
+    outcome: bool,
 }
 
 impl Config {
@@ -145,6 +148,7 @@ impl Config {
             format,
             file: std::env::var_os("THRUST_REPORT_FILE").map(Into::into),
             only: Selection::from_var("THRUST_REPORT_ONLY"),
+            outcome: std::env::var("THRUST_REPORT_OUTCOME").is_ok_and(|value| value.trim() == "1"),
         })
     }
 
@@ -542,6 +546,11 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
     } else {
         chc::verdict(&input.answers[0].result)
     };
+    let steps = config.outcome.then_some(outcome::StepReader {
+        tcx,
+        input: &input,
+        names: &names,
+    });
     // Of each answer that refutes its query, the failure, or why there is none to show.
     let failures: Vec<Option<Result<failure::Failure, String>>> = input
         .answers
@@ -552,7 +561,7 @@ pub fn emit(tcx: TyCtxt<'_>, config: &Config, input: &Input<'_>) -> Vec<Refuted>
             let unsat = matches!(answer.result, Err(chc::CheckSatError::Unsat));
             let refuted = input.asked.get(i).map_or(unsat, |asked| asked.refuted);
             (config.items.failure && refuted).then(|| match goal {
-                Some(goal) => Ok(failure::read(answer, &names, goal)),
+                Some(goal) => Ok(failure::read(answer, &names, goal, steps.as_ref())),
                 None => Err(failure::no_goal(answer)),
             })
         })

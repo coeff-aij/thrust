@@ -7,6 +7,7 @@ use serde::Serialize;
 use super::constraints::{Annotation, Constraint};
 use super::failure::Failure;
 use super::formula::Formula;
+use super::outcome::{self, Conclusion};
 use super::sites::{Names, Site, SiteKind};
 use super::solution::{block_template, invariant, over, signature, Solution};
 use super::{assumed, constraint_of, range, Entry, Items, Range};
@@ -119,6 +120,9 @@ enum Line<'a> {
         annotation: Vec<Range>,
         /// The functions whose written `ensures` the run assumes at a call.
         assumes: Vec<FnSpan>,
+        /// With `THRUST_REPORT_OUTCOME`, unless there is no refutation to tell by.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outcome: Option<Box<Outcome<'a>>>,
     },
 }
 
@@ -128,6 +132,35 @@ struct Columns {
     base: u32,
     unit: &'static str,
     end: &'static str,
+}
+
+/// What a refutation shows, not confirmed by a run: see [`outcome::Outcome`].
+#[derive(Serialize)]
+struct Outcome<'a> {
+    /// `program_fails`, `function_fails`, `contract_broken` or `not_proved`.
+    conclusion: &'static str,
+    /// When `not_proved`, what it rests on that may hold of no run.
+    rests_on: Vec<RestsOn<'a>>,
+    /// When the program or a function fails, the checks before the obligation: the run may panic at
+    /// one of these instead.
+    checks_before: Vec<RestsOn<'a>>,
+    /// The call the run starts from.
+    start: Option<StartingCall>,
+}
+
+/// See [`outcome::Reason`].
+#[derive(Serialize)]
+struct RestsOn<'a> {
+    what: &'a str,
+    span: Option<Range>,
+    annotation: bool,
+}
+
+/// See [`outcome::Start`].
+#[derive(Serialize)]
+struct StartingCall {
+    r#fn: String,
+    call: String,
 }
 
 /// A function and a span in it.
@@ -325,6 +358,31 @@ impl Json<'_, '_> {
                     span: range(self.tcx, span),
                 })
                 .collect(),
+            outcome: failure.outcome.as_ref().map(|o| Box::new(self.outcome(o))),
+        }
+    }
+
+    fn outcome<'a>(&self, outcome: &'a outcome::Outcome) -> Outcome<'a> {
+        let none = [].as_slice();
+        let (conclusion, reasons, checks_before) = match &outcome.conclusion {
+            Conclusion::ProgramFails(before) => ("program_fails", none, before.as_slice()),
+            Conclusion::FunctionFails(before) => ("function_fails", none, before.as_slice()),
+            Conclusion::ContractBroken => ("contract_broken", none, none),
+            Conclusion::NotProved(reasons) => ("not_proved", reasons.as_slice(), none),
+        };
+        let rests_on = |reason: &'a outcome::Reason| RestsOn {
+            what: &reason.what,
+            span: reason.span.map(|s| range(self.tcx, s)),
+            annotation: reason.annotation,
+        };
+        Outcome {
+            conclusion,
+            rests_on: reasons.iter().map(rests_on).collect(),
+            checks_before: checks_before.iter().map(rests_on).collect(),
+            start: outcome.start.as_ref().map(|start| StartingCall {
+                r#fn: self.tcx.def_path_str(start.def.to_def_id()),
+                call: start.call(self.tcx),
+            }),
         }
     }
 

@@ -166,6 +166,24 @@ const failure = {
     annotation: { list: range },
     /// The functions whose written `ensures` the run assumes at a call, at that annotation.
     assumes: { list: fnSpan },
+    /// What the refutation shows of the program, with THRUST_REPORT_OUTCOME: `program_fails`,
+    /// `function_fails`, `contract_broken` or `not_proved`, what it then rests on that may hold of no
+    /// run, the checks before the obligation a failing run may panic at instead, and the call it
+    /// starts from, as Rust code.
+    outcome: {
+      optional: {
+        fields: {
+          conclusion: "string",
+          rests_on: {
+            list: { fields: { what: "string", span: { nullable: range }, annotation: "boolean" } },
+          },
+          checks_before: {
+            list: { fields: { what: "string", span: { nullable: range }, annotation: "boolean" } },
+          },
+          start: { nullable: { fields: { fn: "string", call: "string" } } },
+        },
+      },
+    },
   },
 } as const;
 
