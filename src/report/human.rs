@@ -6,6 +6,7 @@ use rustc_span::Span;
 use super::constraints::{Annotation, Constraint};
 use super::failure::Failure;
 use super::formula::Formula;
+use super::outcome::{Conclusion, Outcome, Reason};
 use super::sites::{Names, Site, SiteKind};
 use super::solution::{block_template, invariant, over, signature, Solution};
 use super::{assumed, constraint_of, location, Entry, Items};
@@ -183,6 +184,7 @@ impl Human<'_, '_> {
             None => format!("thrust: refuted: {:?}", failure.goal),
         };
         let mut notes = Vec::new();
+        notes.extend(failure.outcome.as_ref().map(|o| self.outcome(o)));
         if let Some((_, c)) = found {
             notes.push(format!("{:?}: {}", c.id, c.formula));
             let values: Vec<String> = failure
@@ -290,6 +292,55 @@ impl Human<'_, '_> {
                     diag.note(note);
                 }
                 diag.emit();
+            }
+        }
+    }
+
+    /// What the refutation shows of the program, and the call that shows it.
+    fn outcome(&self, outcome: &Outcome) -> String {
+        const UNCONFIRMED: &str = "likely wrong, not confirmed by a run";
+        let start = outcome.start.as_ref();
+        let call = start.map(|start| format!("`{}`", start.call(self.tcx)));
+        let here = |checks_before: &[Reason]| match checks_before {
+            [] => "here",
+            _ => "here or at a check before it",
+        };
+        match &outcome.conclusion {
+            Conclusion::ProgramFails(before) => {
+                format!("{UNCONFIRMED}: `main()` panics {}", here(before))
+            }
+            Conclusion::FunctionFails(before) => {
+                let call = call.unwrap_or_else(|| "a call its contract allows".to_owned());
+                format!(
+                    "{UNCONFIRMED}: {call} panics {}, so the function is wrong or its \
+                     `requires` allows too much",
+                    here(before)
+                )
+            }
+            Conclusion::ContractBroken => {
+                let run = call.map(|call| format!(" in the run of {call}"));
+                format!(
+                    "{UNCONFIRMED}: the written contract this checks is broken{}, which need \
+                     not panic",
+                    run.unwrap_or_default()
+                )
+            }
+            Conclusion::NotProved(reasons) => {
+                let mut lines: Vec<String> = reasons
+                    .iter()
+                    .map(|reason| {
+                        let at = reason.span.map(|s| format!(" ({})", location(self.tcx, s)));
+                        format!("  {}{}", reason.what, at.unwrap_or_default())
+                    })
+                    .collect();
+                lines.extend(call.map(|call| match outcome.by_panic {
+                    true => format!("a run of {call} tells whether it fails"),
+                    false => format!("it starts from the call {call}"),
+                }));
+                format!(
+                    "not proved: the program may be right, as the refutation rests on\n{}",
+                    lines.join("\n")
+                )
             }
         }
     }
