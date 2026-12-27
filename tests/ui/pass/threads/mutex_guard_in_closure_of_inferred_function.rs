@@ -14,10 +14,8 @@ fn run_and_drop<T: Model, F: FnOnce(T) -> T>(value: T, f: F) {
     drop(f(value))
 }
 
-// The contract of `write` holds of every call of it, so its analysis at `u8` covers the one in
-// `in_generic`, which only trusted code runs.
-#[requires(value > 0)]
-#[ensures(true)]
+// `write` is analyzed at `u8` for the call in `main` and for the one in `in_generic`, which only
+// trusted code runs: the closure has a type for each.
 fn write<T: Model>(count: &Mutex<i64>, value: i64, _tag: T) {
     let guard = count.lock().unwrap();
     run_and_drop(guard, move |mut guard| {

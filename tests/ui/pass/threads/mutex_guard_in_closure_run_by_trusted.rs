@@ -8,7 +8,7 @@ use thrust_macros::{ensures, requires};
 
 #[requires(thrust_macros::pre!(f(2)))]
 #[ensures(true)]
-fn apply<F: FnMut(i64)>(mut f: F) {
+fn apply<F: FnOnce(i64)>(f: F) {
     f(2)
 }
 
@@ -20,7 +20,7 @@ fn run_generic(count: &Mutex<i64>) {
 }
 
 // Only the trusted `run_generic` runs it, but its body is verified code: the closure in it, which
-// owns the guard, is checked over `T`.
+// owns the guard, is checked at `u8`.
 #[requires(true)]
 #[ensures(true)]
 fn in_generic<T>(count: &Mutex<i64>, _value: T) {

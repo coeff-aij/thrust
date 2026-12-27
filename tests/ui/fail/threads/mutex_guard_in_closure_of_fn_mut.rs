@@ -7,11 +7,13 @@ use std::sync::Mutex;
 use thrust_macros::{ensures, requires};
 use thrust_models::{forall, model::Closure, Model};
 
+fn ignore(_: i64) {}
+
 #[thrust::trusted]
 #[requires(true)]
 #[ensures(true)]
 fn run_generic<T: Model>(_type: &T, count: &Mutex<i64>) {
-    in_generic(count, |_: i64| ())
+    in_generic(count, ignore)
 }
 
 #[thrust::trusted]
@@ -21,8 +23,7 @@ fn drop_result<T: Model, F: FnOnce(T) -> T>(value: T, f: F) {
     drop(f(value))
 }
 
-// `main` runs it at a closure of its own, `run_generic` at one that Thrust does not analyze, which
-// needs the check over `F` as well.
+// `main` runs it at a closure and `run_generic` at a function: it is analyzed at both.
 #[requires(forall(|f: Closure<F>, x: i64| thrust_macros::pre!(f(x))))]
 #[ensures(true)]
 fn in_generic<F: FnMut(i64)>(count: &Mutex<i64>, mut f: F) {

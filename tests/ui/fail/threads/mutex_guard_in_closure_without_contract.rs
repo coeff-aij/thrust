@@ -1,3 +1,4 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60 THRUST_THREADS=1
 
@@ -26,10 +27,11 @@ fn in_generic<F: FnOnce(i64)>(count: &Mutex<i64>, f: F) {
     without_contract(count, f)
 }
 
-// `run_generic` runs it at a closure that Thrust does not analyze, and nothing says what it requires.
+// `run_generic` runs `in_generic` at a closure of its own. That one is analyzed there, and so is
+// what it calls.
 fn without_contract<F: FnOnce(i64)>(count: &Mutex<i64>, _f: F) {
     let guard = count.lock().unwrap();
-    drop_result(guard, |mut guard| { //~ ERROR: gives a `MutexGuard`, and has no contract to check it against
+    drop_result(guard, |mut guard| {
         *guard = -1;
         guard
     });

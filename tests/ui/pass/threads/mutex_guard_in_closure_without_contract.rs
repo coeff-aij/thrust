@@ -24,13 +24,12 @@ fn drop_result<T: Model, F: FnOnce(T) -> T>(value: T, f: F) {
 #[requires(true)]
 #[ensures(true)]
 fn in_generic<F: FnOnce(i64)>(count: &Mutex<i64>, f: F) {
-    with_contract(count, f)
+    without_contract(count, f)
 }
 
-// With a written contract, the closure in it is checked over `F`.
-#[requires(true)]
-#[ensures(true)]
-fn with_contract<F: FnOnce(i64)>(count: &Mutex<i64>, _f: F) {
+// `run_generic` runs `in_generic` at a closure of its own. That one is analyzed there, and so is
+// what it calls.
+fn without_contract<F: FnOnce(i64)>(count: &Mutex<i64>, _f: F) {
     let guard = count.lock().unwrap();
     drop_result(guard, |mut guard| {
         *guard = 2;

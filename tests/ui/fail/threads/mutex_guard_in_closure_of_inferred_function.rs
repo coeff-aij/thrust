@@ -1,3 +1,4 @@
+//@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=60 THRUST_THREADS=1
 
@@ -13,11 +14,11 @@ fn run_and_drop<T: Model, F: FnOnce(T) -> T>(value: T, f: F) {
     drop(f(value))
 }
 
-// `write` is analyzed at `u8` for the call in `main`. That says nothing of the call in `in_generic`,
-// which only trusted code runs and which is analyzed over `T`: `write` needs a contract.
+// `write` is analyzed at `u8` for the call in `main` and for the one in `in_generic`, which only
+// trusted code runs: the closure has a type for each.
 fn write<T: Model>(count: &Mutex<i64>, value: i64, _tag: T) {
     let guard = count.lock().unwrap();
-    run_and_drop(guard, move |mut guard| { //~ ERROR: gives a `MutexGuard`, and has no contract to check it against
+    run_and_drop(guard, move |mut guard| {
         *guard = value;
         guard
     });
