@@ -15,12 +15,11 @@
 //!   written for a field's type is checked against that spec.
 //! - `Hash::hash` and `Default::default` call the same method of each field, whose contracts (no
 //!   panic, nothing more) they then have. An impl of the crate is checked to have it at the
-//!   field's type, that of `hash` at each hasher the crate is found to run it with. Not checked are
-//!   a `hash` run at type parameters of a generic function that nothing in the crate calls (#844),
-//!   and the methods of a generic hasher of the crate at the type arguments `hash` runs them at
-//!   (#845). The result of `default` is also taken to have what the type's model states of every
-//!   value, such as the range of a `u64`, which the value its fields build must have
-//!   ([`gives_its_model`]).
+//!   field's type, that of `hash` at each hasher the crate is found to run it with, and so are the
+//!   methods of a generic hasher of the crate. Not checked is a `hash` run at type parameters of a
+//!   generic function that nothing in the crate calls (#844). The result of `default` is also taken
+//!   to have what the type's model states of every value, such as the range of a `u64`, which the
+//!   value its fields build must have ([`gives_its_model`]).
 //! - `Eq::assert_receiver_is_total_eq` only names `AssertParamIsEq<F>` of each field type `F` in
 //!   a `let _:`, a check at type-checking time; its body does nothing at run time, so it has
 //!   std.rs's contract (no panic, nothing more).
