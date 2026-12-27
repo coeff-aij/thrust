@@ -44,6 +44,7 @@ mod local_def;
 mod mem_drop;
 mod model_at_instance;
 mod model_eq;
+mod mutex;
 mod pred_inst;
 pub(crate) use pred_inst::assoc_ty_in_impl;
 mod reconstruct_box_new;
@@ -61,6 +62,7 @@ pub use did_cache::DefIdCache;
 use closure_hist_inv::HistInvRelations;
 use extern_spec::{predicate_typing_env, trait_bounds, trait_item_args, SpecAssumptions};
 use fn_mut_reuse::{fn_mut_bounded_params, has_fn_mut_closure, FnMutReuse};
+use mutex::MutexInvariants;
 
 fn scalar_const_term<T>(
     ty: mir_ty::Ty<'_>,
@@ -612,6 +614,14 @@ struct InstantiationKey<'tcx> {
     contract_of: Option<DefId>,
 }
 
+/// A type that the analysis has of a function at the type arguments `args`, for the calls that the
+/// body of `analyzed_for` makes.
+pub struct AnalyzedFnTy<'tcx> {
+    pub args: mir_ty::GenericArgsRef<'tcx>,
+    pub analyzed_for: DefId,
+    pub ty: rty::FunctionType,
+}
+
 /// Identifies one instance of a predicate with a Rust body: the predicate, its generic
 /// arguments, and the calling function when those arguments mention its type parameters.
 type PredicateInstanceKey<'tcx> = (DefId, mir_ty::GenericArgsRef<'tcx>, Option<DefId>);
@@ -981,6 +991,8 @@ pub struct Analyzer<'tcx> {
     analyzed_instances: RefCell<Vec<(DefId, mir_ty::GenericArgsRef<'tcx>)>>,
     /// See [`HistInvRelations`].
     hist_inv_relations: HistInvRelations<'tcx>,
+    /// See [`MutexInvariants`].
+    mutex_invariants: MutexInvariants<'tcx>,
     /// See [`FnMutReuse`].
     fn_mut_reuse: FnMutReuse,
     /// See [`SpecAssumptions`].
@@ -1390,6 +1402,7 @@ impl<'tcx> Analyzer<'tcx> {
             concrete_instances: Default::default(),
             analyzed_instances: Default::default(),
             hist_inv_relations: Default::default(),
+            mutex_invariants: Default::default(),
             fn_mut_reuse: Default::default(),
             spec_assumptions: Default::default(),
             reused_generic_instances: Default::default(),
@@ -2026,11 +2039,15 @@ impl<'tcx> Analyzer<'tcx> {
     }
 
     /// Whether a generic def with a body is analyzed at each instance a call reaches rather than
-    /// once over its type parameters: when `THRUST_PER_INSTANCE_GENERICS=1` asks for it, and in a
+    /// once over its type parameters: when `THRUST_PER_INSTANCE_GENERICS=1` asks for it, in a
     /// crate with an `Invariant` impl, where a contract established over type parameters lacks
-    /// the invariant's conjuncts at an instance that holds the type (`invariant_args`).
+    /// the invariant's conjuncts at an instance that holds the type (`invariant_args`), and in a
+    /// crate with locks, where a body analyzed over type parameters does not show the
+    /// `MutexGuard`s it releases at an instance ([`mutex`]).
     pub fn per_instance_generics(&self) -> bool {
-        crate_::per_instance_generics_requested() || self.crate_type_invariant().is_some()
+        crate_::per_instance_generics_requested()
+            || self.crate_type_invariant().is_some()
+            || self.crate_locks_mutexes()
     }
 
     /// Analyzes the generic def `def_id`, verified once over its type parameters, at each instance
@@ -2098,6 +2115,54 @@ impl<'tcx> Analyzer<'tcx> {
             DefTy::Generic(GenericDefTy { rty, .. }) => rty.as_ref(),
             DefTy::Deferred(_) => None,
         })
+    }
+
+    /// Whether the calls of `def_id` at all its instances share one type: a function that is not
+    /// generic, or one whose signature and bounds do not depend on its type parameters.
+    pub fn has_one_type(&self, def_id: DefId) -> bool {
+        matches!(self.defs.get(&def_id), Some(DefTy::Concrete(..)))
+    }
+
+    /// The types that the functions analyzed so far have of the function or closure `instance`: one
+    /// for each function its body was analyzed for.
+    pub fn fn_tys_at(&self, instance: mir_ty::Instance<'tcx>) -> Vec<AnalyzedFnTy<'tcx>> {
+        let typing_env = mir_ty::TypingEnv::fully_monomorphized();
+        let is_at_instance = |key: &InstantiationKey<'tcx>| {
+            let args = body_args(self.tcx, instance.def_id(), key.generic_args);
+            normalize(self.tcx, typing_env, args) == instance.args
+        };
+        let at_instance = |cache: &RefCell<HashMap<InstantiationKey<'tcx>, rty::RefinedType>>| {
+            let cache = cache.borrow();
+            let mut tys: Vec<_> = cache
+                .iter()
+                .filter(|(key, _)| is_at_instance(key))
+                .collect();
+            tys.sort_by_key(|(key, _)| self.tcx.def_path_hash(key.caller_def_id));
+            tys.into_iter()
+                .map(|(key, ty)| (key.generic_args, key.caller_def_id, ty.clone()))
+                .collect::<Vec<_>>()
+        };
+        let tys = match self.defs.get(&instance.def_id()) {
+            None => Vec::new(),
+            Some(DefTy::Concrete(ty, _)) => {
+                vec![(instance.args, instance.def_id(), ty.clone())]
+            }
+            Some(DefTy::Generic(generic)) => at_instance(&generic.cache),
+            Some(DefTy::Deferred(specs)) => specs
+                .iter()
+                .flat_map(|spec| at_instance(&spec.cache))
+                .collect(),
+        };
+        tys.into_iter()
+            .filter_map(|(args, analyzed_for, ty)| {
+                let ty = ty.ty.as_function()?.clone();
+                Some(AnalyzedFnTy {
+                    args,
+                    analyzed_for,
+                    ty,
+                })
+            })
+            .collect()
     }
 
     // TODO: Remove this cache-only accessor together with
@@ -3830,6 +3895,14 @@ impl<'tcx> Analyzer<'tcx> {
             self.tcx.dcx().note(
                 "thrust: set `THRUST_REPORT=1` to see which obligation fails, where, and, if `z3` \
                  reads the query, the values it fails at",
+            );
+        }
+        if refuted && self.crate_locks_mutexes() {
+            self.tcx.dcx().note(
+                "thrust: what a `Mutex` holds is known by an invariant of its value alone. An exact \
+                 count of what several threads did does not follow from one, and a contract over a \
+                 type parameter `T` has to require `thrust_threads::lock_invariant::<T>(*mutex, \
+                 value)` of a value that the function leaves in a `Mutex<T>`",
             );
         }
         let undecided = errs.iter().any(|err| {
