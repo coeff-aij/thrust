@@ -256,8 +256,9 @@ fn guarded_array<'tcx>(
     let assert = body.terminator_loc(comparison.block);
     let is_same_check = |location: &&mir::Location| {
         **location == body.terminator_loc(location.block)
-            && array_check(body, location.block)
-                .is_some_and(|other| other.index == check.index && other.len == check.len)
+            && array_check(body, location.block).is_some_and(|other| {
+                other.index == check.index && is_same_len(other.len, check.len)
+            })
     };
     let is_guarded = |sequence: mir::PlaceRef<'tcx>, elem| {
         elem == mir::PlaceElem::Index(check.index)
@@ -270,7 +271,10 @@ fn guarded_array<'tcx>(
         let between =
             analyze::two_phase_borrow::locations_between(body, comparison, element.location);
         // The elements of a place are checked from the outside in, so the last of these checks,
-        // `check` or one after it, is of the innermost.
+        // `check` or one after it, is of the innermost. `check` is thus the array's own, which comes
+        // after the test for a variant or for an element of a slice pattern that the array is in.
+        // This relies on rustc to keep the check of every element, also where an earlier check has
+        // asserted the same condition.
         let later_checks = between.iter().filter(is_same_check).count() - 1;
         let from_inside = element.place.iter_projections().rev();
         let (array, _) = from_inside
@@ -284,9 +288,12 @@ fn is_array_of_len<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, len: mir::Const<'tcx>)
     let mir_ty::TyKind::Array(_, ty_len) = ty.kind() else {
         return false;
     };
-    let ty_len = mir::Const::Ty(tcx.types.usize, *ty_len);
-    let value = ty_len.try_to_scalar_int();
-    ty_len == len || value.is_some() && value == len.try_to_scalar_int()
+    is_same_len(mir::Const::Ty(tcx.types.usize, *ty_len), len)
+}
+
+fn is_same_len<'tcx>(len: mir::Const<'tcx>, other: mir::Const<'tcx>) -> bool {
+    let value = len.try_to_scalar_int();
+    len == other || value.is_some() && value == other.try_to_scalar_int()
 }
 
 /// The place that holds, before the statements and terminators at `locations`, an array that `place`
@@ -294,8 +301,8 @@ fn is_array_of_len<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, len: mir::Const<'tcx>)
 /// index in it, and the place copied when all they assign of these is a local that becomes a copy.
 ///
 /// An assignment to a part of the array, or to another field of what holds it, leaves the array
-/// there. An array in a variant of an enum, or in an element that a slice pattern takes, may not be
-/// there before the test for it, so there is no place when `locations` have a test.
+/// there. An array in a variant of an enum, or in an element that a slice pattern takes, is there
+/// only after the test for it, which is not looked for: `locations` have to start after that test.
 fn place_before<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &Body<'tcx>,
@@ -325,22 +332,13 @@ fn place_before<'tcx>(
         }
         place = (*copied)?.project_deeper(place.projection, tcx);
     }
-    // The check of an array tests neither a variant nor the length of a slice.
-    let is_untested = locations.iter().all(|location| {
-        *location != body.terminator_loc(location.block)
-            || matches!(
-                body.basic_blocks[location.block].terminator().kind,
-                TerminatorKind::Goto { .. }
-            )
-            || array_check(body, location.block).is_some()
-    });
     let is_there_before = |elem| match elem {
-        mir::PlaceElem::Deref | mir::PlaceElem::Field(..) => true,
-        mir::PlaceElem::Index(index) => assignments_of(index.into()).next().is_none(),
-        // These are there only behind a test, which may be one of `locations`.
-        mir::PlaceElem::Downcast(..)
+        mir::PlaceElem::Deref
+        | mir::PlaceElem::Field(..)
+        | mir::PlaceElem::Downcast(..)
         | mir::PlaceElem::ConstantIndex { .. }
-        | mir::PlaceElem::Subslice { .. } => is_untested,
+        | mir::PlaceElem::Subslice { .. } => true,
+        mir::PlaceElem::Index(index) => assignments_of(index.into()).next().is_none(),
         _ => false,
     };
     let is_same = assignments_of(place).next().is_none();

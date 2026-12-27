@@ -1,7 +1,7 @@
 //@error-in-other-file: Unsat
 //@compile-flags: -C debug-assertions=off -A unused-variables
 //@rustc-env: THRUST_SOLVER=tests/thrust-pcsat-wrapper THRUST_SOLVER_TIMEOUT_SECS=300
-use thrust_macros::{ensures, invariant, law, predicate, requires};
+use thrust_macros::{ensures, law, predicate, requires};
 use thrust_models::implies;
 use thrust_models::forall;
 use thrust_models::model::{Int, Seq};
