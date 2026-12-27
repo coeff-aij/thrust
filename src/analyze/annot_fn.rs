@@ -1204,21 +1204,6 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         self.normalize(instantiated)
     }
 
-    /// The type `ty` before the formula's type parameters are instantiated, with `!` for them.
-    fn uninstantiated_ty(&self, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
-        let root = self.tcx.typeck_root_def_id(self.local_def_id.to_def_id());
-        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, root);
-        let ty = self
-            .tcx
-            .try_normalize_erasing_regions(typing_env, ty)
-            .unwrap_or(ty);
-        self.analyzer
-            .type_builder(self.def_ids.clone(), root)
-            .erasing_params()
-            .build(ty)
-            .strip_refinement()
-    }
-
     /// That `value`, a variable written at the type `written`, `model_ty` here, is in the ranges of
     /// what stands for the type parameters in `written` ([`rty::TypeRange`]); `None` where the
     /// variable ranges over every value of its sort.
@@ -1240,7 +1225,8 @@ impl<'a, 'tcx> AnnotFnTranslator<'a, 'tcx> {
         let enums = rty::EnumsAtInstance::new(&self.analyzer.enum_defs, &payloads);
         let (formula, ranges) = match ty {
             Some(ty) => {
-                let generic = self.uninstantiated_ty(written);
+                let root = self.tcx.typeck_root_def_id(self.local_def_id.to_def_id());
+                let generic = self.analyzer.uninstantiated_ty(root, written);
                 rty::ranges_of_instances(&ty, &generic, value, &enums)
             }
             None => {

@@ -2084,27 +2084,33 @@ impl<'tcx> TypeBuilder<'tcx> {
                 let owner = self.owner_fn_id;
                 analyze::assoc_ty_in_impl(self.tcx, typing_env, model_ty, args, owner)
             })
-            .filter(|model| !of_run_values || self.is_modelled_by_values(ty, *model))
-            .map(|model| self.replace_closure_model(model))
+            .filter(|(impl_, model)| {
+                !of_run_values || self.is_modelled_by_values(ty, *impl_, *model)
+            })
+            .map(|(_, model)| self.replace_closure_model(model))
             .unwrap_or_else(|| self.resolve_model_ty(ty))
     }
 
-    /// Whether the parts of `model`, the model that the impl of `ty` writes, are the models of values
-    /// in a value of `ty`: the model is the type itself, with its fields, or the type is one of
-    /// `std`, whose specs say so. A ghost is made of any value, and nothing relates a value to a
-    /// model of another type that a crate writes for it.
-    fn is_modelled_by_values(&self, ty: mir_ty::Ty<'tcx>, model: mir_ty::Ty<'tcx>) -> bool {
-        let mir_ty::TyKind::Adt(def, _) = ty.kind() else {
-            return true;
+    /// Whether the parts of `model`, the model that `impl_` writes for `ty`, are the models of values in
+    /// a value of `ty`: the model is the type itself, with its fields, or `std.rs` writes it, whose
+    /// specs say so. A ghost is made of any value, and nothing relates a value to a model of another
+    /// type that a crate writes for it, whether the type is its own or one of another crate.
+    fn is_modelled_by_values(
+        &self,
+        ty: mir_ty::Ty<'tcx>,
+        impl_: DefId,
+        model: mir_ty::Ty<'tcx>,
+    ) -> bool {
+        let is_itself = match (ty.kind(), model.kind()) {
+            (mir_ty::TyKind::Adt(def, _), mir_ty::TyKind::Adt(model, _)) => def == model,
+            _ => false,
         };
-        if matches!(model.kind(), mir_ty::TyKind::Adt(model, _) if model == def) {
-            return true;
-        }
-        let of_std = match def.did().as_local() {
-            Some(def_id) => analyze::is_injected_std(self.tcx, def_id),
-            None => true,
+        let is_of_std = || {
+            impl_
+                .as_local()
+                .is_some_and(|impl_| analyze::is_injected_std(self.tcx, impl_))
         };
-        of_std && self.ghost_content(ty).is_none()
+        is_itself || (is_of_std() && self.ghost_content(ty).is_none())
     }
 
     /// Builds `ty`, taking from `m` the parts where an unrefined type and a template differ.

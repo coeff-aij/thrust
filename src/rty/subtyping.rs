@@ -424,7 +424,7 @@ where
 
 /// The lengths of arrays that `expected` states of a value and `got` does not, at the positions that
 /// [`int_range_facts`] looks at outside sequences and enums. The type of a value read there states no
-/// length, but the lengths in a ghost term (`Analyzer::check_ghost_value`) are proved from those of
+/// length, but the lengths in a ghost term (`Analyzer::check_array_lengths`) are proved from those of
 /// its variables, which are assumed inside sequences and enums too (#790). The relation of two types
 /// does not ask for lengths, since the type of an array that was the element of a slice has lost its
 /// length, which the array still has.

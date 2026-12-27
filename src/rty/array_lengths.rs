@@ -1,4 +1,4 @@
-//! The lengths of the arrays in a value, among the facts of its type.
+//! The facts of a value whose type keeps the lengths of its arrays.
 //!
 //! The model of an array is a sequence, whose sort says nothing of its length. The types here are
 //! those that [`crate::refine::ArrayLengthTypes`] builds, which keep the length of every array.
@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 
 use super::{
-    chosen_value_checks, seq_len_atom, Closed, EnumDatatypeDef, EnumDefProvider, EnumType,
-    EnumVariant, FunctionParamIdx, RefinedType, RefinedTypeVar, Type,
+    fact_checks, seq_len_atom, Closed, EnumDatatypeDef, EnumDefProvider, EnumType, EnumVariant,
+    FactsCx, FactsUse, FunctionParamIdx, RefinedType, RefinedTypeVar, Refinement, StatedFacts,
+    Type, TypeRange,
 };
 use crate::chc;
 
@@ -81,6 +82,7 @@ impl EnumPayloads {
 
 /// `defs` with the payloads at the instances in `payloads`: what the facts of a type that keeps the
 /// lengths of its arrays are read with.
+#[derive(Clone, Copy)]
 pub struct EnumsAtInstance<'a> {
     defs: &'a dyn EnumDefProvider,
     payloads: &'a EnumPayloads,
@@ -126,14 +128,87 @@ impl<'a> EnumsAtInstance<'a> {
     pub fn new(defs: &'a dyn EnumDefProvider, payloads: &'a EnumPayloads) -> Self {
         EnumsAtInstance { defs, payloads }
     }
+}
 
-    /// What gives the value of `term`, of type `ty`, all the facts of its type
-    /// ([`chosen_value_checks`]) where no finite formula states them: the facts of the parts of `term`
-    /// that it computes. A part taken from a variable, of the types `params`, has them when its type
-    /// there is that of the part, with the same lengths: a run's values have the facts of their
-    /// types, and a ghost is checked where it is made, except one of a type over a type parameter,
-    /// which is not checked again at an instance. `None` when a part is neither taken from a variable
-    /// nor made of such parts, as the value of a logic function.
+/// States facts of one kind of the values of types that keep the lengths of their arrays.
+pub struct FactsAtInstance<'a> {
+    enums: EnumsAtInstance<'a>,
+    stated: StatedFacts,
+}
+
+impl<'a> FactsAtInstance<'a> {
+    /// The lengths of all the arrays in a value.
+    pub fn array_lengths(defs: &'a dyn EnumDefProvider, payloads: &'a EnumPayloads) -> Self {
+        FactsAtInstance {
+            enums: EnumsAtInstance::new(defs, payloads),
+            stated: StatedFacts::ArrayLengths,
+        }
+    }
+
+    /// The other facts of a value of `ty` that a binding of it, of type `binding`, goes without
+    /// ([`StatedFacts::RangesBeyondBinding`]): the ranges of the integers in an enum's payload when
+    /// [`super::check_overflow_mode`] is off, and those of the integers and the code points of the
+    /// `char`s in the elements of a model `Array`. All ranges where `ty` says more than `binding`: a
+    /// model has integers without the width of the type.
+    pub fn ranges_beyond_binding(
+        defs: &'a dyn EnumDefProvider,
+        payloads: &'a EnumPayloads,
+        ty: &Type<Closed>,
+        binding: &Type<Closed>,
+    ) -> Self {
+        let mut facts = FactsAtInstance {
+            enums: EnumsAtInstance::new(defs, payloads),
+            stated: StatedFacts::Ranges,
+        };
+        if facts.assumed(ty) == facts.assumed(binding) {
+            facts.stated = StatedFacts::RangesBeyondBinding;
+        }
+        facts
+    }
+
+    /// The facts of a value of `ty`, as an assumption.
+    pub fn assumed(&self, ty: &Type<Closed>) -> Refinement<Closed> {
+        let mut cx = FactsCx::new(FactsUse::Assumed, Some(&self.enums));
+        cx.stated = self.stated;
+        RefinedType::unrefined(ty.clone()).facts(&mut cx)
+    }
+
+    /// The facts as an obligation, as [`super::type_fact_checks`] states those of a value's binding;
+    /// the enum whose payloads no finite formula follows, if there is one.
+    pub fn checks(&self, ty: &Type<Closed>) -> Result<Refinement<Closed>, Type<Closed>> {
+        let mut cx = FactsCx::new(FactsUse::Checked, Some(&self.enums));
+        cx.stated = self.stated;
+        fact_checks(ty, cx)
+    }
+
+    /// [`Self::checks`], where an enum whose payloads no finite formula follows is in the range of
+    /// its type ([`TypeRange`]), one of those returned.
+    pub fn checks_in_ranges(&self, ty: &Type<Closed>) -> (Refinement<Closed>, Vec<TypeRange>) {
+        let mut cx = FactsCx::new(FactsUse::Checked, Some(&self.enums));
+        cx.stated = self.stated;
+        cx.ranges = Some(Vec::new());
+        let checks = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+        (checks, cx.ranges.unwrap_or_default())
+    }
+
+    /// `self` for a field of an enum's payload, where a binding goes without the range of an integer
+    /// when [`super::check_overflow_mode`] is off.
+    fn in_payload(&self) -> Self {
+        let binding_has_ranges = super::check_overflow_mode() != super::IntRange::Off;
+        let stated = match self.stated {
+            StatedFacts::RangesBeyondBinding if !binding_has_ranges => StatedFacts::Ranges,
+            stated => stated,
+        };
+        FactsAtInstance {
+            enums: self.enums,
+            stated,
+        }
+    }
+
+    /// What gives the value of `term`, of type `ty`, its facts where no finite formula states them:
+    /// the facts of the parts of `term` that it computes. A part taken from a variable, of the
+    /// types `params`, has them when its type there is that of the part, with the same lengths.
+    /// `None` when a part is neither taken from a variable nor made of such parts.
     pub fn term_checks(
         &self,
         term: &chc::Term<FunctionParamIdx>,
@@ -141,7 +216,7 @@ impl<'a> EnumsAtInstance<'a> {
         params: &[Option<Type<Closed>>],
     ) -> Option<chc::Formula<FunctionParamIdx>> {
         use chc::{Function, Term};
-        if self.payloads.incomplete {
+        if self.enums.payloads.incomplete {
             // Equal types may have other lengths.
             return None;
         }
@@ -153,7 +228,7 @@ impl<'a> EnumsAtInstance<'a> {
         if taken_ty.as_ref() == Some(ty) {
             return Some(chc::Formula::top());
         }
-        if let Ok(checks) = chosen_value_checks(ty, self) {
+        if let Ok(checks) = self.checks(ty) {
             let facts = checks.body.subst_var(|v| match v {
                 RefinedTypeVar::Value => term.clone(),
                 RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
@@ -161,13 +236,14 @@ impl<'a> EnumsAtInstance<'a> {
             });
             return Some(facts.into_formula());
         }
-        let all = |parts: Vec<(&Term<FunctionParamIdx>, &Type<Closed>)>| {
+        let all_of = |facts: &Self, parts: Vec<(&Term<FunctionParamIdx>, &Type<Closed>)>| {
             parts
                 .into_iter()
                 .try_fold(chc::Formula::top(), |checks, (part, ty)| {
-                    Some(checks.and(self.term_checks(part, ty, params)?))
+                    Some(checks.and(facts.term_checks(part, ty, params)?))
                 })
         };
+        let all = |parts| all_of(self, parts);
         match (term, ty) {
             (Term::App(Function::ITE, args), _) => {
                 let when = |holds: bool, part| {
@@ -196,12 +272,13 @@ impl<'a> EnumsAtInstance<'a> {
                 all(vec![(&**current, &ty.elem.ty), (&**final_, &ty.elem.ty)])
             }
             (Term::DatatypeCtor(_, ctor, parts), Type::Enum(ty)) => {
-                if !self.knows_payloads(ty) {
+                if !self.enums.knows_payloads(ty) {
                     return None;
                 }
-                let variants = self.variants(ty);
+                let variants = ty.variants(&self.enums);
                 let variant = variants.iter().find(|variant| variant.ctor == *ctor)?;
-                all(parts.iter().zip(&variant.field_tys).collect())
+                let fields = parts.iter().zip(&variant.field_tys).collect();
+                all_of(&self.in_payload(), fields)
             }
             (_, Type::Seq { elem, fixed_len }) => {
                 let seq = Type::Seq {
@@ -255,8 +332,8 @@ impl<'a> EnumsAtInstance<'a> {
                 _ => None,
             },
             Term::DatatypeSelector(selector, whole) => match self.ty_of_part(whole, params)? {
-                Type::Enum(ty) if self.knows_payloads(&ty) => {
-                    let variants = self.variants(&ty);
+                Type::Enum(ty) if self.enums.knows_payloads(&ty) => {
+                    let variants = ty.variants(&self.enums);
                     let variant = variants.iter().find(|v| v.ctor == selector.ctor)?;
                     variant.field_tys.get(selector.index).cloned()
                 }

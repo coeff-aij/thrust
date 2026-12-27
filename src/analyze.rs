@@ -1635,6 +1635,20 @@ impl<'tcx> Analyzer<'tcx> {
         (ty.to_sort() == model_ty.to_sort()).then(|| ty.strip_refinement())
     }
 
+    /// The type `ty`, written in `def_id`, before the type parameters are instantiated, with `!` for
+    /// them.
+    pub fn uninstantiated_ty(&self, def_id: DefId, ty: mir_ty::Ty<'tcx>) -> rty::Type<rty::Closed> {
+        let typing_env = mir_ty::TypingEnv::post_analysis(self.tcx, def_id);
+        let ty = self
+            .tcx
+            .try_normalize_erasing_regions(typing_env, ty)
+            .unwrap_or(ty);
+        self.type_builder(self.def_ids(), def_id)
+            .erasing_params()
+            .build(ty)
+            .strip_refinement()
+    }
+
     /// [`Self::facts_ty`] of each parameter of `def_id`, whose types at `args` are those of `params`;
     /// the error is the type at `args` of a parameter that has none.
     pub fn facts_tys_of_params<T>(
@@ -1662,21 +1676,28 @@ impl<'tcx> Analyzer<'tcx> {
 
     /// The premise under which a law or a lemma over a parameter holds of `value`, of sort-giving
     /// type `model_ty` ([`rty::premise_formula`]). `facts_ty` is the parameter's of
-    /// [`Self::facts_tys_of_params`]; where it is an error, `value` is in the range of that type.
+    /// [`Self::facts_tys_of_params`]; where it is an error, `value` has the facts of a binding and is
+    /// in the range of that type.
     pub fn premise_of_param<V: chc::Var>(
         &self,
         facts_ty: &Result<rty::Type<rty::Closed>, mir_ty::Ty<'tcx>>,
         model_ty: &rty::Type<rty::Closed>,
         value: chc::Term<V>,
-        fresh: impl FnMut() -> chc::UserQuantifiedVarId,
+        mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
         defs: &dyn rty::EnumDefProvider,
     ) -> Option<(rty::QuantifiedVars, chc::Formula<V>)> {
         let (premise, ranges) = match facts_ty {
             Ok(ty) => rty::premise_formula(ty, value, fresh, defs),
             Err(ty) => {
+                let binding =
+                    rty::int_range_type_formula(model_ty, value.clone(), &mut fresh, defs);
                 let (in_range, ranges) =
                     rty::range_of_unknown_facts(model_ty, ty.to_string(), value);
-                (Some((Vec::new(), in_range)), ranges)
+                let premise = match binding {
+                    Some((vars, facts)) => (vars, facts.and(in_range)),
+                    None => (Vec::new(), in_range),
+                };
+                (Some(premise), ranges)
             }
         };
         self.register_type_ranges(ranges, defs);

@@ -795,18 +795,18 @@ fn impls_unifying_with<'tcx>(
 
 /// The associated type `item` at `args` as the impl there defines it, not normalized:
 /// `(<A as Model>::Ty, <B as Model>::Ty)` for `<(A, B) as Model>::Ty`. Where the type alone does not
-/// say which impl it is, rustc selects it.
+/// say which impl it is, rustc selects it. With it the impl.
 pub fn assoc_ty_in_impl<'tcx>(
     tcx: mir_ty::TyCtxt<'tcx>,
     typing_env: mir_ty::TypingEnv<'tcx>,
     item: DefId,
     args: mir_ty::GenericArgsRef<'tcx>,
     owner_fn_id: DefId,
-) -> Option<mir_ty::Ty<'tcx>> {
+) -> Option<(DefId, mir_ty::Ty<'tcx>)> {
     use mir_ty::TypeVisitableExt as _;
 
     let trait_did = tcx.trait_of_assoc(item)?;
-    let impl_ = match impls_unifying_with(tcx, trait_did, args.type_at(0))[..] {
+    let (impl_did, impl_args) = match impls_unifying_with(tcx, trait_did, args.type_at(0))[..] {
         [] => return None,
         [(impl_did, impl_args)] if !impl_args.has_infer() => (impl_did, impl_args),
         _ => {
@@ -817,8 +817,9 @@ pub fn assoc_ty_in_impl<'tcx>(
             }
         }
     };
-    let (leaf, args) = item_at_impl(tcx, typing_env, item, args, impl_)?;
-    Some(tcx.type_of(leaf.item.def_id).instantiate(tcx, args))
+    let (leaf, args) = item_at_impl(tcx, typing_env, item, args, (impl_did, impl_args))?;
+    let ty = tcx.type_of(leaf.item.def_id).instantiate(tcx, args);
+    Some((impl_did, ty))
 }
 
 /// Whether the trait item `def_id` stands for no body at `generic_args`, in the parameters of

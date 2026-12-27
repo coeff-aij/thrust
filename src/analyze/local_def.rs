@@ -3579,7 +3579,7 @@ fn type_invariant_atom<V>(pred: &chc::Pred, term: chc::Term<V>) -> chc::Formula<
 /// is `'static`. A late-bound region that occurs nowhere else is the parameter's own: no other
 /// value of the signature can hold the borrow, so it ends before the call returns, and the callee
 /// resolves it. An `impl Trait` or a trait object in the result may capture it, so they count too.
-fn borrow_may_escape<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, idx: usize) -> bool {
+pub(crate) fn borrow_may_escape<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, idx: usize) -> bool {
     let sig = tcx.liberate_late_bound_regions(def_id, tcx.fn_sig(def_id).instantiate_identity());
     let Some(param) = sig.inputs().get(idx) else {
         return true;

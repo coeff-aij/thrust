@@ -21,9 +21,9 @@ use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 
 use super::{
-    elem_of_array, elem_of_seq, enum_payload_var, for_each_elem, for_each_index, premise_formula,
-    stops_at_enum, ArrayLen, Closed, EnumDefProvider, EnumPayloads, EnumType, EnumsAtInstance,
-    FactsCx, FactsUse, RefinedType, RefinedTypeVar, Refinement, StatedFacts, Type,
+    elem_of_array, elem_of_seq, enum_payload_var, fact_checks, for_each_elem, for_each_index,
+    premise_formula, stops_at_enum, ArrayLen, Closed, EnumDefProvider, EnumPayloads, EnumType,
+    EnumsAtInstance, FactsCx, FactsUse, RefinedType, RefinedTypeVar, Refinement, StatedFacts, Type,
 };
 use crate::chc;
 
@@ -49,15 +49,15 @@ impl TypeRange {
     /// `None` where every value of the sort of `ty` is one of `ty` for a formula: a variable at `ty`
     /// is given the code points of the `char`s in it ([`super::binder_facts_formula`]).
     fn of(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Option<Self> {
-        let facts = |chars_only| {
+        let facts = |stated| {
             let mut cx = FactsCx::new(FactsUse::Assumed, Some(defs));
-            cx.stated = StatedFacts::All;
-            cx.chars_only = chars_only;
+            cx.stated = stated;
             let facts: Refinement<Closed> = RefinedType::unrefined(ty.clone()).facts(&mut cx);
             cx.unsupported.is_none().then_some(facts)
         };
-        let all = facts(false);
-        (all.is_none() || all != facts(true)).then(|| Self::with_payloads(ty, defs))
+        let all = facts(StatedFacts::All);
+        (all.is_none() || all != facts(StatedFacts::CharCodePoints))
+            .then(|| Self::with_payloads(ty, defs))
     }
 
     pub(super) fn with_payloads(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Self {
@@ -108,6 +108,13 @@ impl TypeRange {
         chc::Formula::Atom(chc::Atom::new(self.pred().into(), vec![value]))
     }
 
+    /// Whether the length of an array in a value is a const parameter.
+    fn has_unknown_length(&self) -> bool {
+        let field_tys = self.payloads.iter().filter_map(|(_, tys)| tys.as_ref());
+        let mut tys = std::iter::once(&self.ty).chain(field_tys.flatten().flatten());
+        tys.any(has_unknown_length)
+    }
+
     /// `forall x. facts(x) => in(x)`; `None` where the facts are not known, or no finite formula
     /// states them: those of an enum that recurs in its own payload, and the length of an array that
     /// is a const parameter.
@@ -116,16 +123,7 @@ impl TypeRange {
         mut fresh: impl FnMut() -> chc::UserQuantifiedVarId,
         defs: &dyn EnumDefProvider,
     ) -> Option<chc::Formula> {
-        if self.unknown_facts.is_some()
-            || has_unknown_length(&self.ty)
-            || self
-                .payloads
-                .iter()
-                .filter_map(|(_, field_tys)| field_tys.as_ref())
-                .flatten()
-                .flatten()
-                .any(has_unknown_length)
-        {
+        if self.unknown_facts.is_some() || self.has_unknown_length() {
             return None;
         }
         let sort = self.ty.to_sort();
@@ -165,11 +163,71 @@ pub fn ranges_of_instances<V: Clone>(
     value: chc::Term<V>,
     defs: &dyn EnumDefProvider,
 ) -> RangeFormula<V> {
+    in_ranges_of_instances(ty, generic, value, defs, |_, range, value| {
+        range.atom(value)
+    })
+}
+
+/// What is asked of `value`, an argument of a parameter of a type over type parameters that is `ty`
+/// here: that it is in the ranges of [`ranges_of_instances`], as what is shown of the function over
+/// its type parameters is of values in them. The length of an array that is a const parameter has one
+/// value where the argument is passed, which the law of a range does not know: an argument that has
+/// the facts with that length is in the range too.
+pub fn argument_in_ranges<V: Clone>(
+    ty: &Type<Closed>,
+    generic: &Type<Closed>,
+    value: chc::Term<V>,
+    defs: &dyn EnumDefProvider,
+) -> RangeFormula<V> {
+    in_ranges_of_instances(ty, generic, value, defs, |parts, range, value| {
+        let in_range = range.atom(value.clone());
+        match parts.facts_with_unknown_length(range, value) {
+            Some(facts) => facts.or(in_range),
+            None => in_range,
+        }
+    })
+}
+
+/// [`ranges_of_instances`], where `state` says that a part is in its range.
+fn in_ranges_of_instances<V: Clone>(
+    ty: &Type<Closed>,
+    generic: &Type<Closed>,
+    value: chc::Term<V>,
+    defs: &dyn EnumDefProvider,
+    state: impl Fn(&Parts, &TypeRange, chc::Term<V>) -> chc::Formula<V>,
+) -> RangeFormula<V> {
     let mut ranges = Vec::new();
     let mut parts = Parts::new(defs);
-    let formula = parts.instances(ty, generic, value, &mut ranges);
+    let formula = parts.instances(ty, generic, value, &mut ranges, &state);
     let formula = formula.expect("an enum that recurs is met inside itself");
     (formula, ranges)
+}
+
+/// The ranges that a value of `ty` and its parts may be asked to be in where a binding of it goes
+/// without some of the facts that put it there.
+pub fn ranges_beyond_binding(ty: &Type<Closed>, defs: &dyn EnumDefProvider) -> Vec<TypeRange> {
+    fn collect(parts: &mut Parts, ty: &Type<Closed>, ranges: &mut Vec<TypeRange>) {
+        let facts = |stated| {
+            let mut cx = FactsCx::new(FactsUse::Assumed, Some(parts.defs));
+            cx.stated = stated;
+            let facts: Refinement<Closed> = RefinedType::unrefined(ty.clone()).facts(&mut cx);
+            (facts, cx.unsupported.is_some())
+        };
+        if facts(StatedFacts::All) == (facts(StatedFacts::OfBinding).0, false) {
+            return;
+        }
+        ranges.extend(TypeRange::of(ty, parts.defs));
+        if parts.follows(ty) == Ok(true) {
+            let value = chc::Term::<Closed>::null();
+            let _ = parts.of_each(ty, value, |parts, _, ty, _| {
+                collect(parts, ty, ranges);
+                Ok::<_, std::convert::Infallible>(chc::Formula::top())
+            });
+        }
+    }
+    let mut ranges = Vec::new();
+    collect(&mut Parts::new(defs), ty, &mut ranges);
+    ranges
 }
 
 /// The range of a variable that is bound at a type over type parameters and has the type `name`
@@ -349,7 +407,31 @@ impl<'a> Parts<'a> {
         Ok(stated)
     }
 
-    /// [`ranges_of_instances`], which adds the ranges to `ranges`. The error is an enum that recurs
+    /// The facts of a value in `range` about `value`, where they name the length of an array that is a
+    /// const parameter; `None` inside an enum, whose payload has the variables that they bind.
+    fn facts_with_unknown_length<V: Clone>(
+        &self,
+        range: &TypeRange,
+        value: chc::Term<V>,
+    ) -> Option<chc::Formula<V>> {
+        if !range.has_unknown_length() || !self.enclosing.is_empty() {
+            return None;
+        }
+        let mut cx = FactsCx::new(FactsUse::Checked, Some(self.defs));
+        cx.stated = StatedFacts::All;
+        cx.seq_depth = self.seq_depth;
+        let facts = fact_checks(&range.ty, cx)
+            .ok()?
+            .body
+            .subst_var(|v| match v {
+                RefinedTypeVar::Value => value.clone(),
+                RefinedTypeVar::Existential(_) => unreachable!("a check states no existential"),
+                RefinedTypeVar::Free(v) => match v {},
+            });
+        Some(facts.into_formula())
+    }
+
+    /// [`in_ranges_of_instances`], which adds the ranges to `ranges`. The error is an enum that recurs
     /// in its own payload, met there: the enum around it is then in the range of its type as a whole.
     fn instances<V: Clone>(
         &mut self,
@@ -357,6 +439,7 @@ impl<'a> Parts<'a> {
         generic: &Type<Closed>,
         value: chc::Term<V>,
         ranges: &mut Vec<TypeRange>,
+        state: &impl Fn(&Self, &TypeRange, chc::Term<V>) -> chc::Formula<V>,
     ) -> Result<chc::Formula<V>, EnumType<Closed>> {
         if generic.clone().without_unused_widths() == ty.clone().without_unused_widths() {
             return Ok(chc::Formula::top());
@@ -364,7 +447,7 @@ impl<'a> Parts<'a> {
         if generic.is_made_as(ty) && self.follows(ty)? {
             let met = ranges.len();
             let parts = self.of_each(ty, value.clone(), |parts, place, ty, value| {
-                parts.instances(ty, &place.ty(generic, parts.defs), value, ranges)
+                parts.instances(ty, &place.ty(generic, parts.defs), value, ranges, state)
             });
             match parts {
                 Err(enum_ty) if matches!(ty, Type::Enum(ty) if *ty == enum_ty) => {
@@ -377,7 +460,7 @@ impl<'a> Parts<'a> {
         let Some(range) = TypeRange::of(ty, self.defs) else {
             return Ok(chc::Formula::top());
         };
-        let formula = range.atom(value);
+        let formula = state(self, &range, value);
         ranges.push(range);
         Ok(formula)
     }
